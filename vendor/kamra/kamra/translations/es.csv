@@ -1473,3 +1473,57 @@ This property has no active Channex connection.,Esta propiedad no tiene una cone
 Conversation not found.,No se encontró la conversación.
 Only Booking.com conversations can be marked as not needing a reply.,Solo las conversaciones de Booking.com se pueden marcar como que no necesitan respuesta.
 Attachment not found.,No se encontró el adjunto.
+Needs a person: {0},Necesita una persona: {0}
+the guest asked for a person,el huésped pidió hablar con una persona
+a topic for the desk,un tema para recepción
+the assistant is not sure,el asistente no está seguro
+the guest sent a file or a voice note,el huésped mandó un archivo o un audio
+the guest is upset,el huésped está molesto
+the conversation is going in circles,la conversación da vueltas
+the reply did not pass the checks,la respuesta no pasó los controles
+safety,seguridad
+a Booking.com request,una solicitud de Booking.com
+other reason,otro motivo
+Only Auto mode sends without the desk.,Solo el modo Automático envía sin recepción.
+That draft is no longer the current one.,Ese borrador ya no es el vigente.
+The assistant is off for this conversation.,El asistente está apagado para esta conversación.
+The conversation is with the desk now.,La conversación está ahora con recepción.
+Too long: at most {0} characters.,Demasiado largo: como máximo {0} caracteres.
+Unknown reason: {0},Motivo desconocido: {0}
+meta must be JSON.,meta debe ser JSON.
+WhatsApp disconnected from Kamra: {0},WhatsApp se desconectó de Kamra: {0}
+Too long for the follow-up template (max 900 characters).,Demasiado largo para la plantilla de seguimiento (máximo 900 caracteres).
+WhatsApp signup is not configured on this site,El alta de WhatsApp no está configurada en este sitio
+Meta did not answer: {0},Meta no respondió: {0}
+Meta refused it: {0},Meta lo rechazó: {0}
+Meta gave no access token for the signup code.,Meta no dio un token de acceso para el código del alta.
+"Expected one phone number on the WhatsApp Business account, found {0}.",Se esperaba un número de teléfono en la cuenta de WhatsApp Business y hay {0}.
+The connection has no WhatsApp Business Account ID.,La conexión no tiene el ID de la cuenta de WhatsApp Business.
+Connect WhatsApp Business app,Conectar la app WhatsApp Business
+Choose the property: add ?property= and its name to the address.,Elige el alojamiento: añade ?property= y su nombre a la dirección.
+"Connect the number the hotel already uses in the WhatsApp Business app: the desk keeps answering from the phone, and Kamra answers too.",Conecta el número que el hotel ya usa en la app WhatsApp Business: recepción sigue contestando desde el móvil y Kamra también contesta.
+"Keep the phone with the WhatsApp Business app at hand, and accept sharing the chat history when Meta asks.",Ten a mano el móvil con la app WhatsApp Business y acepta compartir el historial de chats cuando Meta lo pida.
+Connecting the number…,Conectando el número…
+Connected: {0}. Kamra has asked Meta for the chat history.,Conectado: {0}. Kamra ya le pidió a Meta el historial de chats.
+This page only connects a number that is already in the WhatsApp Business app,Esta página solo conecta un número que ya está en la app WhatsApp Business
+Signup cancelled at: {0},Alta cancelada en: {0}
+Meta did not give a code. Try again.,Meta no dio un código. Vuelve a intentarlo.
+Could not connect: {0},No se pudo conectar: {0}
+Meta does not allow writing to this number: the test number only writes to the numbers on its list. Add it in Meta or use the hotel's real number.,Meta no deja escribir a este número: el número de prueba solo escribe a los números de su lista. Añádelo en Meta o usa el número real del hotel.
+More than 24 hours have passed since the guest last wrote: WhatsApp only allows a template until they write again.,Pasaron más de 24 horas desde el último mensaje del huésped: WhatsApp solo deja mandar una plantilla hasta que vuelva a escribir.
+WhatsApp could not deliver it: the number may not have WhatsApp or may use an old version.,WhatsApp no pudo entregarlo: puede que el número no tenga WhatsApp o use una versión antigua.
+WhatsApp is limiting this number's messages for spam: wait before writing again.,WhatsApp está limitando los mensajes de este número por spam: espera antes de volver a escribir.
+Meta held back this marketing message so as not to overload the user.,Meta retuvo este mensaje de marketing para no saturar al usuario.
+Too many messages to the same number in a short time: wait a moment.,Demasiados mensajes al mismo número en poco tiempo: espera un momento.
+There is a problem with the WhatsApp payment method: check it in Meta.,Hay un problema con el método de pago de WhatsApp: revísalo en Meta.
+The WhatsApp access permission has expired: reconnect WhatsApp in Kamra.,El permiso de acceso a WhatsApp caducó: vuelve a conectar WhatsApp en Kamra.
+WhatsApp rejected the request (a value is not valid).,WhatsApp rechazó la petición (un dato no es válido).
+WhatsApp did not accept the message (code {0}).,WhatsApp no aceptó el mensaje (código {0}).
+WhatsApp did not accept the message (HTTP {0}).,WhatsApp no aceptó el mensaje (HTTP {0}).
+Could not reach WhatsApp. Try again in a moment.,No se pudo conectar con WhatsApp. Prueba de nuevo en un momento.
+WhatsApp did not accept the message: {0},WhatsApp no aceptó el mensaje: {0}
+The audio is no longer on WhatsApp: listen to it on the phone.,El audio ya no está en WhatsApp: escúchalo en el móvil.
+The audio is over 16 MB: listen to it on the phone.,El audio pasa de 16 MB: escúchalo en el móvil.
+Audio not found.,No se encontró el audio.
+the assistant is missing information,a la IA le falta información
+Unknown language: {0},Idioma desconocido: {0}

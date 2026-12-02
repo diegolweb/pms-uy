@@ -3962,7 +3962,7 @@ _GUEST_LINKS = [  # every doctype that points at a Guest
 	("Service Ticket", "guest"), ("Lost And Found Item", "guest"),
 	("Security Deposit", "guest"),
 	("Venue Booking", "customer"),  # banquet uses customer, not guest
-	("WhatsApp Message", "guest"),
+	("WhatsApp Message", "guest"), ("Assistant Conversation", "guest"),
 ]
 
 

@@ -316,6 +316,24 @@ class TestCard(CobrosCase):
 		self.assertEqual(self.pay(out["status_token"], payer_email="no-es-un-correo")["code"], "invalid")
 		self.assertEqual(self.core.after(n), [])
 
+	def test_the_device_id_of_the_mercado_pago_sdk_reaches_core(self):
+		# HR-404: el SDK da una huella de 231 caracteres; con el tope de 200, cada tarjeta buena daba «invalid»
+		device = "armor." + "9a" * 112 + "f"
+		out = self.held()
+		n = len(self.core.calls)
+		got = self.pay(out["status_token"], issuer_id="1082", payment_method_id="master", identification_type="CI",
+		               identification_number="12345672", device_id=device)
+		self.assertEqual(got["status"], "approved")
+		self.assertEqual(self.core.after(n)[0][2]["device_id"], device)
+
+	def test_card_data_refused_here_leave_an_error_log_with_the_field_not_the_value(self):
+		out = self.held()
+		got = self.pay(out["status_token"], identification_type="CI", identification_number="SENTINEL-DOC" + "1" * 40)
+		self.assertEqual(got["code"], "invalid")
+		logs = [text for text in self.error_logs() if "no pasan" in text]
+		self.assertTrue(any("el documento es demasiado largo" in text for text in logs), "el campo, en el Error Log")
+		self.assertFalse(any("SENTINEL-DOC" in text for text in self.error_logs()), "nunca su valor")
+
 	def test_a_3ds_challenge_reaches_the_web(self):
 		three_ds = {"external_resource_url": "https://acs.example.com/c", "creq": "eyJjcmVxIjoiMSJ9"}
 		self.core.card_reply = {"payment_id": "p-3ds", "status": "pending", "status_detail": "pending_challenge",
@@ -342,6 +360,24 @@ class TestCard(CobrosCase):
 			self.core.fail["card-payments"] = error
 			got = self.pay(out["status_token"])
 			self.assertEqual((got["code"], got["payment_id"], got["three_ds"]), (code, None, None), error)
+
+	def test_an_invalid_from_core_leaves_an_error_log_with_the_field_and_no_card_data(self):
+		# HR-404: el «invalid» de core o de Mercado Pago tiene que decir por qué, sin token, documento ni email
+		out = self.held()
+		email = "sentinel-mail@example.com"
+		self.core.fail["card-payments"] = CoreError(
+			422, "validation_failed", f"boom {SENTINEL_TOKEN} {SENTINEL_DOC} {email}",
+			errors=[{"path": "/device_id", "message": "must NOT have more than 512 characters"}])
+		got = self.pay(out["status_token"], card_token=SENTINEL_TOKEN, identification_type="CI",
+		               identification_number=SENTINEL_DOC, payer_email=email)
+		self.assertEqual(got["code"], "invalid")
+		logs = [text for text in self.error_logs() if "no aceptó el cobro" in text]
+		self.assertEqual(len(logs), 1, self.error_logs())
+		self.assertIn("validation_failed (422)", logs[0])
+		self.assertIn("/device_id: must NOT have more than 512 characters", logs[0])
+		for text in self.error_logs():
+			for secret in (SENTINEL_TOKEN, SENTINEL_DOC, email):
+				self.assertNotIn(secret, text)
 
 	def test_with_core_down_it_is_unavailable_and_the_error_log_has_no_card_data(self):
 		out = self.held()

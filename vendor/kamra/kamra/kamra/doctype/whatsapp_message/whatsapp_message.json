@@ -23,6 +23,10 @@
   "sb_body",
   "content",
   "meta_message_id",
+  "media_id",
+  "media_mime",
+  "transcript",
+  "transcript_language",
   "error"
  ],
  "fields": [
@@ -66,7 +70,7 @@
    "fieldname": "message_type",
    "fieldtype": "Select",
    "label": "Type",
-   "options": "Text\nTemplate"
+   "options": "Text\nTemplate\nAudio\nImage\nDocument\nLocation\nVideo\nOther"
   },
   {
    "fieldname": "template_name",
@@ -121,6 +125,30 @@
    "fieldname": "meta_message_id",
    "fieldtype": "Data",
    "label": "Meta Message ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "media_id",
+   "fieldtype": "Data",
+   "label": "Media ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "media_mime",
+   "fieldtype": "Data",
+   "label": "Media Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "transcript",
+   "fieldtype": "Text",
+   "label": "Transcript",
+   "read_only": 1
+  },
+  {
+   "fieldname": "transcript_language",
+   "fieldtype": "Data",
+   "label": "Transcript Language",
    "read_only": 1
   },
   {
@@ -204,5 +232,5 @@
  "actions": [],
  "states": [],
  "allow_rename": 0,
- "modified": "2026-10-30 12:32:21.000000"
+ "modified": "2026-12-02 10:00:00.000000"
 }

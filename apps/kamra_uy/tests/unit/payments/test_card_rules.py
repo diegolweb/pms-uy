@@ -113,6 +113,23 @@ def test_the_full_body() -> None:
     assert not {"amount", "transaction_amount"} & set(body)
 
 
+# HR-404: la huella que da el SDK de Mercado Pago mide 231 («armor.» + hex, medido en dev el 02-12-2026); con el tope de
+# 200, toda tarjeta buena se quedaba en «invalid» sin llegar a core
+REAL_DEVICE = "armor." + "9a" * 112 + "f"
+
+
+def test_the_device_id_mercado_pago_gives_goes_to_core() -> None:
+    assert len(REAL_DEVICE) == 231
+    assert request(device_id=REAL_DEVICE)["device_id"] == REAL_DEVICE
+
+
+def test_a_too_long_field_says_which_one_and_never_its_value() -> None:
+    with pytest.raises(ValueError) as caught:
+        request(device_id="SENTINEL-DEV" + "d" * 600)
+    assert "huella del dispositivo" in str(caught.value)
+    assert "SENTINEL-DEV" not in str(caught.value)
+
+
 def test_an_identification_needs_both_type_and_number() -> None:
     assert "identification" not in request(identification_type="CI")["payer"]
     assert "identification" not in request(identification_number="12345678")["payer"]
@@ -125,7 +142,7 @@ def test_an_identification_needs_both_type_and_number() -> None:
     {"payer_email": ""}, {"payer_email": "no-es-un-correo"}, {"payer_email": "a@" + "b" * 260 + ".com"},
     {"identification_type": "T" * 21, "identification_number": "1"},
     {"identification_type": "CI", "identification_number": "1" * 31},
-    {"device_id": "d" * 201},
+    {"device_id": "d" * 513},
 ])
 def test_what_core_would_refuse_is_refused_before_asking(over) -> None:
     with pytest.raises(ValueError):

@@ -59,6 +59,10 @@ def test_los_de_la_web_siguen_siendo_los_que_el_correo_copia_de_reservar_md() ->
 # los demás, el nombre del interruptor (texts.BORRADORES, texts.BORRADORES_OK) no es una marca: un texto pendiente sí.
 BORRADORES_DECLARADOS = {"notifications/texts.py"}
 INTERRUPTOR = re.compile(r"\btexts\.BORRADORES(_OK)?\b")
+# HR-405: en el conserje, «borrador» es el borrador de respuesta que la IA deja a recepción, no un texto que espere el OK
+# del fundador. Se exime SOLO su formato literal (services/conserje/src/turn/turn.ts:539, «: hay un borrador.»), y SOLO
+# en el fichero que lo lee (knowledge.py, DRAFT_SUFFIX); cualquier otro «borrador» de ese fichero sigue contando.
+BORRADOR_DE_LA_IA = {"conserje/knowledge.py": ": hay un borrador."}
 
 
 def test_ningun_fichero_de_kamra_uy_marca_un_texto_como_pendiente_del_fundador() -> None:
@@ -69,7 +73,10 @@ def test_ningun_fichero_de_kamra_uy_marca_un_texto_como_pendiente_del_fundador()
 			continue
 		if f.relative_to(PAQUETE).as_posix() in BORRADORES_DECLARADOS:
 			continue
+		de_la_ia = BORRADOR_DE_LA_IA.get(f.relative_to(PAQUETE).as_posix())
 		for n, linea in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+			if de_la_ia:
+				linea = linea.replace(de_la_ia, "")
 			if marca.search(INTERRUPTOR.sub("", linea)):
 				malos.append(f"{f.relative_to(PAQUETE)}:{n}: {linea.strip()}")
 	assert malos == []

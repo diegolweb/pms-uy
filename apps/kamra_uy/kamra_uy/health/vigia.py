@@ -63,6 +63,7 @@ LABELS = {
 	"errores": "Errores de Kamra",
 	"disco": "Disco de Kamra",
 	"core": "El servicio de cobros y facturas (core)",
+	"conserje": "El asistente de los mensajes (conserje)",
 	"disco_servidor": "Disco del servidor",
 }
 KINDS = {"alerta": "ALERTA", "sigue": "SIGUE", "resuelto": "RESUELTO"}

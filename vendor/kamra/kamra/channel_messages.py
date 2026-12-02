@@ -177,16 +177,27 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 	if count > old_count and sender == "guest":
 		no_reply = 0  # the guest wrote again
 	rang = False
+	staff_at = None
 	if quiet:
 		notified = count
 	elif count > notified:
 		if sender == "guest":
-			from kamra.notifications import record
-			record(conn.property, "front-desk",
-			       _("New message from {0}: {1}").format(platform(attrs.get("provider")),
-			                                             _guest_name(reservation, attrs.get("provider"))),
-			       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
-			rang = True
+			# the connected assistant hears of it (kamra.assistant_conversations); in
+			# Auto it answers, and the bell waits for it (watch_pending, escalate)
+			from kamra.assistant_conversations import ota_guest_message
+			if ota_guest_message(conn.property, tid, str(attrs.get("provider") or ""), reservation,
+			                     count, last):
+				from kamra.notifications import record
+				record(conn.property, "front-desk",
+				       _("New message from {0}: {1}").format(platform(attrs.get("provider")),
+				                                             _guest_name(reservation, attrs.get("provider"))),
+				       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
+				rang = True
+		elif sender == "property":
+			# the hotel answered outside Kamra (the extranet, the Airbnb app), unless
+			# the message is the assistant's own (HR-384: it does not pause itself)
+			from kamra.assistant_conversations import outside_reply_at
+			staff_at = outside_reply_at(conn, tid, last)
 		notified = count
 	values = {
 		"connection": conn.name, "provider": str(attrs.get("provider") or ""),
@@ -201,6 +212,9 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 	elif any(str(existing.get(k) or "") != str(v or "") for k, v in values.items()
 	         if k in existing):
 		frappe.db.set_value(DT, tid, values)
+	if staff_at:
+		from kamra.assistant_conversations import staff_replied
+		staff_replied(conn.property, "ota", tid, source="external", at=staff_at)
 	return rang
 
 
@@ -372,6 +386,26 @@ def threads(property: str, only_unanswered: int = 0):
 	return {"app_missing": False, "connected": True, "is_admin": admin, "threads": out}
 
 
+def read_thread(conn, thread: str, limit: int | None = None) -> list[dict]:
+	"""A thread's messages, read live from Channex, oldest first: id,
+	sender (guest, property or system), text, inserted_at (Channex's, UTC)
+	and attachments as Channex lists them. No permission check here: the
+	desk's `thread` and the assistant's context (kamra.assistant_conversations)
+	each check their own. Channex's errors propagate."""
+	from kamra.channels import channex
+	items = channex.fetch_thread_messages(conn, thread, **({"limit": limit} if limit else {}))
+	out = []
+	for item in items:
+		attrs = item.get("attributes") or {}
+		out.append({
+			"id": str(item.get("id") or ""),
+			"sender": attrs.get("sender") if attrs.get("sender") in SENDERS else "system",
+			"text": str(attrs.get("message") or ""), "inserted_at": attrs.get("inserted_at"),
+			"attachments": list(attrs.get("attachments") or []),
+		})
+	return out
+
+
 @frappe.whitelist()
 @require_perm(DT, "reply_messages", scope=_SCOPE)
 def thread(property: str, thread: str):
@@ -381,20 +415,17 @@ def thread(property: str, thread: str):
 	conn = _connection(property, required=True)
 	head = _rows_out([row], {})[0]
 	try:
-		items = channex.fetch_thread_messages(conn, row.name)
+		items = read_thread(conn, row.name)
 	except channex.ChannexMessagingOff:
 		return {"thread": head, "messages": [], "app_missing": True}
 	except channex.ChannexError as exc:
 		_channex_failure(exc)
 	messages = []
-	for item in items:
-		attrs = item.get("attributes") or {}
-		sender = attrs.get("sender") if attrs.get("sender") in SENDERS else "system"
-		at = _local(attrs.get("inserted_at"))
+	for m in items:
+		at = _local(m["inserted_at"])
 		messages.append({
-			"id": str(item.get("id") or ""), "sender": sender,
-			"text": str(attrs.get("message") or ""), "at": str(at) if at else None,
-			"attachments": [{"index": i} for i in range(len(attrs.get("attachments") or []))],
+			"id": m["id"], "sender": m["sender"], "text": m["text"], "at": str(at) if at else None,
+			"attachments": [{"index": i} for i in range(len(m["attachments"]))],
 		})
 	return {"thread": head, "messages": messages, "app_missing": False}
 
@@ -419,6 +450,8 @@ def reply(property: str, thread: str, text: str):
 	frappe.db.set_value(DT, row.name, {"last_sender": "property", "message_count": count,
 		"notified_count": count, "no_reply_needed": 0, "last_message_at": at})
 	frappe.cache.delete_value(_LIVE.format(connection=conn.name))
+	from kamra.assistant_conversations import staff_replied
+	staff_replied(property, "ota", row.name, source="kamra", at=at, text=text)  # the assistant steps back 24 h
 	return {"id": str(created.get("id") or ""), "sender": "property",
 	        "text": str(created.get("message") or text), "at": str(at), "attachments": []}
 

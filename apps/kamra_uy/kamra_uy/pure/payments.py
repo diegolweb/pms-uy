@@ -188,7 +188,9 @@ METHOD_MAX = 40
 ISSUER_MAX = 40
 ID_TYPE_MAX = 20
 ID_NUMBER_MAX = 30
-DEVICE_MAX = 200
+# HR-404: el `MP_DEVICE_SESSION_ID` del SDK de Mercado Pago («armor.» + hex) mide 231 (medido en dev el 02-12-2026); con
+# 200, toda tarjeta buena daba «invalid» sin llegar a core. Holgura para que el SDK pueda crecer.
+DEVICE_MAX = 512
 
 
 def amount_left(advance_due, advance_paid) -> float:
@@ -217,7 +219,7 @@ def _text(value, name: str, maximum: int, required: bool = False) -> str:
     if required and not text:
         raise ValueError(f"falta {name}")
     if len(text) > maximum:
-        raise ValueError(f"{name} es demasiado largo")
+        raise ValueError(f"{name} es demasiado largo ({len(text)} de {maximum} como mucho)")
     return text
 
 

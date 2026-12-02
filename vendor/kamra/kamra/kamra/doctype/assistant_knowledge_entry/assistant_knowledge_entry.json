@@ -1,0 +1,132 @@
+{
+ "doctype": "DocType",
+ "name": "Assistant Knowledge Entry",
+ "module": "Kamra",
+ "engine": "InnoDB",
+ "naming_rule": "Random",
+ "autoname": "hash",
+ "track_changes": 1,
+ "description": "What the guest-messages assistant may know about the hotel: a question or topic and its answer. Only Approved entries with an answer reach the assistant; approving needs the approve_knowledge permission.",
+ "field_order": [
+  "property",
+  "question",
+  "answer",
+  "column_break_a",
+  "status",
+  "source",
+  "reference",
+  "conversation",
+  "approved_by",
+  "approved_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Property",
+   "options": "Property",
+   "reqd": 1,
+   "set_only_once": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "question",
+   "fieldtype": "Small Text",
+   "label": "Question or topic",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "At most 300 characters."
+  },
+  {
+   "fieldname": "answer",
+   "fieldtype": "Text",
+   "label": "Answer",
+   "description": "At most 4,000 characters. An entry without an answer cannot be approved."
+  },
+  {
+   "fieldname": "column_break_a",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Proposed\nApproved\nDiscarded",
+   "default": "Proposed",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Only Approved entries reach the assistant."
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "Source",
+   "options": "Manual\nSeed\nStaff answer\nPrevious",
+   "default": "Manual",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "label": "Reference",
+   "read_only": 1,
+   "description": "Where a seeded entry came from."
+  },
+  {
+   "fieldname": "conversation",
+   "fieldtype": "Data",
+   "label": "Conversation",
+   "read_only": 1,
+   "description": "The Assistant Conversation a staff answer came from (plain text, so the conversation can still be deleted)."
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "label": "Approved by",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "approved_at",
+   "fieldtype": "Datetime",
+   "label": "Approved at",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "approve_knowledge": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "approve_knowledge": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "ASC",
+ "title_field": "question",
+ "links": [],
+ "actions": [],
+ "states": [],
+ "allow_rename": 0,
+ "creation": "2026-12-01 22:00:00.000000",
+ "modified": "2026-12-01 22:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator"
+}

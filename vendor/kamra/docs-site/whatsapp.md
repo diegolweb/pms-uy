@@ -2,10 +2,8 @@
 
 Kamra talks to guests over WhatsApp through **Meta's official Cloud
 API**, on a number you own. Nothing sits in between: no gateway
-markup, no per-message fee to Kamra - Meta bills you directly at
-their per-conversation rates (marketing/utility conversations are a
-few cents; most hotel traffic falls in the cheaper *utility* bucket,
-and guest-initiated *service* conversations are free).
+markup, no per-message fee to Kamra - Meta bills you directly, per
+message (see [Meta's pricing page](https://developers.facebook.com/docs/whatsapp/pricing)).
 
 What you get once connected:
 
@@ -27,11 +25,13 @@ minutes, free:
 2. In the new app, click **Add product → WhatsApp → Set up**. Meta
    attaches a *test number* immediately - fine for trying things out.
 3. To use **your own number**: WhatsApp → **API Setup → Add phone
-   number**. The number must not be registered on the WhatsApp app
-   (a fresh SIM or a landline that can receive a verification call
-   works well). Complete [business verification](https://www.facebook.com/business/help/2058515294227817)
+   number**, for a number that is not on any WhatsApp app (a fresh SIM
+   or a landline that can receive a verification call works well).
+   Complete [business verification](https://www.facebook.com/business/help/2058515294227817)
    in Meta Business Manager - this is the step that takes a day or
-   two of Meta's review.
+   two of Meta's review. A number already in the **WhatsApp Business
+   app** can stay there: see *Keep the WhatsApp Business app
+   (coexistence)* below.
 4. From **WhatsApp → API Setup**, note two values:
    - **Phone number ID** (a long number under the phone dropdown)
    - a **permanent access token**: create a *System User* in
@@ -69,12 +69,49 @@ This is what makes **incoming** guest messages appear.
    `https://YOUR-SITE/api/method/kamra.whatsapp.webhook`
 3. Verify token: the same string you entered on the Channels screen.
    Click **Verify and save** - Kamra answers Meta's challenge.
-4. Under **Webhook fields**, subscribe to **messages**.
+4. Under **Webhook fields**, subscribe to **messages** (and, for
+   coexistence, the four fields listed in that section).
 
 From now on, anything a guest writes to your number shows up in
 *Operations → WhatsApp* as a conversation thread, and - if the sender
 matches an in-house guest - raises a Service Ticket on the desk queue,
 marked with the **WhatsApp** badge ([Operations](/operations#where-tickets-come-from)).
+
+## Keep the WhatsApp Business app (coexistence)
+
+A number the hotel already uses in the **WhatsApp Business app** can be
+connected without leaving it: the desk keeps answering from the phone
+and Kamra answers too. What the desk sends from the phone shows in the
+Kamra thread and pauses the messaging assistant for that guest for 24
+hours.
+
+- The phone needs the WhatsApp Business app **2.24.17 or later**.
+- Your Meta app must be a **Tech Provider** (business verification and
+  app review: [Get started for Tech Providers](https://developers.facebook.com/documentation/business-messaging/whatsapp/solution-providers/get-started-for-tech-providers)).
+- Site configuration (`bench --site YOUR-SITE set-config …`):
+  `kamra_whatsapp_app_id`, `kamra_whatsapp_app_secret`,
+  `kamra_whatsapp_es_config_id` (Facebook Login for Business →
+  Configurations) and `kamra_whatsapp_verify_token` (the webhook's
+  verify token; Meta can check the URL before any number is connected).
+- In the Meta app, subscribe the webhook to **messages**,
+  **smb_message_echoes**, **history**, **smb_app_state_sync** and
+  **account_update**.
+- Open `https://YOUR-SITE/whatsapp_connect` (Hotel Admin), press
+  **Connect WhatsApp Business app** and follow Meta's window, with the
+  phone at hand. Kamra connects the number, points the account's
+  webhook at itself and asks Meta for the chats of the last six months
+  (only those inside the property's message retention are kept).
+- A connection made by hand (a test number) needs its **WhatsApp
+  Business Account ID** to subscribe its webhook (`bench execute
+  kamra.whatsapp_onboarding.subscribe_webhooks --args '["<connection>"]'`):
+  the messaging account ID shown in the Meta app's *WhatsApp → API Setup*,
+  not the `selected_asset_id` of *Business settings → WhatsApp accounts*
+  (that is the business presence; the API answers error 100/2388339).
+- Outside the guest's 24-hour window, a desk reply goes out with the
+  connection's **follow-up template** (*Template: follow-up reply*: a
+  utility template whose body takes the guest's name and the reply).
+- If the number leaves Kamra (the phone unopened for about 14 days, or
+  disconnected from the app), the desk's bell says so.
 
 ## Step 4 - register your message templates
 
@@ -134,7 +171,8 @@ Nothing else to configure:
  Replies
   deliver free-form while the guest's 24-hour session window is open
   (any guest message reopens it); outside the window, WhatsApp only
-  accepts templates, and the screen tells you so.
+  accepts templates: the reply goes out with the follow-up template if
+  the connection has one, else the screen tells you so.
 - **Payment requests**: from the stay, `send_payment_request` posts
   the amount with your payment template.
 - **Room charge alerts** (off until you turn them on): with the

@@ -45,7 +45,7 @@ de `PAYMENT_GATEWAYS` (kamra_uy/payments, HR-30).
 """
 
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe.utils import getdate, nowdate
@@ -158,7 +158,15 @@ def locale(prop_doc) -> dict:
 
 
 def amount_in_words(prop_doc, amount) -> str:
-	return words_es.amount_in_words(Decimal(str(amount or 0)), _currency(prop_doc))
+	"""El total de la cuenta en letras. Un total negativo es real y la cuenta lo dice tal cual, con «menos» delante:
+	un folio con solo el descuento del cupón asentado al reservar y el depósito, antes de la llegada o tras cancelar,
+	suma menos que cero (HR-405: la vista del folio se quedaba sin abrir). Nada se redondea a cero ni se inventa; un
+	importe que no es un número sigue sin escribirse. Ningún comprobante fiscal (CFE) usa estas letras: solo el
+	«Detalle de cuenta», que no es un comprobante fiscal."""
+	value = Decimal(str(amount or 0))
+	negative = value.is_finite() and value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) < 0
+	words = words_es.amount_in_words(abs(value), _currency(prop_doc))
+	return f"menos {words}" if negative else words
 
 
 def _bcu_config() -> tuple[dict[str, int], str, int]:

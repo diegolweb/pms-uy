@@ -29,13 +29,87 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 
 import frappe
 from frappe import _
 
 from kamra.authz import require_perm
 
-GRAPH_BASE = "https://graph.facebook.com/v19.0"
+# latest with a published changelog on 2026-12-01; v19.0 expired 2026-05-21
+GRAPH_VERSION = "v26.0"
+GRAPH_BASE = f"https://graph.facebook.com/{GRAPH_VERSION}"
+
+# A business-scoped user id: what Meta sends instead of the phone number of a
+# guest who turned on a WhatsApp username (US.13491208655302741918; the
+# parent's, US.ENT.…)
+BSUID_RE = re.compile(r"^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]+$")
+
+# Meta's message type -> WhatsApp Message.message_type
+WA_TYPES = {"text": "Text", "audio": "Audio", "voice": "Audio", "image": "Image",
+            "sticker": "Image", "document": "Document", "location": "Location",
+            "video": "Video"}
+
+# a message whose media Meta keeps for us to fetch: its id is stored (only a
+# guest's voice note is served today, to the desk and the assistant)
+MEDIA_TYPES = ("audio", "voice", "image", "video", "document", "sticker")
+MEDIA_MAX_BYTES = 16 * 1024 * 1024  # WhatsApp's own limit for audio
+MEDIA_DAYS = 7  # how long Meta keeps a received media
+# the mime of an audio -> the extension of its file
+AUDIO_EXTENSIONS = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/aac": ".aac",
+                    "audio/amr": ".amr"}
+
+
+class MediaGone(frappe.ValidationError):
+	"""Meta no longer has the media (past its 7 days, or deleted) (410)."""
+
+	http_status_code = 410
+
+
+class MediaTooLarge(frappe.ValidationError):
+	"""The media is over MEDIA_MAX_BYTES (413)."""
+
+	http_status_code = 413
+
+
+def is_bsuid(value: str) -> bool:
+	return bool(BSUID_RE.match(str(value or "")))
+
+
+def _recipient(to: str) -> dict:
+	"""A send's addressee: a phone number goes in "to", a BSUID in "recipient"."""
+	return {"recipient": to} if is_bsuid(to) else {"to": to}
+
+
+def _wa_type(meta_type) -> str:
+	return WA_TYPES.get(str(meta_type or "").lower(), "Other")
+
+
+def _body(msg: dict) -> str:
+	"""The text a message shows in the thread: its text, the caption of a
+	photo, video or document, or else Meta's word for its type."""
+	text = (msg.get("text") or {}).get("body")
+	if not text:
+		for kind in ("image", "video", "document"):
+			text = (msg.get(kind) or {}).get("caption")
+			if text:
+				break
+	return str(text or msg.get("type") or "")[:1000]
+
+
+def _seen(property: str, meta_message_id: str) -> bool:
+	"""Kamra already has this message: Meta retrying, or a send of its own."""
+	if not meta_message_id:
+		return False
+	return bool(frappe.db.exists("WhatsApp Message",
+	                             {"property": property, "meta_message_id": meta_message_id}))
+
+
+def _at(timestamp):
+	"""Meta's unix timestamp as the hotel's naive local time (now if absent)."""
+	from kamra.assistant_conversations import _iso_unix
+	from kamra.channel_messages import _local
+	return _local(_iso_unix(timestamp))
 
 
 def _conn(property: str):
@@ -68,14 +142,162 @@ def _post_graph(conn, payload: dict) -> tuple[bool, str]:
 			except Exception:
 				pass  # Graph can succeed without a message id; delivery still counts
 			return True, mid
-		return False, f"HTTP {res.status_code}: {res.text[:300]}"
-	except Exception as exc:
-		return False, str(exc)[:300]
+		# a sentence for the desk; Meta's body is not kept (it can quote the message)
+		return False, _meta_detail(res.status_code, res.text)
+	except Exception:
+		# never str(exc): a network error can carry the URL
+		return False, _("Could not reach WhatsApp. Try again in a moment.")
+
+
+# Meta's error code -> what it means for the desk, in words (translated where used)
+META_ERRORS: dict[int, str] = {
+	131030: "Meta does not allow writing to this number: the test number only writes to the numbers on its "
+	        "list. Add it in Meta or use the hotel's real number.",
+	131047: "More than 24 hours have passed since the guest last wrote: WhatsApp only allows a template until "
+	        "they write again.",
+	131026: "WhatsApp could not deliver it: the number may not have WhatsApp or may use an old version.",
+	131048: "WhatsApp is limiting this number's messages for spam: wait before writing again.",
+	131049: "Meta held back this marketing message so as not to overload the user.",
+	131056: "Too many messages to the same number in a short time: wait a moment.",
+	131042: "There is a problem with the WhatsApp payment method: check it in Meta.",
+	190: "The WhatsApp access permission has expired: reconnect WhatsApp in Kamra.",
+	100: "WhatsApp rejected the request (a value is not valid).",
+}
+
+
+def _meta_code(body) -> int | None:
+	"""error.code of a Graph error body, or None (not JSON, no code)."""
+	try:
+		data = json.loads(body or "")
+	except (TypeError, ValueError):
+		return None
+	error = data.get("error") if isinstance(data, dict) else None
+	code = error.get("code") if isinstance(error, dict) else None
+	try:
+		return int(code) if code is not None and not isinstance(code, bool) else None
+	except (TypeError, ValueError):
+		return None
+
+
+def meta_error(status: int, body: str) -> tuple[int | None, str]:
+	"""Meta's code in a refused call and a sentence the desk understands:
+	the known codes in words, an unknown one by its number, none by the
+	HTTP status. Pure: no network, nothing of the body but the code."""
+	code = _meta_code(body)
+	if code is None:
+		return None, _("WhatsApp did not accept the message (HTTP {0}).").format(status)
+	if code in META_ERRORS:
+		return code, _(META_ERRORS[code])
+	return code, _("WhatsApp did not accept the message (code {0}).").format(code)
+
+
+def _meta_detail(status, body) -> str:
+	"""The sentence for a refused call, with Meta's code when it is one we explain."""
+	code, phrase = meta_error(status, body)
+	return f"{phrase} (Meta {code})" if code in META_ERRORS else phrase
+
+
+def _get_graph(conn, url: str, *, stream: bool = False, timeout: int = 8):
+	"""One GET to Meta with the connection's token: a media's details, then
+	its bytes. Split out so tests can intercept (like _post_graph)."""
+	import requests
+
+	token = conn.get_password("credentials", raise_exception=False)
+	return requests.get(url, headers={"Authorization": f"Bearer {token}"}, stream=stream, timeout=timeout)
+
+
+def _unreachable():
+	from kamra.assistant_conversations import AssistantChannelError
+	frappe.throw(_("Could not reach WhatsApp. Try again in a moment."), AssistantChannelError)
+
+
+def _media_gone():
+	frappe.throw(_("The audio is no longer on WhatsApp: listen to it on the phone."), MediaGone)
+
+
+def _media_too_large():
+	frappe.throw(_("The audio is over 16 MB: listen to it on the phone."), MediaTooLarge)
+
+
+def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
+	"""A received media's bytes and mime, from Meta, on the fly (nothing is
+	stored): its details (the download URL lives 5 minutes), then the file,
+	read up to MEDIA_MAX_BYTES. MediaGone (410) if Meta no longer has it,
+	MediaTooLarge (413) past 16 MB, AssistantChannelError (502) otherwise."""
+	import requests
+
+	from kamra.assistant_conversations import AssistantChannelError
+	if not (conn and media_id and conn.get_password("credentials", raise_exception=False)):
+		frappe.throw(_("WhatsApp did not accept the message: {0}").format("no Meta connection"),
+		             AssistantChannelError)
+	try:
+		res = _get_graph(conn, f"{GRAPH_BASE}/{media_id}")
+	except requests.RequestException:
+		_unreachable()
+	if res.status_code == 404 or (res.status_code == 400 and _meta_code(res.text) == 100):
+		_media_gone()
+	if not 200 <= res.status_code < 300:
+		frappe.throw(_meta_detail(res.status_code, res.text), AssistantChannelError)
+	try:
+		info = res.json()
+	except ValueError:
+		info = None
+	if not isinstance(info, dict) or not info.get("url"):
+		frappe.throw(_("WhatsApp did not accept the message (HTTP {0}).").format(res.status_code),
+		             AssistantChannelError)
+	try:
+		size = int(info.get("file_size") or 0)
+	except (TypeError, ValueError):
+		size = 0
+	if size > MEDIA_MAX_BYTES:
+		_media_too_large()
+	try:
+		res = _get_graph(conn, str(info["url"]), stream=True, timeout=20)
+		try:
+			if res.status_code == 404:
+				_media_gone()
+			if not 200 <= res.status_code < 300:
+				frappe.throw(_("WhatsApp did not accept the message (HTTP {0}).").format(res.status_code),
+				             AssistantChannelError)
+			data = bytearray()
+			for chunk in res.iter_content(chunk_size=64 * 1024):
+				data += chunk
+				if len(data) > MEDIA_MAX_BYTES:
+					_media_too_large()
+		finally:
+			res.close()
+	except requests.RequestException:
+		_unreachable()
+	mime = str(info.get("mime_type") or "").split(";")[0].strip().lower()
+	return bytes(data), mime
+
+
+def media_live(media_id, creation) -> bool:
+	"""Meta still keeps it: an id, received less than MEDIA_DAYS days ago."""
+	from frappe.utils import add_days, get_datetime, now_datetime
+	return bool(media_id) and bool(creation) and \
+		get_datetime(creation) > add_days(now_datetime(), -MEDIA_DAYS)
+
+
+def _serve_media(row) -> None:
+	"""Hand a stored voice note over as the response (inline), fetched from
+	Meta now; 410 past its 7 days."""
+	if not media_live(row.media_id, row.creation):
+		_media_gone()
+	data, mime = fetch_media(_conn(row.property), row.media_id)
+	frappe.local.response.update({
+		"type": "download",
+		"filename": f"audio-{row.name}{AUDIO_EXTENSIONS.get(mime, '')}",
+		"filecontent": data,
+		"content_type": mime or "application/octet-stream",
+		"display_content_as": "inline",
+	})
 
 
 def _log(property, conn, direction, to_number, from_number, message_type,
          content, template_name=None, guest=None, reservation=None,
-         status="Queued", meta_message_id=None, error=None) -> str:
+         status="Queued", meta_message_id=None, error=None, at=None,
+         media_id=None, media_mime=None) -> str:
 	doc = frappe.get_doc({
 		"doctype": "WhatsApp Message",
 		"property": property,
@@ -91,8 +313,13 @@ def _log(property, conn, direction, to_number, from_number, message_type,
 		"status": status,
 		"meta_message_id": meta_message_id,
 		"error": error,
+		"media_id": media_id,
+		"media_mime": media_mime,
 	})
 	doc.insert(ignore_permissions=True)
+	if at:  # a message from before now (an echo, the history): its own time
+		frappe.db.set_value("WhatsApp Message", doc.name, {"creation": at, "modified": at},
+		                    update_modified=False)
 	return doc.name
 
 
@@ -102,7 +329,7 @@ def send_text(property: str, to: str, body: str, *,
 	conn = _conn(property)
 	if not conn:
 		return {"sent": False, "reason": "no_meta_connection"}
-	payload = {"messaging_product": "whatsapp", "to": to,
+	payload = {"messaging_product": "whatsapp", **_recipient(to),
 	           "type": "text", "text": {"body": body[:4000]}}
 	ok, detail = _post_graph(conn, payload)
 	_log(property, conn, "Outbound", to, conn.phone_number, "Text", body,
@@ -128,7 +355,7 @@ def send_template(property: str, to: str, template: str, args: list, *,
 	if not conn:
 		return {"sent": False, "reason": "no_meta_connection"}
 	payload = {
-		"messaging_product": "whatsapp", "to": to, "type": "template",
+		"messaging_product": "whatsapp", **_recipient(to), "type": "template",
 		"template": {
 			"name": template,
 			"language": {"code": lang or conn.get("meta_language") or "en"},
@@ -378,29 +605,21 @@ def _consent_keyword(conn, number: str, text: str) -> bool:
 
 @frappe.whitelist(allow_guest=True)
 def webhook(**kwargs):
-	"""Meta Cloud API webhook: GET = verification, POST = messages.
+	"""Meta Cloud API webhook: GET = verification, POST = notifications.
 
 	Point Meta at /api/method/kamra.whatsapp.webhook and subscribe to
-	'messages'. The verify token is the connection's webhook_secret.
+	messages, smb_message_echoes, history, smb_app_state_sync and
+	account_update. The verify token is the site's kamra_whatsapp_verify_token
+	(so Meta can check the URL before any number is connected) or a
+	connection's webhook_secret.
 	"""
 	from werkzeug.wrappers import Response
 
 	if frappe.request and frappe.request.method == "GET":
 		token = frappe.form_dict.get("hub.verify_token")
 		challenge = frappe.form_dict.get("hub.challenge") or ""
-		ok = token and frappe.db.exists(
-			"Channel Provider Connection",
-			{"channel": "WhatsApp", "provider": "Meta Business", "active": 1})
-		if ok:
-			for name in frappe.get_all(
-				"Channel Provider Connection",
-				filters={"channel": "WhatsApp", "provider": "Meta Business",
-				         "active": 1}, pluck="name"):
-				secret = frappe.get_doc(
-					"Channel Provider Connection", name
-				).get_password("webhook_secret", raise_exception=False)
-				if secret and hmac.compare_digest(secret, token):
-					return Response(challenge, status=200)
+		if token and _verify_token_ok(token):
+			return Response(challenge, status=200)
 		return Response("verify token mismatch", status=403)
 
 	raw = frappe.request.data or b"{}"
@@ -413,20 +632,56 @@ def webhook(**kwargs):
 	for entry in body.get("entry") or []:
 		for change in entry.get("changes") or []:
 			value = change.get("value") or {}
-			if _signed_by_meta(value, raw, signature):
+			field = change.get("field") or "messages"
+			if not _signed_by_meta(value, raw, signature, waba_id=entry.get("id")):
+				continue
+			if field == "messages":
 				_handle_inbound(value)
+			elif field == "smb_message_echoes":
+				_handle_echoes(value)
+			elif field == "history":
+				# one notification can carry thousands of messages: keep it, work it apart
+				frappe.enqueue("kamra.whatsapp.import_history", queue="long", value=value)
+			elif field == "account_update":
+				_account_update(entry.get("id"), value)
+			# smb_app_state_sync (the app's contacts): Kamra keeps its own guests
 	return {"ok": True}
 
 
-def _signed_by_meta(value: dict, raw: bytes, signature: str) -> bool:
+def _verify_token_ok(token: str) -> bool:
+	site_token = frappe.conf.get("kamra_whatsapp_verify_token")
+	if site_token and hmac.compare_digest(str(site_token), token):
+		return True
+	for name in frappe.get_all(
+		"Channel Provider Connection",
+		filters={"channel": "WhatsApp", "provider": "Meta Business", "active": 1},
+		pluck="name"):
+		secret = frappe.get_doc(
+			"Channel Provider Connection", name
+		).get_password("webhook_secret", raise_exception=False)
+		if secret and hmac.compare_digest(secret, token):
+			return True
+	return False
+
+
+def _connection_for(value: dict, waba_id: str | None = None) -> str | None:
+	"""The active connection a notification is for: by its phone number id,
+	or, when it has none (account_update), by the WhatsApp Business account."""
+	where = {"channel": "WhatsApp", "provider": "Meta Business", "active": 1}
+	phone_id = ((value.get("metadata") or {}).get("phone_number_id") or "")
+	if phone_id:
+		return frappe.db.get_value("Channel Provider Connection",
+		                           {**where, "external_account_id": phone_id})
+	if waba_id:
+		return frappe.db.get_value("Channel Provider Connection", {**where, "waba_id": waba_id})
+	return None
+
+
+def _signed_by_meta(value: dict, raw: bytes, signature: str, waba_id: str | None = None) -> bool:
 	"""Meta signs the raw body with the app secret (X-Hub-Signature-256:
 	sha256=<hex>). Checked against the connection the message is addressed
 	to; a connection without an app secret accepts nothing."""
-	phone_id = ((value.get("metadata") or {}).get("phone_number_id") or "")
-	conn_name = phone_id and frappe.db.get_value(
-		"Channel Provider Connection",
-		{"external_account_id": phone_id, "channel": "WhatsApp",
-		 "provider": "Meta Business", "active": 1})
+	conn_name = _connection_for(value, waba_id)
 	if not conn_name:
 		return False
 	secret = frappe.get_doc("Channel Provider Connection", conn_name) \
@@ -440,10 +695,21 @@ def _signed_by_meta(value: dict, raw: bytes, signature: str) -> bool:
 	return True
 
 
-def _handle_inbound(value: dict) -> None:
-	"""One webhook 'value' block: store messages, ticket in-house guests."""
+def _caller(number: str, property: str) -> tuple[str | None, str | None]:
+	"""The guest and reservation of a number; none for a BSUID. Meta sends
+	E.164 without the plus - both forms are tried."""
 	from kamra.agents_channels import _resolve_caller
 
+	if not number or is_bsuid(number):
+		return None, None
+	guest, reservation = _resolve_caller(number, property)
+	if not guest and not number.startswith("+"):
+		guest, reservation = _resolve_caller(f"+{number}", property)
+	return guest, reservation
+
+
+def _handle_inbound(value: dict) -> None:
+	"""One webhook 'value' block: store messages, ticket in-house guests."""
 	phone_id = ((value.get("metadata") or {}).get("phone_number_id") or "")
 	if not phone_id:
 		return
@@ -456,19 +722,26 @@ def _handle_inbound(value: dict) -> None:
 	conn = frappe.get_doc("Channel Provider Connection", conn_name)
 
 	for msg in value.get("messages") or []:
-		from_number = msg.get("from") or ""
-		text = ((msg.get("text") or {}).get("body")
-		        or msg.get("type") or "")[:1000]
-		# Meta sends E.164 without the plus - try both forms
-		guest, reservation = _resolve_caller(from_number, conn.property)
-		if not guest and from_number and not from_number.startswith("+"):
-			guest, reservation = _resolve_caller(f"+{from_number}",
-			                                     conn.property)
+		# a guest with a WhatsApp username comes as a BSUID, without the number
+		from_number = msg.get("from") or msg.get("from_user_id") or ""
+		if _seen(conn.property, msg.get("id")):
+			continue  # Meta retrying its webhook: the row is there already
+		text = _body(msg)
+		guest, reservation = _caller(from_number, conn.property)
+		kind = str(msg.get("type") or "").lower()
+		media = (msg.get(kind) or {}) if kind in MEDIA_TYPES else {}
+		media = media if isinstance(media, dict) else {}
 		_log(conn.property, conn, "Inbound", conn.phone_number, from_number,
-		     "Text", text, guest=guest, reservation=reservation,
-		     status="Received", meta_message_id=msg.get("id"))
+		     _wa_type(msg.get("type")), text, guest=guest, reservation=reservation,
+		     status="Received", meta_message_id=msg.get("id"),
+		     media_id=media.get("id"), media_mime=media.get("mime_type"))
 		if _consent_keyword(conn, from_number, text):
 			continue  # an opt-out or opt-in, not a service request
+		# the connected assistant hears of it (kamra.assistant_conversations); while it
+		# takes WhatsApp here it opens the desk's request itself (create_request)
+		from kamra.assistant_conversations import whatsapp_guest_message
+		if whatsapp_guest_message(conn.property, from_number, reservation, msg):
+			continue
 		if reservation and text:
 			# in-house guest wrote in - put it on the desk's queue
 			frappe.get_doc({
@@ -482,6 +755,112 @@ def _handle_inbound(value: dict) -> None:
 				"reservation": reservation,
 				"source": "WhatsApp",
 			}).insert(ignore_permissions=True)
+
+
+def _handle_echoes(value: dict) -> None:
+	"""What the hotel sent from the WhatsApp Business app on the phone
+	(coexistence): into the thread, and the assistant steps back 24 hours from
+	then - a person is on it. An echo Kamra already has (its own send, Meta
+	retrying) changes nothing."""
+	from kamra.assistant_conversations import staff_replied
+
+	conn_name = _connection_for(value)
+	if not conn_name:
+		return
+	conn = frappe.get_doc("Channel Provider Connection", conn_name)
+	for e in value.get("message_echoes") or []:
+		to = e.get("to") or e.get("to_user_id")
+		if not (to and e.get("id")) or _seen(conn.property, e["id"]):
+			continue
+		guest, reservation = _caller(to, conn.property)
+		at = _at(e.get("timestamp"))
+		_log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(e.get("type")),
+		     _body(e), guest=guest, reservation=reservation, status="Sent",
+		     meta_message_id=e["id"], at=at)
+		staff_replied(conn.property, "whatsapp", to, source="external", at=at,
+		              text=_body(e) if _wa_type(e.get("type")) == "Text" else "")
+
+
+HISTORY_COMMIT_EVERY = 200
+
+
+def import_history(value: dict) -> int:
+	"""Background job: the chats of the last six months the hotel agreed to
+	share when it connected the WhatsApp Business app. Each message keeps its
+	own time (so it opens no 24-hour window and the thread stays in order);
+	nothing is told to the assistant, no ticket, no pause. Only what the
+	property's message retention keeps comes in. Returns the rows created."""
+	from frappe.utils import add_days, cint, get_datetime, now_datetime
+
+	log = frappe.logger("kamra.whatsapp")
+	conn_name = _connection_for(value)
+	if not conn_name:
+		return 0
+	conn = frappe.get_doc("Channel Provider Connection", conn_name)
+	days = cint(frappe.db.get_value("Property", conn.property, "message_retention_days"))
+	cutoff = add_days(now_datetime(), -days) if days > 0 else None
+	own = "".join(ch for ch in str((value.get("metadata") or {}).get("display_phone_number")
+	                               or conn.phone_number or "") if ch.isdigit())
+	created = 0
+	for errors in [value.get("errors")] + [h.get("errors") for h in value.get("history") or []]:
+		if errors:  # e.g. 2593109: the business did not share its history
+			log.warning(f"WhatsApp history not shared for {conn.name}: {json.dumps(errors)[:500]}")
+	for chunk in value.get("history") or []:
+		for t in chunk.get("threads") or []:
+			number = t.get("id") or (t.get("context") or {}).get("user_id") or ""
+			guest = _caller(number, conn.property)[0]
+			for m in t.get("messages") or []:
+				if not m.get("id") or _seen(conn.property, m["id"]):
+					continue
+				at = _at(m.get("timestamp"))
+				if cutoff and get_datetime(at) < cutoff:
+					continue
+				sender = str(m.get("from") or "")
+				if "to" in m or "to_user_id" in m:
+					outbound = True
+				elif m.get("from_user_id"):
+					outbound = False  # only a guest has a user id
+				else:  # neither: the hotel's if it came from the hotel's number
+					outbound = not sender or "".join(ch for ch in sender if ch.isdigit()) == own
+				if outbound:
+					to = m.get("to") or m.get("to_user_id") or number
+					_log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(m.get("type")),
+					     _body(m), guest=guest, status="Sent", meta_message_id=m["id"], at=at)
+				else:
+					from_number = sender or m.get("from_user_id") or number
+					_log(conn.property, conn, "Inbound", conn.phone_number, from_number,
+					     _wa_type(m.get("type")), _body(m), guest=guest, status="Received",
+					     meta_message_id=m["id"], at=at)
+				created += 1
+				if created % HISTORY_COMMIT_EVERY == 0:
+					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job: thousands of rows in batches
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job: the last batch
+	return created
+
+
+DISCONNECT_EVENTS = {"PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "ACCOUNT_DISCONNECTED"}
+
+
+def _account_update(waba_id: str | None, value: dict) -> None:
+	"""The number left Kamra (the phone ~14 days unopened, the app
+	disconnected): an Error Log and the desk's bell, or the assistant would go
+	quiet without anyone knowing. The connection stays as it is."""
+	info = value.get("disconnection_info")
+	event = str(value.get("event") or "")
+	if not (info or event in DISCONNECT_EVENTS):
+		return
+	reason = (info.get("reason") if isinstance(info, dict) else info) or event
+	reason = str(reason or "")[:140]
+	conn_name = _connection_for(value, waba_id)
+	frappe.log_error(title="WhatsApp disconnected",
+	                 message=f"event={event} reason={reason} waba={waba_id} connection={conn_name}")
+	if not conn_name:
+		return
+	from kamra import notifications
+	property = frappe.db.get_value("Channel Provider Connection", conn_name, "property")
+	notifications.record(property, "front-desk",
+	                     _("WhatsApp disconnected from Kamra: {0}").format(reason),
+	                     doctype="Channel Provider Connection", name=conn_name)
 
 
 # ---------------------------------------------------------------------------
@@ -531,35 +910,78 @@ def thread(property: str, number: str):
 		or_filters=[["to_number", "=", number], ["from_number", "=", number]],
 		fields=["name", "direction", "message_type", "template_name",
 		        "content", "status", "error", "creation", "guest",
-		        "reservation"],
+		        "reservation", "media_id", "media_mime", "transcript"],
 		order_by="creation asc", limit=200)
 	from frappe.utils import add_to_date, get_datetime, now_datetime
 	last_in = [r.creation for r in rows if r.direction == "Inbound"]
 	session_open = bool(last_in) and get_datetime(max(last_in)) > \
 		add_to_date(now_datetime(), hours=-24)
+	# Meta's media id stays on the server: the desk gets whether it can still be played
 	return {
-		"messages": [{**r, "creation": str(r.creation)} for r in rows],
+		"messages": [{**{k: v for k, v in r.items() if k != "media_id"}, "creation": str(r.creation),
+		              "media": media_live(r.media_id, r.creation)} for r in rows],
 		"session_open": session_open,
 	}
+
+
+@frappe.whitelist(methods=["GET"])
+@require_perm("WhatsApp Message", "reply_messages")
+def media_file(property: str, message: str):
+	"""A guest's voice note, fetched from Meta now and played inline in the
+	desk; 410 once Meta no longer keeps it (7 days)."""
+	row = frappe.db.get_value("WhatsApp Message", str(message or ""),
+	                          ["name", "property", "direction", "message_type", "media_id", "creation"],
+	                          as_dict=True)
+	if not row or row.property != property or row.direction != "Inbound" \
+			or row.message_type != "Audio" or not row.media_id:
+		frappe.throw(_("Audio not found."), frappe.DoesNotExistError)
+	_serve_media(row)
 
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("WhatsApp Message", "reply_messages")
 def reply(property: str, number: str, text: str):
-	"""Desk reply into the guest's session window."""
+	"""Desk reply: free text inside the guest's 24-hour window; past it, the
+	connection's follow-up template (tpl_followup: guest name, the reply)
+	when it has one."""
 	if not (text or "").strip():
 		frappe.throw("Nothing to send.")
 	guest = frappe.db.get_value("Guest", {"phone": number}) or \
 		frappe.db.get_value("Guest", {"phone": f"+{number}"})
-	out = send_text(property, number, text.strip(), guest=guest)
+	conn = _conn(property)
+	if conn and conn.get("tpl_followup") and not _window_open(property, number):
+		body = " ".join(text.split())  # Meta refuses line breaks in a template parameter
+		if len(body) > FOLLOWUP_MAX:
+			frappe.throw(_("Too long for the follow-up template (max 900 characters)."))
+		name = frappe.db.get_value("Guest", guest, "first_name") if guest else ""
+		# Meta takes no empty parameter
+		out = send_template(property, number, conn.tpl_followup, [name or "-", body], guest=guest)
+		via = "template"
+	else:
+		out = send_text(property, number, text.strip(), guest=guest)
+		via = "text"
 	if not out.get("sent"):
-		frappe.throw(
-			"WhatsApp did not accept the message"
-			+ (f": {out.get('detail')}" if out.get("detail")
-			   else f" ({out.get('reason')})")
-			+ ". Outside the 24-hour window only template messages "
-			  "deliver - the guest writing to you reopens it.")
-	return out
+		# the detail is Meta's refusal in words (131047 is the 24-hour window)
+		frappe.throw(_("WhatsApp did not accept the message: {0}").format(
+			out.get("detail") or out.get("reason")))
+	from kamra.assistant_conversations import staff_replied
+	# the assistant steps back 24 h
+	staff_replied(property, "whatsapp", number, source="kamra", text=text.strip())
+	return {**out, "via": via}
+
+
+FOLLOWUP_MAX = 900  # of the template body's 1,024, with the hotel's own words around it
+
+
+def _window_open(property: str, number: str) -> bool:
+	"""The guest wrote in the last 24 hours: free text reaches them."""
+	from frappe.utils import add_to_date, now_datetime
+
+	from kamra.assistant_conversations import _forms
+	forms = _forms(number) or [number]
+	return bool(frappe.db.exists("WhatsApp Message", {
+		"property": property, "direction": "Inbound", "from_number": ("in", forms),
+		"creation": (">", add_to_date(now_datetime(), hours=-24))}))
 
 
 

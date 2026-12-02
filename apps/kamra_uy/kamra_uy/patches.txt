@@ -7,3 +7,4 @@
 kamra_uy.patches.v1_0.quita_apertura
 kamra_uy.patches.v1_0.garantia_a_cero
 kamra_uy.patches.v1_0.cobro_plataformas
+kamra_uy.patches.v1_0.conocimiento_a_preguntas

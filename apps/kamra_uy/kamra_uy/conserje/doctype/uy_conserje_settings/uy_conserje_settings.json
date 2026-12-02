@@ -1,0 +1,285 @@
+{
+ "actions": [],
+ "creation": "2026-12-01 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "property",
+  "section_greeting",
+  "greeting_es_with_name",
+  "greeting_es_without_name",
+  "column_break_greeting_es",
+  "greeting_pt_with_name",
+  "greeting_pt_without_name",
+  "column_break_greeting_pt",
+  "greeting_en_with_name",
+  "greeting_en_without_name",
+  "section_knowledge",
+  "knowledge",
+  "knowledge_seeded_at",
+  "instructions",
+  "section_reception",
+  "reception_hours",
+  "handoff_notice_es",
+  "handoff_notice_pt",
+  "handoff_notice_en",
+  "column_break_reception",
+  "emergency_notice_es",
+  "emergency_notice_pt",
+  "emergency_notice_en",
+  "section_model",
+  "model",
+  "monthly_cap_usd",
+  "max_auto_replies_per_hour",
+  "section_booking",
+  "booking_self_service_verified",
+  "booking_self_service_note",
+  "section_push",
+  "pushed_at",
+  "push_status"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "section_greeting",
+   "fieldtype": "Section Break",
+   "label": "Presentación",
+   "description": "El primer mensaje del asistente empieza con este saludo, tal cual. Un idioma sin sus dos saludos no sale en Automático."
+  },
+  {
+   "fieldname": "greeting_es_with_name",
+   "fieldtype": "Small Text",
+   "label": "Saludo en español, con nombre",
+   "default": "Hola {nombre}, soy el asistente virtual de Hotel Roosevelt",
+   "description": "Tiene que llevar {nombre}: el nombre de pila de la reserva."
+  },
+  {
+   "fieldname": "greeting_es_without_name",
+   "fieldtype": "Small Text",
+   "label": "Saludo en español, sin nombre",
+   "default": "Hola, soy el asistente virtual de Hotel Roosevelt"
+  },
+  {
+   "fieldname": "column_break_greeting_es",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "greeting_pt_with_name",
+   "fieldtype": "Small Text",
+   "label": "Saludo en portugués, con nombre"
+  },
+  {
+   "fieldname": "greeting_pt_without_name",
+   "fieldtype": "Small Text",
+   "label": "Saludo en portugués, sin nombre"
+  },
+  {
+   "fieldname": "column_break_greeting_pt",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "greeting_en_with_name",
+   "fieldtype": "Small Text",
+   "label": "Saludo en inglés, con nombre"
+  },
+  {
+   "fieldname": "greeting_en_without_name",
+   "fieldtype": "Small Text",
+   "label": "Saludo en inglés, sin nombre"
+  },
+  {
+   "fieldname": "section_knowledge",
+   "fieldtype": "Section Break",
+   "label": "Conocimiento del hotel",
+   "description": "Las preguntas y respuestas que sabe el asistente se editan y se aprueban en la app de Kamra: Ajustes → Lo que sabe la IA. Al conserje solo va lo aprobado."
+  },
+  {
+   "fieldname": "knowledge",
+   "fieldtype": "Long Text",
+   "label": "Conocimiento (anterior)",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "El texto de antes de HR-393: el parche conocimiento_a_preguntas lo pasa a la lista de la app y lo vacía."
+  },
+  {
+   "fieldname": "knowledge_seeded_at",
+   "fieldtype": "Datetime",
+   "label": "Conocimiento sembrado el",
+   "read_only": 1,
+   "description": "Cuándo se sembró la lista desde la web (kamra_uy.conserje.knowledge.seed). Una vez por propiedad."
+  },
+  {
+   "fieldname": "instructions",
+   "fieldtype": "Small Text",
+   "label": "Instrucciones",
+   "description": "Instrucciones extra para el asistente (hasta 4 000 caracteres)."
+  },
+  {
+   "fieldname": "section_reception",
+   "fieldtype": "Section Break",
+   "label": "Recepción"
+  },
+  {
+   "fieldname": "reception_hours",
+   "fieldtype": "Data",
+   "label": "Horario de recepción",
+   "length": 200
+  },
+  {
+   "fieldname": "handoff_notice_es",
+   "fieldtype": "Small Text",
+   "label": "Aviso de paso a recepción en español"
+  },
+  {
+   "fieldname": "handoff_notice_pt",
+   "fieldtype": "Small Text",
+   "label": "Aviso de paso a recepción en portugués"
+  },
+  {
+   "fieldname": "handoff_notice_en",
+   "fieldtype": "Small Text",
+   "label": "Aviso de paso a recepción en inglés"
+  },
+  {
+   "fieldname": "column_break_reception",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "emergency_notice_es",
+   "fieldtype": "Small Text",
+   "label": "Aviso de emergencia en español"
+  },
+  {
+   "fieldname": "emergency_notice_pt",
+   "fieldtype": "Small Text",
+   "label": "Aviso de emergencia en portugués"
+  },
+  {
+   "fieldname": "emergency_notice_en",
+   "fieldtype": "Small Text",
+   "label": "Aviso de emergencia en inglés"
+  },
+  {
+   "fieldname": "section_model",
+   "fieldtype": "Section Break",
+   "label": "Modelo y topes"
+  },
+  {
+   "fieldname": "model",
+   "fieldtype": "Select",
+   "label": "Modelo",
+   "options": "claude-sonnet-5-5\nclaude-opus-5-5",
+   "default": "claude-sonnet-5-5",
+   "reqd": 1
+  },
+  {
+   "fieldname": "monthly_cap_usd",
+   "fieldtype": "Float",
+   "label": "Tope de gasto al mes (USD)",
+   "default": "100",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "max_auto_replies_per_hour",
+   "fieldtype": "Int",
+   "label": "Respuestas automáticas por hora y conversación",
+   "default": "6",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "section_booking",
+   "fieldtype": "Section Break",
+   "label": "Booking.com",
+   "permlevel": 1
+  },
+  {
+   "fieldname": "booking_self_service_verified",
+   "fieldtype": "Check",
+   "label": "Autoservicio de Booking.com verificado",
+   "permlevel": 1,
+   "description": "Sin esta marca, Booking.com no puede pasar a Automático en los ajustes del asistente."
+  },
+  {
+   "fieldname": "booking_self_service_note",
+   "fieldtype": "Small Text",
+   "label": "Cómo y cuándo se verificó",
+   "permlevel": 1
+  },
+  {
+   "fieldname": "section_push",
+   "fieldtype": "Section Break",
+   "label": "Envío al conserje"
+  },
+  {
+   "fieldname": "pushed_at",
+   "fieldtype": "Datetime",
+   "label": "Último envío",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "push_status",
+   "fieldtype": "Data",
+   "label": "Resultado del último envío",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-01 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Conserje",
+ "name": "UY Conserje Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "permlevel": 0,
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "System Manager",
+   "permlevel": 1,
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "permlevel": 0,
+   "read": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "permlevel": 1,
+   "read": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "autoname": "field:property",
+ "naming_rule": "By fieldname",
+ "title_field": "property",
+ "description": "Los ajustes del asistente de los mensajes (el conserje) de una propiedad (HR-386). Al guardarlos se envían al conserje."
+}

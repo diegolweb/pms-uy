@@ -18,6 +18,8 @@ conexión de Channex, sin facturación electrónica, sin core): nunca avisa. Los
 - errores: 5 o más Error Log en los últimos 60 min (con los títulos más repetidos, filtrados).
 - disco: la carpeta del sitio (el volumen `sites`) está al 90 % o más.
 - core: /health de core (la red interna, hr_core_base_url) no contesta 200 con status ok.
+- conserje: el asistente de los mensajes (HR-386, kamra_uy/conserje/health.py): no responde, le faltan los ajustes de
+  una propiedad encendida, llegó al tope de gasto del mes o tiene envíos sin entregar (hr_health_conserje_timeout).
 
 Ningún detalle lleva datos de huéspedes: lo que viene de un texto libre (títulos de errores, el último envío a
 Channex) pasa por kamra_uy/health/scrub.py.
@@ -50,6 +52,7 @@ DEFAULTS = {
 	"hr_health_errors_max": 5,
 	"hr_health_disk_percent": 90,
 	"hr_health_core_timeout": 5,
+	"hr_health_conserje_timeout": 5,
 }
 CHANNEX = "Channex"
 
@@ -270,8 +273,14 @@ def core(now: datetime) -> dict:
 	return _fail(f"core contesta {resp.status_code}: base de datos {body.get('db', '?')}, cola {body.get('queue', '?')}")
 
 
+def conserje(now: datetime) -> dict:
+	from kamra_uy.conserje import health as conserje_health
+
+	return conserje_health.check(now)
+
+
 CHECKS = {"programador": programador, "revisiones": revisiones, "ari": ari, "cfe": cfe, "errores": errores,
-          "disco": disco, "core": core}
+          "disco": disco, "core": core, "conserje": conserje}
 
 
 # ── el informe ──────────────────────────────────────────────────────────────────────────────────────────────────

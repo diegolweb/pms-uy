@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="{{ lang or 'en' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{ title | e }}</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+         font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f6f5f2; color: #1f2328; }
+  main { max-width: 34rem; margin: 1.5rem; padding: 2rem; background: #fff; border-radius: 0.75rem;
+         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+  h1 { margin: 0 0 1rem; font-size: 1.4rem; }
+  p { margin: 0 0 1rem; font-size: 1.05rem; line-height: 1.5; }
+  button { font: inherit; font-weight: 600; padding: 0.7rem 1.2rem; border: 0; border-radius: 0.5rem;
+           background: #1a7f4b; color: #fff; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  #status { margin-top: 1.25rem; min-height: 1.5rem; }
+  .ok { color: #067647; font-weight: 600; }
+  .error { color: #b42318; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ _("Connect WhatsApp Business app") | e }}</h1>
+  <p>{{ _("Connect the number the hotel already uses in the WhatsApp Business app: the desk keeps answering from the phone, and Kamra answers too.") | e }}</p>
+  <p>{{ _("Keep the phone with the WhatsApp Business app at hand, and accept sharing the chat history when Meta asks.") | e }}</p>
+  {% if configured %}
+  <button type="button" id="connect" disabled>{{ _("Connect WhatsApp Business app") | e }}</button>
+  {% else %}
+  <p class="error" role="alert">{{ _("WhatsApp signup is not configured on this site") | e }}</p>
+  {% endif %}
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+{% if configured %}
+<script>
+(function () {
+  var CFG = {
+    appId: {{ app_id | tojson }}, configId: {{ config_id | tojson }}, version: {{ graph_version | tojson }},
+    property: {{ property | tojson }}, csrf: {{ csrf_token | tojson }}
+  };
+  var T = {
+    connecting: {{ _("Connecting the number…") | tojson }},
+    connected: {{ _("Connected: {0}. Kamra has asked Meta for the chat history.") | tojson }},
+    notCoexistence: {{ _("This page only connects a number that is already in the WhatsApp Business app") | tojson }},
+    cancelled: {{ _("Signup cancelled at: {0}") | tojson }},
+    noCode: {{ _("Meta did not give a code. Try again.") | tojson }},
+    failed: {{ _("Could not connect: {0}") | tojson }}
+  };
+  var button = document.getElementById("connect");
+  var status = document.getElementById("status");
+  var code = null, wabaId = null, sent = false;
+
+  function show(text, cls) {
+    status.textContent = text;
+    status.className = cls || "";
+  }
+
+  function serverError(body) {
+    try {
+      return JSON.parse(JSON.parse(body._server_messages)[0]).message;
+    } catch (e) {
+      return body.exception || body.message || "";
+    }
+  }
+
+  // the code expires in seconds: send as soon as both the code and the account are here
+  function complete() {
+    if (sent || !code || !wabaId) return;
+    sent = true;
+    show(T.connecting);
+    fetch("/api/method/kamra.whatsapp_onboarding.complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json",
+                 "X-Frappe-CSRF-Token": CFG.csrf },
+      body: JSON.stringify({ property: CFG.property, code: code, waba_id: wabaId })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (res.ok && body.message && body.message.connected) {
+          show(T.connected.replace("{0}", body.message.phone_number || ""), "ok");
+        } else {
+          show(T.failed.replace("{0}", serverError(body) || res.status), "error");
+          button.disabled = false;
+        }
+      });
+    }).catch(function (err) {
+      show(T.failed.replace("{0}", String(err)), "error");
+      button.disabled = false;
+    });
+  }
+
+  window.addEventListener("message", function (event) {
+    if (!/^https:\/\/([a-z0-9-]+\.)*facebook\.com$/.test(event.origin)) return;
+    var data;
+    try {
+      data = JSON.parse(event.data);
+    } catch (e) {
+      return;
+    }
+    if (!data || data.type !== "WA_EMBEDDED_SIGNUP") return;
+    if (data.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
+      wabaId = (data.data || {}).waba_id || null;
+      complete();
+    } else if (data.event === "CANCEL") {
+      var info = data.data || {};
+      show(T.cancelled.replace("{0}", info.error_message || info.current_step || ""), "error");
+      button.disabled = false;
+    } else if (data.event === "FINISH" || data.event === "FINISH_ONLY_WABA") {
+      show(T.notCoexistence, "error");
+      sent = true;  // not this page's signup: nothing is called
+      button.disabled = false;
+    }
+  });
+
+  window.fbAsyncInit = function () {
+    FB.init({ appId: CFG.appId, autoLogAppEvents: true, xfbml: true, version: CFG.version });
+    button.disabled = false;
+  };
+
+  button.addEventListener("click", function () {
+    button.disabled = true;
+    code = null; wabaId = null; sent = false;
+    show("");
+    FB.login(function (response) {
+      if (response.authResponse && response.authResponse.code) {
+        code = response.authResponse.code;
+        complete();
+      } else if (!status.textContent) {
+        show(T.noCode, "error");
+        button.disabled = false;
+      }
+    }, {
+      config_id: CFG.configId, response_type: "code", override_default_response_type: true,
+      extras: { setup: {}, featureType: "whatsapp_business_app_onboarding" }
+    });
+  });
+})();
+</script>
+<script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>
+{% endif %}
+</body>
+</html>

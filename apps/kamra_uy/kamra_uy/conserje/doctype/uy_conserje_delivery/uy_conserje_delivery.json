@@ -1,0 +1,138 @@
+{
+ "actions": [],
+ "creation": "2026-12-01 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "key",
+  "kind",
+  "property",
+  "status",
+  "column_break_main",
+  "attempts",
+  "next_attempt_at",
+  "sent_at",
+  "last_code",
+  "last_error",
+  "section_body",
+  "body"
+ ],
+ "fields": [
+  {
+   "fieldname": "key",
+   "fieldtype": "Data",
+   "label": "Clave",
+   "reqd": 1,
+   "unique": 1,
+   "length": 140,
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "label": "Tipo",
+   "options": "guest_message\nsettings\nerase",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Estado",
+   "options": "Pending\nSent\nFailed",
+   "default": "Pending",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_main",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "attempts",
+   "fieldtype": "Int",
+   "label": "Intentos",
+   "read_only": 1
+  },
+  {
+   "fieldname": "next_attempt_at",
+   "fieldtype": "Datetime",
+   "label": "Próximo intento",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sent_at",
+   "fieldtype": "Datetime",
+   "label": "Entregado",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_code",
+   "fieldtype": "Int",
+   "label": "Último código",
+   "read_only": 1,
+   "description": "0: el conserje no respondió."
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Data",
+   "label": "Último error",
+   "length": 140,
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_body",
+   "fieldtype": "Section Break",
+   "label": "Cuerpo"
+  },
+  {
+   "fieldname": "body",
+   "fieldtype": "Code",
+   "label": "Cuerpo",
+   "options": "JSON",
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-01 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Conserje",
+ "name": "UY Conserje Delivery",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "autoname": "field:key",
+ "naming_rule": "By fieldname",
+ "in_create": 1,
+ "description": "Los envíos al conserje (HR-386): el aviso de cada mensaje nuevo, los ajustes y la supresión de un huésped. Los escribe kamra_uy.conserje.outbox; nadie los edita a mano."
+}

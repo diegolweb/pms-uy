@@ -1,0 +1,119 @@
+{
+ "doctype": "DocType",
+ "name": "Messaging Assistant Settings",
+ "module": "Kamra",
+ "engine": "InnoDB",
+ "naming_rule": "By fieldname",
+ "autoname": "field:property",
+ "track_changes": 1,
+ "description": "The guest-messages assistant of one property: on or off, and per platform Off (the desk answers), Draft (the assistant proposes, the desk sends) or Auto (the assistant answers). Kamra enforces it whatever the connected assistant asks. No row: everything off.",
+ "field_order": [
+  "property",
+  "enabled",
+  "column_break_a",
+  "mode_booking",
+  "mode_expedia",
+  "mode_airbnb",
+  "mode_whatsapp"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Property",
+   "options": "Property",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "0",
+   "in_list_view": 1,
+   "description": "The main switch: off, the assistant gets nothing on any platform."
+  },
+  {
+   "fieldname": "column_break_a",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "mode_booking",
+   "fieldtype": "Select",
+   "label": "Booking.com",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft or Auto for Booking.com conversations."
+  },
+  {
+   "fieldname": "mode_expedia",
+   "fieldtype": "Select",
+   "label": "Expedia",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft or Auto for Expedia conversations."
+  },
+  {
+   "fieldname": "mode_airbnb",
+   "fieldtype": "Select",
+   "label": "Airbnb",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft or Auto for Airbnb conversations."
+  },
+  {
+   "fieldname": "mode_whatsapp",
+   "fieldtype": "Select",
+   "label": "WhatsApp",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft or Auto for WhatsApp conversations."
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "report": 1
+  },
+  {
+   "role": "Front Desk",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Night Auditor",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "title_field": "property",
+ "links": [],
+ "actions": [],
+ "states": [],
+ "allow_rename": 0,
+ "creation": "2026-11-30 22:00:00.000000",
+ "modified": "2026-11-30 22:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator"
+}

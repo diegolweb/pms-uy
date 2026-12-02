@@ -123,7 +123,9 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 	# 3. conversations about the guest
 	for m in frappe.get_all("WhatsApp Message", filters={"guest": guest}, pluck="name"):
 		frappe.db.set_value("WhatsApp Message", m, {"content": "[erased]", "to_number": "",
-		                                            "from_number": "", "guest": None},
+		                                            "from_number": "", "guest": None,
+		                                            "transcript": "", "transcript_language": "",
+		                                            "media_id": ""},
 		                    update_modified=False)
 		counts["messages"] += 1
 	_scrub_text("Copilot Conversation", ("messages", "title"), secrets, alias)
@@ -215,10 +217,14 @@ def apply_message_retention() -> dict:
 		if d <= 0:
 			continue
 		cutoff = add_days(now, -d)
+		# the text, and a voice note's transcript and media id (the guest's words too)
 		names = frappe.get_all("WhatsApp Message", pluck="name", filters={
-			"property": prop, "creation": ("<", cutoff), "content": ("not in", ("", "[erased]"))})
+			"property": prop, "creation": ("<", cutoff)}, or_filters=[
+			["content", "not in", ("", "[erased]")], ["transcript", "is", "set"], ["media_id", "is", "set"]])
 		for name in names:
-			frappe.db.set_value("WhatsApp Message", name, "content", "", update_modified=False)
+			frappe.db.set_value("WhatsApp Message", name, {"content": "", "transcript": "",
+			                                               "transcript_language": "", "media_id": ""},
+			                    update_modified=False)
 		messages += len(names)
 		chats += _clear_chats({"property": prop, "modified": ("<", cutoff)})
 	chats += _clear_chats({"property": ("is", "not set"),

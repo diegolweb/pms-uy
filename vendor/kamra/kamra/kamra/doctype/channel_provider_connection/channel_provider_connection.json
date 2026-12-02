@@ -18,6 +18,7 @@
   "handles_agent",
   "column_break_ident",
   "external_account_id",
+  "waba_id",
   "sb_auth",
   "webhook_secret",
   "outbound_send_url",
@@ -32,7 +33,10 @@
   "tpl_booking_confirmation",
   "tpl_precheckin",
   "tpl_payment_request",
-  "tpl_room_charge"
+  "tpl_room_charge",
+  "tpl_followup",
+  "token_expires_at",
+  "coexistence_synced_at"
  ],
  "fields": [
   {
@@ -102,6 +106,13 @@
    "fieldname": "external_account_id",
    "fieldtype": "Data",
    "label": "External Account ID"
+  },
+  {
+   "depends_on": "eval:doc.provider==\"Meta Business\"",
+   "fieldname": "waba_id",
+   "fieldtype": "Data",
+   "label": "WhatsApp Business Account ID",
+   "description": "Set by the WhatsApp Business app signup (/whatsapp_connect). Notifications without a phone number ID (account_update) find the connection by it."
   },
   {
    "fieldname": "sb_auth",
@@ -189,12 +200,32 @@
    "fieldtype": "Data",
    "label": "Template: room charge alert",
    "description": "Args: guest, amount, what and where, balance. Sent only when the property turns on room charge alerts."
+  },
+  {
+   "fieldname": "tpl_followup",
+   "fieldtype": "Data",
+   "label": "Template: follow-up reply",
+   "description": "Utility template to reply after the 24-hour window: body {{1}} guest name, {{2}} reply"
+  },
+  {
+   "fieldname": "token_expires_at",
+   "fieldtype": "Datetime",
+   "label": "Access token expires",
+   "read_only": 1,
+   "description": "From Meta at signup; empty means it never expires."
+  },
+  {
+   "fieldname": "coexistence_synced_at",
+   "fieldtype": "Datetime",
+   "label": "WhatsApp Business app synced",
+   "read_only": 1,
+   "description": "When Kamra asked Meta for the app's contacts and chat history (within 24 hours of the signup)."
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-29 14:00:00.000000",
+ "modified": "2026-12-01 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Channel Provider Connection",

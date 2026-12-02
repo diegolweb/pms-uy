@@ -341,7 +341,7 @@ class ReportTestCase(HealthCase):
 	def test_every_signal_is_there(self):
 		report = checks.report(self.now)
 		self.assertEqual(set(report["signals"]),
-		                 {"programador", "revisiones", "ari", "cfe", "errores", "disco", "core"})
+		                 {"programador", "revisiones", "ari", "cfe", "errores", "disco", "core", "conserje"})
 		self.assertEqual(report["status"], "ok")
 
 	def test_one_red_signal_makes_it_red(self):

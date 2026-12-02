@@ -99,7 +99,8 @@ def test_ningun_hook_nombra_la_apertura_ni_el_cierre_de_ventas() -> None:
     hooks = _hooks()
     nombres = [s for v in hooks.values() for s in _flat(v)]
     assert [s for s in nombres if re.search(r"opening|stop_sell", s)] == []
-    assert "Property" not in hooks["doc_events"]
+    # HR-386: en Property solo el envío de la retención de mensajes al conserje
+    assert _flat(hooks["doc_events"].get("Property", {})) in ([], ["kamra_uy.conserje.outbox.on_property_update"])
     assert "Channel Restriction" not in hooks["doc_events"]
 
 

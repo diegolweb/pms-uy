@@ -778,6 +778,37 @@ class ChannexAriClaimTestCase(_AriWorkerMixin, IntegrationTestCase):
 		self.flush()
 		self.assertEqual({r.status for r in self.rows()}, {"Sent"})
 
+	def test_a_lock_conflict_is_retried_next_pass_without_an_error_log(self):
+		# MariaDB 1020 on tabSeries while a booking takes the same series: Frappe
+		# raises it as QueryDeadlockError; the rows go back and the next pass sends
+		self.season(self.twin, 5)
+		logs = frappe.db.count("Error Log")
+		conflict = frappe.QueryDeadlockError("(1020, \"Record has changed since last read in table 'tabSeries'\")")
+		with patch.object(self.ari, "restriction_cells", side_effect=conflict):
+			self.assertEqual(self.flush()["restrictions"], {"retry": 60})
+		self.assertEqual([(r.status, r.next_attempt_at) for r in self.rows()], [("Pending", None)])
+		# the push went out and only its report lost the race: once more, nothing logged
+		real = self.ari._report
+		calls = []
+
+		def report_once_in_conflict(*args):
+			calls.append(args)
+			if len(calls) == 1:
+				raise conflict
+			return real(*args)
+
+		with patch.object(self.ari, "_report", side_effect=report_once_in_conflict):
+			self.flush()
+		self.assertEqual(len(calls), 2)
+		self.assertEqual({r.status for r in self.rows()}, {"Sent"})
+		self.assertEqual(self.rates(), ["150.00"])
+		self.assertEqual(frappe.db.count("Error Log"), logs)
+		# a real failure still raises (and the worker logs it)
+		self.season(self.twin, 6)
+		with patch.object(self.ari, "restriction_cells", side_effect=RuntimeError("bug")):
+			with self.assertRaises(RuntimeError):
+				self.flush()
+
 	def test_a_row_another_worker_holds_is_left_alone_until_its_claim_lapses(self):
 		self.season(self.twin, 5)
 		name = self.rows()[0].name

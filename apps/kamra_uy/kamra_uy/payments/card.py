@@ -10,8 +10,9 @@ la confirmación, el aviso firmado, la conciliación, el pago tardío y la devol
   «Full online», el total), y core cobra el del enlace, en pesos al cambio de Mercado Pago (HR-366). `pay` no fija el
   importe: lleva el `charge` que vio el huésped solo para que core compruebe que sigue siendo ese.
 - Devuelven códigos, no textos (`kamra_uy.pure.payments.CARD_CODES`): la web los traduce.
-- Ni el token de la tarjeta ni el documento salen en un Error Log: se registra el estado y el código de core, y un fallo
-  inesperado con su traza sin variables y con esos dos valores tachados.
+- Ni el token de la tarjeta, ni el documento, ni el email salen en un Error Log: se registra el estado y el código de
+  core (y, en un «invalid» de `pay`, el campo y el motivo, HR-404), y un fallo inesperado con su traza sin variables;
+  esos valores, tachados.
 """
 
 from __future__ import annotations
@@ -204,22 +205,30 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 	`charge_amount` y `charge_currency` (HR-366): el `charge` que enseñó la web (`checkout`), lo que vio el huésped.
 	Core solo los compara: si los pesos cambiaron, `code` `charge_changed` y no se cobra."""
 	res = _res_by_status_token(token)
-	secrets = (card_token, identification_number)
+	email = payer_email or frappe.db.get_value("Guest", res.guest, "email") or ""
+	secrets = (card_token, identification_number, email)
 	link_id = None
 	try:
 		link_id, settings = _payable(res, None)
 		try:
 			body = card_payment_request(
 				card_token=card_token, payment_method_id=payment_method_id, issuer_id=issuer_id,
-				payer_email=payer_email or frappe.db.get_value("Guest", res.guest, "email") or "",
+				payer_email=email,
 				identification_type=identification_type, identification_number=identification_number,
 				device_id=device_id, charge_amount=charge_amount, charge_currency=charge_currency)
-		except ValueError:
+		except ValueError as error:
+			# HR-404: sin esto, una tarjeta buena rechazada aquí no dejaba rastro. El mensaje nombra el campo, nunca su valor
+			_log(res, link_id, f"los datos de la tarjeta no pasan: {error}", secrets)
 			return _failed("invalid")
 		try:
 			reply = mercadopago.card_payment(settings, link_id, body, card_idempotency_key(link_id, body["token"]))
 		except CoreError as error:
-			return _failed(_core_failed(res, link_id, error))
+			code = _core_failed(res, link_id, error)
+			if code == "invalid" and not core_error_is_logged(error.status, error.code):
+				# HR-404: un «invalid» de core o de Mercado Pago (un 422, un campo que no pasa) dejaba la web sin pista.
+				# str(error): el código, el estado y el campo con su motivo; el token, el documento y el email, tachados
+				_log(res, link_id, f"core no aceptó el cobro: {error}", secrets)
+			return _failed(code)
 		return card_result(reply)
 	except _Refused as refused:
 		return _failed(refused.code)

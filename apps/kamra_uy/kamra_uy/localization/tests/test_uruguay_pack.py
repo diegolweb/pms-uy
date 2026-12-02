@@ -261,6 +261,33 @@ def _hook_before_hr239(property, room_type_doc, nightly_rate) -> Decimal:
 		totals = cashier._recompute_session_totals(session, persist=False)
 		self.assertEqual((totals["upi"], totals["card"]), (1300.0, 0.0))
 
+	def test_a_folio_with_a_negative_total_opens_with_its_bill(self):
+		# HR-405: una reserva web con cupón asienta el descuento al reservar y cobra el resto; antes de la llegada (o
+		# tras cancelar) el folio suma menos que cero y su vista no abría (folio_invoice lanzaba en las letras)
+		from kamra import folio as kamra_folio
+		from kamra import payments
+
+		rt = make_room_type(PROP_UY, "STD", base_price=3000)
+		res = make_reservation(PROP_UY, rt, d(10), d(11), guest=make_guest("UT Huésped cupón"))
+		folio = guest_folio(res.name)
+		self.assertTrue(folio)
+		kamra_folio.post_allowance(folio, 81, "UT descuento del cupón")
+		cashier.open_session(PROP_UY, 500)
+		api.add_folio_payment(folio, "Cash", 9)
+		self.assertLess(frappe.db.get_value("Folio", folio, "grand_total"), 0)
+
+		# lo que la pantalla del folio pide al cargar (FolioView.tsx): la cuenta, sus folios hermanos y lo devolvible
+		bill = api.folio_invoice(folio)
+		self.assertEqual(bill["document"]["amount_in_words"], "menos pesos uruguayos ochenta y uno con 00/100")
+		self.assertEqual([p["amount"] for p in bill["payments"]], [9])
+		self.assertIn(folio, [f["name"] for f in api.reservation_folios(res.name)])
+		self.assertIn("payments", payments.gateway_refunds(folio))
+
+		# lo de siempre no cambia: un total positivo y uno cero se escriben igual que antes
+		prop = frappe.get_doc("Property", PROP_UY)
+		self.assertEqual(uruguay.amount_in_words(prop, 1250.5), "pesos uruguayos mil doscientos cincuenta con 50/100")
+		self.assertEqual(uruguay.amount_in_words(prop, 0), "pesos uruguayos cero con 00/100")
+
 
 def _bcu_post(body: bytes = BCU_REPLY, fail: Exception | None = None):
 	resp = MagicMock()

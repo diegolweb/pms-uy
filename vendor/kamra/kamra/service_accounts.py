@@ -93,6 +93,19 @@ SCOPES: dict[str, dict] = {
 		          "guest_confirm_booking", "guest_booking_status"),
 		"rest": ("apps.property_profile", "api.property_locale"),
 	},
+	# a connected assistant answering guest messages (kamra.assistant_conversations):
+	# the conversation and its booking, a draft or (in Auto) a reply, the desk.
+	# Never the booking tools, the guest's record or the desk's own reply box.
+	"guest.messages": {
+		"label": "Answer guest messages: read the conversation and its booking, suggest or send a reply, "
+		         "hand over to the desk",
+		"tools": ("guest_search_stay", "booking_options"),
+		"rest": ("assistant_conversations.context", "assistant_conversations.suggest",
+		         "assistant_conversations.send", "assistant_conversations.escalate",
+		         "assistant_conversations.no_reply_needed", "assistant_conversations.create_request",
+		         "assistant_conversations.media", "assistant_conversations.transcript",
+		         "apps.property_profile", "api.property_locale"),
+	},
 }
 
 # harmless calls any key may make (a client checking its key works)

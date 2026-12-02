@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   BedDouble,
+  BookOpen,
   Bot,
   Building2,
   CalendarRange,
@@ -35,6 +36,7 @@ import { useLocale } from "../../lib/money"
 import { serverError } from "../../lib/resource"
 import { cn } from "../../lib/utils"
 import { ModulesPage, StaffPage } from "./AccessPages"
+import { AssistantKnowledge } from "./AssistantKnowledge"
 import { settingsSchema, setModuleEnabled, type SettingsSchema, type SettingsModule } from "./api"
 import {
   AgentAccessCard,
@@ -101,6 +103,9 @@ const CUSTOM_PAGES: CustomPage[] = [
   { id: "ai", title: "AI assistant", group: "integrations", icon: Bot,
     description: "Bring your own AI key for Kamra Agent in the console.",
     keywords: "openai gemini groq openrouter key model llm kamra agent chat" },
+  { id: "assistant-knowledge", title: "AI assistant knowledge", group: "integrations", icon: BookOpen,
+    description: "The questions and answers the messaging assistant may use. Only approved ones reach it.",
+    keywords: "faq questions answers knowledge assistant ai whatsapp booking approve" },
   { id: "claude", title: "AI access (MCP)", group: "access", icon: LayoutGrid,
     description: "Who may connect Claude or another AI client, what it may do here, and the live connections.",
     keywords: "mcp claude chatgpt n8n desktop connector oauth agent ai access read manage permissions roles block tools disconnect" },
@@ -531,6 +536,8 @@ function CustomPageBody({
       return <PaymentsSection property={property} />
     case "ai":
       return <AiSection property={property} />
+    case "assistant-knowledge":
+      return <AssistantKnowledge property={property} />
     case "claude":
       return (
         <div className="space-y-4">

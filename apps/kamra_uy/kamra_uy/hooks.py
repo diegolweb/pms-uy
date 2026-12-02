@@ -37,12 +37,17 @@ permission_query_conditions = {
 	"UY Contingency Snapshot": "kamra.authz.property_query_conditions",
 	"UY Core Event": "kamra.authz.property_query_conditions",
 	"UY Receipt": "kamra.authz.property_query_conditions",
+	# HR-386: los ajustes y los envíos del conserje, por propiedad como los demás
+	"UY Conserje Settings": "kamra.authz.property_query_conditions",
+	"UY Conserje Delivery": "kamra.authz.property_query_conditions",
 }
 has_permission = {
 	"UY Contingency Settings": "kamra.authz.property_has_permission",
 	"UY Contingency Snapshot": "kamra.authz.property_has_permission",
 	"UY Core Event": "kamra.authz.property_has_permission",
 	"UY Receipt": "kamra.authz.property_has_permission",
+	"UY Conserje Settings": "kamra.authz.property_has_permission",
+	"UY Conserje Delivery": "kamra.authz.property_has_permission",
 }
 
 # Modo contingencia sin sincronización (HR-34). El informe diario sale a las 07:00 de la propiedad: Frappe evalúa los
@@ -53,7 +58,8 @@ has_permission = {
 # señal «programador» de /api/method/kamra_uy.health.status se pone roja y el vigía de deploy/monitoring avisa.
 scheduler_events = {
 	"cron": {
-		"* * * * *": ["kamra_uy.health.beat.heartbeat"],
+		# HR-386: los envíos al conserje que tocan reintentar (kamra_uy/conserje/outbox.py)
+		"* * * * *": ["kamra_uy.health.beat.heartbeat", "kamra_uy.conserje.outbox.retry_due"],
 		"0 * * * *": ["kamra_uy.contingency.alerts.daily_report"],
 		# HR-359: también el recibo del cobro que no se pudo emitir al cobrar (kamra_uy/receipts/issue.py)
 		"*/5 * * * *": ["kamra_uy.fiscal.sync.sweep", "kamra_uy.fiscal.forfeit.sweep", "kamra_uy.receipts.issue.sweep"],
@@ -61,6 +67,8 @@ scheduler_events = {
 	# HR-314: las consultas del formulario de contacto de la web, fuera de la cola de correo en cuanto salen
 	# (kamra_uy/contact/form.py)
 	"hourly": ["kamra_uy.contact.form.purge"],
+	# HR-386: fuera los envíos al conserje ya entregados o caídos de más de 7 días (kamra_uy/conserje/outbox.py)
+	"daily": ["kamra_uy.conserje.outbox.prune"],
 }
 
 # Conector fiscal (HR-28, D-HR-32): el IVA de la estancia y su CFE en el check-in, el ajuste al cerrar la cuenta y la
@@ -111,7 +119,27 @@ doc_events = {
 	"Discount Voucher": {"validate": "kamra_uy.booking.voucher.normalize"},
 	# Monitoreo (HR-21): cada Error Log a Sentry, sin datos personales (kamra_uy/health/sentry.py)
 	"Error Log": {"after_insert": "kamra_uy.health.sentry.on_error_log"},
+	# El conserje (HR-386, kamra_uy/conserje): sus ajustes se validan y se le envían al guardarlos, y otra vez si cambia
+	# la retención de mensajes de la propiedad; Booking.com no pasa a Automático sin verificar su autoservicio (R-SIA-7);
+	# la supresión de un huésped (privacy.erase_guest) se le reenvía por reserva. Frappe suma los de vendor/kamra.
+	"UY Conserje Settings": {"validate": "kamra_uy.conserje.settings.validate",
+	                         "on_update": "kamra_uy.conserje.outbox.on_settings_update"},
+	"Messaging Assistant Settings": {"validate": "kamra_uy.conserje.settings.guard_booking_auto"},
+	"Agent Action Log": {"before_insert": "kamra_uy.conserje.outbox.before_action_log",
+	                     "after_insert": "kamra_uy.conserje.outbox.on_action_log"},
+	"Property": {"on_update": "kamra_uy.conserje.outbox.on_property_update"},
+	# HR-393: aprobar, editar lo aprobado o quitarlo en «Lo que sabe la IA» (la lista de Kamra) le reenvía los ajustes
+	"Assistant Knowledge Entry": {"on_update": "kamra_uy.conserje.knowledge.on_entry_change",
+	                              "on_trash": "kamra_uy.conserje.knowledge.on_entry_change"},
 }
+
+# El conserje (HR-386): cada mensaje nuevo de un huésped que el asistente de Kamra tiene que ver (HR-384) se le avisa por
+# la cola firmada (kamra_uy/conserje/outbox.py), tras el commit de Kamra.
+kamra_on_guest_message = ["kamra_uy.conserje.outbox.on_guest_message"]
+
+# HR-393: cuando recepción contesta lo que el conserje no sabía (retención «falta información», HR-391), lo que contestó
+# queda como propuesta Pendiente en «Lo que sabe la IA» (kamra_uy/conserje/knowledge.py), con la campana.
+kamra_on_staff_answer = ["kamra_uy.conserje.knowledge.on_staff_answer"]
 
 # Monitoreo (HR-21): el cliente de Sentry de cada proceso, con el filtro de datos personales, también si lo creó Frappe
 # (FRAPPE_SENTRY_DSN); y el escritorio sin el DSN, para que ningún error del navegador salga sin filtro.

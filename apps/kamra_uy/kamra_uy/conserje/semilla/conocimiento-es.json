@@ -1,0 +1,237 @@
+[
+ {
+  "question": "Alojamiento",
+  "answer": "Habitaciones cómodas cerca de la playa y tiendas.",
+  "reference": "web/content/es/servicios.md:54"
+ },
+ {
+  "question": "Desayuno",
+  "answer": "Desayuno fresco para empezar el día con energía.",
+  "reference": "web/content/es/servicios.md:60"
+ },
+ {
+  "question": "Relax",
+  "answer": "Espacios para relajarse tras un día explorando Punta del Este.",
+  "reference": "web/content/es/servicios.md:61"
+ },
+ {
+  "question": "Servicios que te harán sentir en casa",
+  "answer": "A pasos de Punta Shopping y la playa, con todo lo que necesitas",
+  "reference": "web/content/es/servicios.md:68"
+ },
+ {
+  "question": "¿Dónde estamos ubicados?",
+  "answer": "A 5 min a pie de Punta Shopping, en Lugano, zona residencial de Punta del Este.",
+  "reference": "web/content/es/servicios.md:74"
+ },
+ {
+  "question": "¿A qué distancia de la playa?",
+  "answer": "A pasos de las playas Mansa y Brava, ideal para paseos.",
+  "reference": "web/content/es/servicios.md:76"
+ },
+ {
+  "question": "¿Ofrecen conexión a internet?",
+  "answer": "Sí, contamos con Wi-Fi gratuito en todas las habitaciones y áreas comunes.",
+  "reference": "web/content/es/servicios.md:78"
+ },
+ {
+  "question": "¿Hay estacionamiento disponible?",
+  "answer": "Sí, hay estacionamiento gratis en la calle, frente al hotel.",
+  "reference": "web/content/es/servicios.md:80"
+ },
+ {
+  "question": "¿Se aceptan mascotas?",
+  "answer": "Lamentablemente, no permitimos mascotas en el hotel.",
+  "reference": "web/content/es/servicios.md:82"
+ },
+ {
+  "question": "¿Cuántas habitaciones tiene el hotel?",
+  "answer": "25, entre dobles, triples y apartamentos para 5 personas.",
+  "reference": "web/content/es/servicios.md:86"
+ },
+ {
+  "question": "¿Qué categoría tiene el hotel?",
+  "answer": "Es un hotel de 3 estrellas.",
+  "reference": "web/content/es/servicios.md:88"
+ },
+ {
+  "question": "¿El hotel tiene ascensor?",
+  "answer": "No, el hotel no tiene ascensor.",
+  "reference": "web/content/es/servicios.md:90"
+ },
+ {
+  "question": "Ubicación ideal en Punta del Este",
+  "answer": "Hotel Roosevelt está a pasos de Punta Shopping y cerca de la playa y variados restaurantes.",
+  "reference": "web/content/es/ubicacion.md:50"
+ },
+ {
+  "question": "Entre la Mansa y la Brava",
+  "answer": "Sobre la avenida Roosevelt, que cruza Punta del Este de una costa a la otra: a un lado, la playa Mansa; al otro, la Brava.",
+  "reference": "web/content/es/ubicacion.md:56"
+ },
+ {
+  "question": "Punta Shopping",
+  "answer": "5 min a pie\nMás de 180 locales, patio de comidas, casino, cine y el súper Tienda Inglesa más grande del país.",
+  "reference": "web/content/es/ubicacion.md:65"
+ },
+ {
+  "question": "Playa Mansa",
+  "answer": "18 min a pie\n5 min en auto\nSobre el Río de la Plata, de olas bajas: la que eligen las familias con niños. Con guardavidas en verano.",
+  "reference": "web/content/es/ubicacion.md:69"
+ },
+ {
+  "question": "Playa Brava",
+  "answer": "21 min a pie\n5 min en auto\nSobre el Atlántico, con olas y vista a la Isla de Lobos.",
+  "reference": "web/content/es/ubicacion.md:75"
+ },
+ {
+  "question": "Los íconos de Punta, a minutos en auto",
+  "answer": "La Mano, la avenida Gorlero, las tiendas de la calle 20, el puerto y el faro, a 10 minutos o menos.",
+  "reference": "web/content/es/ubicacion.md:84"
+ },
+ {
+  "question": "Los Dedos (La Mano)",
+  "answer": "9 min en auto\n36 min a pie\nLa escultura de Mario Irarrázabal en la parada 1 de la Brava, uno de los símbolos de Uruguay.",
+  "reference": "web/content/es/ubicacion.md:86"
+ },
+ {
+  "question": "Avenida Gorlero",
+  "answer": "7 min en auto\nLa avenida principal de la península, con palmeras, comercios de todo tipo y la feria de artesanos de la Plaza Artigas.",
+  "reference": "web/content/es/ubicacion.md:92"
+ },
+ {
+  "question": "Calle 20",
+  "answer": "7 min en auto\nLa calle de las tiendas de lujo de Punta del Este, entre las calles 27 y 29.",
+  "reference": "web/content/es/ubicacion.md:97"
+ },
+ {
+  "question": "Puerto de Punta del Este",
+  "answer": "10 min en auto\nEl puerto deportivo internacional de la península, de donde salen las lanchas a la Isla Gorriti.",
+  "reference": "web/content/es/ubicacion.md:103"
+ },
+ {
+  "question": "Faro de Punta del Este",
+  "answer": "10 min en auto\nConstruido en 1860, es el ícono de la península, a unos 600 m del puerto.",
+  "reference": "web/content/es/ubicacion.md:108"
+ },
+ {
+  "question": "Casapueblo",
+  "answer": "21 min en auto\nLa casa-museo de Carlos Páez Vilaró en Punta Ballena: museo, galería, cafetería y hotel.",
+  "reference": "web/content/es/ubicacion.md:117"
+ },
+ {
+  "question": "Enjoy Punta del Este",
+  "answer": "5 min en auto\n23 min a pie\nCasino y resort frente a la playa Mansa.",
+  "reference": "web/content/es/ubicacion.md:122"
+ },
+ {
+  "question": "El barrio Lugano",
+  "answer": "Lugano es una zona residencial de Punta del Este, de calles amplias y poco tránsito, entre las dos costas de la península.\nPara dormir tranquilo y tener todo cerca, sin depender del auto.\nParada de ómnibus a 90 m, sobre la avenida Roosevelt\nRestaurantes, cafés y heladerías a pocas cuadras\nEstacionamiento gratis en la calle, frente al hotel\nPunta Shopping a 5 min a pie, con súper, cine y casino",
+  "reference": "web/content/es/ubicacion.md:131"
+ },
+ {
+  "question": "Aeropuerto de Laguna del Sauce (PDP)",
+  "answer": "30 min en auto",
+  "reference": "web/content/es/ubicacion.md:142"
+ },
+ {
+  "question": "Terminal de ómnibus de Punta del Este",
+  "answer": "7 min en auto\nAquí llegan los ómnibus desde Montevideo.",
+  "reference": "web/content/es/ubicacion.md:145"
+ },
+ {
+  "question": "Habitación Doble",
+  "answer": "Una habitación cómoda y funcional, perfecta para una estadía tranquila cerca del centro comercial y la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
+  "reference": "web/content/es/habitaciones.md:54"
+ },
+ {
+  "question": "Habitación Doble Superior",
+  "answer": "Espaciosa y luminosa, ideal para parejas o viajeros que buscan comodidad y cercanía a la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
+  "reference": "web/content/es/habitaciones.md:70"
+ },
+ {
+  "question": "Habitación Triple",
+  "answer": "Espaciosa y luminosa, ideal para parejas o viajeros que buscan comodidad y cercanía a la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
+  "reference": "web/content/es/habitaciones.md:90"
+ },
+ {
+  "question": "Apartamento para 5 personas",
+  "answer": "Una habitación cómoda y funcional, perfecta para una estadía tranquila cerca del centro comercial y la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
+  "reference": "web/content/es/habitaciones.md:106"
+ },
+ {
+  "question": "Pago",
+  "answer": "Al reservar en línea se paga el total de la estadía con Mercado Pago. La reserva queda confirmada cuando se acredita el pago.\nMientras pagas, guardamos la habitación durante 2 horas. Si el pago no llega a tiempo, la habitación vuelve a quedar libre.",
+  "reference": "web/content/es/condiciones.md:56"
+ },
+ {
+  "question": "Cancelación",
+  "answer": "Puedes cancelar sin costo hasta 5 días antes de la llegada: te devolvemos el total. Si cancelas después, se cobra el 100% de la estadía y no hay devolución.\nSi no llegas y no nos avisas, se cobra el 100% de la estadía y no hay devolución.\nLas devoluciones se hacen por Mercado Pago, al mismo medio con el que pagaste.\nPara cancelar, escríbenos a reservas@hotelrooseveltpunta.com o por WhatsApp al +598 9370 0402 con tu número de referencia.",
+  "reference": "web/content/es/condiciones.md:61"
+ },
+ {
+  "question": "IVA según el documento",
+  "answer": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento de la reserva por las noches entre el 16 de noviembre y Semana de Turismo.",
+  "reference": "web/content/es/condiciones.md:68"
+ },
+ {
+  "question": "¿Me dan factura?",
+  "answer": "La factura te la entregamos en el check-in.",
+  "reference": "apps/kamra_uy/kamra_uy/notifications/texts.py:49"
+ },
+ {
+  "question": "¿A qué hora y dónde se sirve el desayuno?",
+  "answer": "",
+  "reference": "pregunta:desayuno"
+ },
+ {
+  "question": "¿Puedo hacer el check-in antes o el check-out más tarde?",
+  "answer": "",
+  "reference": "pregunta:horario-flexible"
+ },
+ {
+  "question": "¿Puedo dejar el equipaje en el hotel antes del check-in o después del check-out?",
+  "answer": "",
+  "reference": "pregunta:equipaje"
+ },
+ {
+  "question": "¿Ofrecen traslados? ¿A qué distancia están el aeropuerto de Laguna del Sauce y la terminal de ómnibus?",
+  "answer": "",
+  "reference": "pregunta:traslados"
+ },
+ {
+  "question": "¿Tienen servicio de playa, con sombrillas o toallas?",
+  "answer": "",
+  "reference": "pregunta:playa"
+ },
+ {
+  "question": "¿Tienen cunas o camas extra?",
+  "answer": "",
+  "reference": "pregunta:cunas"
+ },
+ {
+  "question": "¿El hotel es accesible? ¿Hay habitaciones en planta baja o escalones en la entrada?",
+  "answer": "",
+  "reference": "pregunta:accesibilidad"
+ },
+ {
+  "question": "¿Se puede fumar en el hotel?",
+  "answer": "",
+  "reference": "pregunta:fumar"
+ },
+ {
+  "question": "¿Hay caja fuerte en la habitación?",
+  "answer": "",
+  "reference": "pregunta:caja-fuerte"
+ },
+ {
+  "question": "¿Cada cuánto limpian la habitación y cambian las toallas?",
+  "answer": "",
+  "reference": "pregunta:limpieza"
+ },
+ {
+  "question": "¿Qué medios de pago aceptan en el hotel?",
+  "answer": "",
+  "reference": "pregunta:medios-de-pago"
+ }
+]

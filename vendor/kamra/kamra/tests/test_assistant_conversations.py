@@ -1,0 +1,514 @@
+"""The guest-messages assistant under Kamra's rules (HR-384): the notice of
+a new guest message (ids, never the text), what the assistant may read, the
+mode Kamra imposes on `send`, the pause after a staff reply, the scope of its
+key and the hand-over to the desk. No HTTP: FakeChannex stands in for
+channex._request and Meta's Graph call is patched. Names and texts are invented."""
+
+import copy
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import frappe
+from frappe.tests import IntegrationTestCase
+from frappe.utils import add_days, get_datetime, now_datetime, nowdate
+
+from kamra import assistant_conversations as ac
+from kamra import channel_messages as cmsg
+from kamra import service_accounts as sa
+from kamra import whatsapp
+from kamra.channels import channex
+from kamra.mcp_tools import BY_NAME
+from kamra.tests.test_channex_feed import _ChannexConnectionMixin
+from kamra.tests.test_channex_messages import SECRET, FakeMessages
+
+NOTICES: list[dict] = []
+NUMBER = "59899000384"
+PAUSE_CHECK = 25  # hours: past the 24-hour pause
+BODY_KEYS = {"event_id", "property", "channel", "conversation", "provider", "reservation",
+             "message_count", "message_type", "occurred_at"}
+
+
+def record_notice(body: dict) -> None:
+	"""A kamra_on_guest_message hook, as kamra_uy would register it."""
+	NOTICES.append(body)
+
+
+ANSWERS: list[dict] = []
+
+
+def record_answer(body: dict) -> None:
+	"""A kamra_on_staff_answer hook, as kamra_uy registers it (HR-393)."""
+	ANSWERS.append(body)
+
+
+def _utc_now() -> str:
+	return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+
+
+class FakeChannex(FakeMessages):
+	"""FakeMessages plus each thread's messages, no_reply_needed, and a send
+	that lands in the thread the way Channex shows it afterwards."""
+
+	def __init__(self):
+		super().__init__()
+		self.msgs: dict[str, list] = {}
+		self.sent = 0
+
+	def say(self, tid, mid, sender, text, at="2026-11-26T12:00:00.000000"):
+		self.msgs.setdefault(tid, []).append({"type": "message", "id": mid, "attributes": {
+			"message": text, "sender": sender, "attachments": [], "inserted_at": at}})
+
+	def __call__(self, conn, method, path, *, params=None, payload=None):
+		tid = path.split("/")[1] if path.startswith("message_threads/") else ""
+		if method == "GET" and tid and path.endswith("/messages"):
+			self.calls.append((method, path, params, None))
+			return {"data": copy.deepcopy(self.msgs.get(tid, [])), "meta": {}}
+		if method == "POST" and path.endswith("/no_reply_needed"):
+			self.calls.append((method, path, params, None))
+			return {}
+		if method == "POST" and path.endswith("/messages"):
+			out = super().__call__(conn, method, path, params=params, payload=payload)
+			self.sent += 1
+			mid, at, text = f"msg-sent-{self.sent}", _utc_now(), payload["message"]["message"]
+			out["data"]["id"], out["data"]["attributes"]["inserted_at"] = mid, at
+			self.say(tid, mid, "property", text, at)
+			attrs = (self.threads.get(tid) or {}).get("attributes")
+			if attrs:  # Channex's list now shows the hotel's message last
+				attrs["message_count"] += 1
+				attrs["last_message"] = {"message": text, "attachments": [], "sender": "property",
+				                         "inserted_at": at}
+			return out
+		return super().__call__(conn, method, path, params=params, payload=payload)
+
+
+class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCase):
+	def setUp(self):
+		super().setUp()
+		self.fake = FakeChannex()
+		for key in (cmsg._OFF, cmsg._LIVE, cmsg._ERROR):
+			frappe.cache.delete_value(key.format(connection=self.conn.name))
+		frappe.db.delete(cmsg.DT, {"connection": self.conn.name})
+		self.tag = frappe.generate_hash(length=8)
+		NOTICES.clear()
+		# kamra_uy's hook (HR-386) is not installed here: this module's recorder is
+		p = patch.object(ac, "_hook_paths", return_value=[f"{__name__}.record_notice"])
+		p.start()
+		self.addCleanup(p.stop)
+		# the hooks run after the commit; here, at once
+		p = patch.object(ac, "_after_commit", side_effect=lambda fn: fn())
+		p.start()
+		self.addCleanup(p.stop)
+
+	def tearDown(self):
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture teardown
+		frappe.local.cache.pop("kamra_service_accounts", None)
+		frappe.db.rollback()
+		super().tearDown()
+
+	# --- fixtures ---------------------------------------------------------------
+
+	def th(self, n: str) -> str:
+		return f"th-ia-{n}-{self.tag}"
+
+	def settings(self, enabled=1, **modes):
+		values = {"enabled": enabled, **{f"mode_{k}": v for k, v in modes.items()}}
+		if frappe.db.exists(ac.SETTINGS, {"property": self.property}):
+			frappe.db.set_value(ac.SETTINGS, self.property, values)
+		else:
+			frappe.get_doc({"doctype": ac.SETTINGS, "property": self.property, **values}).insert(
+				ignore_permissions=True)
+
+	def thread(self, tid, *, count, sender="guest", provider="BookingCom", booking=None, at=None):
+		self.fake.thread(tid, count=count, sender=sender, provider=provider, booking=booking)
+		if at:
+			self.fake.threads[tid]["attributes"]["last_message"]["inserted_at"] = at
+
+	def pull(self):
+		with patch.object(frappe.db, "commit"), patch.object(channex, "_request", side_effect=self.fake):
+			return cmsg.pull_messages(self.conn.name)
+
+	def channex(self):
+		return patch.object(channex, "_request", side_effect=self.fake)
+
+	def posts(self) -> list:
+		return [c for c in self.fake.calls if c[0] == "POST" and c[1].endswith("/messages")]
+
+	def bells(self) -> list:
+		return frappe.get_all("Kamra Notification", filters={"property": self.property, "module": "front-desk"},
+		                      fields=["subject", "reference_name", "route"], order_by="creation asc")
+
+	def row(self, channel, conversation):
+		return frappe.db.get_value(ac.DT, ac.row_name(self.property, channel, conversation), "*",
+		                           as_dict=True)
+
+	def stay(self, booking_id=None, phone=None) -> str:
+		guest = frappe.get_doc({"doctype": "Guest", "first_name": "Lucía", "last_name": "Inventada",
+		                        **({"phone": phone} if phone else {})}).insert(ignore_permissions=True).name
+		res = frappe.get_doc({"doctype": "Reservation", "property": self.property,
+			"room_type": self.room_type, "guest": guest, "status": "Confirmed",
+			"check_in_date": add_days(nowdate(), 10), "check_out_date": add_days(nowdate(), 13),
+			"adults": 2}).insert(ignore_permissions=True).name
+		if booking_id:
+			frappe.get_doc({"doctype": "Channel Booking Revision", "revision_id": "rev-" + booking_id,
+				"connection": self.conn.name, "booking_id": booking_id, "status": "Acked",
+				"results": json.dumps([{"result": "booked", "reservation": res}])}).insert(
+				ignore_permissions=True)
+		return res
+
+	def meta_line(self):
+		self.wa_id = "ut-ia-" + self.tag
+		frappe.get_doc({"doctype": "Channel Provider Connection", "property": self.property,
+			"channel": "WhatsApp", "provider": "Meta Business", "active": 1,
+			"phone_number": "+598 2900 0384", "external_account_id": self.wa_id,
+			"credentials": "ut-token", "webhook_secret": "ut-verify"}).insert(ignore_permissions=True)
+		self.graph = []
+		p = patch.object(whatsapp, "_post_graph",
+		                 lambda conn, payload: self.graph.append(payload) or (True, f"wamid.ut{len(self.graph)}"))
+		p.start()
+		self.addCleanup(p.stop)
+
+	def inbound(self, text=None, kind="text", mid=None) -> str:
+		msg = {"from": NUMBER, "id": mid or "wamid.in" + frappe.generate_hash(length=8), "type": kind,
+		       "timestamp": "1764511385"}
+		if kind == "text":
+			msg["text"] = {"body": text}
+		whatsapp._handle_inbound({"metadata": {"phone_number_id": self.wa_id}, "messages": [msg]})
+		return msg["id"]
+
+	def service_account(self) -> dict:
+		acct = sa.create_service_account("TEST conserje " + self.tag, ["guest.messages"], [self.property])
+		frappe.local.cache.pop("kamra_service_accounts", None)
+		return acct
+
+	def as_user(self, user):
+		frappe.local.cache.pop("kamra_service_accounts", None)
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- the caller under test
+
+	# --- (1) the notice ---------------------------------------------------------
+
+	def test_one_notice_per_new_guest_message_with_ids_and_no_text(self):
+		self.settings(booking="Draft", expedia="Off", whatsapp="Draft")
+		res = self.stay(booking_id=self.th("bk"))
+		self.thread(self.th("1"), count=2, booking=self.th("bk"))
+		self.pull()  # the quiet first pass
+		self.assertEqual(NOTICES, [])
+
+		self.thread(self.th("1"), count=3, booking=self.th("bk"))
+		self.assertEqual(self.pull()["rang"], 1)  # Draft: the bell rings as before
+		self.pull()  # seen again: nothing new
+		self.assertEqual(len(NOTICES), 1)
+		body = NOTICES[0]
+		self.assertEqual(set(body), BODY_KEYS)
+		self.assertEqual(body, {"event_id": f"ota:{self.th('1')}:3", "property": self.property,
+		                        "channel": "ota", "conversation": self.th("1"), "provider": "BookingCom",
+		                        "reservation": res, "message_count": 3, "message_type": "text",
+		                        "occurred_at": "2026-11-26T12:00:00Z"})
+		self.assertNotIn(SECRET, json.dumps(NOTICES))
+
+		self.thread(self.th("2"), count=1, sender="system")  # Airbnb/Booking system line
+		self.thread(self.th("3"), count=1, provider="Expedia")  # Expedia is Off
+		self.assertEqual(self.pull()["rang"], 1)  # Expedia: the bell, as before
+		self.assertEqual(len(NOTICES), 1)
+
+		# the hotel answered from the extranet: paused, and the guest's next line is not told
+		self.thread(self.th("1"), count=4, sender="property", booking=self.th("bk"), at=_utc_now())
+		self.pull()
+		self.thread(self.th("1"), count=5, booking=self.th("bk"))
+		self.pull()
+		self.assertEqual(len(NOTICES), 1)
+		self.assertEqual(ac.effective_state(self.row("ota", self.th("1"))), "paused")
+
+		# WhatsApp: a text (and Meta retrying its webhook), a voice note, STOP
+		self.meta_line()
+		wa_res = self.stay(phone=f"+{NUMBER}")
+		tickets = frappe.db.count("Service Ticket", {"property": self.property})
+		first = self.inbound("¿A qué hora es el check-in?")
+		self.inbound("¿A qué hora es el check-in?", mid=first)
+		self.inbound(kind="audio")
+		self.inbound("BAJA")
+		wa = NOTICES[1:]
+		self.assertEqual([(n["event_id"], n["message_type"]) for n in wa],
+		                 [(f"wa:{first}", "text"), (wa[1]["event_id"], "audio")])
+		self.assertEqual(wa[0], {"event_id": f"wa:{first}", "property": self.property, "channel": "whatsapp",
+		                         "conversation": f"+{NUMBER}", "provider": "WhatsApp", "reservation": wa_res,
+		                         "message_count": 1, "message_type": "text",
+		                         "occurred_at": "2025-11-30T14:03:05Z"})
+		self.assertNotIn("check-in", json.dumps(wa))
+		# D-SIA-10: with the assistant on WhatsApp, no Service Ticket per text; off, as before
+		self.assertEqual(frappe.db.count("Service Ticket", {"property": self.property}), tickets)
+		self.settings(whatsapp="Off")
+		self.inbound("Necesito toallas")
+		self.assertEqual(len(NOTICES), 3)
+		self.assertEqual(frappe.db.count("Service Ticket", {"property": self.property}), tickets + 1)
+
+	# --- (2) what the assistant reads -------------------------------------------
+
+	def test_context_hides_contact_notes_and_list_and_refuses_another_property(self):
+		self.settings(booking="Draft")
+		res = self.stay(booking_id=self.th("bk"))
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		secrets = {"phone": "+598 99 000 385", "email": "lucia.inventada@example.com",
+		           "id_number": "ID-38438438", "guest_notes": "Nota-interna-que-no-sale",
+		           "blacklist_reason": "Motivo-de-lista-que-no-sale"}
+		frappe.db.set_value("Guest", guest, {**secrets, "blacklisted": 1})
+		self.thread(self.th("1"), count=3, booking=self.th("bk"))
+		self.pull()
+		self.fake.say(self.th("1"), "m-guest", "guest", "¿Hay desayuno?")
+		self.fake.say(self.th("1"), "m-staff", "property", "Sí, de 7 a 10.")
+		self.fake.say(self.th("1"), "m-ia", "property", "Le esperamos.")
+		self.fake.say(self.th("1"), "m-sys", "system", "")
+		name = ac._ensure(self.property, "ota", self.th("1"), "BookingCom", res)
+		frappe.db.set_value(ac.DT, name, "assistant_messages", json.dumps(["m-ia"]))
+		other = frappe.get_doc({"doctype": "Property", "property_name": "TEST IA OTRO " + self.tag,
+			"country": "Uruguay", "currency": "USD"}).insert(ignore_permissions=True).name
+		other_conn = frappe.get_doc({"doctype": "Channel Manager Connection", "property": other,
+			"provider": "Channex", "active": 1, "external_property_id": "prop-otro-ia",
+			"webhook_secret": "ut-secret"}).insert(ignore_permissions=True).name
+		frappe.get_doc({"doctype": cmsg.DT, "thread_id": self.th("otro"), "connection": other_conn,
+			"property": other, "provider": "BookingCom", "message_count": 1,
+			"last_sender": "guest"}).insert(ignore_permissions=True)
+
+		acct = self.service_account()
+		self.as_user(acct["user"])
+		with self.channex():
+			out = ac.context(property=self.property, channel="ota", conversation=self.th("1"))
+		dump = json.dumps(out, default=str)
+		for value in secrets.values():
+			self.assertNotIn(value, dump)
+		for key in ("phone", "email", "guest_notes", "blacklist", "id_number"):
+			self.assertNotIn(key, dump)
+		self.assertEqual([(m["id"], m["sender"], m["by"]) for m in out["messages"]],
+		                 [("m-guest", "guest", None), ("m-staff", "property", "staff"),
+		                  ("m-ia", "property", "assistant"), ("m-sys", "system", None)])
+		self.assertEqual(out["reservation"]["first_name"], "Lucía")
+		self.assertEqual(out["conversation"]["mode"], "draft")
+		self.assertIsNone(out["conversation"]["whatsapp_window_open"])
+
+		with self.channex():
+			with self.assertRaises(frappe.PermissionError):  # another hotel
+				ac.context(property=other, channel="ota", conversation=self.th("otro"))
+			with self.assertRaises(frappe.PermissionError):  # another hotel's thread under ours
+				ac.context(property=self.property, channel="ota", conversation=self.th("otro"))
+
+	# --- (3) send: the mode is Kamra's ------------------------------------------
+
+	def test_send_only_in_auto_and_active_once_per_key_and_not_taken_for_a_staff_reply(self):
+		self.assertEqual((ac.AssistantConflict.http_status_code, ac.AssistantChannelError.http_status_code),
+		                 (409, 502))
+		self.settings(booking="Draft")
+		self.thread(self.th("1"), count=1)
+		self.pull()
+		self.thread(self.th("1"), count=2)
+		self.pull()
+		args = {"property": self.property, "channel": "ota", "conversation": self.th("1")}
+		with self.channex():
+			with self.assertRaises(ac.AssistantConflict):  # Draft
+				ac.send(**args, text="Hola", idempotency_key="turn:1")
+			self.settings(booking="Auto")
+			ac.pause(**args)
+			with self.assertRaises(ac.AssistantConflict):  # paused from the inbox
+				ac.send(**args, text="Hola", idempotency_key="turn:1")
+			self.assertEqual(self.posts(), [])
+			ac.resume(**args)
+			first = ac.send(**args, text="Sí, hay desayuno.", idempotency_key="turn:1")
+			again = ac.send(**args, text="Sí, hay desayuno.", idempotency_key="turn:1")
+		self.assertEqual(first, {"message_id": "msg-sent-1", "duplicate": False})
+		self.assertEqual(again, {"message_id": "msg-sent-1", "duplicate": True})
+		self.assertEqual(len(self.posts()), 1)
+
+		self.pull()  # Channex now shows the hotel's message last: not a reply from outside
+		row = self.row("ota", self.th("1"))
+		self.assertEqual((ac.effective_state(row), row.last_staff_reply_at), ("active", None))
+		with self.channex():
+			out = ac.context(**args)
+		self.assertEqual([(m["id"], m["by"]) for m in out["messages"]], [("msg-sent-1", "assistant")])
+
+	# --- (4) the pause ----------------------------------------------------------
+
+	def test_staff_replies_pause_24_hours_and_a_draft_sent_from_the_inbox_does_not(self):
+		self.settings(booking="Draft", whatsapp="Draft")
+		for n in ("kamra", "fuera", "borrador"):
+			self.thread(self.th(n), count=1)
+		self.pull()
+		later = now_datetime() + timedelta(hours=PAUSE_CHECK)
+
+		with self.channex():
+			cmsg.reply(property=self.property, thread=self.th("kamra"), text="Le respondemos ya.")
+		row = self.row("ota", self.th("kamra"))
+		self.assertEqual((ac.effective_state(row), row.last_staff_reply_source), ("paused", "kamra"))
+		self.assertLess(abs(get_datetime(row.state_until) - (now_datetime() + timedelta(hours=24))),
+		                timedelta(minutes=10))
+		self.assertEqual(ac.effective_state(row, later), "active")
+
+		self.thread(self.th("fuera"), count=2, sender="property", at=_utc_now())  # from the extranet
+		self.pull()
+		row = self.row("ota", self.th("fuera"))
+		self.assertEqual((ac.effective_state(row), row.last_staff_reply_source), ("paused", "external"))
+		self.assertEqual(ac.effective_state(row, later), "active")
+
+		self.meta_line()
+		self.inbound("Hola")
+		whatsapp.reply(property=self.property, number=NUMBER, text="Hola, ¿en qué le ayudamos?")
+		row = self.row("whatsapp", f"+{NUMBER}")
+		self.assertEqual((ac.effective_state(row), row.last_staff_reply_source), ("paused", "kamra"))
+
+		args = {"property": self.property, "channel": "ota", "conversation": self.th("borrador")}
+		with self.channex():
+			draft = ac.suggest(**args, text="Sí, hay cuna.", meta={"turn_id": "t-1"})
+			with self.assertRaises(ac.AssistantConflict):
+				ac.send_draft(**args, draft_id="otro", text="Sí, hay cuna.")
+			out = ac.send_draft(**args, draft_id=draft["draft_id"], text="Sí, hay cuna sin cargo.")
+		row = self.row("ota", self.th("borrador"))
+		self.assertEqual((out["by"], ac.effective_state(row), row.last_staff_reply_at, row.draft_id),
+		                 ("assistant", "active", None, None))
+		self.assertIn(out["message_id"], json.loads(row.assistant_messages))
+
+	# --- (5) the key's scope ----------------------------------------------------
+
+	def test_the_guest_messages_scope_opens_the_contract_and_nothing_else(self):
+		self.assertFalse(sa.scope_roles(["guest.messages"]) & {"Hotel Admin", "System Manager", "Administrator"})
+		acct = self.service_account()
+		self.as_user(acct["user"])
+		account = sa.account_for()
+		allowed = ["assistant_conversations.context", "assistant_conversations.suggest",
+		           "assistant_conversations.send", "assistant_conversations.escalate",
+		           "assistant_conversations.no_reply_needed", "assistant_conversations.create_request",
+		           "assistant_conversations.media", "assistant_conversations.transcript",
+		           "apps.property_profile", "api.property_locale", "guest_booking.search",
+		           "api.booking_options"]
+		for dotted in allowed:
+			self.assertIsNone(sa.refusal(account, f"/api/method/kamra.{dotted}"), dotted)
+		refused = [f"/api/method/kamra.{BY_NAME[t].dotted}" for t in (
+			"guest_hold_booking", "guest_payment_link", "guest_confirm_booking", "find_reservations",
+			"stay_detail")]
+		refused += ["/api/method/kamra.channel_messages.reply", "/api/method/kamra.whatsapp.reply",
+		            "/api/method/kamra.assistant_conversations.send_draft", "/api/resource/Guest",
+		            "/api/method/kamra.whatsapp.media_file"]
+		for path in refused:
+			self.assertTrue(sa.refusal(account, path), path)
+		for tool in ("guest_hold_booking", "guest_payment_link", "guest_confirm_booking",
+		             "find_reservations", "stay_detail"):
+			self.assertTrue(sa.tool_refusal(BY_NAME[tool]), tool)
+		self.assertIsNone(sa.tool_refusal(BY_NAME["guest_search_stay"]))
+
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- fixture: a desk user
+		desk = "ia.recepcion@example.com"
+		if not frappe.db.exists("User", desk):
+			frappe.get_doc({"doctype": "User", "email": desk, "first_name": "Recepción", "enabled": 1,
+			                "send_welcome_email": 0, "roles": [{"role": "Front Desk"}]}).insert(
+				ignore_permissions=True)
+		self.as_user(desk)
+		with self.assertRaises(frappe.PermissionError):
+			ac.send(property=self.property, channel="ota", conversation=self.th("1"), text="Hola",
+			        idempotency_key="turn:1")
+
+	# --- (6) the hand-over ------------------------------------------------------
+
+	def test_escalate_hands_over_rings_with_the_reason_and_blocks_send_until_resume(self):
+		self.settings(booking="Auto")
+		self.thread(self.th("1"), count=1)
+		self.pull()
+		self.thread(self.th("1"), count=2)
+		self.assertEqual(self.pull()["rang"], 0)  # Auto and the assistant told: no bell yet
+		self.assertEqual(len(NOTICES), 1)
+		args = {"property": self.property, "channel": "ota", "conversation": self.th("1")}
+		self.assertEqual(ac.escalate(**args, reason="upset", summary="Se queja del ruido."),
+		                 {"state": "escalated"})
+		self.assertEqual([(b.subject, b.reference_name, b.route) for b in self.bells()],
+		                 [("Needs a person: the guest is upset", self.th("1"),
+		                   f"/ota-messages?thread={self.th('1')}")])
+		self.assertEqual(ac.detail(**args)["escalated_reason"], "upset")
+		with self.channex():
+			with self.assertRaises(ac.AssistantConflict):
+				ac.send(**args, text="Hola", idempotency_key="turn:2")
+			self.assertEqual(self.posts(), [])
+			ac.resume(**args)
+			self.assertFalse(ac.send(**args, text="Hola", idempotency_key="turn:2")["duplicate"])
+		self.assertEqual(len(self.posts()), 1)
+
+
+	# --- (6b) HR-391: the desk's answer to «missing information», once ---------
+
+	def test_the_desks_answer_to_missing_information_is_told_once_per_hand_over(self):
+		ANSWERS.clear()
+		hooks = {ac.STAFF_HOOK: [f"{__name__}.record_answer"]}
+		p = patch.object(ac, "_hook_paths", side_effect=lambda hook=ac.HOOK: hooks.get(hook, []))
+		p.start()
+		self.addCleanup(p.stop)
+		self.settings(booking="Draft")
+		tid = self.th("mi")
+		self.thread(tid, count=1)
+		self.pull()
+		args = {"property": self.property, "channel": "ota", "conversation": tid}
+
+		ac.escalate(**args, reason="missing_info", summary="Falta: horario del desayuno")
+		ac.staff_replied(self.property, "ota", tid, source="kamra", text="De 7 a 10")
+		row = self.row("ota", tid)
+		self.assertEqual(ANSWERS, [{"property": self.property, "channel": "ota", "conversation": tid,
+		                            "provider": "BookingCom", "missing": "Falta: horario del desayuno",
+		                            "source": "kamra", "at": ac._iso_local(row.last_staff_reply_at),
+		                            "text": "De 7 a 10"}])
+		ac.staff_replied(self.property, "ota", tid, source="external")  # the same hand-over: told already
+		self.assertEqual(len(ANSWERS), 1)
+
+		ac.escalate(**args, reason="topic", summary="Pide factura")  # not for missing information
+		ac.staff_replied(self.property, "ota", tid, source="kamra", text="Se la enviamos.")
+		self.assertEqual(len(ANSWERS), 1)
+
+		ac.resume(**args)  # later: a new hand-over, answered with the assistant's draft completed
+		draft = ac.suggest(**args, text="La cochera cuesta")
+		ac.escalate(**args, reason="missing_info", summary="Falta: precio de la cochera: hay un borrador.")
+		with self.channex():
+			out = ac.send_draft(**args, draft_id=draft["draft_id"], text="La cochera cuesta 10 USD por noche.")
+		self.assertEqual(len(ANSWERS), 2)
+		self.assertEqual(ANSWERS[1], {"property": self.property, "channel": "ota", "conversation": tid,
+		                              "provider": "BookingCom",
+		                              "missing": "Falta: precio de la cochera: hay un borrador.",
+		                              "source": "kamra", "at": out["at"],
+		                              "text": "La cochera cuesta 10 USD por noche."})
+		self.assertEqual(NOTICES, [])
+
+	# --- (7) second pass: the erasure and the assistant's own reply -------------
+
+	def test_erasing_a_whatsapp_guest_leaves_neither_their_draft_nor_their_number(self):
+		from kamra import privacy
+		self.settings(whatsapp="Draft")
+		self.meta_line()
+		guest = frappe.get_doc({"doctype": "Guest", "first_name": "Lucía", "last_name": "Inventada",
+		                        "phone": f"+{NUMBER}"}).insert(ignore_permissions=True).name
+		self.inbound("¿Tienen cochera?")  # no reservation: only the number ties it to the guest
+		number = f"+{NUMBER}"
+		self.assertEqual(self.row("whatsapp", number).guest, guest)
+		ac.suggest(property=self.property, channel="whatsapp", conversation=number, text="Sí, sin cargo.")
+
+		privacy.erase_guest(guest)
+		self.assertIsNone(self.row("whatsapp", number))
+		self.assertEqual(frappe.get_all(ac.DT, filters={"conversation": ("in", ac._forms(number))}), [])
+		self.assertEqual(frappe.get_all(ac.DT, filters={"draft_text": "Sí, sin cargo."}), [])
+
+	def test_the_assistants_own_reply_does_not_pause_it_and_a_staff_reply_from_outside_does(self):
+		self.settings(booking="Auto")
+		tid = self.th("a2")
+		self.fake.say(tid, "m-1", "guest", "Hola")
+		self.thread(tid, count=1)
+		self.pull()
+		self.fake.say(tid, "m-2", "guest", "¿Hay desayuno?")
+		self.thread(tid, count=2)
+		self.pull()
+		# the guest writes again, Channex has it, Kamra has not synced it, and the assistant answers
+		self.fake.say(tid, "m-3", "guest", "¿Y cochera?")
+		self.thread(tid, count=3)
+		args = {"property": self.property, "channel": "ota", "conversation": tid}
+		with self.channex():
+			ac.send(**args, text="Sí a las dos.", idempotency_key="turn:a2")
+		self.pull()  # Channex: one message more than told of, the hotel's last, with no id
+		row = self.row("ota", tid)
+		self.assertEqual((ac.effective_state(row), row.last_staff_reply_at), ("active", None))
+
+		at = _utc_now()
+		self.fake.say(tid, "m-staff", "property", "Le escribe recepción.", at)
+		self.thread(tid, count=5, sender="property", at=at)  # from the extranet
+		self.pull()
+		row = self.row("ota", tid)
+		self.assertEqual((ac.effective_state(row), row.last_staff_reply_source), ("paused", "external"))

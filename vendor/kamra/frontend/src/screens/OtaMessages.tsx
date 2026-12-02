@@ -14,6 +14,14 @@ import {
   whenLabel,
   type OtaThread,
 } from "../components/OtaMessagesCard"
+import {
+  AiMark,
+  AssistantPanel,
+  HandoffPill,
+  useAssistant,
+  useAssistantStates,
+  withDesk,
+} from "../components/AssistantDraft"
 
 /* The desk's inbox for the guest messages of Booking.com, Expedia and Airbnb
    (through Channex): conversations on the left, the open one on the right,
@@ -46,6 +54,9 @@ export default function OtaMessages() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const { states: aiStates, load: loadAiStates } = useAssistantStates("ota")
+  const assistant = useAssistant("ota", active)
+  const aiIds = new Set(assistant.detail?.assistant_message_ids ?? [])
 
   const threads = data?.threads ?? []
   const unanswered = threads.filter((th) => th.unanswered)
@@ -56,7 +67,8 @@ export default function OtaMessages() {
     call<ThreadsReply>("kamra.channel_messages.threads", { property })
       .then(setData)
       .catch((e) => setError(serverError(e)))
-  }, [property])
+    loadAiStates()
+  }, [property, loadAiStates])
 
   useEffect(() => {
     loadThreads()
@@ -107,6 +119,7 @@ export default function OtaMessages() {
       setDraft("")
       setMsgs((m) => [...m, sent])
       loadThreads()
+      assistant.reload() // the server paused the assistant and dropped its draft
     } catch (e) {
       setError(serverError(e))
     } finally {
@@ -202,6 +215,7 @@ export default function OtaMessages() {
                           <span className="flex min-w-0 items-center text-sm font-semibold text-zinc-800">
                             {th.unanswered && <UnansweredDot />}
                             <span className="truncate">{th.guest_name}</span>
+                            {withDesk(aiStates, "ota", th.thread) && <HandoffPill />}
                           </span>
                           <span className="shrink-0 text-[11px] text-zinc-400">{whenLabel(th.last_at)}</span>
                         </div>
@@ -281,12 +295,41 @@ export default function OtaMessages() {
                         m.sender === "property" ? "text-brand-100" : "text-zinc-400",
                       )}
                     >
-                      {m.sender === "property" ? `${t("Hotel")} · ${whenLabel(m.at)}` : whenLabel(m.at)}
+                      {m.sender === "property" ? (
+                        aiIds.has(m.id) ? (
+                          <>
+                            {t("Hotel")} · <AiMark onBrand /> · {whenLabel(m.at)}
+                          </>
+                        ) : (
+                          `${t("Hotel")} · ${whenLabel(m.at)}`
+                        )
+                      ) : (
+                        whenLabel(m.at)
+                      )}
                     </p>
                   </div>
                 ))}
                 <div ref={bottomRef} />
               </div>
+              {activeThread && active && assistant.detail && (
+                <AssistantPanel
+                  channel="ota"
+                  conversation={active}
+                  detail={assistant.detail}
+                  reload={() => {
+                    assistant.reload()
+                    loadAiStates()
+                  }}
+                  canSend
+                  onSent={(m) => {
+                    setMsgs((list) => [
+                      ...list,
+                      { id: m.message_id, sender: "property", text: m.text, at: m.at, attachments: [] },
+                    ])
+                    loadThreads()
+                  }}
+                />
+              )}
               {activeThread && (
                 <div className="border-t border-zinc-100 p-3">
                   <textarea

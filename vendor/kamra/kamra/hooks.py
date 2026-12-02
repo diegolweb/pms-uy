@@ -70,7 +70,9 @@ scheduler_events = {
 		               "kamra.recreation.expire_memberships"],
 		# 03:40 - the same for conversations: WhatsApp message text and AI
 		# assistant chats past the property's message retention period
-		"40 3 * * *": ["kamra.privacy.apply_message_retention"],
+		"40 3 * * *": ["kamra.privacy.apply_message_retention",
+		               # and the guest-messages assistant's drafts and hand-over summaries
+		               "kamra.assistant_conversations.prune"],
 		# 03:50 - finished kitchen print jobs (guest names on the ticket)
 		# are kept a week for reprints, then dropped
 		"50 3 * * *": ["kamra.printing.purge_old_jobs"],
@@ -92,7 +94,9 @@ scheduler_events = {
 		              # the OTA guest-message index per Channex connection (channel_messages)
 		              "kamra.channel_messages.enqueue_message_pulls",
 		              # the ARI outbox: what waited for its batch window, pause or retry
-		              "kamra.channel_ari.enqueue_ari_flushes"],
+		              "kamra.channel_ari.enqueue_ari_flushes",
+		              # a guest message the assistant left 5 minutes in Auto rings the desk
+		              "kamra.assistant_conversations.watch_pending"],
 		# 06:20 (03:20 in Montevideo on a UTC scheduler) - the ARI outbox's
 		# nightly sweep: only differences (the day entering the 500-day
 		# horizon, what a trigger missed); never a full sync on a timer
@@ -278,7 +282,9 @@ after_migrate = ["kamra.install.after_migrate"]
 # Every Kamra DocType linking a Property fails closed under the opt-in
 # kamra_strict_property_scope site setting; with it off these add nothing.
 _PROPERTY_SCOPED = (
-	"Agent Action Log", "AI Assistant Settings", "Allowance Request", "Banquet Checklist Template",
+	"Agent Action Log", "AI Assistant Settings", "Allowance Request", "Assistant Conversation",
+	"Assistant Knowledge Entry",
+	"Banquet Checklist Template",
 	"Banquet Dish", "Banquet Function Task", "Banquet Menu",
 	"Banquet Service Item", "Cancelled Invoice", "Cash Transfer", "Cashier", "Cashier Session", "Cashier Terminal",
 	"Cashier Transaction", "Channel ARI Outbox", "Channel Manager Connection", "Channel Message Thread", "Channel Restriction",
@@ -290,7 +296,8 @@ _PROPERTY_SCOPED = (
 	"Folio Reprint", "Group Booking", "Holiday Package", "Housekeeping Task", "Hurdle Rate",
 	"Indicator Month", "Ingredient", "Ingredient Ledger Entry", "Ingredient Stock", "Kamra Custom Report", "Kamra Notification", "Kamra Notification Read", "Kitchen Printer",
 	"Laundry Order", "Laundry Rate", "Lost And Found Item", "MCP OAuth Grant",
-	"Meal Plan", "Menu Item", "Night Audit Log", "Night Audit Run", "Outbound Webhook",
+	"Meal Plan", "Menu Item", "Messaging Assistant Settings", "Night Audit Log", "Night Audit Run",
+	"Outbound Webhook",
 	"Outbound Webhook Delivery", "Payment Gateway Settings",
 	"Petty Cash Voucher", "POS Order", "POS Outlet", "POS Table Reservation",
 	"Print Job",
@@ -365,6 +372,20 @@ for _dt, _events in {
 		_have = doc_events.setdefault(_dt, {}).get(_event)
 		doc_events[_dt][_event] = ([_have] if _have else []) + [f"kamra.notifications.{_fn}"]
 doc_events["Kamra Notification"] = {"after_insert": "kamra.realtime.notify"}
+
+# privacy.erase_guest ends with an `erase_guest` row: the guest-messages
+# assistant's drafts and summaries of that guest's conversations go too
+_have = doc_events["Agent Action Log"].get("after_insert")
+doc_events["Agent Action Log"]["after_insert"] = (
+	([_have] if isinstance(_have, str) else list(_have or []))
+	+ ["kamra.assistant_conversations.on_action_log"])
+# ...and the knowledge proposals that came from them (before the clean-up
+# above deletes the WhatsApp conversations they point to)
+_have = doc_events["Agent Action Log"].get("before_insert")
+doc_events["Agent Action Log"]["before_insert"] = (
+	([_have] if isinstance(_have, str) else list(_have or []))
+	+ ["kamra.assistant_knowledge.on_erase_guest"])
+del _have
 
 # A reservation booked/modified/cancelled moves availability, so fan the new
 # numbers out to the channel manager (Pipeline 1). Runs alongside the realtime

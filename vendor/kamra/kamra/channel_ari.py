@@ -659,11 +659,21 @@ def flush_outbox(connection: str) -> dict:
 		return result
 	try:
 		_flush(conn, rows, now, result)
-	except BaseException:
+	except BaseException as exc:
 		frappe.db.rollback()
 		_release(rows, reread=True)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- ari worker: an unexpected error gives the claimed rows back
-		raise
+		if not _lock_conflict(exc):
+			raise
+		# another transaction held or changed a row this pass needed (a booking
+		# taking the same naming series): nothing is wrong, the rows are back
+		# Pending and the every-minute sweep (enqueue_ari_flushes) sends them -
+		# a retry like the others, not an Error Log
+		frappe.logger("kamra.channel_ari").info(f"ARI flush {connection}: lock conflict, retried next pass: {exc}")
+		for kind in KINDS:
+			if "nothing" in result[kind] and any(r.status == "Pending" and r.kinds in ("both", kind) for r in rows):
+				result[kind] = {"retry": 60}
+		return result
 	_release(rows)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- ari worker: the rows left for a later pass
 	return result
@@ -718,7 +728,21 @@ def _flush(conn, rows: list, now: float, result: dict) -> None:
 		result[kind] = {"sent": len(changes)}
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- ari worker: what the provider accepted is recorded before the next call
 	if sent or failed:
-		_report(conn, sent, failed)
+		try:
+			_report(conn, sent, failed)
+		except Exception as exc:
+			if not _lock_conflict(exc):
+				raise
+			# what was sent is already committed: only the report lost the race, once more on a fresh snapshot
+			frappe.db.rollback()
+			_report(conn, sent, failed)
+
+
+def _lock_conflict(exc: BaseException) -> bool:
+	"""A deadlock, a changed-since-read row (MariaDB 1020, which Frappe raises
+	as QueryDeadlockError) or a lock wait timeout: a race with another
+	transaction that a later try gets through, not a failure."""
+	return isinstance(exc, (frappe.QueryDeadlockError, frappe.QueryTimeoutError))
 
 
 def _call_failed(conn, kind: str, krows: list, exc: Exception, now: float, bumped: set, result: dict,

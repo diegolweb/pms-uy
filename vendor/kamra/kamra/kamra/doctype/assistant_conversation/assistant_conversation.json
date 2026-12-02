@@ -1,0 +1,269 @@
+{
+ "doctype": "DocType",
+ "name": "Assistant Conversation",
+ "module": "Kamra",
+ "engine": "InnoDB",
+ "in_create": 1,
+ "track_changes": 0,
+ "description": "What the guest-messages assistant may do in one conversation (an OTA thread or a WhatsApp number): active, paused by the staff, or handed to the desk; its current draft and the messages it sent. Never the guest's text: only the hotel's draft and the hand-over summary, cleared after the message retention period.",
+ "field_order": [
+  "property",
+  "channel",
+  "conversation",
+  "provider",
+  "reservation",
+  "guest",
+  "column_break_a",
+  "state",
+  "state_until",
+  "escalated_reason",
+  "escalated_at",
+  "escalated_summary",
+  "answer_hooked_at",
+  "last_staff_reply_at",
+  "last_staff_reply_source",
+  "section_draft",
+  "draft_id",
+  "draft_at",
+  "draft_text",
+  "draft_meta",
+  "section_ids",
+  "assistant_messages",
+  "sent_keys",
+  "pending_since",
+  "pending_rung",
+  "last_event_id"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Property",
+   "read_only": 1,
+   "options": "Property",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "channel",
+   "fieldtype": "Select",
+   "label": "Channel",
+   "read_only": 1,
+   "options": "ota\nwhatsapp",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "conversation",
+   "fieldtype": "Data",
+   "label": "Conversation",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1,
+   "description": "The Channex thread id, or the WhatsApp number in E.164 with +."
+  },
+  {
+   "fieldname": "provider",
+   "fieldtype": "Data",
+   "label": "Provider",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "reservation",
+   "fieldtype": "Link",
+   "label": "Reservation",
+   "read_only": 1,
+   "options": "Reservation",
+   "search_index": 1
+  },
+  {
+   "fieldname": "guest",
+   "fieldtype": "Link",
+   "label": "Guest",
+   "read_only": 1,
+   "options": "Guest",
+   "search_index": 1,
+   "description": "The guest it is with (the WhatsApp number's, or the reservation's): erasing the guest deletes the WhatsApp rows and clears the drafts of the others."
+  },
+  {
+   "fieldname": "column_break_a",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "label": "State",
+   "read_only": 1,
+   "options": "active\npaused\nescalated",
+   "default": "active",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "state_until",
+   "fieldtype": "Datetime",
+   "label": "State Until",
+   "read_only": 1,
+   "description": "A pause after a staff reply ends here; empty on a pause from the inbox (until it is given back)."
+  },
+  {
+   "fieldname": "escalated_reason",
+   "fieldtype": "Data",
+   "label": "Escalated Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "escalated_at",
+   "fieldtype": "Datetime",
+   "label": "Escalated At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "escalated_summary",
+   "fieldtype": "Small Text",
+   "label": "Escalated Summary",
+   "read_only": 1
+  },
+  {
+   "fieldname": "answer_hooked_at",
+   "fieldtype": "Datetime",
+   "label": "Answer Hooked At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_staff_reply_at",
+   "fieldtype": "Datetime",
+   "label": "Last Staff Reply At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_staff_reply_source",
+   "fieldtype": "Select",
+   "label": "Last Staff Reply Source",
+   "read_only": 1,
+   "options": "\nkamra\nexternal"
+  },
+  {
+   "fieldname": "section_draft",
+   "fieldtype": "Section Break",
+   "label": "Draft"
+  },
+  {
+   "fieldname": "draft_id",
+   "fieldtype": "Data",
+   "label": "Draft ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "draft_at",
+   "fieldtype": "Datetime",
+   "label": "Draft At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "draft_text",
+   "fieldtype": "Small Text",
+   "label": "Draft Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "draft_meta",
+   "fieldtype": "Code",
+   "label": "Draft Meta",
+   "read_only": 1,
+   "options": "JSON"
+  },
+  {
+   "fieldname": "section_ids",
+   "fieldtype": "Section Break",
+   "label": "Assistant",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "assistant_messages",
+   "fieldtype": "Code",
+   "label": "Assistant Messages",
+   "read_only": 1,
+   "options": "JSON",
+   "description": "Ids of the last 200 messages the assistant sent (Channex message or WhatsApp Message)."
+  },
+  {
+   "fieldname": "sent_keys",
+   "fieldtype": "Code",
+   "label": "Sent Keys",
+   "read_only": 1,
+   "options": "JSON",
+   "description": "The last 100 idempotency keys of send, with their message id."
+  },
+  {
+   "fieldname": "pending_since",
+   "fieldtype": "Datetime",
+   "label": "Pending Since",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "pending_rung",
+   "fieldtype": "Check",
+   "label": "Pending Rung",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_event_id",
+   "fieldtype": "Data",
+   "label": "Last Event ID",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "reply_messages": 1,
+   "assistant_api": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "report": 1,
+   "reply_messages": 1
+  },
+  {
+   "role": "Front Desk",
+   "read": 1,
+   "report": 1,
+   "reply_messages": 1
+  },
+  {
+   "role": "Night Auditor",
+   "read": 1,
+   "report": 1,
+   "reply_messages": 1
+  },
+  {
+   "role": "Kamra Service Account",
+   "assistant_api": 1,
+   "select": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "title_field": "conversation",
+ "links": [],
+ "actions": [],
+ "states": [],
+ "allow_rename": 0,
+ "creation": "2026-11-30 22:00:00.000000",
+ "modified": "2026-12-02 10:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator"
+}

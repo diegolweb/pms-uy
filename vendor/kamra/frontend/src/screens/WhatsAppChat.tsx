@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { MessageCircle, Send, Settings2 } from "lucide-react"
-import { Link } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { Button } from "../components/ui/button"
 import { cn } from "../lib/utils"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import {
+  AiMark,
+  AssistantPanel,
+  HandoffPill,
+  whatsappKey,
+  useAssistant,
+  useAssistantStates,
+  withDesk,
+} from "../components/AssistantDraft"
 
 
 /* The desk's WhatsApp inbox - threads on the left, the conversation on
@@ -46,6 +55,7 @@ const fmtTime = (d: string) =>
 export default function WhatsAppChat() {
   const { t } = useT()
   const property = getCurrentProperty()
+  const [params, setParams] = useSearchParams()
   const [threads, setThreads] = useState<Thread[]>([])
   const [active, setActive] = useState<string | null>(null)
   const [msgs, setMsgs] = useState<Msg[]>([])
@@ -55,16 +65,43 @@ export default function WhatsAppChat() {
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const { states: aiStates, load: loadAiStates } = useAssistantStates("whatsapp")
+  const assistant = useAssistant("whatsapp", active)
+  const aiIds = new Set(assistant.detail?.assistant_message_ids ?? [])
+
+  // ?number= (the bell of "Needs a person", a link) opens that conversation:
+  // a number compared by digits (Meta stores it without the +), a BSUID as it is
+  const wanted = whatsappKey(params.get("number") ?? "")
+  const wantedRef = useRef(wanted)
+  wantedRef.current = wanted
 
   const loadThreads = useCallback(() => {
     call<Thread[]>("kamra.whatsapp.threads", { property })
       .then((t) => {
         setThreads(t)
         setLoaded(true)
-        setActive((a) => a ?? t[0]?.number ?? null)
+        setActive(
+          (a) =>
+            a ??
+            t.find((th) => wantedRef.current && whatsappKey(th.number) === wantedRef.current)?.number ??
+            t[0]?.number ??
+            null,
+        )
       })
       .catch((e) => setError(serverError(e)))
-  }, [property])
+    loadAiStates()
+  }, [property, loadAiStates])
+
+  useEffect(() => {
+    if (!wanted || (active && whatsappKey(active) === wanted)) return
+    const match = threads.find((th) => whatsappKey(th.number) === wanted)
+    if (match) setActive(match.number)
+  }, [wanted, threads, active])
+
+  function open(number: string) {
+    setActive(number)
+    setParams({ number: whatsappKey(number) }, { replace: true })
+  }
 
   const loadThread = useCallback(() => {
     if (!active) return
@@ -105,6 +142,7 @@ export default function WhatsAppChat() {
       })
       setDraft("")
       loadThread()
+      assistant.reload() // the server paused the assistant and dropped its draft
     } catch (e) {
       setError(serverError(e))
     } finally {
@@ -150,15 +188,16 @@ export default function WhatsAppChat() {
               {threads.map((thread) => (
                 <li key={thread.number}>
                   <button
-                    onClick={() => setActive(thread.number)}
+                    onClick={() => open(thread.number)}
                     className={cn(
                       "w-full px-4 py-3 text-left transition hover:bg-zinc-50",
                       active === thread.number && "bg-brand-50/60",
                     )}
                   >
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-sm font-semibold text-zinc-800">
-                        {thread.guest_name}
+                      <span className="flex min-w-0 items-center text-sm font-semibold text-zinc-800">
+                        <span className="truncate">{thread.guest_name}</span>
+                        {withDesk(aiStates, "whatsapp", thread.number) && <HandoffPill />}
                       </span>
                       <span className="shrink-0 text-[11px] text-zinc-400">
                         {fmtTime(thread.last_at)}
@@ -226,6 +265,11 @@ export default function WhatsAppChat() {
                         : "text-zinc-400",
                     )}
                   >
+                    {m.direction === "Outbound" && aiIds.has(m.name) && (
+                      <>
+                        <AiMark onBrand /> ·{" "}
+                      </>
+                    )}
                     {fmtTime(m.creation)}
                     {m.direction === "Outbound" && ` · ${translate(m.status)}`}
                   </p>
@@ -236,6 +280,22 @@ export default function WhatsAppChat() {
               ))}
               <div ref={bottomRef} />
             </div>
+            {active && assistant.detail && (
+              <AssistantPanel
+                channel="whatsapp"
+                conversation={active}
+                detail={assistant.detail}
+                reload={() => {
+                  assistant.reload()
+                  loadAiStates()
+                }}
+                canSend={sessionOpen}
+                onSent={() => {
+                  loadThread()
+                  loadThreads()
+                }}
+              />
+            )}
             <div className="border-t border-zinc-100 p-3">
               {!sessionOpen && (
                 <p className="mb-2 text-xs text-amber-700">
