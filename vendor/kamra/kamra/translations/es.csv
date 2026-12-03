@@ -1529,3 +1529,43 @@ the assistant is missing information,a la IA le falta información
 Unknown language: {0},Idioma desconocido: {0}
 Could not reach Channex. Try again in a moment.,No se pudo conectar con Channex. Prueba de nuevo en un momento.
 Via {0},Vía {0}
+"Inquiry, not booked yet","Consulta, aún sin reserva"
+the link went to the booking's email,el enlace salió al email de la reserva
+note added,nota agregada
+the payment link,el enlace de pago
+This booking is not paid yet: cancelling it is free.,Esta reserva todavía no está pagada: cancelarla no tiene costo.
+Change request not found.,No se encontró la solicitud de cambio.
+That change request is no longer open.,Esa solicitud de cambio ya no está abierta.
+Changes of this kind are off for this conversation.,Este tipo de cambio está apagado para esta conversación.
+This change needs the desk: send it as a draft.,Este cambio necesita a recepción: mándalo como borrador.
+The conversation is no longer linked to that booking.,La conversación ya no está vinculada a esa reserva.
+The price changed since it was proposed: propose it again.,El precio cambió desde que se propuso: vuelve a proponerlo.
+nothing was sent ({0}),no se envió nada ({0})
+Refund {0} by {1}: {2},Devolver {0} por {1}: {2}
+Free cancellation up to {0} days before arrival; after that the hotel's cancellation fee applies. Refunds go back by the same means of payment.,Cancelación sin costo hasta {0} días antes de la llegada; después se aplica el cargo de cancelación del hotel. Las devoluciones vuelven por el mismo medio de pago.
+cancelled free of charge,cancelada sin cargo
+That change is not waiting for the desk.,Ese cambio no está esperando a recepción.
+cancelled; what is left after the fee,cancelada; lo que queda tras el cargo
+"Only an applied change of arrival, note or dates can be undone.","Solo se puede deshacer un cambio aplicado de llegada, nota o fechas."
+The booking changed since; undo it from the booking.,La reserva cambió desde entonces; deshazlo desde la reserva.
+A night of the change is already charged; undo it from the booking.,Una noche del cambio ya está cargada; deshazlo desde la reserva.
+The arrival time must be HH:MM.,La hora de llegada tiene que ser HH:MM.
+Change applied by the assistant on {0}: {1},Cambio aplicado por el asistente en {0}: {1}
+A change the guest confirmed could not be applied on {0}: {1},No se pudo aplicar un cambio que confirmó el huésped en {0}: {1}
+"New dates up to {0} days before arrival, if there are rooms. The nights you keep keep their price and new nights are at today's price. If the total goes up you pay the difference before the change; if it goes down, the hotel refunds the difference.","Cambio de fechas hasta {0} días antes de la llegada, si hay lugar. Las noches que mantienes conservan su precio y las nuevas van al precio de hoy. Si el total sube, pagas la diferencia antes del cambio; si baja, el hotel te devuelve la diferencia."
+The guest says they did not ask for a change on {0},El huésped dice que no pidió un cambio en {0}
+paid when the change was no longer waiting for it,pagado cuando el cambio ya no lo esperaba
+No payment on this booking's folio covers the refund: refund it from the folio.,Ningún pago del folio de esta reserva cubre la devolución: devuélvela desde el folio.
+a paid change of dates was undone,se deshizo un cambio de fechas pagado
+The old dates are no longer free.,Las fechas anteriores ya no están libres.
+Unknown change: {0},Cambio desconocido: {0}
+A guest gave booking reference {0}: {1},Un huésped dio la referencia de reserva {0}: {1}
+The change can't go ahead now: {0},El cambio no puede seguir ahora: {0}
+New dates with a refund to approve on {0},Cambio de fechas con devolución para aprobar en {0}
+cancelled with a fee of {0},cancelada con un cargo de {0}
+A note has 1 to {0} characters.,Una nota tiene de 1 a {0} caracteres.
+Dates must be YYYY-MM-DD.,Las fechas tienen que ser AAAA-MM-DD.
+Cancellation with a fee to decide on {0},Cancelación con cargo para decidir en {0}
+A change with a refund was undone on {0}: the guest owes {1} again,Se deshizo un cambio con devolución en {0}: el huésped vuelve a deber {1}
+The booking changed since the guest confirmed ({0}): nothing was charged or cancelled. Handle it from the booking.,La reserva cambió desde que el huésped confirmó ({0}): no se cobró ni se canceló nada. Atiéndelo desde la reserva.
+The change this draft carries expired after {0} hours: send the draft without it or ask the assistant again.,El cambio de este borrador caducó a las {0} horas: envía el borrador sin él o pídeselo otra vez al asistente.

@@ -157,6 +157,15 @@ def _guest_name(reservation: str | None, provider: str | None, inquiry: bool = F
 	return name or _unknown_guest(provider, inquiry)
 
 
+def _bell_guest(reservation: str | None, provider: str | None, inquiry: bool = False) -> str:
+	"""Who the front-desk bell names (HR-412): an Airbnb inquiry is not a guest
+	yet, so its bell says it has no booking; the inbox row and header keep
+	"Via Airbnb"."""
+	if inquiry and not reservation:
+		return _("Inquiry, not booked yet")
+	return _guest_name(reservation, provider, inquiry)
+
+
 def _hotel_listings(conn, channel_id: str) -> frozenset | None:
 	"""The Airbnb listing ids Channex maps to this hotel on that channel,
 	cached LISTINGS_TTL s; None when Channex could not say (an error, a 429,
@@ -241,7 +250,7 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 				record(conn.property, "front-desk",
 				       _("New message from {0}: {1}").format(
 				           platform(provider),
-				           _guest_name(reservation, provider, provider == "AirBNB" and not booking_id)),
+				           _bell_guest(reservation, provider, provider == "AirBNB" and not booking_id)),
 				       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
 				rang = True
 		elif sender == "property":

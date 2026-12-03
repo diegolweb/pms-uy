@@ -14,7 +14,14 @@
   "mode_booking",
   "mode_expedia",
   "mode_airbnb",
-  "mode_whatsapp"
+  "mode_whatsapp",
+  "section_changes",
+  "changes_arrival",
+  "changes_dates",
+  "changes_cancel",
+  "column_break_changes",
+  "change_min_days",
+  "change_link_whatsapp"
  ],
  "fields": [
   {
@@ -75,6 +82,58 @@
    "default": "Off",
    "reqd": 1,
    "description": "Off, Draft or Auto for WhatsApp conversations."
+  },
+  {
+   "fieldname": "section_changes",
+   "fieldtype": "Section Break",
+   "label": "Changes to bookings",
+   "description": "What the assistant may change in a booking. Each is the lower of its own mode and the platform's; dates and cancellation only for bookings made on the hotel's website, on WhatsApp, and always after the holder confirms by a one-time link."
+  },
+  {
+   "fieldname": "changes_arrival",
+   "fieldtype": "Select",
+   "label": "Arrival time and notes",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft (applied when the desk sends the draft) or Auto (applied when the reply goes out), in the booking's own conversation."
+  },
+  {
+   "fieldname": "changes_dates",
+   "fieldtype": "Select",
+   "label": "New dates",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft or Auto: when the reply goes out the holder gets the link; the dates change only after they confirm (and pay any difference)."
+  },
+  {
+   "fieldname": "changes_cancel",
+   "fieldtype": "Select",
+   "label": "Cancellation",
+   "options": "Off\nDraft\nAuto",
+   "default": "Off",
+   "reqd": 1,
+   "description": "Off, Draft or Auto: the link goes only to the booking's email. Free cancellations Kamra applies; with a fee, a person decides."
+  },
+  {
+   "fieldname": "column_break_changes",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "change_min_days",
+   "fieldtype": "Int",
+   "label": "Days before arrival for a date change",
+   "default": "5",
+   "description": "New dates up to this many days before arrival (and the new arrival as far out); closer, the desk. During the stay, only adding nights."
+  },
+  {
+   "fieldname": "change_link_whatsapp",
+   "fieldtype": "Check",
+   "label": "Also send the link by WhatsApp",
+   "default": "1",
+   "description": "Besides the booking's email, the date-change link goes to the WhatsApp the guest writes from when it is exactly the booking's number. Cancelling: email only."
   }
  ],
  "permissions": [
@@ -113,7 +172,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-11-30 22:00:00.000000",
- "modified": "2026-11-30 22:00:00.000000",
+ "modified": "2026-12-03 10:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

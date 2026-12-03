@@ -59,11 +59,13 @@ def _aware(value):
 
 
 def create_link(settings, *, amount: float, currency: str, reference: str, description: str, customer: dict,
-                notes: dict, return_url: str | None = None) -> tuple[str, str]:
+                notes: dict, return_url: str | None = None, expires_at=None) -> tuple[str, str]:
 	"""(link_id, url) de un enlace que el servicio de cobros pide a Mercado Pago. `reference` es el folio.
 
 	`return_url` es adónde vuelve el huésped tras pagar cuando Kamra la pide (la reserva web: /kamra/book?booking=…,
-	HR-31); sin ella, `hr_payment_return_url` del sitio o la página /pago."""
+	HR-31); sin ella, `hr_payment_return_url` del sitio o la página /pago. `expires_at` es cuándo deja de cobrar cuando
+	Kamra lo pide (HR-398b: la diferencia de un cambio de fechas, a las 2 h, con la solicitud); sin él, la caducidad de la
+	retención de la reserva, si la tiene."""
 	if (currency or "").upper() not in CURRENCIES:
 		frappe.throw(texts.CURRENCY)
 	folio = frappe.get_doc("Folio", reference)
@@ -81,7 +83,7 @@ def create_link(settings, *, amount: float, currency: str, reference: str, descr
 			guest_name=customer.get("name") or folio.get("guest_name"),
 			guest_email=customer.get("email"),
 			return_url=return_url or frappe.conf.get("hr_payment_return_url") or get_url("/pago"),
-			expires_at=link_expires_at(now, _aware(hold)) if hold else None,
+			expires_at=link_expires_at(now, _aware(expires_at or hold)) if (expires_at or hold) else None,
 		)
 	except ValueError as e:
 		frappe.throw(texts.LINK_FAILED.format(reason=e))

@@ -708,6 +708,8 @@ def context(property: str, channel: str, conversation: str) -> dict:
 			"state": effective_state(row), "mode": mode_for(property, facts.provider),
 			"whatsapp_window_open": window,
 			"last_staff_reply_at": _iso_local(row.last_staff_reply_at) if row else None,
+			# what the assistant may propose here (kamra.assistant_changes)
+			"changes": assistant_changes().conversation_changes(property, facts),
 		},
 		"messages": messages,
 		"reservation": _stay(property, facts.reservation),
@@ -759,11 +761,19 @@ def transcript(property: str, channel: str, conversation: str, message_id: str, 
 	return {"message_id": row.name}
 
 
+def assistant_changes():
+	from kamra import assistant_changes as changes
+	return changes
+
+
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "assistant_api")
-def suggest(property: str, channel: str, conversation: str, text: str, meta=None) -> dict:
+def suggest(property: str, channel: str, conversation: str, text: str, meta=None,
+            change_request: str = "") -> dict:
 	"""Keep (or replace) the conversation's draft for the desk. Draft or
-	Auto, and the conversation active; else 409."""
+	Auto, and the conversation active; else 409. change_request (from
+	assistant_changes.propose_change) rides on the draft: sending it runs
+	the change, discarding it rejects it."""
 	text, meta = _text(text), _meta(meta)
 	facts = _conversation(property, channel, conversation)
 	if mode_for(property, facts.provider) == "off":
@@ -774,6 +784,8 @@ def suggest(property: str, channel: str, conversation: str, text: str, meta=None
 	if effective_state(row) != "active":
 		_conflict(_("The conversation is with the desk now."))
 	draft_id = frappe.generate_hash(length=16)
+	if change_request:
+		assistant_changes().attach(property, facts, change_request, draft_id)
 	frappe.db.set_value(DT, name, {"draft_id": draft_id, "draft_text": text, "draft_meta": meta,
 	                               "draft_at": now_datetime(), **_PENDING_CLEARED})
 	return {"draft_id": draft_id}
@@ -782,10 +794,12 @@ def suggest(property: str, channel: str, conversation: str, text: str, meta=None
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "assistant_api")
 def send(property: str, channel: str, conversation: str, text: str, meta=None,
-         idempotency_key: str = "") -> dict:
+         idempotency_key: str = "", change_request: str = "") -> dict:
 	"""Send the reply through the channel, marked as the assistant's. Only
 	in Auto and with the conversation active (else 409); once per
-	idempotency_key; 502 if the channel does not take it."""
+	idempotency_key; 502 if the channel does not take it. With
+	change_request the change runs first (it needs Auto too): if it no
+	longer holds, 409 and nothing is sent; `change` says where it stands."""
 	text, _meta_value = _text(text), _meta(meta)
 	key = str(idempotency_key or "").strip()[:140]
 	facts = _conversation(property, channel, conversation)
@@ -801,10 +815,15 @@ def send(property: str, channel: str, conversation: str, text: str, meta=None,
 		_conflict(_("Only Auto mode sends without the desk."))
 	if effective_state(row) != "active":
 		_conflict(_("The conversation is with the desk now."))
+	change = assistant_changes().execute(property, facts, change_request, by="assistant", auto=True) \
+		if change_request else None
 	message_id, _at = _deliver(facts, text)
 	frappe.db.set_value(DT, name, {**_remember(row, message_id, key), **_DRAFT_CLEARED,
 	                               **_PENDING_CLEARED})
-	return {"message_id": message_id, "duplicate": False}
+	out = {"message_id": message_id, "duplicate": False}
+	if change:
+		out["change"] = change
+	return out
 
 
 def _reason_label(reason: str) -> str:
@@ -855,6 +874,11 @@ def escalate(property: str, channel: str, conversation: str, reason: str, summar
 	facts = _conversation(property, channel, conversation)
 	name = _ensure(property, facts.channel, facts.conversation, facts.provider, facts.reservation,
 	               facts.get("guest"))
+	row = frappe.db.get_value(DT, name, "*", as_dict=True, for_update=True)
+	if effective_state(row) == "paused" and not row.state_until:
+		# the desk paused it from the inbox: it is theirs until they give it
+		# back - a hand-over would end that pause on its own after 24 hours
+		_conflict(_("The conversation is with the desk now."))
 	frappe.db.set_value(DT, name, {"state": "escalated", "state_until": None,
 	                               "escalated_reason": reason, "escalated_summary": summary or None,
 	                               "escalated_at": now_datetime(), **_PENDING_CLEARED})
@@ -970,28 +994,45 @@ def _current_draft(property: str, channel: str, conversation: str, draft_id: str
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "reply_messages")
-def send_draft(property: str, channel: str, conversation: str, draft_id: str, text: str) -> dict:
+def send_draft(property: str, channel: str, conversation: str, draft_id: str, text: str,
+               drop_change: int = 0) -> dict:
 	"""Send the draft (as edited) through the channel like the reply box,
 	marked as the assistant's; the draft goes. No pause: it is the
 	assistant's reply, approved. Draft or Auto; 409 if draft_id is not the
-	current one."""
+	current one. A change the draft carries runs now (409 and nothing sent
+	if it no longer holds; ChangeExpired if it expired); drop_change=1 sends
+	the text and rejects it."""
 	text = _text(text)
 	facts, row = _current_draft(property, channel, conversation, draft_id)
 	if mode_for(property, facts.provider) == "off":
 		_conflict(_("The assistant is off for this conversation."))
+	changes = assistant_changes()
+	request = changes.drafted(property, facts, row.draft_id)
+	change = None
+	if request and cint(drop_change):
+		changes.reject(request, "the desk sent the draft without it", frappe.session.user)
+	elif request:
+		changes.still_open(request)  # 409 ChangeExpired: the text would promise a link that never goes
+		change = changes.execute(property, facts, request, by=frappe.session.user, auto=False)
 	message_id, at = _deliver(facts, text)
 	# a hand-over for missing information answered with the assistant's draft, completed
 	answered = _staff_answer(row, source="kamra", at=at, text=text, now=now_datetime())
 	frappe.db.set_value(DT, row.name, {**_remember(row, message_id), **_DRAFT_CLEARED,
 	                                   **_PENDING_CLEARED, **answered})
-	return {"message_id": message_id, "sender": "property", "by": "assistant", "text": text,
-	        "at": _iso_local(at)}
+	out = {"message_id": message_id, "sender": "property", "by": "assistant", "text": text,
+	       "at": _iso_local(at)}
+	if change:
+		out["change"] = change
+	return out
 
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "reply_messages")
 def discard_draft(property: str, channel: str, conversation: str, draft_id: str) -> dict:
-	_facts_, row = _current_draft(property, channel, conversation, draft_id)
+	facts, row = _current_draft(property, channel, conversation, draft_id)
+	request = assistant_changes().drafted(property, facts, row.draft_id)
+	if request:
+		assistant_changes().reject(request, "the desk discarded the draft", frappe.session.user)
 	frappe.db.set_value(DT, row.name, _DRAFT_CLEARED)
 	return {"ok": True}
 
@@ -1064,6 +1105,8 @@ def prune() -> None:
 		for name in frappe.get_all(DT, pluck="name", filters={
 				"property": prop, "escalated_at": ("<", cutoff), "escalated_summary": ("is", "set")}):
 			frappe.db.set_value(DT, name, "escalated_summary", None, update_modified=False)
+	for prop in frappe.get_all(assistant_changes().DT, pluck="property", distinct=True):
+		assistant_changes().prune(prop, add_to_date(now, days=-days.get(prop, RETENTION_DAYS)))
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler: persist the nightly clean-up
 
 
@@ -1085,6 +1128,8 @@ def on_action_log(doc, method=None) -> None:
 			rows += frappe.get_all(DT, filters={"reservation": ("in", reservations)},
 			                       fields=["name", "channel"])
 		gone = {r.name for r in rows if r.channel == "whatsapp"}
+		numbers = frappe.get_all(DT, filters={"name": ("in", list(gone))}, pluck="conversation") if gone else []
+		assistant_changes().erase(reservations, numbers)
 		if gone:
 			frappe.db.delete(DT, {"name": ("in", list(gone))})
 		for name in {r.name for r in rows} - gone:

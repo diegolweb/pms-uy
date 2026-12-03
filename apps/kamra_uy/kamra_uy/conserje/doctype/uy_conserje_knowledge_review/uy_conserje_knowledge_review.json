@@ -1,0 +1,119 @@
+{
+ "actions": [],
+ "autoname": "field:entry",
+ "creation": "2026-12-03 12:00:00.000000",
+ "description": "La revisión automática de cada ficha de «Lo que sabe la IA» (HR-397): lo que encontró y si alguien que puede aprobar la marcó como revisada. La escribe kamra_uy.conserje.knowledge al guardar la ficha.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "entry",
+  "property",
+  "question",
+  "column_break_review",
+  "findings",
+  "reviewed",
+  "reviewed_by",
+  "reviewed_at",
+  "text_hash"
+ ],
+ "fields": [
+  {
+   "fieldname": "entry",
+   "fieldtype": "Data",
+   "label": "Ficha",
+   "reqd": 1,
+   "unique": 1,
+   "length": 140,
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "El nombre de la ficha en «Lo que sabe la IA»."
+  },
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "question",
+   "fieldtype": "Small Text",
+   "label": "Pregunta o tema",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_review",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "findings",
+   "fieldtype": "Data",
+   "label": "Lo que encontró la revisión",
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "link: enlace que no es del hotel · email: email ajeno · phone: teléfono u otro número largo ajeno · reference: referencia de reserva o de huésped · instruction: frase dirigida a la IA."
+  },
+  {
+   "fieldname": "reviewed",
+   "fieldtype": "Check",
+   "label": "Revisada",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Márcala si leíste la ficha y está bien así: entonces se puede aprobar sin editarla. Si después cambia el texto, hay que revisarla otra vez."
+  },
+  {
+   "fieldname": "reviewed_by",
+   "fieldtype": "Link",
+   "label": "Revisada por",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reviewed_at",
+   "fieldtype": "Datetime",
+   "label": "Revisada el",
+   "read_only": 1
+  },
+  {
+   "fieldname": "text_hash",
+   "fieldtype": "Data",
+   "label": "Huella del texto revisado",
+   "read_only": 1,
+   "hidden": 1,
+   "length": 64
+  }
+ ],
+ "in_create": 1,
+ "links": [],
+ "modified": "2026-12-03 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Conserje",
+ "name": "UY Conserje Knowledge Review",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "write": 1,
+   "report": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "question",
+ "track_changes": 0
+}

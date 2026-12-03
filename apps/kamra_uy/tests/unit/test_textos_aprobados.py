@@ -40,6 +40,16 @@ def test_los_textos_de_hr374_estan_en_los_tres_idiomas_y_encendidos_con_su_ok() 
 		assert all(v.strip() for v in texts.BORRADORES[idioma].values()), idioma
 
 
+def test_los_textos_de_hr400_son_borradores_declarados_en_los_tres_idiomas() -> None:
+	# los declara su fichero (BORRADORES_DECLARADOS); no se mezclan con los aprobados y están completos en es, pt y en
+	assert "notifications/cambio.py" in BORRADORES_DECLARADOS
+	claves = set(texts.CAMBIO["es"])
+	assert claves and not claves & set(texts.TEXTOS["es"]), "un borrador no se mezcla con los aprobados"
+	for idioma in ("es", "pt", "en"):
+		assert set(texts.CAMBIO[idioma]) == claves, idioma
+		assert all(v.strip() for v in texts.CAMBIO[idioma].values()), idioma
+
+
 def test_cada_texto_del_correo_lleva_su_fuente() -> None:
 	assert set(texts.FUENTES) == set(texts.TEXTOS["es"])
 	assert set(texts.FUENTES.values()) == {"HR-175", "D-HR-48"}
@@ -57,7 +67,11 @@ def test_los_de_la_web_siguen_siendo_los_que_el_correo_copia_de_reservar_md() ->
 
 # HR-374 (D-HR-44): solo el fichero que declara los borradores de su tanda; se quita cuando BORRADORES_OK pase a True. En
 # los demás, el nombre del interruptor (texts.BORRADORES, texts.BORRADORES_OK) no es una marca: un texto pendiente sí.
-BORRADORES_DECLARADOS = {"notifications/texts.py"}
+# HR-400 (fase 3, D-HR-102): sus textos, texts.CAMBIO, son de verdad borradores para la tanda del fundador antes de
+# producción, y cambio.py, el que los envía, lo declara. En producción no sale ninguno mientras las gestiones sigan en
+# «Off» en los ajustes del asistente; en dev sí salen (la medida de HR-403). Cuando él los apruebe, texts.CAMBIO pasa a
+# los aprobados (TEXTOS, con su fuente) y «notifications/cambio.py» sale de esta exención.
+BORRADORES_DECLARADOS = {"notifications/texts.py", "notifications/cambio.py"}
 INTERRUPTOR = re.compile(r"\btexts\.BORRADORES(_OK)?\b")
 # HR-405: en el conserje, «borrador» es el borrador de respuesta que la IA deja a recepción, no un texto que espere el OK
 # del fundador. Se exime SOLO su formato literal (services/conserje/src/turn/turn.ts:539, «: hay un borrador.»), y SOLO

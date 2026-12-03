@@ -106,6 +106,16 @@ SCOPES: dict[str, dict] = {
 		         "assistant_conversations.media", "assistant_conversations.transcript",
 		         "apps.property_profile", "api.property_locale"),
 	},
+	# the same assistant proposing a change to the conversation's booking
+	# (kamra.assistant_changes): it only proposes - Kamra picks the booking,
+	# prices it and applies it after the reply goes out and the holder
+	# confirms. Nothing else: no apply, no approve, no undo, no link.
+	"guest.changes": {
+		"label": "Propose changes to the conversation's booking (arrival time, a note, new dates, "
+		         "a cancellation); Kamra decides and applies them",
+		"tools": (),
+		"rest": ("assistant_changes.propose_change",),
+	},
 }
 
 # harmless calls any key may make (a client checking its key works)

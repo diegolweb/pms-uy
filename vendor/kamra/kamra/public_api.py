@@ -1376,6 +1376,76 @@ def booking_payment_link(token: str, return_url: str = "") -> dict:
 	return {"payment_url": url, "payment_expires_on": _zoned(res.hold_expires_on)}
 
 
+# --- A change the guest-messages assistant proposed, confirmed by the holder
+# (kamra.assistant_changes). The page reads the token from the address's #,
+# shows the change after a GET and confirms only by POST: mail filters open
+# links, they do not post forms.
+
+
+def _change_refused(code: str) -> dict:
+	"""403 invalid / used / expired / stale, 409 unavailable - without
+	throwing, so what the request recorded (a failed change, its bell) stays."""
+	frappe.local.response.http_status_code = 409 if code == "unavailable" else 403
+	return {"code": code}
+
+
+def _change_by_token(token: str, *, lock: bool = False):
+	from kamra import assistant_changes
+
+	return assistant_changes.by_token(token, lock=lock)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=3600)
+def change_view(token: str) -> dict:
+	"""What the holder is asked to confirm: the booking reference, their
+	first name, the stay now and after, the difference, the fee, what really
+	goes back (refund), the hotel's terms, the request's state and when the
+	link expires. Nothing changes. POST with the token in the body: in a
+	GET's query it would land in the web server's access log."""
+	from kamra import assistant_changes
+
+	doc, code = _change_by_token(token)
+	if code in ("invalid", "expired", "stale"):
+		return _change_refused(code)  # "used": the page shows where the request stands
+	return assistant_changes.view(doc)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=3600)
+def change_confirm(token: str, seen_total=None, return_url: str = "") -> dict:
+	"""The holder confirms (once). Re-priced now: a total other than
+	seen_total comes back as price_changed with the new preview and nothing
+	happens. Else applied, awaiting_payment (with the link to pay the
+	difference first) or needs_staff (money back or a fee: a person)."""
+	from kamra import assistant_changes
+
+	doc, code = _change_by_token(token, lock=True)
+	if code:
+		return _change_refused(code)
+	back = None
+	if (return_url or "").strip():
+		back = _return_url(return_url, booking_status_token(doc.reservation))
+	with act_as(GUEST_AGENT):
+		out = assistant_changes.confirm(doc, seen_total, back)
+	if out.get("error"):
+		return _change_refused(out["error"])
+	return out
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=3600)
+def change_reject(token: str) -> dict:
+	"""«It wasn't me»: the request is void and the desk's bell rings."""
+	from kamra import assistant_changes
+
+	doc, code = _change_by_token(token, lock=True)
+	if code:
+		return _change_refused(code)
+	with act_as(GUEST_AGENT):
+		return assistant_changes.holder_rejects(doc)
+
+
 @frappe.whitelist(allow_guest=True)
 def access_info(token: str):
 	"""Guest access instructions when gates pass (precheckin token)."""

@@ -76,7 +76,11 @@ class SeedTestCase(KnowledgeCase):
 		gone = frappe.db.get_value(ak.DT, {"property": PROP, "reference": items[0]["reference"]}, "name")
 		frappe.delete_doc(ak.DT, gone)
 		self.assertEqual(knowledge.seed(PROP, force=1), {"creadas": 1, "ya_estaban": len(items) - 1})
-		self.assertEqual(knowledge.approve(PROP), {"aprobadas": len(items) - empty, "sin_respuesta": empty})
+		# la revisión de HR-397 deja pendiente lo que lleve contactos que no son del hotel: aquí, los de la siembra lo son
+		frappe.db.set_value("Property", PROP, "email", "reservas@hotelrooseveltpunta.com")
+		frappe.db.set_value(outbox.SETTINGS, PROP, "hotel_phones_extra", "+598 9370 0402")
+		self.assertEqual(knowledge.approve(PROP), {"aprobadas": len(items) - empty, "sin_respuesta": empty,
+		                                           "para_revisar": 0})
 		text = self.knowledge()
 		self.assertIn(f"## {items[0]['question']}\n{items[0]['answer']}", text)
 		for i in items:

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Pause, Pencil, Send, Sparkles, Trash2, Undo2 } from "lucide-react"
-import { call, getCurrentProperty, serverError } from "../lib/api"
+import { call, conversationChanges, getCurrentProperty, serverError } from "../lib/api"
 import { useAuth } from "../lib/auth"
 import { Button } from "./ui/button"
 import { cn } from "../lib/utils"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import { ChangeCard, ChangeList, useConversationChanges } from "./AssistantChange"
 
 /* The messaging assistant, as the desk sees it in the two inboxes (OTA
    messages and WhatsApp): the draft it proposes (send, edit or discard), the
-   strip with its state (pause it, give the conversation back), the "AI" mark
-   on what it sent and the "With the desk" tag of the list. All of it is for
+   strip with its state (pause it, give the conversation back), the changes
+   to a booking it proposes (AssistantChange: the one the draft carries goes
+   with it or without it), the "AI" mark on what it sent and the "With the
+   desk" tag of the list. All of it is for
    the staff only: nothing here changes the text that reaches the guest.
    Server: kamra.assistant_conversations (states, detail, send_draft,
    discard_draft, pause, resume), behind Assistant Conversation/reply_messages. */
@@ -33,6 +36,9 @@ export type AssistantStates = Record<
 
 const METHOD = "kamra.assistant_conversations"
 const DETAIL_EVERY_MS = 15_000
+
+/** An error already in the desk's words (shown as is, not through serverError). */
+class DeskNotice extends Error {}
 
 /** A WhatsApp number as digits only: Meta stores it without the +, the
  *  assistant keeps it in E.164 with it. */
@@ -221,6 +227,7 @@ export function AssistantPanel({
   useEffect(() => setError(null), [conversation])
 
   const args = { property, channel, conversation: assistantKey(channel, conversation) }
+  const changes = useConversationChanges(channel, args.conversation, draftId, detail)
 
   async function act(fn: () => Promise<void>) {
     setBusy(true)
@@ -228,26 +235,47 @@ export function AssistantPanel({
     try {
       await fn()
     } catch (e) {
-      setError(serverError(e))
+      setError(e instanceof DeskNotice ? e.message : serverError(e))
     } finally {
       setBusy(false)
       reload()
     }
   }
 
-  const sendDraft = () =>
+  // the change the draft carries runs as it goes out (409 and nothing sent if
+  // it no longer holds); withoutChange sends the text and drops the change
+  const sendDraft = (withoutChange = false) =>
     act(async () => {
       if (!draft) return
       const body = (editing ? text : draft.text).trim()
       if (!body) return
-      const sent = await call<{ message_id: string; text: string; at: string | null }>(`${METHOD}.send_draft`, {
-        ...args,
-        draft_id: draft.draft_id,
-        text: body,
-      })
+      let sent: { message_id: string; text: string; at: string | null }
+      try {
+        sent = await call<{ message_id: string; text: string; at: string | null }>(`${METHOD}.send_draft`, {
+          ...args,
+          draft_id: draft.draft_id,
+          text: body,
+          ...(withoutChange ? { drop_change: 1 } : {}),
+        })
+      } catch (e) {
+        // a 409 because the change the draft carried expired (24 h unsent):
+        // nothing went out, and the desk is told so in plain words
+        if ((e as { status?: number }).status === 409 && (await changeExpired(draft.draft_id)))
+          throw new DeskNotice(t("The change in this draft expired and nothing was sent. Discard the draft or write the reply yourself."))
+        throw e
+      }
       setEditing(false)
       onSent({ message_id: sent.message_id, text: sent.text, at: sent.at })
     })
+  async function changeExpired(draftId: string): Promise<boolean> {
+    if (!property) return false
+    try {
+      const rows = await conversationChanges(property, channel, args.conversation)
+      return rows.some((r) => r.draft_id === draftId && r.state === "expired")
+    } catch {
+      return false
+    }
+  }
   const discardDraft = () =>
     act(async () => {
       if (!draft) return
@@ -259,7 +287,7 @@ export function AssistantPanel({
   const { state, mode } = detail
   // off and active: the assistant is not in this conversation, nothing to pause
   const showStrip = !(mode === "off" && state === "active")
-  if (!showStrip && !draft) return null
+  if (!showStrip && !draft && !changes.cards.length) return null
 
   return (
     <div className="border-t border-zinc-100">
@@ -303,6 +331,8 @@ export function AssistantPanel({
         </div>
       )}
 
+      <ChangeList cards={changes.cards} onChanged={reload} />
+
       {draft && (
         <div className="border-t border-brand-100 bg-brand-50/40 p-3">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-brand-700">
@@ -321,14 +351,29 @@ export function AssistantPanel({
               {draft.text}
             </p>
           )}
+          {changes.attached && (
+            <div className="mt-2">
+              <ChangeCard change={changes.attached} onChanged={reload} attached />
+            </div>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button
               disabled={busy || !canSend || mode === "off" || !(editing ? text : draft.text).trim()}
-              onClick={sendDraft}
+              onClick={() => sendDraft()}
             >
               <Send className="size-4" aria-hidden />
               {t("Send")}
             </Button>
+            {changes.attached && (
+              <Button
+                variant="outline"
+                className="whitespace-nowrap"
+                disabled={busy || !canSend || mode === "off" || !(editing ? text : draft.text).trim()}
+                onClick={() => sendDraft(true)}
+              >
+                {t("Send without the change")}
+              </Button>
+            )}
             {editing ? (
               <Button variant="outline" disabled={busy} onClick={() => setEditing(false)}>
                 {t("Cancel")}

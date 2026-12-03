@@ -256,6 +256,118 @@ BORRADORES = {
 }
 
 
+# HR-400, los textos NUEVOS de las gestiones de la IA (fase 3; el fundador las pidió el 01-12, D-HR-102): el correo con el
+# enlace para confirmar un cambio de fechas o una cancelación, el mismo enlace por WhatsApp (C-1 = b, solo fechas) y el
+# correo «Cambio aplicado». Son BORRADORES para su tanda de textos antes de producción: no frenan el trabajo, y en
+# producción no sale ninguno mientras las gestiones sigan en «Off» en los ajustes del asistente (lo enciende su sí); en
+# dev sí salen. Los declara cambio.py, exento por eso en la guarda tests/unit/test_textos_aprobados.py: cuando él los
+# apruebe, pasan a los aprobados (TEXTOS, con su fuente) y cambio.py sale de esa exención.
+# «{enlace}» es el enlace de un solo uso: solo va en el WhatsApp; en el correo va en el botón y nunca en el texto.
+CAMBIO = {
+	"es": {
+		"asunto_enlace_dates": "Confirma el cambio de fechas de tu reserva en {hotel}",
+		"asunto_enlace_cancel": "Confirma la cancelación de tu reserva en {hotel}",
+		"titulo_enlace_dates": "Confirma el cambio de fechas",
+		"titulo_enlace_cancel": "Confirma la cancelación",
+		"intro_enlace_dates": "Nos pediste cambiar las fechas de tu reserva. En este enlace ves el precio y las "
+		                      "condiciones, y nada cambia hasta que lo confirmes.",
+		"intro_enlace_cancel": "Nos pediste cancelar tu reserva. En este enlace ves si tiene algún cargo, y nada "
+		                       "cambia hasta que lo confirmes.",
+		"fechas_ahora": "Fechas de ahora",
+		"fechas_nuevas": "Fechas nuevas",
+		"boton_enlace": "Ver y confirmar",
+		"vigencia": "El enlace vale 24 horas y una sola vez.",
+		"no_lo_pediste": "Si no lo pediste tú, no hagas nada: tu reserva sigue igual. Y si quieres, escríbenos.",
+		"whatsapp_dates": "Para confirmar el cambio de fechas de tu reserva {referencia}, abre este enlace (vale 24 horas "
+		                  "y una sola vez): {enlace}",
+		"asunto_aplicado": "Cambio aplicado en tu reserva en {hotel}",
+		"titulo_aplicado": "Cambio aplicado",
+		"intro_aplicado_dates": "Cambiamos las fechas de tu reserva, como confirmaste.",
+		"intro_aplicado_cancel": "Cancelamos tu reserva, como confirmaste.",
+		"intro_aplicado_arrival": "Anotamos tu hora de llegada.",
+		"intro_aplicado_note": "Anotamos tu pedido para el hotel.",
+		"antes": "Antes",
+		"ahora": "Ahora",
+		"total_nuevo": "Total nuevo",
+		"pagaste_diferencia": "Pagaste la diferencia",
+		"te_devolvemos": "Te devolvemos",
+		"devolucion_medio": "La devolución vuelve por el mismo medio de pago.",
+		"sin_cargo": "Sin cargo",
+		"hora_llegada": "Hora de llegada",
+		"tu_pedido": "Tu pedido",
+		"no_fuiste_tu": "Si no fuiste tú, escríbenos.",
+	},
+	"pt": {
+		"asunto_enlace_dates": "Confirme a troca de datas da sua reserva no {hotel}",
+		"asunto_enlace_cancel": "Confirme o cancelamento da sua reserva no {hotel}",
+		"titulo_enlace_dates": "Confirme a troca de datas",
+		"titulo_enlace_cancel": "Confirme o cancelamento",
+		"intro_enlace_dates": "Você pediu para trocar as datas da sua reserva. Neste link você vê o preço e as "
+		                      "condições, e nada muda até você confirmar.",
+		"intro_enlace_cancel": "Você pediu para cancelar a sua reserva. Neste link você vê se há alguma cobrança, e "
+		                       "nada muda até você confirmar.",
+		"fechas_ahora": "Datas atuais",
+		"fechas_nuevas": "Datas novas",
+		"boton_enlace": "Ver e confirmar",
+		"vigencia": "O link vale por 24 horas e uma única vez.",
+		"no_lo_pediste": "Se não foi você que pediu, não faça nada: a sua reserva continua igual. E, se quiser, fale "
+		                 "com a gente.",
+		"whatsapp_dates": "Para confirmar a troca de datas da sua reserva {referencia}, abra este link (vale por 24 horas "
+		                  "e uma única vez): {enlace}",
+		"asunto_aplicado": "Alteração feita na sua reserva no {hotel}",
+		"titulo_aplicado": "Alteração feita",
+		"intro_aplicado_dates": "Trocamos as datas da sua reserva, como você confirmou.",
+		"intro_aplicado_cancel": "Cancelamos a sua reserva, como você confirmou.",
+		"intro_aplicado_arrival": "Anotamos o seu horário de chegada.",
+		"intro_aplicado_note": "Anotamos o seu pedido para o hotel.",
+		"antes": "Antes",
+		"ahora": "Agora",
+		"total_nuevo": "Novo total",
+		"pagaste_diferencia": "Você pagou a diferença",
+		"te_devolvemos": "Vamos devolver",
+		"devolucion_medio": "O reembolso volta pelo mesmo meio de pagamento.",
+		"sin_cargo": "Sem custo",
+		"hora_llegada": "Horário de chegada",
+		"tu_pedido": "Seu pedido",
+		"no_fuiste_tu": "Se não foi você, fale com a gente.",
+	},
+	"en": {
+		"asunto_enlace_dates": "Confirm the new dates of your booking at {hotel}",
+		"asunto_enlace_cancel": "Confirm the cancellation of your booking at {hotel}",
+		"titulo_enlace_dates": "Confirm your new dates",
+		"titulo_enlace_cancel": "Confirm your cancellation",
+		"intro_enlace_dates": "You asked us to change the dates of your booking. This link shows you the price and "
+		                      "the terms, and nothing changes until you confirm.",
+		"intro_enlace_cancel": "You asked us to cancel your booking. This link shows you whether there is a charge, "
+		                       "and nothing changes until you confirm.",
+		"fechas_ahora": "Current dates",
+		"fechas_nuevas": "New dates",
+		"boton_enlace": "Review and confirm",
+		"vigencia": "The link works for 24 hours and only once.",
+		"no_lo_pediste": "If you did not ask for this, do nothing: your booking stays as it is. And if you like, get "
+		                 "in touch.",
+		"whatsapp_dates": "To confirm the new dates of your booking {referencia}, open this link (it works for 24 hours "
+		                  "and only once): {enlace}",
+		"asunto_aplicado": "Change made to your booking at {hotel}",
+		"titulo_aplicado": "Change made",
+		"intro_aplicado_dates": "We changed the dates of your booking, as you confirmed.",
+		"intro_aplicado_cancel": "We cancelled your booking, as you confirmed.",
+		"intro_aplicado_arrival": "We noted your arrival time.",
+		"intro_aplicado_note": "We noted your request for the hotel.",
+		"antes": "Before",
+		"ahora": "Now",
+		"total_nuevo": "New total",
+		"pagaste_diferencia": "You paid the difference",
+		"te_devolvemos": "We refund you",
+		"devolucion_medio": "The refund goes back by the same means of payment.",
+		"sin_cargo": "No charge",
+		"hora_llegada": "Arrival time",
+		"tu_pedido": "Your request",
+		"no_fuiste_tu": "If this wasn't you, get in touch.",
+	},
+}
+
+
 def habitacion(nombre_kamra: str, codigo: str | None, idioma: str) -> str:
 	"""El nombre de la habitación en el idioma del correo: en pt y en, el de la web por su código; si no, el de Kamra."""
 	codigo = (codigo or "").upper()

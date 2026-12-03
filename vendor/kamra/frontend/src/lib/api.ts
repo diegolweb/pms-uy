@@ -1854,6 +1854,101 @@ export const saveConversation = (
 export const deleteConversation = (name: string) =>
   call<{ ok: boolean }>("kamra.assistant.delete_conversation", { name })
 
+// --- Changes the messaging assistant proposes (kamra.assistant_changes) ---
+// The desk sees them in the conversation (components/AssistantChange): see
+// with reply_messages, apply a refund or a fee and undo with handle_stays.
+export type ChangeKind = "arrival" | "note" | "dates" | "cancel"
+export type ChangeState =
+  | "proposed"
+  | "awaiting_holder"
+  | "awaiting_payment"
+  | "needs_staff"
+  | "applied"
+  | "rejected"
+  | "expired"
+  | "failed"
+  | "undone"
+export interface ChangeStay {
+  check_in: string
+  check_out: string
+  nights: number
+  total: number
+}
+export interface ChangePreview {
+  current: ChangeStay
+  /** null for a cancellation */
+  new: ChangeStay | null
+  difference: number
+  currency: string
+  money: "none" | "pay" | "refund"
+  fee: number
+  /** what goes back to the holder for real (0 with nothing paid); the
+   *  request's refund_due once a person has to apply it */
+  refund?: number
+  free_until: string | null
+}
+export interface ChangeEvent {
+  at: string
+  what: string
+  who: string
+}
+export interface ChangeDetail {
+  request: string
+  kind: ChangeKind
+  state: ChangeState
+  code: string | null
+  reservation: string | null
+  reference: string | null
+  channel: "ota" | "whatsapp"
+  conversation: string
+  /** 0 a booking reference (the link goes to its email only), 1 the
+   *  booking's own conversation, 2 the holder confirmed with the link */
+  link_level: number
+  payload: { eta?: string; text?: string; check_in?: string; check_out?: string }
+  preview: ChangePreview | null
+  amount_due: number
+  refund_due: number
+  expires_at: string | null
+  applied_at: string | null
+  applied_by: string | null
+  events: ChangeEvent[]
+  can_undo: boolean
+}
+/** A conversation's change requests, newest first: just enough to pick the
+ *  ones the desk follows (the card asks change_detail). */
+export interface ChangeRow {
+  name: string
+  modified: string
+  state: ChangeState
+  draft_id: string | null
+  events: string | null
+}
+export const conversationChanges = (property: string, channel: string, conversation: string) =>
+  frappeFetch<{ data: ChangeRow[] }>(
+    `/api/resource/${encodeURIComponent("Assistant Change Request")}?${new URLSearchParams({
+      fields: JSON.stringify(["name", "modified", "state", "draft_id", "events"]),
+      filters: JSON.stringify([
+        ["property", "=", property],
+        ["channel", "=", channel],
+        ["conversation", "=", conversation],
+      ]),
+      order_by: "modified desc",
+      limit_page_length: "12",
+    })}`,
+  ).then((r) => r.data ?? [])
+export const changeDetail = (request: string) =>
+  call<ChangeDetail>("kamra.assistant_changes.change_detail", { request })
+/** needs_staff: new dates with money back (applied and refunded in one step,
+ *  refund_folio_payment's permission and PIN) or a cancellation with a fee
+ *  (waive_fee is the manager's). */
+export const approveChange = (request: string, waiveFee = false) =>
+  call<{ state: ChangeState; refunded?: number; fee?: number }>(
+    "kamra.assistant_changes.approve_change",
+    { request, waive_fee: waiveFee ? 1 : 0 },
+  )
+export const undoChange = (request: string) =>
+  call<{ state: ChangeState }>("kamra.assistant_changes.undo_change", { request })
+
 export const checkIn = (reservation: string) =>
   call("kamra.api.check_in", { reservation })
 

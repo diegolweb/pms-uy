@@ -41,12 +41,20 @@ su porqué, sin datos personales, al Error Log de la reserva). `kamra_uy_sin_cor
 huésped; la carga de la planilla, que no es una reserva nueva, calla también la copia (`kamra_uy_sin_copia_al_hotel`).
 Una reserva cuyo huésped ya recibió su confirmación antes de HR-408 no la genera si vuelve a confirmarse.
 
-Los campos `uy_booking_language`, `uy_confirmation_mail_on` y `uy_hotel_mail_on` los crea `ensure_fields`
-(after_install y after_migrate).
+HR-398b: a qué correo salió la confirmación queda guardado para siempre en `uy_confirmation_mail_hash`, su huella
+(sha256 del correo en minúsculas, no el correo): con ella Kamra sabe, por su gancho `kamra_holder_email` (`went_to`),
+que el correo del huésped es el de la confirmación y le manda el enlace de una gestión de la IA (cambio de fechas o
+cancelación). Antes lo buscaba en la cola de correo, que Frappe borra a los 30 días. Al ser una huella, la supresión del
+huésped no tiene nada que borrar aquí: sin su correo, ya no casa con nada. Las reservas de antes las rellena el parche
+`kamra_uy.patches.v1_0.huella_correo_confirmacion`.
+
+Los campos `uy_booking_language`, `uy_confirmation_mail_on`, `uy_confirmation_mail_hash` y `uy_hotel_mail_on` los crea
+`ensure_fields` (after_install y after_migrate).
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from email.utils import formataddr
 from html import escape
@@ -63,6 +71,7 @@ from kamra_uy.pure.turismo import aviso_iva_residentes
 MODULE = "Kamra UY"
 LANGUAGE_FIELD = "uy_booking_language"
 SENT_FIELD = "uy_confirmation_mail_on"
+SENT_TO_FIELD = "uy_confirmation_mail_hash"  # HR-398b: la huella del correo al que salió
 HOTEL_FIELD = "uy_hotel_mail_on"  # HR-408: la copia del hotel, encolada
 HOTEL_QUIET = "kamra_uy_sin_copia_al_hotel"  # HR-408: la carga de la planilla (no son reservas nuevas)
 SOURCE = "Website"
@@ -91,6 +100,10 @@ FIELDS = {
 		{"fieldname": HOTEL_FIELD, "label": "Copia al hotel encolada", "fieldtype": "Datetime", "read_only": 1,
 		 "no_copy": 1, "print_hide": 1, "insert_after": SENT_FIELD, "module": MODULE,
 		 "description": "Cuándo se encoló la copia de la reserva nueva al correo del hotel (HR-408): sale una sola vez."},
+		{"fieldname": SENT_TO_FIELD, "label": "Huella del correo de la confirmación", "fieldtype": "Data",
+		 "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1, "insert_after": HOTEL_FIELD, "module": MODULE,
+		 "description": "La huella (sha256) del correo al que salió la confirmación (HR-398b): el enlace de una gestión "
+		                "de la IA solo va a ese correo."},
 	],
 }
 
@@ -228,8 +241,9 @@ def send(res) -> bool:
 			frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
 			                sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
 			                reference_name=res.name)
-			sent = now_datetime()
-			frappe.db.set_value("Reservation", res.name, SENT_FIELD, sent, update_modified=False)
+			sent, huella_ = now_datetime(), huella(mail["to"])
+			frappe.db.set_value("Reservation", res.name, {SENT_FIELD: sent, SENT_TO_FIELD: huella_},
+			                    update_modified=False)
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
@@ -240,7 +254,20 @@ def send(res) -> bool:
 	if not mail:
 		return False
 	res.set(SENT_FIELD, sent)  # que otro save de esta misma copia no lo borre
+	res.set(SENT_TO_FIELD, huella_)
 	return True
+
+
+def huella(correo_: str) -> str:
+	"""La huella de un correo (sha256 del correo sin espacios y en minúsculas): lo que se guarda de a quién salió."""
+	return hashlib.sha256(str(correo_ or "").strip().lower().encode()).hexdigest()
+
+
+def went_to(reservation: str, email: str) -> bool:
+	"""El gancho `kamra_holder_email` de Kamra: si la confirmación de `reservation` salió a `email`."""
+	email = str(email or "").strip()
+	guardada = frappe.db.get_value("Reservation", reservation, SENT_TO_FIELD) if email and reservation else None
+	return bool(guardada) and guardada == huella(email)
 
 
 class PropertySinCorreo(Exception):

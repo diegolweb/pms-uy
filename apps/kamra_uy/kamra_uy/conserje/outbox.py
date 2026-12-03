@@ -96,9 +96,13 @@ def on_settings_update(doc, method=None) -> None:
 		_queue_settings(doc.property)
 
 
+# lo de la Property que viaja en los ajustes: la retención (D-SIA-7) y los contactos del hotel (HR-397)
+PROPERTY_FIELDS = ("message_retention_days", "website", "email", "phone", "privacy_contact", "uy_contact_email")
+
+
 def on_property_update(doc, method=None) -> None:
-	"""Property.on_update: la retención de mensajes viaja en los ajustes (D-SIA-7)."""
-	if not client.conf() or not doc.has_value_changed("message_retention_days"):
+	"""Property.on_update: la retención de mensajes y los contactos del hotel viajan en los ajustes."""
+	if not client.conf() or not any(doc.has_value_changed(field) for field in PROPERTY_FIELDS):
 		return
 	if frappe.db.exists(SETTINGS, doc.name):
 		_queue_settings(doc.name)
@@ -306,7 +310,11 @@ def retry_due() -> None:
 
 
 def prune() -> None:
-	"""Diario: fuera las filas Sent y Failed de más de 7 días (su cuerpo ya está vacío)."""
+	"""Diario: fuera las filas Sent y Failed de más de 7 días (su cuerpo ya está vacío) y las revisiones de fichas que
+	ya no están (HR-397)."""
+	from kamra_uy.conserje.knowledge import prune_reviews
+
 	frappe.db.delete(DT, {"status": ("in", ("Sent", "Failed")),
 	                      "modified": ("<", add_to_date(now_datetime(), days=-KEEP_DAYS))})
+	prune_reviews()
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler: persist the daily clean-up

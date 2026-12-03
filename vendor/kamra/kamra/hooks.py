@@ -96,7 +96,10 @@ scheduler_events = {
 		              # the ARI outbox: what waited for its batch window, pause or retry
 		              "kamra.channel_ari.enqueue_ari_flushes",
 		              # a guest message the assistant left 5 minutes in Auto rings the desk
-		              "kamra.assistant_conversations.watch_pending"],
+		              "kamra.assistant_conversations.watch_pending",
+		              # a change's holder link or payment past its time expires
+		              # (kamra.assistant_changes; the booking is never touched)
+		              "kamra.assistant_changes.expire_changes"],
 		# 06:20 (03:20 in Montevideo on a UTC scheduler) - the ARI outbox's
 		# nightly sweep: only differences (the day entering the 500-day
 		# horizon, what a trigger missed); never a full sync on a timer
@@ -282,7 +285,8 @@ after_migrate = ["kamra.install.after_migrate"]
 # Every Kamra DocType linking a Property fails closed under the opt-in
 # kamra_strict_property_scope site setting; with it off these add nothing.
 _PROPERTY_SCOPED = (
-	"Agent Action Log", "AI Assistant Settings", "Allowance Request", "Assistant Conversation",
+	"Agent Action Log", "AI Assistant Settings", "Allowance Request", "Assistant Change Request",
+	"Assistant Conversation",
 	"Assistant Knowledge Entry",
 	"Banquet Checklist Template",
 	"Banquet Dish", "Banquet Function Task", "Banquet Menu",
@@ -372,6 +376,17 @@ for _dt, _events in {
 		_have = doc_events.setdefault(_dt, {}).get(_event)
 		doc_events[_dt][_event] = ([_have] if _have else []) + [f"kamra.notifications.{_fn}"]
 doc_events["Kamra Notification"] = {"after_insert": "kamra.realtime.notify"}
+
+# Hooks an installed app may declare for the guest-messages assistant's
+# changes to a booking (kamra.assistant_changes), each called after the
+# commit with one dict and never with the guest's email or phone:
+#   kamra_on_change_link    {property, request, reservation, kind, url,
+#                            channel, conversation, whatsapp}: hand the holder
+#                            the one-time link (to assistant_changes
+#                            .holder_email, and by WhatsApp when `whatsapp`)
+#   kamra_on_change_applied {property, request, reservation, kind}: tell the
+#                            holder what changed
+# The link's page is site config kamra_change_page_url ({lang}: es, pt, en).
 
 # privacy.erase_guest ends with an `erase_guest` row: the guest-messages
 # assistant's drafts and summaries of that guest's conversations go too

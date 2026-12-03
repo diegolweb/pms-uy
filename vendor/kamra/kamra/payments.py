@@ -25,11 +25,13 @@ def _settings(property: str):
 
 def create_payment_link(folio_name: str, amount: float | None = None,
                         purpose: str = "Stay bill",
-                        return_url: str | None = None) -> dict:
+                        return_url: str | None = None, expires_at=None) -> dict:
 	"""A link for the folio's balance - or, before arrival, for an explicit
 	amount (a booking deposit), when the folio has no charges yet.
-	`return_url` is where the gateway sends the guest after paying, for
-	gateways that take one (see localization.create_gateway_link)."""
+	`return_url` is where the gateway sends the guest after paying, and
+	`expires_at` (a naive datetime in the system time zone) when the link
+	stops charging, for gateways that take them (see
+	localization.create_gateway_link)."""
 	from kamra import localization as loc
 
 	folio = frappe.get_doc("Folio", folio_name)
@@ -54,6 +56,7 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 		link_id, url = loc.create_gateway_link(
 			pack, settings,
 			return_url=return_url,
+			expires_at=expires_at,
 			amount=amount,
 			currency=currency.upper(),
 			reference=folio.name,
@@ -149,6 +152,10 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 	           rationale=f"{amount:,.0f} {'deposit ' if pre_arrival else ''}"
 	                     f"auto-posted from payment link",
 	           agent_name="Payments", channel="API")
+	# a guest's change of dates waiting for this payment is applied now, once
+	# (kamra.assistant_changes); it never fails the payment itself
+	from kamra.assistant_changes import on_link_paid
+	on_link_paid(folio.name, link_id, amount)
 	return True
 
 

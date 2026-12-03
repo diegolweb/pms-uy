@@ -34,6 +34,10 @@
   "section_booking",
   "booking_self_service_verified",
   "booking_self_service_note",
+  "section_contacts",
+  "hotel_links_extra",
+  "hotel_emails_extra",
+  "hotel_phones_extra",
   "section_push",
   "pushed_at",
   "push_status"
@@ -218,6 +222,31 @@
    "permlevel": 1
   },
   {
+   "fieldname": "section_contacts",
+   "fieldtype": "Section Break",
+   "label": "Webs, emails y teléfonos del hotel",
+   "description": "Los que la IA puede dar por WhatsApp; con otros, la respuesta queda de borrador. Ya van solos la web, el correo y el teléfono de la Propiedad, el correo de las consultas de la web, el número de WhatsApp conectado y el dominio de los correos del hotel. Aquí, solo lo que falte."
+  },
+  {
+   "fieldname": "hotel_links_extra",
+   "fieldtype": "Small Text",
+   "label": "Más webs del hotel",
+   "default": "booking.com\nexpedia.com\ndespegar.com\nairbnb.com\nairbnb.com.uy",
+   "description": "Una por línea: hotelejemplo.com (sus subdominios también valen). Van de entrada las plataformas por las que vende el hotel."
+  },
+  {
+   "fieldname": "hotel_emails_extra",
+   "fieldtype": "Small Text",
+   "label": "Más emails del hotel",
+   "description": "Uno por línea."
+  },
+  {
+   "fieldname": "hotel_phones_extra",
+   "fieldtype": "Small Text",
+   "label": "Más teléfonos del hotel",
+   "description": "Uno por línea, con o sin +598."
+  },
+  {
    "fieldname": "section_push",
    "fieldtype": "Section Break",
    "label": "Envío al conserje"
@@ -238,7 +267,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-01 22:00:00.000000",
+ "modified": "2026-12-03 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Conserje",
  "name": "UY Conserje Settings",
@@ -277,7 +306,7 @@
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],
- "track_changes": 0,
+ "track_changes": 1,
  "autoname": "field:property",
  "naming_rule": "By fieldname",
  "title_field": "property",

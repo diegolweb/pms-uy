@@ -427,6 +427,20 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 			self.assertFalse(ac.send(**args, text="Hola", idempotency_key="turn:2")["duplicate"])
 		self.assertEqual(len(self.posts()), 1)
 
+	def test_escalate_does_not_end_a_pause_from_the_inbox(self):
+		"""HR-398 (A3): a pause the desk set lasts until they give the
+		conversation back; a hand-over would end it after 24 hours."""
+		self.settings(booking="Auto")
+		self.thread(self.th("1"), count=1)
+		self.pull()
+		args = {"property": self.property, "channel": "ota", "conversation": self.th("1")}
+		ac.pause(**args)
+		with self.assertRaises(ac.AssistantConflict):
+			ac.escalate(**args, reason="upset")
+		row = self.row("ota", self.th("1"))
+		self.assertEqual((row.state, row.state_until, row.escalated_reason), ("paused", None, None))
+		self.assertEqual(ac.effective_state(row, now_datetime() + timedelta(hours=PAUSE_CHECK)), "paused")
+
 
 	# --- (6b) HR-391: the desk's answer to «missing information», once ---------
 

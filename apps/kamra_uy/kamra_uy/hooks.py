@@ -40,6 +40,7 @@ permission_query_conditions = {
 	# HR-386: los ajustes y los envíos del conserje, por propiedad como los demás
 	"UY Conserje Settings": "kamra.authz.property_query_conditions",
 	"UY Conserje Delivery": "kamra.authz.property_query_conditions",
+	"UY Conserje Knowledge Review": "kamra.authz.property_query_conditions",  # HR-397
 }
 has_permission = {
 	"UY Contingency Settings": "kamra.authz.property_has_permission",
@@ -48,6 +49,7 @@ has_permission = {
 	"UY Receipt": "kamra.authz.property_has_permission",
 	"UY Conserje Settings": "kamra.authz.property_has_permission",
 	"UY Conserje Delivery": "kamra.authz.property_has_permission",
+	"UY Conserje Knowledge Review": "kamra.authz.property_has_permission",  # HR-397
 }
 
 # Modo contingencia sin sincronización (HR-34). El informe diario sale a las 07:00 de la propiedad: Frappe evalúa los
@@ -128,8 +130,10 @@ doc_events = {
 	"Agent Action Log": {"before_insert": "kamra_uy.conserje.outbox.before_action_log",
 	                     "after_insert": "kamra_uy.conserje.outbox.on_action_log"},
 	"Property": {"on_update": "kamra_uy.conserje.outbox.on_property_update"},
-	# HR-393: aprobar, editar lo aprobado o quitarlo en «Lo que sabe la IA» (la lista de Kamra) le reenvía los ajustes
-	"Assistant Knowledge Entry": {"on_update": "kamra_uy.conserje.knowledge.on_entry_change",
+	# HR-393: aprobar, editar lo aprobado o quitarlo en «Lo que sabe la IA» (la lista de Kamra) le reenvía los ajustes;
+	# HR-397: antes de aprobar, la revisión automática (enlaces, emails y teléfonos ajenos, órdenes a la IA, datos)
+	"Assistant Knowledge Entry": {"validate": "kamra_uy.conserje.knowledge.on_entry_validate",
+	                              "on_update": "kamra_uy.conserje.knowledge.on_entry_change",
 	                              "on_trash": "kamra_uy.conserje.knowledge.on_entry_change"},
 }
 
@@ -140,6 +144,15 @@ kamra_on_guest_message = ["kamra_uy.conserje.outbox.on_guest_message"]
 # HR-393: cuando recepción contesta lo que el conserje no sabía (retención «falta información», HR-391), lo que contestó
 # queda como propuesta Pendiente en «Lo que sabe la IA» (kamra_uy/conserje/knowledge.py), con la campana.
 kamra_on_staff_answer = ["kamra_uy.conserje.knowledge.on_staff_answer"]
+
+# HR-400: las gestiones de la IA (fase 3). Kamra, tras su commit, pide mandar al titular el enlace de un solo uso para
+# confirmar un cambio de fechas o una cancelación (al correo de la confirmación de la reserva y, con C-1, a su WhatsApp)
+# y, aplicado el cambio, el correo «Cambio aplicado» (kamra_uy/notifications/cambio.py).
+kamra_on_change_link = ["kamra_uy.notifications.cambio.on_change_link"]
+kamra_on_change_applied = ["kamra_uy.notifications.cambio.on_change_applied"]
+# HR-398b: a qué correo salió la confirmación de una reserva, para siempre (la cola de correo de Frappe se borra a los 30
+# días): Kamra le pregunta a kamra_uy si el correo del huésped es ese (kamra_uy/notifications/confirmation.py, went_to).
+kamra_holder_email = ["kamra_uy.notifications.confirmation.went_to"]
 
 # Monitoreo (HR-21): el cliente de Sentry de cada proceso, con el filtro de datos personales, también si lo creó Frappe
 # (FRAPPE_SENTRY_DSN); y el escritorio sin el DSN, para que ningún error del navegador salga sin filtro.

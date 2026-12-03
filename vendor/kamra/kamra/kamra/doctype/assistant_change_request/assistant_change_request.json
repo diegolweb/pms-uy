@@ -1,0 +1,273 @@
+{
+ "doctype": "DocType",
+ "name": "Assistant Change Request",
+ "module": "Kamra",
+ "engine": "InnoDB",
+ "autoname": "ACR-.#####",
+ "naming_rule": "Expression (old style)",
+ "in_create": 1,
+ "track_changes": 0,
+ "description": "A change to a booking that the guest-messages assistant proposed (arrival time, a note, new dates, a cancellation). Kamra picks the booking, prices it and applies it: arrival and note when the reply goes out, dates and cancellation only after the holder confirms by a one-time link (and pays any difference first). Never the guest's email or phone.",
+ "field_order": [
+  "property",
+  "channel",
+  "conversation",
+  "reservation",
+  "kind",
+  "turn",
+  "draft_id",
+  "reference",
+  "column_break_a",
+  "state",
+  "code",
+  "link_level",
+  "token_hash",
+  "expires_at",
+  "reservation_version",
+  "section_money",
+  "payment_link_id",
+  "amount_due",
+  "refund_due",
+  "column_break_b",
+  "applied_at",
+  "applied_by",
+  "section_data",
+  "payload",
+  "preview",
+  "snapshot",
+  "events"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Property",
+   "options": "Property",
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "channel",
+   "fieldtype": "Select",
+   "label": "Channel",
+   "options": "ota\nwhatsapp",
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "conversation",
+   "fieldtype": "Data",
+   "label": "Conversation",
+   "search_index": 1,
+   "read_only": 1,
+   "description": "The Channex thread id, or the WhatsApp number in E.164 with +, as in Assistant Conversation."
+  },
+  {
+   "fieldname": "reservation",
+   "fieldtype": "Link",
+   "label": "Reservation",
+   "options": "Reservation",
+   "search_index": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "label": "Kind",
+   "options": "arrival\nnote\ndates\ncancel",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "turn",
+   "fieldtype": "Data",
+   "label": "Turn",
+   "read_only": 1,
+   "description": "The connected assistant's turn that proposed it."
+  },
+  {
+   "fieldname": "draft_id",
+   "fieldtype": "Data",
+   "label": "Draft ID",
+   "read_only": 1,
+   "description": "The draft it is attached to (suggest): sending that draft runs it, discarding it rejects it."
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "label": "Reference",
+   "read_only": 1,
+   "description": "The booking reference the guest gave, when the conversation is not the booking's."
+  },
+  {
+   "fieldname": "column_break_a",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "label": "State",
+   "options": "proposed\nawaiting_holder\nawaiting_payment\nneeds_staff\napplied\nrejected\nexpired\nfailed\nundone",
+   "default": "proposed",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "code",
+   "fieldtype": "Data",
+   "label": "Code",
+   "read_only": 1,
+   "description": "Why it was refused or failed (not_linked, ota, unavailable...)."
+  },
+  {
+   "fieldname": "link_level",
+   "fieldtype": "Int",
+   "label": "Link Level",
+   "read_only": 1,
+   "description": "0 a booking reference, 1 the booking's own conversation, 2 the holder confirmed by the link."
+  },
+  {
+   "fieldname": "token_hash",
+   "fieldtype": "Data",
+   "label": "Token Hash",
+   "search_index": 1,
+   "read_only": 1,
+   "description": "SHA-256 of the one-time link's token; the token itself is never kept."
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires At",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "reservation_version",
+   "fieldtype": "Data",
+   "label": "Reservation Version",
+   "read_only": 1,
+   "description": "The booking's modified stamp when the link went out: a booking changed since makes the link stale."
+  },
+  {
+   "fieldname": "section_money",
+   "fieldtype": "Section Break",
+   "label": "Money"
+  },
+  {
+   "fieldname": "payment_link_id",
+   "fieldtype": "Data",
+   "label": "Payment Link ID",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "amount_due",
+   "fieldtype": "Currency",
+   "label": "Amount Due",
+   "read_only": 1
+  },
+  {
+   "fieldname": "refund_due",
+   "fieldtype": "Currency",
+   "label": "Refund Due",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_b",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "applied_at",
+   "fieldtype": "Datetime",
+   "label": "Applied At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "applied_by",
+   "fieldtype": "Data",
+   "label": "Applied By",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_data",
+   "fieldtype": "Section Break",
+   "label": "Change",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "Code",
+   "label": "Payload",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "preview",
+   "fieldtype": "Code",
+   "label": "Preview",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "snapshot",
+   "fieldtype": "Code",
+   "label": "Snapshot",
+   "options": "JSON",
+   "read_only": 1,
+   "description": "The booking before the change (dates, nightly rates, totals, ETA, late arrival, special requests), for undo."
+  },
+  {
+   "fieldname": "events",
+   "fieldtype": "Code",
+   "label": "Events",
+   "options": "JSON",
+   "read_only": 1,
+   "description": "[{at, what, who}]: everything that happened to it."
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Front Desk",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Night Auditor",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "title_field": "reservation",
+ "links": [],
+ "actions": [],
+ "states": [],
+ "allow_rename": 0,
+ "creation": "2026-12-03 10:00:00.000000",
+ "modified": "2026-12-03 10:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator"
+}

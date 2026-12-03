@@ -187,12 +187,81 @@
 . The secret is shown once - copy it now.,. The secret is shown once - copy it now.,. يظهر السر مرة واحدة فقط: انسخه الآن.,. El secreto se muestra una sola vez: cópielo ahora.,. O segredo é mostrado uma vez - copie-o agora.,。密文仅显示一次 - 请立即复制。,screens/Developers.tsx,,translated
 . There is no separate “create till” form - opening a session starts the shift.,. There is no separate “create till” form - opening a session starts the shift.,". لا يوجد نموذج منفصل لـ ""إنشاء صندوق"": فتح جلسة يبدأ الوردية.",. Al abrir una sesión se inicia el turno; no es necesario crear la caja por separado.,. Não existe um formulário separado de “criar caixa” - abrir uma sessão inicia o turno.,。无需单独「创建钱箱」- 开启班次即开始。,screens/CashierSessions.tsx,,translated
 AI assistant knowledge,AI assistant knowledge,,Lo que sabe la IA,O que a IA sabe,,screens/settings/SettingsHub.tsx,,needs_translation
+an error applying it,an error applying it,,un error al aplicarla,um erro ao aplicá-la,,components/AssistantChange.tsx,,needs_translation
+Applied,Applied,,Aplicada,Aplicada,,components/AssistantChange.tsx,,needs_translation
+Apply and refund {amount},Apply and refund {amount},,Aplicar y devolver {amount},Aplicar e devolver {amount},,components/AssistantChange.tsx,amount,needs_translation
+Apply the new dates,Apply the new dates,,Aplicar las fechas nuevas,Aplicar as novas datas,,components/AssistantChange.tsx,,needs_translation
+Arrives at,Arrives at,,Llega a las,Chega às,,components/AssistantChange.tsx,,needs_translation
+Cancel the booking,Cancel the booking,,Cancelar la reserva,Cancelar a reserva,,components/AssistantChange.tsx,,needs_translation
+Cancellation fee {amount},Cancellation fee {amount},,Cargo de cancelación: {amount},Taxa de cancelamento: {amount},,components/AssistantChange.tsx,amount,needs_translation
+Cancellation with a fee: the desk decides,Cancellation with a fee: the desk decides,,Cancelación con cargo: decide recepción,Cancelamento com taxa: a recepção decide,,components/AssistantChange.tsx,,needs_translation
+Confirmed by the holder,Confirmed by the holder,,Confirmada por el titular,Confirmada pelo titular,,components/AssistantChange.tsx,,needs_translation
+Could not be applied when the holder confirmed,Could not be applied when the holder confirmed,,No se pudo aplicar cuando confirmó el titular,Não foi possível aplicar quando o titular confirmou,,components/AssistantChange.tsx,,needs_translation
+Dropped: the AI wrote another draft,Dropped: the AI wrote another draft,,Descartada: la IA escribió otro borrador,Descartada: a IA escreveu outro rascunho,,components/AssistantChange.tsx,,needs_translation
+Dropped: the desk discarded the draft,Dropped: the desk discarded the draft,,Descartada: recepción descartó el borrador,Descartada: a recepção descartou o rascunho,,components/AssistantChange.tsx,,needs_translation
+Dropped: the desk sent the draft without it,Dropped: the desk sent the draft without it,,Descartada: recepción envió el borrador sin ella,Descartada: a recepção enviou o rascunho sem ela,,components/AssistantChange.tsx,,needs_translation
+For the desk,For the desk,,Para recepción,Para a recepção,,components/AssistantChange.tsx,,needs_translation
+Gave a booking reference: the link goes only to the booking's email,Gave a booking reference: the link goes only to the booking's email,,Dio una referencia de reserva: el enlace va solo al email de la reserva,Informou uma referência de reserva: o link vai só para o e-mail da reserva,,components/AssistantChange.tsx,,needs_translation
+Goes with the draft,Goes with the draft,,Va con el borrador,Vai com o rascunho,,components/AssistantChange.tsx,,needs_translation
+History ({n}),History ({n}),,Historial ({n}),Histórico ({n}),,components/AssistantChange.tsx,n,needs_translation
+Holder,Holder,,Titular,Titular,,components/AssistantChange.tsx,,needs_translation
+Link expired,Link expired,,Enlace vencido,Link expirado,,components/AssistantChange.tsx,,needs_translation
+Link sent to the holder by email,Link sent to the holder by email,,Enlace enviado al titular por email,Link enviado ao titular por e-mail,,components/AssistantChange.tsx,,needs_translation
+Link sent to the holder by email and WhatsApp,Link sent to the holder by email and WhatsApp,,Enlace enviado al titular por email y WhatsApp,Link enviado ao titular por e-mail e WhatsApp,,components/AssistantChange.tsx,,needs_translation
+New dates,New dates,,Cambio de fechas,Troca de datas,,components/AssistantChange.tsx,,needs_translation
+No cancellation fee,No cancellation fee,,Sin cargo de cancelación,Sem taxa de cancelamento,,components/AssistantChange.tsx,,needs_translation
+no rooms for those dates,no rooms for those dates,,no hay lugar para esas fechas,não há vaga para essas datas,,components/AssistantChange.tsx,,needs_translation
+Not applied,Not applied,,No se aplicó,Não aplicada,,components/AssistantChange.tsx,,needs_translation
+Not sent: it no longer held,Not sent: it no longer held,,No salió: ya no se podía,Não saiu: já não era possível,,components/AssistantChange.tsx,,needs_translation
+Note on the booking,Note on the booking,,Nota en la reserva,Nota na reserva,,components/AssistantChange.tsx,,needs_translation
+only bookings made on the website,only bookings made on the website,,solo reservas hechas en la web,só reservas feitas no site,,components/AssistantChange.tsx,,needs_translation
+Payment link for,Payment link for,,Enlace de pago por,Link de pagamento de,,components/AssistantChange.tsx,,needs_translation
 Play the voice note,Play the voice note,,Escuchar el audio,Ouvir o áudio,,screens/WhatsAppChat.tsx,,needs_translation
+Proposed by the AI,Proposed by the AI,,Propuesta por la IA,Proposta pela IA,,components/AssistantChange.tsx,,needs_translation
+Proposed with a booking reference,Proposed with a booking reference,,Propuesta con una referencia de reserva,Proposta com uma referência de reserva,,components/AssistantChange.tsx,,needs_translation
+Put the booking back as it was?,Put the booking back as it was?,,¿Dejar la reserva como estaba?,Deixar a reserva como estava?,,components/AssistantChange.tsx,,needs_translation
+Refund task,Refund task,,Tarea de devolución,Tarefa de reembolso,,components/AssistantChange.tsx,,needs_translation
+Reply sent,Reply sent,,Respuesta enviada,Resposta enviada,,components/AssistantChange.tsx,,needs_translation
+Same total,Same total,,Mismo total,Mesmo total,,components/AssistantChange.tsx,,needs_translation
+Send without the change,Send without the change,,Enviar sin la gestión,Enviar sem a alteração,,components/AssistantChange.tsx,,needs_translation
+Sending the draft applies it to the booking.,Sending the draft applies it to the booking.,,"Al enviar el borrador, se aplica en la reserva.","Ao enviar o rascunho, ela é aplicada na reserva.",,components/AssistantChange.tsx,,needs_translation
+Sending the draft sends the holder the link to confirm it.,Sending the draft sends the holder the link to confirm it.,,"Al enviar el borrador, el titular recibe el enlace para confirmarla.","Ao enviar o rascunho, o titular recebe o link para confirmá-la.",,components/AssistantChange.tsx,,needs_translation
+Someone who handles stays applies it.,Someone who handles stays applies it.,,La aplica alguien que gestiona estadías.,Quem gerencia estadias a aplica.,,components/AssistantChange.tsx,,needs_translation
 the assistant is missing information,the assistant is missing information,,a la IA le falta información,falta informação à IA,,components/AssistantDraft.tsx,,needs_translation
 The audio could not be loaded: listen to it on the phone.,The audio could not be loaded: listen to it on the phone.,,No se pudo cargar el audio: escúchalo en el móvil.,Não foi possível carregar o áudio: ouça no celular.,,screens/WhatsAppChat.tsx,,needs_translation
 The audio is no longer on WhatsApp: listen to it on the phone.,The audio is no longer on WhatsApp: listen to it on the phone.,,El audio ya no está en WhatsApp: escúchalo en el móvil.,O áudio não está mais no WhatsApp: ouça no celular.,,screens/WhatsAppChat.tsx,,needs_translation
+the booking came through a booking site,the booking came through a booking site,,la reserva vino de una plataforma,a reserva veio de uma plataforma,,components/AssistantChange.tsx,,needs_translation
+the booking changed in the meantime,the booking changed in the meantime,,la reserva cambió mientras tanto,a reserva mudou nesse meio-tempo,,components/AssistantChange.tsx,,needs_translation
+the booking has a special price,the booking has a special price,,la reserva tiene un precio especial,a reserva tem um preço especial,,components/AssistantChange.tsx,,needs_translation
+the booking has no confirmation email,the booking has no confirmation email,,la reserva no tiene email de confirmación,a reserva não tem e-mail de confirmação,,components/AssistantChange.tsx,,needs_translation
+The booking's own conversation on the booking site,The booking's own conversation on the booking site,,La conversación de la propia reserva en la plataforma,A conversa da própria reserva na plataforma,,components/AssistantChange.tsx,,needs_translation
+the booking's status does not allow it,the booking's status does not allow it,,el estado de la reserva no lo permite,o status da reserva não permite,,components/AssistantChange.tsx,,needs_translation
+the conversation is not tied to one booking,the conversation is not tied to one booking,,la conversación no está unida a una sola reserva,a conversa não está ligada a uma única reserva,,components/AssistantChange.tsx,,needs_translation
+the guest has more than one booking,the guest has more than one booking,,el huésped tiene más de una reserva,o hóspede tem mais de uma reserva,,components/AssistantChange.tsx,,needs_translation
+the guest paid less than the difference,the guest paid less than the difference,,el huésped pagó menos que la diferencia,o hóspede pagou menos que a diferença,,components/AssistantChange.tsx,,needs_translation
+The holder confirmed with their link,The holder confirmed with their link,,El titular confirmó con su enlace,O titular confirmou pelo link,,components/AssistantChange.tsx,,needs_translation
+The holder pays {amount} before the change,The holder pays {amount} before the change,,El titular paga {amount} antes del cambio,O titular paga {amount} antes da troca,,components/AssistantChange.tsx,amount,needs_translation
+The holder says they did not ask for it,The holder says they did not ask for it,,El titular dice que no lo pidió,O titular diz que não pediu,,components/AssistantChange.tsx,,needs_translation
+The link expires on {when},The link expires on {when},,El enlace vence el {when},O link expira em {when},,components/AssistantChange.tsx,when,needs_translation
+The price changed before the holder confirmed,The price changed before the holder confirmed,,El precio cambió antes de que confirmara el titular,O preço mudou antes de o titular confirmar,,components/AssistantChange.tsx,,needs_translation
 The questions and answers the messaging assistant may use. Only approved ones reach it.,The questions and answers the messaging assistant may use. Only approved ones reach it.,,Las preguntas y respuestas que puede usar el asistente de mensajes. Solo le llegan las aprobadas.,As perguntas e respostas que o assistente de mensagens pode usar. Só as aprovadas chegam a ele.,,screens/settings/SettingsHub.tsx,,needs_translation
 Only what is approved reaches the AI.,Only what is approved reaches the AI.,,Solo lo aprobado llega a la IA.,Só o que está aprovado chega à IA.,,screens/settings/AssistantKnowledge.tsx,,needs_translation
+The total goes down: the desk applies it and refunds,The total goes down: the desk applies it and refunds,,El total baja: recepción la aplica y devuelve,O total diminui: a recepção aplica e devolve,,components/AssistantChange.tsx,,needs_translation
+they are the same dates,they are the same dates,,son las mismas fechas,são as mesmas datas,,components/AssistantChange.tsx,,needs_translation
+this change is off,this change is off,,esta gestión está apagada,esta alteração está desligada,,components/AssistantChange.tsx,,needs_translation
+too close to the arrival,too close to the arrival,,muy cerca de la llegada,muito perto da chegada,,components/AssistantChange.tsx,,needs_translation
+too many links for this booking today,too many links for this booking today,,demasiados enlaces hoy para esta reserva,links demais hoje para esta reserva,,components/AssistantChange.tsx,,needs_translation
+Turned down,Turned down,,Rechazada,Recusada,,components/AssistantChange.tsx,,needs_translation
+Undo,Undo,,Deshacer,Desfazer,,components/AssistantChange.tsx,,needs_translation
+Undone,Undone,,Deshecha,Desfeita,,components/AssistantChange.tsx,,needs_translation
+Waiting for the holder,Waiting for the holder,,Esperando al titular,Aguardando o titular,,components/AssistantChange.tsx,,needs_translation
+Waiting for the payment,Waiting for the payment,,Esperando el pago,Aguardando o pagamento,,components/AssistantChange.tsx,,needs_translation
+Waive the fee,Waive the fee,,Perdonar el cargo,Dispensar a taxa,,components/AssistantChange.tsx,,needs_translation
+Writes from the booking's phone number,Writes from the booking's phone number,,Escribe desde el teléfono de la reserva,Escreve do telefone da reserva,,components/AssistantChange.tsx,,needs_translation
+"Yes, cancel at no cost","Yes, cancel at no cost",,"Sí, cancelar sin cargo","Sim, cancelar sem taxa",,components/AssistantChange.tsx,,needs_translation
+"Yes, cancel with the fee","Yes, cancel with the fee",,"Sí, cancelar con el cargo","Sim, cancelar com a taxa",,components/AssistantChange.tsx,,needs_translation
+"Yes, undo","Yes, undo",,"Sí, deshacer","Sim, desfazer",,components/AssistantChange.tsx,,needs_translation
+{amount} back to the holder,{amount} back to the holder,,Se le devuelven {amount} al titular,{amount} de volta para o titular,,components/AssistantChange.tsx,amount,needs_translation
 {n} of {max} approved characters,{n} of {max} approved characters,,{n} de {max} caracteres aprobados,{n} de {max} caracteres aprovados,,screens/settings/AssistantKnowledge.tsx,n max,needs_translation
 Transcript:,Transcript:,,Transcripción:,Transcrição:,,screens/WhatsAppChat.tsx,,needs_translation
 Voice note,Voice note,,Audio,Áudio,,screens/WhatsAppChat.tsx,,needs_translation

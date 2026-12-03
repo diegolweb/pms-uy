@@ -320,6 +320,9 @@ class TestConfirmationMail(CobrosCase):
 		self.assertIn(IVA["pt"], html)
 		self.assertIn(a["confirmada"], mail["text"])
 		self.assertTrue(frappe.db.get_value("Reservation", res, confirmation.SENT_FIELD))
+		# HR-398b: a qué correo salió queda para siempre, como huella (el enlace de una gestión de la IA va solo ahí)
+		self.assertTrue(confirmation.went_to(res, GUEST_MAIL.upper()))
+		self.assertFalse(confirmation.went_to(res, "otro-ut@example.com"))
 
 	def test_spanish_and_english_bookings_get_their_own_language(self):
 		for lang, check_in in (("es", 20), ("en", 30)):

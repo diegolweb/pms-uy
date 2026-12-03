@@ -248,7 +248,8 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual(self.pull()["rang"], 1)
 		row = frappe.get_doc(cmsg.DT, self.th("inq"))
 		self.assertEqual((row.reservation, row.provider, row.property), (None, "AirBNB", self.property))
-		self.assertEqual([b.subject for b in self.bells()], ["New message from Airbnb: Via Airbnb"])
+		# HR-412: the bell says it is an inquiry; the inbox keeps "Via Airbnb" (below)
+		self.assertEqual([b.subject for b in self.bells()], ["New message from Airbnb: Inquiry, not booked yet"])
 		with patch.object(channex, "_request", side_effect=self.fake):
 			out = {t["thread"]: t for t in cmsg.threads(property=self.property)["threads"]}
 		self.assertEqual((out[self.th("inq")]["inquiry"], out[self.th("inq")]["guest_name"]),

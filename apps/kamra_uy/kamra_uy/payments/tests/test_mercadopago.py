@@ -115,6 +115,13 @@ class TestMercadoPago(CobrosCase):
 		self.assertNotEqual(core.calls[0][2], core.calls[1][2])
 		self.assertNotIn("expires_at", core.calls[0][1])
 
+	def test_the_expiry_kamra_asks_for_goes_to_core(self):
+		# HR-398b: la diferencia de un cambio de fechas de una reserva confirmada deja de cobrar a las 2 h
+		_, folio = self.booking("Confirmed")
+		core = self.core(reply={"link_id": "l", "url": "http://mp/1"})
+		kamra_payments.create_payment_link(folio, amount=10, expires_at=now_datetime() + timedelta(hours=2))
+		self.assertTrue(core.calls[0][1]["expires_at"].endswith("Z"))
+
 	def test_without_a_return_url_it_comes_back_to_the_pago_page(self):
 		_, folio = self.booking("Confirmed")
 		core = self.core(reply={"link_id": "l", "url": "http://mp/1"})

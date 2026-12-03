@@ -144,6 +144,23 @@ class TestGatewayReturnUrl(WebDepositCase):
 			                                       return_url="https://x.example/r", **self.link())
 		self.assertEqual((plain, out), (["F-1"], ("l2", "https://pay.example.test/l2")))
 
+	def test_an_expiry_reaches_only_a_provider_that_takes_it(self):
+		# HR-398b: the link for a change's difference stops charging with the request
+		took = []
+
+		def with_expiry(settings, *, amount, currency, reference, description, customer, notes, expires_at=None):
+			took.append(expires_at)
+			return "l4", "https://pay.example.test/l4"
+
+		when = now_datetime()
+		with patch.object(localization, "_provider", return_value=SimpleNamespace(create_link=with_expiry)):
+			localization.create_gateway_link(None, SimpleNamespace(gateway="X"), expires_at=when, **self.link())
+		self.assertEqual(took, [when])
+		_, plain, _, provider = self.providers()
+		with patch.object(localization, "_provider", return_value=provider):
+			localization.create_gateway_link(None, SimpleNamespace(gateway="X"), expires_at=when, **self.link())
+		self.assertEqual(plain, ["F-1"])
+
 	def test_create_payment_link_hands_the_return_url_to_the_gateway(self):
 		self.gateway(test_mode=0, key_id="ut_key", key_secret="ut-not-a-secret")
 		with patch.object(localization, "create_gateway_link",
