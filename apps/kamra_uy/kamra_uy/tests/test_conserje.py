@@ -214,8 +214,8 @@ class SettingsTestCase(ConserjeCase):
 		self.assertTrue(self.verified(put))
 		body = put["json"]
 		self.assertEqual(body["greeting"], {"es": {
-			"with_name": "Hola {nombre}, soy el asistente virtual de Hotel Roosevelt",
-			"without_name": "Hola, soy el asistente virtual de Hotel Roosevelt"}})
+			"with_name": "Hola {nombre}, soy el asistente virtual del Hotel Roosevelt",
+			"without_name": "Hola, soy el asistente virtual del Hotel Roosevelt"}})
 		self.assertEqual((body["handoff_notice"], body["emergency_notice"]), ({}, {}))
 		self.assertEqual((body["model"], body["retention_days"]), ("claude-sonnet-5-5", 90))
 		self.assertEqual((body["monthly_cap_usd"], body["max_auto_replies_per_hour"]), (100, 6))

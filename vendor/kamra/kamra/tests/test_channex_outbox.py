@@ -185,10 +185,15 @@ class ChannexAriAdapterTestCase(UnitTestCase):
 			body, headers = channex._send(_conn(), "GET", "room_types")
 		self.assertEqual(body, {"data": []})
 		self.assertEqual(headers, {"ratelimit": '"a";r=1;t=5'})
-		with patch("requests.request", side_effect=requests.Timeout("slow")):
-			with self.assertRaises(channex.ChannexError) as ctx:
-				channex._send(_conn(), "GET", "room_types")
-		self.assertEqual(ctx.exception.status, 0)
+		frappe.local.lang = "en"
+		down = requests.ConnectionError("HTTPSConnectionPool(host='app.channex.io'): /api/v1/room_types")
+		for failure in (requests.Timeout("slow"), down):
+			with patch("requests.request", side_effect=failure):
+				with self.assertRaises(channex.ChannexError) as ctx:
+					channex._send(_conn(), "GET", "room_types")
+			# HR-394b: the desk shows the detail, so it is a sentence, not the host and path
+			self.assertEqual((ctx.exception.status, ctx.exception.detail),
+			                 (0, "Could not reach Channex. Try again in a moment."))
 
 	def test_property_details_walk_every_page_and_tie_plans_to_their_room(self):
 		fake = FakeChannex()

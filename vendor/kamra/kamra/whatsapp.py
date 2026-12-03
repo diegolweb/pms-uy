@@ -228,8 +228,7 @@ def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 
 	from kamra.assistant_conversations import AssistantChannelError
 	if not (conn and media_id and conn.get_password("credentials", raise_exception=False)):
-		frappe.throw(_("WhatsApp did not accept the message: {0}").format("no Meta connection"),
-		             AssistantChannelError)
+		_unreachable()
 	try:
 		res = _get_graph(conn, f"{GRAPH_BASE}/{media_id}")
 	except requests.RequestException:
@@ -280,17 +279,19 @@ def media_live(media_id, creation) -> bool:
 
 
 def _serve_media(row) -> None:
-	"""Hand a stored voice note over as the response (inline), fetched from
-	Meta now; 410 past its 7 days."""
+	"""Hand a stored voice note over as the response, fetched from Meta now;
+	410 past its 7 days. Only an audio mime plays inline on Kamra's origin:
+	anything else Meta names goes as a plain download."""
 	if not media_live(row.media_id, row.creation):
 		_media_gone()
 	data, mime = fetch_media(_conn(row.property), row.media_id)
+	audio = mime in AUDIO_EXTENSIONS
 	frappe.local.response.update({
 		"type": "download",
 		"filename": f"audio-{row.name}{AUDIO_EXTENSIONS.get(mime, '')}",
 		"filecontent": data,
-		"content_type": mime or "application/octet-stream",
-		"display_content_as": "inline",
+		"content_type": mime if audio else "application/octet-stream",
+		"display_content_as": "inline" if audio else "attachment",
 	})
 
 

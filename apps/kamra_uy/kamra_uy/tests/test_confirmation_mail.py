@@ -468,6 +468,117 @@ class TestConfirmationMail(CobrosCase):
 		for secret in (GUEST_MAIL, PAY_1, "UT Ana"):
 			self.assertNotIn(secret, logs[0].error or "")
 
+	# --- la copia del hotel (HR-408) ---
+
+	def hotel_mails(self) -> list[dict]:
+		"""Lo encolado en este test al correo de la Property: la copia del hotel, que no va atada a la reserva."""
+		parents = frappe.get_all("Email Queue Recipient", {"recipient": HOTEL_MAIL}, pluck="parent")
+		rows = frappe.get_all("Email Queue", {"name": ["in", parents or [""]], "creation": [">=", self.started]},
+		                      pluck="name", order_by="creation asc")
+		out = []
+		for name in rows:
+			msg = email.message_from_string(frappe.get_doc("Email Queue", name).message, policy=policy.default)
+			html = next(p.get_content() for p in msg.walk() if p.get_content_type() == "text/html")
+			out.append({"subject": str(msg["Subject"]), "html": html})
+		return out
+
+	def test_a_new_booking_also_mails_the_hotel_and_the_copy_never_stops_anything(self):
+		"""HR-408: la web pagada, la que no puede salir y la nueva de una plataforma, con su modificación y la retenida."""
+		# el rótulo de las solicitudes es el del campo de la web, `datos.solicitudes` de web/content/es/reservar.md
+		self.assertEqual(confirmation.SOLICITUDES, "Solicitudes especiales")
+		res = self.book("pt")["reservation"]  # el huésped, en portugués; la copia del hotel, siempre en español
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		frappe.db.set_value("Guest", guest, "full_name", "UT  Ana\r\nConfirmación")  # nada de CR/LF en el asunto
+		frappe.db.set_value("Reservation", res, {"guest_name": "UT  Ana\r\nConfirmación",
+		                                         "special_requests": "Cuna & silla\nLlegamos tarde"})  # Frappe ya quita las etiquetas al guardar
+		self.assertEqual(self.pay(res)["status"], "Applied")
+		self.assertEqual(self.status(res), "Confirmed")
+		(mail,) = self.mails(res)
+		self.assertEqual((mail["to"], mail["subject"]), ([GUEST_MAIL], texts.TEXTOS["pt"]["asunto"].format(hotel=PROP)))
+		self.assertNotIn(confirmation.SOLICITUDES, mail["html"], "el correo del huésped no cambia")
+		(hotel,) = self.hotel_mails()
+		self.assertEqual(hotel["subject"], "Nueva Reserva: UT Ana Confirmación - UT UYC - 01/04/2031-04/04/2031")
+		self.assertIn(">Origen: Web</p>", hotel["html"])  # su <p data-origen>, con el estilo que deja premailer
+		self.assertLess(hotel["html"].index("Origen: Web"), hotel["html"].index(APPROVED["es"]["confirmada"]))
+		for literal in (APPROVED["es"]["confirmada"], texts.TEXTOS["es"]["intro"], res, HOTEL_ADDRESS,
+		                confirmation.SOLICITUDES, "Cuna &amp; silla<br>Llegamos tarde"):
+			with self.subTest(literal=literal):
+				self.assertIn(literal, hotel["html"])
+		self.assertTrue(frappe.db.get_value("Reservation", res, confirmation.HOTEL_FIELD))
+
+		# la copia que no puede salir no frena nada: la reserva se confirma y el huésped recibe la suya
+		res = self.book("es", check_in=30)["reservation"]
+		with patch.object(confirmation, "compose_for_the_hotel", side_effect=RuntimeError):
+			self.assertEqual(self.pay(res, payment_id=str(uuid.uuid4()))["status"], "Applied")
+		self.assertEqual(self.status(res), "Confirmed")
+		(mail,) = self.mails(res)
+		self.assertEqual(mail["to"], [GUEST_MAIL])
+		self.assertEqual(len(self.hotel_mails()), 1)
+		self.assertFalse(frappe.db.get_value("Reservation", res, confirmation.HOTEL_FIELD))
+		(log,) = [r for r in self.error_logs() if r.method == confirmation.HOTEL_LOG_TITLE]
+		self.assertEqual((log.reference_doctype, log.reference_name), ("Reservation", res))
+		self.assertIn("RuntimeError", log.error or "")
+
+		# HR-408c: la Property sin correo es un ajuste, no un error: sin copia, sin Error Log y un aviso en el log del
+		# proceso con solo el nombre de la reserva; la reserva se confirma y el huésped recibe la suya
+		frappe.db.set_value("Property", PROP, "email", "")
+		frappe.clear_document_cache("Property", PROP)
+		res = self.book("es", check_in=40)["reservation"]
+		with patch.object(frappe, "logger") as logger:
+			self.assertEqual(self.pay(res, payment_id=str(uuid.uuid4()))["status"], "Applied")
+		frappe.db.set_value("Property", PROP, "email", HOTEL_MAIL)
+		frappe.clear_document_cache("Property", PROP)
+		self.assertEqual(self.status(res), "Confirmed")
+		(mail,) = self.mails(res)
+		self.assertEqual(mail["to"], [GUEST_MAIL])
+		self.assertEqual(len(self.hotel_mails()), 1)
+		self.assertFalse(frappe.db.get_value("Reservation", res, confirmation.HOTEL_FIELD))
+		self.assertEqual([r for r in self.error_logs() if r.reference_name == res], [])
+		logger.assert_any_call("kamra_uy")
+		logger.return_value.warning.assert_any_call(
+			f"copia al hotel sin enviar: la Property no tiene correo ({res})")
+
+		# una reserva nueva de una plataforma (como la crea kamra.channel_manager._apply_event): la copia del hotel, con
+		# la entrada de las de recepción y nada del pago; al huésped, nada (les escribe la plataforma)
+		ota = make_reservation(PROP, self.rt, d(60), d(62), status="Confirmed", source="OTA", channel="Expedia",
+		                       ota_ref="UT-408-OTA", special_requests="Llegamos a las 23 h",
+		                       guest=make_guest("UT Plataforma", email="plataforma-ut@example.com"))
+		self.assertEqual(self.mails(ota.name), [])
+		hotel = self.hotel_mails()[1]
+		self.assertEqual(hotel["subject"], "Nueva Reserva: UT Plataforma - UT UYC - 11/05/2031-13/05/2031")
+		self.assertIn("Origen: Expedia", hotel["html"])
+		self.assertIn(texts.BORRADORES["es"]["intro_recepcion"], hotel["html"])
+		self.assertIn("Llegamos a las 23 h", hotel["html"])
+		for pago in (texts.TEXTOS["es"]["intro"], APPROVED["es"]["pagado"], texts.TEXTOS["es"]["pagado_total"]):
+			self.assertNotIn(pago, hotel["html"])
+		# una modificación suya (la plataforma cambia las fechas) no encola otra
+		doc = frappe.get_doc("Reservation", ota.name)
+		doc.check_out_date = d(63)
+		doc.save(ignore_permissions=True)
+		self.assertEqual(len(self.hotel_mails()), 2)
+		# la que entra retenida («Requested», otra moneda) avisa cuando recepción la confirma, una vez
+		held = make_reservation(PROP, self.rt, d(70), d(72), status="Requested", source="OTA", channel="Booking.com",
+		                        ota_ref="UT-408-REQ", guest=make_guest("UT Retenida", email="retenida-ut@example.com"))
+		self.assertEqual(len(self.hotel_mails()), 2)
+		from kamra.api import confirm_pending_reservation
+
+		self.assertEqual(confirm_pending_reservation(held.name)["status"], "Confirmed")
+		frappe.get_doc("Reservation", held.name).save(ignore_permissions=True)
+		self.assertEqual(len(self.hotel_mails()), 3)
+		self.assertIn("Origen: Booking.com", self.hotel_mails()[2]["html"])
+		self.assertEqual(self.mails(held.name), [])
+		# la de recepción sin correo del huésped se lleva la suya; y una reserva vieja (sin las marcas) que vuelve de
+		# Checked In a Confirmed (kamra.api.reverse_check_in, el mismo guardado) no es una reserva nueva (HR-408b)
+		desk = make_reservation(PROP, self.rt, d(80), d(82), source="Manual", guest=make_guest("UT Recepción 408"))
+		self.assertEqual(len(self.hotel_mails()), 4)
+		self.assertIn("Origen: Recepción", self.hotel_mails()[3]["html"])
+		frappe.db.set_value("Reservation", desk.name, {"status": "Checked In", confirmation.HOTEL_FIELD: None})
+		doc = frappe.get_doc("Reservation", desk.name)
+		doc.status = "Confirmed"
+		with patch.dict(frappe.flags, {"kamra_status_transition": True}):
+			doc.save(ignore_permissions=True)
+		self.assertEqual(len(self.hotel_mails()), 4)
+
 	# --- la cancelación (HR-291) y sus tramos (HR-301) ---
 
 	def cancellation_mail(self, lang: str, **policy) -> str:

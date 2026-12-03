@@ -6923,5 +6923,12 @@
   "This text has the guest's booking: take it out before approving.": "Este texto tem a reserva do hóspede: tire-a antes de aprovar.",
   "This text has the guest's document number: take it out before approving.": "Este texto tem o documento do hóspede: tire-o antes de aprovar.",
   "Knowledge entry not found.": "Essa pergunta não foi encontrada.",
-  "Unknown status.": "Status desconhecido."
+  "Unknown status.": "Status desconhecido.",
+  "Voice note": "Áudio",
+  "Play the voice note": "Ouvir o áudio",
+  "The audio could not be loaded: listen to it on the phone.": "Não foi possível carregar o áudio: ouça no celular.",
+  "The audio is no longer on WhatsApp: listen to it on the phone.": "O áudio não está mais no WhatsApp: ouça no celular.",
+  "Transcript:": "Transcrição:",
+  "the assistant is missing information": "falta informação à IA",
+  "Inquiry, not booked yet": "Consulta, ainda sem reserva"
 }

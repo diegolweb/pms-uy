@@ -121,11 +121,12 @@ def _reserva(propiedad: str, v: dict, tipos: dict) -> str:
 		doc.amount_after_tax = v["total"]
 		cm.lock_channel_rates(doc, v["total"])
 	# HR-374: las reservas de la planilla ya existían; cargarlas no es confirmarlas, así que no llevan correo al huésped
-	frappe.flags.kamra_uy_sin_correo_al_huesped = True
+	# ni, HR-408, la copia de la reserva nueva al hotel
+	frappe.flags.kamra_uy_sin_correo_al_huesped = frappe.flags.kamra_uy_sin_copia_al_hotel = True
 	try:
 		doc.insert(ignore_permissions=True)
 	finally:
-		frappe.flags.kamra_uy_sin_correo_al_huesped = False
+		frappe.flags.kamra_uy_sin_correo_al_huesped = frappe.flags.kamra_uy_sin_copia_al_hotel = False
 	if canal:
 		cm.set_ota_commission(doc, cm.channel_commission_pcts().get(canal))
 	return doc.name

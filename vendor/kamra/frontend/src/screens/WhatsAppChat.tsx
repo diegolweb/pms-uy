@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MessageCircle, Send, Settings2 } from "lucide-react"
+import { MessageCircle, Mic, Send, Settings2 } from "lucide-react"
 import { Link, useSearchParams } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
@@ -35,13 +35,18 @@ interface Thread {
 interface Msg {
   name: string
   direction: "Inbound" | "Outbound"
-  message_type: "Text" | "Template"
+  message_type: "Text" | "Template" | "Audio" | "Image" | "Document" | "Location" | "Video" | "Other"
   template_name: string | null
   content: string
   status: string
   error: string | null
   creation: string
   reservation: string | null
+  /** Meta still keeps the file (an id, under 7 days); the id itself stays on the server */
+  media?: boolean
+  /** set with the id since HR-391: an older voice note has neither */
+  media_mime?: string | null
+  transcript?: string | null
 }
 
 const fmtTime = (d: string) =>
@@ -182,7 +187,7 @@ export default function WhatsAppChat() {
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="rounded-2xl border border-zinc-200 bg-white">
             <ul className="max-h-[70vh] divide-y divide-zinc-100 overflow-y-auto">
               {threads.map((thread) => (
@@ -256,7 +261,17 @@ export default function WhatsAppChat() {
                     >{translate("template · ")}{m.template_name}
                     </p>
                   )}
-                  <p className="whitespace-pre-wrap">{m.content}</p>
+                  {m.message_type === "Audio" ? (
+                    <VoiceNote
+                      message={m}
+                      href={`/api/method/kamra.whatsapp.media_file?${new URLSearchParams({
+                        property: property ?? "",
+                        message: m.name,
+                      })}`}
+                    />
+                  ) : (
+                    <p className="whitespace-pre-wrap">{m.content}</p>
+                  )}
                   <p
                     className={cn(
                       "mt-1 text-right text-[10px]",
@@ -320,6 +335,48 @@ export default function WhatsAppChat() {
             </div>
           </div>
         </div>
+      )}
+    </div>
+  )
+}
+
+/** A guest's voice note: it plays from the inbox while Meta keeps it (7 days),
+ *  fetched only when pressed; past that, where to hear it. A note saved before
+ *  HR-391 has no file to fetch: just its label. The transcript goes below. */
+function VoiceNote({ message: m, href }: { message: Msg; href: string }) {
+  const { t } = useT()
+  const [failed, setFailed] = useState(false)
+  const outbound = m.direction === "Outbound"
+  const note = cn("mt-1 text-xs", outbound ? "text-brand-100" : "text-zinc-500")
+  return (
+    <div className="min-w-0">
+      <p className="flex items-center gap-1.5 font-medium">
+        <Mic className="size-3.5 shrink-0" aria-hidden />
+        {t("Voice note")}
+      </p>
+      {m.media && !failed ? (
+        <audio
+          controls
+          preload="none"
+          src={href}
+          onError={() => setFailed(true)}
+          aria-label={t("Play the voice note")}
+          className="mt-1.5 block h-10 w-64 max-w-full"
+        />
+      ) : m.media || m.media_mime ? (
+        <p className={note}>
+          {failed
+            ? t("The audio could not be loaded: listen to it on the phone.")
+            : t("The audio is no longer on WhatsApp: listen to it on the phone.")}
+        </p>
+      ) : null}
+      {m.transcript && (
+        <p className={cn("mt-1.5 whitespace-pre-wrap", outbound ? "text-brand-50" : "text-zinc-700")}>
+          <span className={cn("font-medium", outbound ? "text-brand-100" : "text-zinc-500")}>
+            {t("Transcript:")}
+          </span>{" "}
+          {m.transcript}
+        </p>
       )}
     </div>
   )

@@ -32,6 +32,9 @@ SENDERS = ("guest", "property", "system")
 _OFF = "kamra:ota_msgs_off:{connection}"
 _LIVE = "kamra:ota_msgs_live:{connection}"
 _ERROR = "kamra:ota_msgs_error:{connection}"
+# the Airbnb listings Channex maps to the hotel, per connection and channel (HR-409)
+_LISTINGS = "kamra:channex_airbnb_listings:{connection}:{channel}"
+LISTINGS_TTL = 600
 _SCOPE = {"thread": DT}
 # what a browser may show from Kamra's own origin: raster images; anything
 # else a guest sends is handed over as a download
@@ -141,9 +144,57 @@ def _log_error(conn, exc: Exception, thread: str | None = None) -> None:
 	                         f"property={conn.external_property_id}")
 
 
-def _guest_name(reservation: str | None, provider: str | None) -> str:
+def _unknown_guest(provider: str | None, inquiry: bool = False) -> str:
+	"""The name of a thread without a stay: an Airbnb inquiry is not a guest
+	yet (HR-409), so it reads "Via Airbnb"."""
+	if inquiry:
+		return _("Via {0}").format(platform(provider))
+	return _("Guest from {0}").format(platform(provider))
+
+
+def _guest_name(reservation: str | None, provider: str | None, inquiry: bool = False) -> str:
 	name = frappe.db.get_value("Reservation", reservation, "guest_name") if reservation else None
-	return name or _("Guest from {0}").format(platform(provider))
+	return name or _unknown_guest(provider, inquiry)
+
+
+def _hotel_listings(conn, channel_id: str) -> frozenset | None:
+	"""The Airbnb listing ids Channex maps to this hotel on that channel,
+	cached LISTINGS_TTL s; None when Channex could not say (an error, a 429,
+	an odd answer). Never logs, never pauses the pull, never raises: the ids
+	of a host's own threads must not reach a log."""
+	try:
+		from kamra.channels import channex
+		key = _LISTINGS.format(connection=conn.name, channel=channel_id)
+		cached = frappe.cache.get_value(key)
+		if isinstance(cached, list):
+			return frozenset(str(x) for x in cached)
+		listings = channex.fetch_channel_listings(conn, channel_id)
+		frappe.cache.set_value(key, sorted(listings), expires_in_sec=LISTINGS_TTL)
+		return frozenset(listings)
+	except Exception:
+		return None  # not this pass: the next one asks again
+
+
+def _airbnb_hotel_thread(conn, item: dict, booking_id: str, existing) -> bool:
+	"""An Airbnb thread is the hotel's only when shown positively (HR-382,
+	HR-409): (a) it already has this property's row, (b) its booking is one
+	of the hotel's reservations, or (c) its listing is one Channex maps to
+	the hotel. Anything else, a host's own listing included, is False.
+	Never raises and never logs (pull_messages would log the thread id)."""
+	try:
+		from kamra.channels import channex
+		if existing and existing.property == conn.property:
+			return True
+		if booking_id and _reservation_for(conn.name, booking_id):
+			return True
+		meta = (item.get("attributes") or {}).get("meta")
+		lid = str((meta.get("listing_id") if isinstance(meta, dict) else "") or "")
+		channel = channex._related_id(item, "channel")
+		if not lid or not channel:
+			return False
+		return lid in (_hotel_listings(conn, channel) or ())
+	except Exception:
+		return False
 
 
 def _sync_thread(conn, item: dict, quiet: bool) -> bool:
@@ -160,11 +211,10 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 	sender = last.get("sender") if last.get("sender") in SENDERS else ""
 	count = cint(attrs.get("message_count"))
 	booking_id = channex._related_id(item, "booking")
-	if str(attrs.get("provider") or "") == "AirBNB":
-		reservation = _reservation_for(conn.name, booking_id) if booking_id else None
-		if not reservation:
-			return False  # not positively a hotel stay (a host's own listing, or an inquiry): never indexed
-	existing =frappe.db.get_value(DT, tid, _FIELDS + ["property", "notified_count"], as_dict=True)
+	provider = str(attrs.get("provider") or "")
+	existing = frappe.db.get_value(DT, tid, _FIELDS + ["property", "notified_count"], as_dict=True)
+	if provider == "AirBNB" and not _airbnb_hotel_thread(conn, item, booking_id, existing):
+		return False  # not positively the hotel's (a host's own listing): never indexed
 	if existing and existing.property != conn.property:
 		return False  # another hotel's thread id: never moved across properties
 
@@ -189,8 +239,9 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 			                     count, last):
 				from kamra.notifications import record
 				record(conn.property, "front-desk",
-				       _("New message from {0}: {1}").format(platform(attrs.get("provider")),
-				                                             _guest_name(reservation, attrs.get("provider"))),
+				       _("New message from {0}: {1}").format(
+				           platform(provider),
+				           _guest_name(reservation, provider, provider == "AirBNB" and not booking_id)),
 				       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
 				rang = True
 		elif sender == "property":
@@ -311,7 +362,8 @@ def _live(conn) -> dict:
 		return {"off": False, "previews": {}}  # the index still lists; no previews this time
 	else:
 		# an Airbnb thread's text is cached only when the index holds it (a
-		# hotel stay): a host's own listing, or an inquiry, leaves nothing here
+		# hotel stay, or an inquiry on a hotel listing): a host's own listing
+		# leaves nothing here
 		airbnb = {str(r.get("id")) for r in rows
 		          if str((r.get("attributes") or {}).get("provider") or "") == "AirBNB"}
 		indexed = set(frappe.get_all(DT, filters={"connection": conn.name, "name": ("in", list(airbnb))},
@@ -337,10 +389,12 @@ def _rows_out(rows: list, previews: dict) -> list[dict]:
 	out = []
 	for r in rows:
 		stay = stays.get(r.reservation)
+		inquiry = r.provider == "AirBNB" and not r.channex_booking_id  # HR-409: no booking yet
 		out.append({
 			"thread": r.name, "provider": r.provider, "platform": platform(r.provider),
 			"reservation": r.reservation if stay else None,
-			"guest_name": (stay.guest_name if stay else None) or _("Guest from {0}").format(platform(r.provider)),
+			"guest_name": (stay.guest_name if stay else None) or _unknown_guest(r.provider, inquiry),
+			"inquiry": inquiry,
 			"check_in": str(stay.check_in_date) if stay and stay.check_in_date else None,
 			"check_out": str(stay.check_out_date) if stay and stay.check_out_date else None,
 			"nights": cint(stay.nights) if stay else None,

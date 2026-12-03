@@ -14,6 +14,8 @@ export interface OtaThread {
   platform: string
   reservation: string | null
   guest_name: string
+  /** HR-409: an Airbnb inquiry, no booking yet (absent outside the inbox list) */
+  inquiry?: boolean
   check_in: string | null
   check_out: string | null
   nights: number | null

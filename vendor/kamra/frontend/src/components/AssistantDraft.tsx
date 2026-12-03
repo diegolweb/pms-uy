@@ -147,6 +147,8 @@ export function reasonLabel(reason: string | null): string {
       return translate("safety")
     case "self_service":
       return translate("a Booking.com request")
+    case "missing_info":
+      return translate("the assistant is missing information")
     case "other":
       return translate("other reason")
     default:

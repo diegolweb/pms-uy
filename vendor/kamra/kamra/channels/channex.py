@@ -21,6 +21,7 @@ import hmac
 import time
 from decimal import ROUND_HALF_UP, Decimal
 
+import frappe
 from frappe import _
 
 DEFAULT_ENDPOINT = "https://app.channex.io/api/v1"
@@ -67,7 +68,9 @@ def _send(conn, method: str, path: str, *, params: dict | None = None,
 			method, f"{base}/{path}", params=params, json=payload,
 			headers={"user-api-key": key or ""}, timeout=20)
 	except (requests.Timeout, requests.ConnectionError) as exc:
-		raise ChannexError(0, f"{type(exc).__name__}: {exc}") from None
+		# the host and path stay in the server log; the desk reads a sentence
+		frappe.logger("kamra.channex").warning(f"{method} {path}: {type(exc).__name__}: {exc}")
+		raise ChannexError(0, _("Could not reach Channex. Try again in a moment.")) from None
 	headers = {str(k).lower(): v for k, v in (res.headers or {}).items()}
 	if 200 <= res.status_code < 300:
 		try:
@@ -193,6 +196,23 @@ def fetch_message_threads(conn, page: int = 1,
 			continue
 		rows.append(item)
 	return rows, body.get("meta") or {}
+
+
+def fetch_channel_listings(conn, channel_id: str) -> set[str]:
+	"""The Airbnb listing ids this Channex channel maps to the connection's
+	property (rate_plans[].settings.listing_id with a rate_plan_id). Empty
+	when the channel is not AirBNB or not linked to conn.external_property_id."""
+	cid = str(channel_id or "")
+	if not cid or not all(c.isalnum() or c == "-" for c in cid):
+		raise ValueError("Not a Channex channel id.")
+	body = _request(conn, "GET", f"channels/{cid}")
+	attrs = _attributes(body.get("data") or {})
+	if attrs.get("channel") != "AirBNB" or \
+			str(conn.external_property_id) not in [str(p) for p in attrs.get("properties") or []]:
+		return set()
+	return {str(rp["settings"]["listing_id"]) for rp in attrs.get("rate_plans") or []
+	        if isinstance(rp, dict) and rp.get("rate_plan_id")
+	        and isinstance(rp.get("settings"), dict) and rp["settings"].get("listing_id")}
 
 
 def fetch_thread_messages(conn, thread_id: str, limit: int = MESSAGE_PAGE_LIMIT) -> list[dict]:

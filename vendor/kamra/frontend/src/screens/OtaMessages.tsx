@@ -221,6 +221,7 @@ export default function OtaMessages() {
                         </div>
                         <p className="mt-0.5 text-[11px] text-zinc-500">
                           <PlatformPill provider={th.provider} platform={th.platform} />
+                          {th.inquiry && t("Inquiry, not booked yet")}
                           {th.check_in && t("Arrives {date}", { date: shortDate(th.check_in) })}
                           {th.check_in && th.nights ? ` · ${tn(th.nights, "{n} night", "{n} nights")}` : ""}
                         </p>
@@ -244,6 +245,7 @@ export default function OtaMessages() {
                     <p className="text-xs text-zinc-500">
                       <PlatformPill provider={activeThread.provider} platform={activeThread.platform} />
                       {[
+                        activeThread.inquiry ? t("Inquiry, not booked yet") : null,
                         activeThread.room_type,
                         activeThread.check_in && activeThread.check_out
                           ? stayRange(activeThread.check_in, activeThread.check_out)

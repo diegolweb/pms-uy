@@ -26,17 +26,27 @@ class FakeMessages:
 		self.threads: dict[str, dict] = {}
 		self.calls: list[tuple] = []
 		self.error: Exception | None = None
+		self.channels: dict[str, dict] = {}  # GET channels/{id} (HR-409)
+		self.channel_errors: list[Exception] = []  # raised, one per call, before answering
+
+	def channel(self, cid, listings, *, kind="AirBNB", props=("prop-ut",)) -> None:
+		"""A Channex channel mapping `listings` to `props`; plus one rate plan
+		with no rate_plan_id (an unmapped listing), which never counts."""
+		self.channels[cid] = {"channel": kind, "properties": list(props), "rate_plans": [
+			*({"rate_plan_id": f"rp-{lid}", "settings": {"listing_id": lid}} for lid in listings),
+			{"rate_plan_id": None, "settings": {"listing_id": "casa-sin-mapear"}}]}
 
 	def thread(self, tid, *, count=1, sender="guest", provider="BookingCom", booking=None,
-	           prop="prop-ut") -> None:
+	           prop="prop-ut", meta=None, channel=None) -> None:
 		self.threads[tid] = {"type": "message_thread", "id": tid, "attributes": {
 			"title": "Lucía Inventada", "is_closed": False, "provider": provider,
 			"message_count": count, "inserted_at": "2026-11-20T10:00:00.000000",
 			"last_message_received_at": "2026-11-26T12:00:00.000000",
 			"last_message": {"message": SECRET, "attachments": [], "sender": sender,
-			                 "inserted_at": "2026-11-26T12:00:00.000000"}},
+			                 "inserted_at": "2026-11-26T12:00:00.000000"}, "meta": meta},
 			"relationships": {"property": {"data": {"type": "property", "id": prop}},
-			                  "booking": {"data": {"type": "booking", "id": booking} if booking else None}}}
+			                  "booking": {"data": {"type": "booking", "id": booking} if booking else None},
+			                  "channel": {"data": {"type": "channel", "id": channel} if channel else None}}}
 
 	def __call__(self, conn, method, path, *, params=None, payload=None):
 		self.calls.append((method, path, params, copy.deepcopy(payload)))
@@ -48,6 +58,11 @@ class FakeMessages:
 			limit = int(params.get("pagination[limit]") or 10)
 			return {"meta": {"page": page, "limit": limit, "total": len(data)},
 			        "data": copy.deepcopy(data[(page - 1) * limit:page * limit])}
+		if method == "GET" and path.startswith("channels/"):
+			if self.channel_errors:
+				raise self.channel_errors.pop(0)
+			cid = path.split("/", 1)[1]
+			return {"data": {"type": "channel", "id": cid, "attributes": copy.deepcopy(self.channels[cid])}}
 		if method == "POST" and path.endswith("/messages"):
 			return {"data": {"type": "message", "id": "msg-new", "attributes": {
 				"message": payload["message"]["message"], "sender": "property",
@@ -170,9 +185,21 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 
 	# ── HR-382: an Airbnb thread enters the index only as a hotel stay ──
 
+	def ch(self) -> str:
+		"""A Channex channel id of this test only (its listings cache too)."""
+		return f"ch-{self.tag}"
+
+	def no_error_log_names(self, tid: str) -> None:
+		self.assertFalse(frappe.get_all("Error Log", filters={"error": ("like", f"%{tid}%")}, limit=1), tid)
+
 	def test_an_airbnb_thread_not_positively_a_hotel_stay_leaves_no_trace(self):  # (m1)
 		self.fake.thread(self.th("bdc"), count=1)  # a Booking thread: the next pass is not the quiet one
 		self.pull()
+		# HR-409: an inquiry on a host's own listing of the same account, and one without meta
+		self.fake.channel(self.ch(), ["hotel-1"])
+		self.fake.thread(self.th("casa-consulta"), count=1, provider="AirBNB",
+		                 meta={"listing_id": "casa-1", "reservation_live_feed_event_id": "lf-1"},
+		                 channel=self.ch())
 		# a Channex booking whose revision never applied (a host's own listing)
 		frappe.get_doc({"doctype": "Channel Booking Revision", "revision_id": "rev-" + self.th("bk-casa"),
 			"connection": self.conn.name, "booking_id": self.th("bk-casa"), "status": "Failed"}).insert(
@@ -181,17 +208,22 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.fake.thread(self.th("consulta"), count=1, provider="AirBNB")  # an inquiry: no booking
 		calls = len(self.fake.calls)
 		self.assertEqual(self.pull()["rang"], 0)
-		for n in ("casa", "consulta"):
+		for n in ("casa", "consulta", "casa-consulta"):
 			self.assertFalse(frappe.db.exists(cmsg.DT, self.th(n)), n)
+			self.no_error_log_names(self.th(n))
 		self.assertEqual(self.bells(), [])
-		self.assertEqual({(c[0], c[1]) for c in self.fake.calls[calls:]}, {("GET", "message_threads")})
+		allowed = {("GET", "message_threads"), ("GET", f"channels/{self.ch()}")}
+		self.assertLessEqual({(c[0], c[1]) for c in self.fake.calls[calls:]}, allowed)
+		# the listings cache holds only the hotel's mapped listings
+		self.assertEqual(frappe.cache.get_value(cmsg._LISTINGS.format(
+			connection=self.conn.name, channel=self.ch())), ["hotel-1"])
 		# the desk lists and caches only the hotel's thread
 		with patch.object(channex, "_request", side_effect=self.fake):
 			out = cmsg.threads(property=self.property)
 		self.assertEqual([t["thread"] for t in out["threads"]], [self.th("bdc")])
 		cached = frappe.cache.get_value(cmsg._LIVE.format(connection=self.conn.name))
 		self.assertEqual(set(cached["previews"]), {self.th("bdc")})
-		self.assertEqual({(c[0], c[1]) for c in self.fake.calls[calls:]}, {("GET", "message_threads")})
+		self.assertLessEqual({(c[0], c[1]) for c in self.fake.calls[calls:]}, allowed)
 
 	def test_an_airbnb_thread_of_an_applied_booking_is_indexed_and_rings_once(self):  # (m2)
 		self.fake.thread(self.th("bdc"), count=1)
@@ -204,6 +236,71 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual((row.reservation, row.provider, row.property), (res, "AirBNB", self.property))
 		guest = frappe.db.get_value("Reservation", res, "guest_name")
 		self.assertEqual([b.subject for b in self.bells()], [f"New message from Airbnb: {guest}"])
+
+	# ── HR-409: an inquiry on one of the hotel's listings enters; a host's never ──
+
+	def test_an_inquiry_on_a_hotel_listing_is_indexed_then_linked_to_its_booking(self):  # (m3)
+		self.fake.thread(self.th("bdc"), count=1)
+		self.pull()
+		self.fake.channel(self.ch(), ["hotel-1", "hotel-2"])
+		meta = {"listing_id": "hotel-1", "reservation_live_feed_event_id": "lf-1"}
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB", meta=meta, channel=self.ch())
+		self.assertEqual(self.pull()["rang"], 1)
+		row = frappe.get_doc(cmsg.DT, self.th("inq"))
+		self.assertEqual((row.reservation, row.provider, row.property), (None, "AirBNB", self.property))
+		self.assertEqual([b.subject for b in self.bells()], ["New message from Airbnb: Via Airbnb"])
+		with patch.object(channex, "_request", side_effect=self.fake):
+			out = {t["thread"]: t for t in cmsg.threads(property=self.property)["threads"]}
+		self.assertEqual((out[self.th("inq")]["inquiry"], out[self.th("inq")]["guest_name"]),
+		                 (True, "Via Airbnb"))
+		self.assertFalse(out[self.th("bdc")]["inquiry"])
+
+		# the guest books: the same thread, now with its booking and no meta
+		res = self.booked(self.th("bk"))
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB", booking=self.th("bk"),
+		                 channel=self.ch())
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual(frappe.db.get_value(cmsg.DT, self.th("inq"), "reservation"), res)
+		self.assertEqual(frappe.get_all(cmsg.DT, filters={"property": self.property, "provider": "AirBNB"},
+		                                pluck="name"), [self.th("inq")])
+		frappe.cache.delete_value(cmsg._LIVE.format(connection=self.conn.name))
+		with patch.object(channex, "_request", side_effect=self.fake):
+			out = {t["thread"]: t for t in cmsg.threads(property=self.property)["threads"]}
+		guest = frappe.db.get_value("Reservation", res, "guest_name")
+		self.assertEqual((out[self.th("inq")]["inquiry"], out[self.th("inq")]["guest_name"],
+		                  out[self.th("inq")]["reservation"]), (False, guest, res))
+		self.assertEqual(len(self.bells()), 1)
+
+	def test_an_inquiry_waits_while_channex_cannot_name_the_hotel_listings(self):  # (m4)
+		self.fake.thread(self.th("bdc"), count=1)
+		self.pull()
+		self.fake.channel(self.ch(), ["hotel-1"])
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB",
+		                 meta={"listing_id": "hotel-1"}, channel=self.ch())
+		self.fake.channel_errors = [channex.ChannexError(500, "boom"),
+		                            channex.ChannexRateLimited(429, "slow down", 60)]
+		for _attempt in range(2):
+			out = self.pull()
+			self.assertNotIn("paused", out)
+			self.assertFalse(frappe.db.exists(cmsg.DT, self.th("inq")))
+			self.assertIsNone(frappe.cache.get_value(cmsg._OFF.format(connection=self.conn.name)))
+			self.assertIsNone(frappe.cache.get_value(cmsg._LISTINGS.format(
+				connection=self.conn.name, channel=self.ch())))
+		self.assertEqual(self.fake.channel_errors, [])  # both failures were met
+		self.no_error_log_names(self.th("inq"))
+		self.assertEqual(self.bells(), [])
+
+		# not an Airbnb channel, or not linked to this property: still out
+		for n, kind, props in (("otro", "BookingCom", ("prop-ut",)), ("ajeno", "AirBNB", ("prop-otra",))):
+			cid = f"ch-{n}-{self.tag}"
+			self.fake.channel(cid, ["hotel-1"], kind=kind, props=props)
+			self.fake.thread(self.th(n), count=1, provider="AirBNB", meta={"listing_id": "hotel-1"}, channel=cid)
+		self.assertEqual(self.pull()["rang"], 1)  # Channex answers again: only the hotel's inquiry
+		self.assertTrue(frappe.db.exists(cmsg.DT, self.th("inq")))
+		for n in ("otro", "ajeno"):
+			self.assertFalse(frappe.db.exists(cmsg.DT, self.th(n)), n)
+			self.no_error_log_names(self.th(n))
 
 	def test_message_webhook_without_data_queues_the_pull(self):
 		from kamra.tests.test_channex_feed import ChannexWebhookTestCase

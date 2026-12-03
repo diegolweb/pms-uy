@@ -59,14 +59,14 @@
    "fieldname": "greeting_es_with_name",
    "fieldtype": "Small Text",
    "label": "Saludo en español, con nombre",
-   "default": "Hola {nombre}, soy el asistente virtual de Hotel Roosevelt",
+   "default": "Hola {nombre}, soy el asistente virtual del Hotel Roosevelt",
    "description": "Tiene que llevar {nombre}: el nombre de pila de la reserva."
   },
   {
    "fieldname": "greeting_es_without_name",
    "fieldtype": "Small Text",
    "label": "Saludo en español, sin nombre",
-   "default": "Hola, soy el asistente virtual de Hotel Roosevelt"
+   "default": "Hola, soy el asistente virtual del Hotel Roosevelt"
   },
   {
    "fieldname": "column_break_greeting_es",

@@ -30,8 +30,8 @@ MODELS = ("claude-sonnet-5-5", "claude-opus-5-5")
 DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_RETENTION_DAYS = 90
 NAME_PLACEHOLDER = "{nombre}"
-GREETING_ES_WITH_NAME = "Hola {nombre}, soy el asistente virtual de Hotel Roosevelt"
-GREETING_ES_WITHOUT_NAME = "Hola, soy el asistente virtual de Hotel Roosevelt"
+GREETING_ES_WITH_NAME = "Hola {nombre}, soy el asistente virtual del Hotel Roosevelt"
+GREETING_ES_WITHOUT_NAME = "Hola, soy el asistente virtual del Hotel Roosevelt"
 
 # los topes del contrato (openapi.yaml, Settings / LocalizedGreeting / LocalizedText)
 MAX_GREETING = 300

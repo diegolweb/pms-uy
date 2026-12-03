@@ -1527,3 +1527,5 @@ The audio is over 16 MB: listen to it on the phone.,El audio pasa de 16 MB: esc�
 Audio not found.,No se encontró el audio.
 the assistant is missing information,a la IA le falta información
 Unknown language: {0},Idioma desconocido: {0}
+Could not reach Channex. Try again in a moment.,No se pudo conectar con Channex. Prueba de nuevo en un momento.
+Via {0},Vía {0}

@@ -28,7 +28,21 @@ la OTA: les escribe la plataforma). Sus textos nuevos van tras texts.BORRADORES_
 correos al huésped salen del correo de la Property («Hotel Roosevelt» <reservas@…>: deploy/prod/lib/cuentas.py, la
 cuenta «Hotel Roosevelt Reservas»), y las respuestas, al mismo. Su aviso de cancelación: kamra_uy.notifications.cancelada.
 
-Los campos `uy_booking_language` y `uy_confirmation_mail_on` los crea `ensure_fields` (after_install y after_migrate).
+HR-408 (el fundador, 02-12): en ese mismo momento, y para esas mismas reservas, el hotel recibe una copia en el correo
+de la Property (reservas@ en producción: deploy/prod/propiedad.json), con el asunto «Nueva Reserva: <nombre> - <tipo de
+habitación> - dd/mm/aaaa-dd/mm/aaaa», arriba la línea «Origen: Web», «Recepción» o el nombre de la plataforma, el mismo cuerpo que el del huésped, siempre en español, y las solicitudes
+especiales del huésped si escribió alguna (con el rótulo de ese campo en la web). Y, el mismo día, también cada
+reserva nueva de una plataforma conectada (Booking, Airbnb, Expedia… por Channex), al entrar en Kamra confirmada, una
+vez, o cuando recepción confirma una que entró retenida («Requested»): nunca por sus modificaciones o cancelaciones
+(al huésped de una plataforma, nada, como hasta ahora). Es independiente del correo del
+huésped: sale aunque el huésped no tenga correo o el suyo no pueda encolarse, y al revés; la marca su propio campo
+(`uy_hotel_mail_on`), una vez por reserva, y nunca frena la confirmación ni el correo del huésped (su propio savepoint;
+su porqué, sin datos personales, al Error Log de la reserva). `kamra_uy_sin_correo_al_huesped` calla solo el del
+huésped; la carga de la planilla, que no es una reserva nueva, calla también la copia (`kamra_uy_sin_copia_al_hotel`).
+Una reserva cuyo huésped ya recibió su confirmación antes de HR-408 no la genera si vuelve a confirmarse.
+
+Los campos `uy_booking_language`, `uy_confirmation_mail_on` y `uy_hotel_mail_on` los crea `ensure_fields`
+(after_install y after_migrate).
 """
 
 from __future__ import annotations
@@ -38,7 +52,7 @@ from email.utils import formataddr
 from html import escape
 
 import frappe
-from frappe.utils import cint, date_diff, flt, now_datetime
+from frappe.utils import cint, date_diff, flt, getdate, now_datetime
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import cancelacion, formato
@@ -49,11 +63,21 @@ from kamra_uy.pure.turismo import aviso_iva_residentes
 MODULE = "Kamra UY"
 LANGUAGE_FIELD = "uy_booking_language"
 SENT_FIELD = "uy_confirmation_mail_on"
+HOTEL_FIELD = "uy_hotel_mail_on"  # HR-408: la copia del hotel, encolada
+HOTEL_QUIET = "kamra_uy_sin_copia_al_hotel"  # HR-408: la carga de la planilla (no son reservas nuevas)
 SOURCE = "Website"
 RECEPCION = ("Manual", "Phone", "Walk-in")  # las que carga recepción (HR-374); OTA, AI Agent y PMS, no
 HELD = ("Pending Payment", "Held")
+# HR-408b: los estados de antes de la confirmación (kamra.reservation_state.TRANSITIONS): la copia del hotel sale al
+# pasar a Confirmed desde uno de ellos, nunca de vuelta (un check-in deshecho, una reserva repuesta)
+BEFORE_CONFIRMED = ("Inquiry", "Quoted", "Requested", "Held", "Pending Payment", "Waitlist")
 LOG_TITLE = "kamra_uy: correo de confirmación de la reserva en línea sin enviar"
 _SAVEPOINT = "kamra_uy_confirmation_mail"
+HOTEL_LOG_TITLE = "kamra_uy: copia al hotel de la reserva nueva sin enviar"
+_HOTEL_SAVEPOINT = "kamra_uy_hotel_mail"
+# HR-408: el rótulo del campo «solicitudes» del paso de datos de la web, `datos.solicitudes` de web/content/es/reservar.md
+# (aprobado con todos los textos de la reserva, D-HR-48); la guarda es kamra_uy/tests/test_confirmation_mail.py
+SOLICITUDES = "Solicitudes especiales"
 
 FIELDS = {
 	"Reservation": [
@@ -64,6 +88,9 @@ FIELDS = {
 		{"fieldname": SENT_FIELD, "label": "Correo de confirmación encolado", "fieldtype": "Datetime", "read_only": 1,
 		 "no_copy": 1, "print_hide": 1, "insert_after": LANGUAGE_FIELD, "module": MODULE,
 		 "description": "Cuándo se encoló el correo de confirmación de la reserva en línea: sale una sola vez."},
+		{"fieldname": HOTEL_FIELD, "label": "Copia al hotel encolada", "fieldtype": "Datetime", "read_only": 1,
+		 "no_copy": 1, "print_hide": 1, "insert_after": SENT_FIELD, "module": MODULE,
+		 "description": "Cuándo se encoló la copia de la reserva nueva al correo del hotel (HR-408): sale una sola vez."},
 	],
 }
 
@@ -105,13 +132,22 @@ def remember_language(doc, method=None) -> None:
 		doc.set(LANGUAGE_FIELD, codigo)
 
 
-def _confirmed_by_payment(doc) -> bool:
+def _loading() -> bool:
+	return any(frappe.flags.get(f) for f in ("in_import", "in_install", "in_migrate", "in_patch"))
+
+
+def _paid_confirmation(doc) -> bool:
+	"""Una reserva web que pasa de retenida a Confirmed con dinero cobrado: el aviso del pago de core."""
 	if doc.get("source") != SOURCE or doc.get("status") != "Confirmed" or flt(doc.get("advance_paid")) <= 0:
 		return False
-	if doc.get(SENT_FIELD) or any(frappe.flags.get(f) for f in ("in_import", "in_install", "in_migrate", "in_patch")):
+	if _loading():
 		return False
 	before = doc.get_doc_before_save()
 	return bool(before) and before.get("status") in HELD
+
+
+def _confirmed_by_payment(doc) -> bool:
+	return not doc.get(SENT_FIELD) and _paid_confirmation(doc)
 
 
 def de_plataforma(doc) -> bool:
@@ -120,15 +156,14 @@ def de_plataforma(doc) -> bool:
 
 
 def _quiet() -> bool:
-	return any(frappe.flags.get(f) for f in ("in_import", "in_install", "in_migrate", "in_patch",
-	                                          "kamra_uy_sin_correo_al_huesped"))
+	return _loading() or bool(frappe.flags.get("kamra_uy_sin_correo_al_huesped"))
 
 
-def _confirmed_by_the_desk(doc) -> bool:
-	"""HR-374: una reserva de recepción que pasa a Confirmed (al crearla así o al confirmarla), sin correo todavía."""
+def _desk_confirmation(doc) -> bool:
+	"""HR-374: una reserva de recepción que pasa a Confirmed (al crearla así o al confirmarla)."""
 	if not texts.BORRADORES_OK or doc.get("source") not in RECEPCION or de_plataforma(doc):
 		return False
-	if doc.get("status") != "Confirmed" or doc.get(SENT_FIELD) or _quiet():
+	if doc.get("status") != "Confirmed" or _loading():
 		return False
 	# creada ya confirmada: en el insert la «copia de antes» no es de antes. El after_insert de Kamra hace un db_set
 	# (precheckin_token) y Frappe, al no haber copia, carga la fila recién insertada, ya Confirmed
@@ -138,11 +173,47 @@ def _confirmed_by_the_desk(doc) -> bool:
 	return before is None or before.get("status") != "Confirmed"
 
 
+def _confirmed_by_the_desk(doc) -> bool:
+	"""HR-374: la de recepción que se confirma, sin correo al huésped todavía ni la carga de la planilla."""
+	return not doc.get(SENT_FIELD) and not _quiet() and _desk_confirmation(doc)
+
+
+def _ota_arrival(doc) -> bool:
+	"""HR-408 (el fundador, 02-12): una reserva de una plataforma conectada (Booking, Airbnb, Expedia… por Channex:
+	kamra.channel_manager._apply_event) que entra nueva en Kamra, confirmada. Solo al crearse: una modificación o una
+	cancelación suya guarda la que ya existe, y una que ya existía y vuelve a llegar no se crea otra vez
+	(«duplicate_ignored»). Una retenida para revisar («Requested»: otra moneda, kamra) avisa cuando recepción la
+	confirma: la primera vez que queda Confirmed (la marca de la copia hace el resto)."""
+	if doc.get("source") != "OTA" or doc.get("status") != "Confirmed" or _loading():
+		return False
+	if doc.flags.get("in_insert"):
+		return True
+	before = doc.get_doc_before_save()
+	return bool(before) and before.get("status") == "Requested"
+
+
+def _hotel_copy_due(doc) -> bool:
+	"""HR-408: la copia del hotel, en el mismo momento que el correo del huésped y sin depender de él, y la de cada
+	reserva nueva de una plataforma, que no lleva correo al huésped. No la lleva una reserva que ya la tiene, una cuyo
+	huésped ya recibió su confirmación (de antes de HR-408), una que vuelve a Confirmed desde un estado posterior
+	(HR-408b: un check-in deshecho) ni la carga de la planilla."""
+	if doc.get(HOTEL_FIELD) or doc.get(SENT_FIELD) or frappe.flags.get(HOTEL_QUIET):
+		return False
+	if not doc.flags.get("in_insert") and (doc.get_doc_before_save() or {}).get("status") not in (None, *BEFORE_CONFIRMED):
+		return False  # HR-408b: de vuelta a Confirmed (un check-in deshecho), no es una reserva nueva
+	if _ota_arrival(doc):
+		return True
+	return not de_plataforma(doc) and (_paid_confirmation(doc) or _desk_confirmation(doc))
+
+
 def on_reservation_update(doc, method=None) -> None:
 	"""on_update de Reservation: la reserva web que confirma un pago se lleva su correo, una vez; y la de recepción que
-	se confirma, también (HR-374)."""
+	se confirma, también (HR-374). Y el hotel, su copia (HR-408), con su propia marca."""
+	hotel = _hotel_copy_due(doc)  # antes de `send`, que marca la reserva
 	if _confirmed_by_payment(doc) or _confirmed_by_the_desk(doc):
 		send(doc)
+	if hotel:
+		send_to_the_hotel(doc)
 
 
 def send(res) -> bool:
@@ -170,6 +241,80 @@ def send(res) -> bool:
 		return False
 	res.set(SENT_FIELD, sent)  # que otro save de esta misma copia no lo borre
 	return True
+
+
+class PropertySinCorreo(Exception):
+	"""La Property no tiene correo: la copia del hotel no tiene a quién ir (HR-408)."""
+
+
+def send_to_the_hotel(res) -> bool:
+	"""Encola la copia de la reserva nueva al correo de la Property y la marca (HR-408). False si no pudo (Error Log;
+	si la Property no tiene correo, solo un aviso en el log del proceso: HR-408c).
+	Como `send`: si no se puede montar o encolar, se deshace solo ella, nunca la confirmación ni el correo del
+	huésped."""
+	frappe.db.savepoint(_HOTEL_SAVEPOINT)
+	try:
+		if frappe.db.get_value("Reservation", res.name, HOTEL_FIELD, for_update=True):
+			mail = None
+		else:
+			mail = compose_for_the_hotel(res)
+			frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
+			                sender=mail["sender"])
+			sent = now_datetime()
+			frappe.db.set_value("Reservation", res.name, HOTEL_FIELD, sent, update_modified=False)
+	except PropertySinCorreo:
+		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)
+		# HR-408c: una Property sin correo es un ajuste, no un error: sin copia y sin Error Log (las pruebas de Kamra
+		# exigen que su guardado no deje ninguno); un aviso en el log del proceso, solo con el nombre de la reserva
+		frappe.logger("kamra_uy").warning(f"copia al hotel sin enviar: la Property no tiene correo ({res.name})")
+		return False
+	except Exception as e:
+		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)
+		# sin traza: ni el destinatario ni las variables locales (HR-21)
+		frappe.log_error(title=HOTEL_LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
+		                 reference_name=res.name)
+		return False
+	frappe.db.release_savepoint(_HOTEL_SAVEPOINT)
+	if not mail:
+		return False
+	res.set(HOTEL_FIELD, sent)  # que otro save de esta misma copia no lo borre
+	return True
+
+
+def _una_linea(texto) -> str:
+	"""Sin saltos de línea ni espacios repetidos: va en una cabecera."""
+	return " ".join(str(texto or "").split())
+
+
+def compose_for_the_hotel(res) -> dict:
+	"""{to, subject, message, sender} de la copia del hotel (HR-408): al correo de la Property, con el asunto que pidió
+	el fundador y el cuerpo del correo del huésped en español, más sus solicitudes especiales si escribió alguna, y arriba del todo la línea «Origen: …». La de
+	una plataforma, con la entrada de las de recepción (no dice «Recibimos tu pago») y sin nada del pago; sus
+	solicitudes son lo que Kamra guarda de la plataforma en `special_requests` (los comentarios del huésped y el
+	contacto que la ficha del huésped no admite)."""
+	prop = _property(res)
+	to = (prop.email or "").strip()
+	if not to:
+		raise PropertySinCorreo
+	datos = _datos(res, prop, "es")
+	datos["solicitudes"] = (res.get("special_requests") or "").strip()
+	if de_plataforma(res):  # la de una plataforma: nada del pago (lo cobra la plataforma o el hotel, después)
+		datos.update(pagado=0, recibo=None, sin_pago=True)
+	fechas = "-".join(getdate(x).strftime("%d/%m/%Y") for x in (res.check_in_date, res.check_out_date))
+	subject = f"Nueva Reserva: {_una_linea(datos['nombre'])} - {_una_linea(datos['habitacion'])} - {fechas}"
+	_, html = render(datos, "es")
+	html = f'<p data-origen style="margin:0 0 16px 0;">{escape(f"Origen: {_origen(res)}")}</p>' + html
+	return {"to": to, "subject": subject, "message": correo.envolver(html, "es"), "sender": sender(prop)}
+
+
+def _origen(res) -> str:
+	"""HR-408 (el fundador, 02-12: «Origen: Booking.com», «Airbnb», «Web» o «Recepción»): de dónde vino la reserva. De una
+	plataforma, su nombre como lo tiene Kamra (el canal de la reserva); si no se sabe cuál, «OTA»."""
+	if res.get("source") == SOURCE:
+		return "Web"
+	if res.get("source") in RECEPCION and not de_plataforma(res):
+		return "Recepción"
+	return _una_linea(res.get("channel")) or "OTA"
 
 
 def guest_email(res) -> str:
@@ -209,10 +354,21 @@ def compose(res) -> dict | None:
 	to = guest_email(res)
 	if not to:
 		return None
-	prop = frappe.db.get_value(
-		"Property", res.property, PROPERTY_FIELDS, as_dict=True)
+	prop = _property(res)
 	idioma = marca.idioma(res.get(LANGUAGE_FIELD) or prop.booking_language)
-	datos = {
+	datos = _datos(res, prop, idioma)
+	subject, html = render(datos, idioma)
+	return {"to": to, "subject": subject, "message": correo.envolver(html, idioma), "sender": sender(prop),
+	        "reply_to": datos["correo"] or None, "idioma": idioma}
+
+
+def _property(res):
+	return frappe.db.get_value("Property", res.property, PROPERTY_FIELDS, as_dict=True)
+
+
+def _datos(res, prop, idioma: str) -> dict:
+	"""Lo que el cuerpo del correo cuenta de `res`, con la habitación en `idioma`."""
+	return {
 		"hotel": prop.property_name or res.property,
 		"nombre": (res.get("guest_name") or "").strip(),
 		"referencia": res.name,
@@ -234,9 +390,6 @@ def compose(res) -> dict | None:
 		# HR-374: la de recepción no se confirma por un pago de la web: su entrada no dice «Recibimos tu pago»
 		"recepcion": res.get("source") != SOURCE,
 	}
-	subject, html = render(datos, idioma)
-	return {"to": to, "subject": subject, "message": correo.envolver(html, idioma), "sender": sender(prop),
-	        "reply_to": datos["correo"] or None, "idioma": idioma}
 
 
 def _recibo(reservation: str) -> dict | None:
@@ -287,7 +440,8 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		(t["huespedes"], str(datos["huespedes"])),
 	]
 	# como la página de confirmada: «Total US$ 390 · Pagado», o el total y lo pagado si no se pagó todo
-	pagado_todo = datos["pagado"] >= datos["total"] - 0.005
+	# HR-408: la copia de una de plataforma no dice nada del pago (ni con un total de 0)
+	pagado_todo = not datos.get("sin_pago") and datos["pagado"] >= datos["total"] - 0.005
 	if pagado_todo:
 		filas.append((t["total"], f"{total} · {t['pagado']}"))
 	elif datos["pagado"] > 0.005:
@@ -302,6 +456,11 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
 		'style="border-collapse:collapse;margin:16px 0 24px 0;">' + "".join(_fila(*f) for f in filas) + "</table>",
 	]
+	# HR-408: solo en la copia del hotel, lo que el huésped escribió en «Solicitudes especiales» de la web
+	if datos.get("solicitudes"):
+		lineas = "<br>".join(escape(x) for x in datos["solicitudes"].splitlines())
+		partes.append(f'<h2 style="margin:24px 0 4px 0;font-size:18px;line-height:24px;">{escape(SOLICITUDES)}</h2>'
+		              f'<p data-solicitudes style="margin:0 0 16px 0;">{lineas}</p>')
 	# el correo es el aviso del pago, no un comprobante fiscal (23-11, el fundador): la factura, siempre en el check-in;
 	# que lo pagado es el total, solo si se pagó todo (la misma condición que la fila «Total · Pagado»)
 	pago = [t["pagado_total"]] if pagado_todo else []

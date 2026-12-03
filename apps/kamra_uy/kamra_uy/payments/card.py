@@ -7,7 +7,7 @@ Las tres son públicas (sin sesión, solo POST, con su `rate_limit`) y se apoyan
 la confirmación, el aviso firmado, la conciliación, el pago tardío y la devolución desde el folio valen igual.
 
 - El importe lo pone el servidor: lo que falta de lo que se paga al reservar (`advance_due − advance_paid`; con
-  «Full online», el total), y core cobra el del enlace, en pesos al cambio de Mercado Pago (HR-366). `pay` no fija el
+  «Full online», el total), y core cobra el del enlace, en pesos al dólar del BCU (HR-366, HR-410). `pay` no fija el
   importe: lleva el `charge` que vio el huésped solo para que core compruebe que sigue siendo ese.
 - Devuelven códigos, no textos (`kamra_uy.pure.payments.CARD_CODES`): la web los traduce.
 - Ni el token de la tarjeta, ni el documento, ni el email salen en un Error Log: se registra el estado y el código de
@@ -125,11 +125,12 @@ def checkout(token: str) -> dict:
 	unavailable); sin tarjeta, `card` es False y la web ofrece el pago en Mercado Pago.
 
 	`charge` (HR-366): lo que cobra la tarjeta, siempre en pesos (`{amount, currency, exchange_rate}`; el importe en
-	dólares, al cambio de Mercado Pago), o None. Sin `charge` no hay tarjeta: core no lo da si Mercado Pago no da el
-	cambio, y entonces se paga en la página de Mercado Pago.
+	dólares, en los pesos que fijó core al crear el enlace con el dólar del BCU de la víspera hábil, HR-410), o None. Sin
+	`charge` no hay tarjeta: core no lo da si no tenía cotización del BCU de los últimos 7 días, y entonces se paga en la
+	página de Mercado Pago.
 
 	`equivalents` (HR-368): lo que vale en dólares, reales y pesos argentinos (`[{amount, currency}]`, en ese orden),
-	informativo, al cambio de Mercado Pago; las que core no da, no están. Vacío sin tarjeta."""
+	informativo, al BCU del mismo día; las que core no da, no están. Vacío sin tarjeta."""
 	res = _res_by_status_token(token)
 	live = _hold_is_live(res)
 	out = {"card": False, "public_key": None, "amount": max(amount_left(res.advance_due, res.advance_paid), 0.0),

@@ -127,8 +127,10 @@ export function serverError(e: unknown): string {
   }
   if (status === 401 || parsed.exc_type === "SessionExpired")
     return translate("Your session ended. Please sign in again.")
-  // 5xx is an unhandled crash (frappe.throw answers 4xx): the text is internals
-  if (!status || status < 500) {
+  // 5xx is an unhandled crash (frappe.throw answers 4xx): the text is internals.
+  // Except the 502 of a channel that refused the message: its text is the
+  // channel's refusal in words (WhatsApp's 131030, Booking.com's detail)
+  if (!status || status < 500 || parsed.exc_type === "AssistantChannelError") {
     try {
       const msgs = JSON.parse(parsed._server_messages ?? "[]")
       const text = msgs.length ? htmlToText(String(JSON.parse(msgs[0]).message)).trim() : ""

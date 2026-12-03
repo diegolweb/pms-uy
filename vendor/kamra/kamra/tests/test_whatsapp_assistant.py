@@ -217,7 +217,7 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 
 	# --- (5) HR-391: a guest's voice note, for the assistant only, and only theirs ---
 
-	def fake_graph(self, size):
+	def fake_graph(self, size, mime="audio/ogg; codecs=opus"):
 		"""Meta's media endpoint (the details, then the file), without HTTP."""
 		self.media_calls = []
 
@@ -225,7 +225,7 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 			self.media_calls.append(url)
 			if not stream:  # the details; the file comes streamed
 				return MagicMock(status_code=200, text="", json=lambda: {
-					"url": "https://lookaside.fbsbx.com/ut/media-1", "mime_type": "audio/ogg; codecs=opus",
+					"url": "https://lookaside.fbsbx.com/ut/media-1", "mime_type": mime,
 					"file_size": size, "id": "media-1", "messaging_product": "whatsapp"})
 			return MagicMock(status_code=200, iter_content=lambda chunk_size=None: iter([b"OggS", b"-ut-391"]))
 		return patch.object(whatsapp, "_get_graph", side_effect=get)
@@ -294,6 +294,20 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 		erased = frappe.db.get_value("WhatsApp Message", row.name,
 		                             ["transcript", "transcript_language", "media_id"])
 		self.assertFalse(any(erased), erased)
+
+	def test_the_desk_plays_only_an_audio_inline_anything_else_downloads(self):
+		"""HR-394: media_file opens on Kamra's origin, so only an audio mime
+		plays inline; whatever else Meta names goes as a plain download."""
+		voice = self.message(NUMBER, "audio", audio={"id": "media-1", "mime_type": "audio/ogg"})
+		name = frappe.db.get_value("WhatsApp Message", {"meta_message_id": voice["id"]})
+		served = {}
+		for mime in ("audio/ogg; codecs=opus", "text/html"):
+			frappe.local.response = frappe._dict()
+			with self.fake_graph(size=12, mime=mime):
+				whatsapp.media_file(self.property, name)
+			served[mime] = (frappe.local.response["content_type"], frappe.local.response["display_content_as"])
+		self.assertEqual(served, {"audio/ogg; codecs=opus": ("audio/ogg", "inline"),
+		                          "text/html": ("application/octet-stream", "attachment")})
 
 	# --- (6) HR-391: Meta's refusals in words -----------------------------------
 
