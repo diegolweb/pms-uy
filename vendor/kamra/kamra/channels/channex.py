@@ -493,6 +493,22 @@ def _penalty_from(rooms: list) -> str | None:
 	return min(starts) if starts else None
 
 
+def _penalties_of(room: dict) -> list[dict] | None:
+	"""HR-423: this room's rooms[].meta.cancel_penalties as the channel sends
+	them - [{from, amount, currency}], `from` an ISO instant in UTC - for the
+	hotel's copy of the booking (kamra.channel_payments.PENALTIES_FIELD); None
+	when the channel sends none."""
+	out = []
+	for p in (room.get("meta") or {}).get("cancel_penalties") or []:
+		try:
+			amount = _amount(p.get("amount"))
+		except (TypeError, ValueError):
+			continue
+		if p.get("from"):
+			out.append({"from": str(p["from"]), "amount": amount, "currency": str(p.get("currency") or "")})
+	return out or None
+
+
 def revision_events(revision: dict) -> list[dict]:
 	"""A Channex booking revision -> Kamra's normalized events.
 
@@ -558,6 +574,7 @@ def revision_events(revision: dict) -> list[dict]:
 			"payment_collect": rev.get("payment_collect"),
 			"payment_type": rev.get("payment_type"),
 			"penalty_from": penalty_from,
+			"cancel_penalties": _penalties_of(room),
 		})
 	return out
 

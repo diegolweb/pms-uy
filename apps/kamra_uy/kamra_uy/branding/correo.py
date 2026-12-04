@@ -63,9 +63,12 @@ def _a(color: str, subrayado: bool, peso: int) -> str:
 	        f"font-weight:{peso} !important;")
 
 
-def _enlace(href: str, texto: str, color: str, peso: int, entero: bool = False) -> str:
-	"""`entero`: sin partirse en dos líneas (un correo o un teléfono)."""
-	estilo = _a(color, True, peso) + ("white-space:nowrap;" if entero else "")
+def _enlace(href: str, texto: str, color: str, peso: int, entero: bool = False, baja: bool = False) -> str:
+	"""`entero`: sin partirse en dos líneas (un correo o un teléfono). `baja`: si no cabe en lo que queda de la línea,
+	baja entero a la siguiente y solo se parte por dentro si tampoco cabe en ella (HR-420; sin nowrap, que a 360 px no
+	cabría). Es la regla `.marco-pie p a` de las páginas (HR-415b); Outlook de escritorio la ignora y queda como hoy."""
+	estilo = (_a(color, True, peso) + ("white-space:nowrap;" if entero else "")
+	          + ("display:inline-block;" if baja else ""))
 	return f'<a href="{escape(href)}" style="{estilo}">{escape(texto)}</a>'
 
 
@@ -99,9 +102,9 @@ def _pie(m: dict, datos: dict, idioma: str = "es") -> str:
 	peso = m["fuente"]["texto"]
 	contacto = " · ".join(_enlace(_contacto_href(d["href"], idioma), d["texto"], c["blanco"], peso, entero=True)
 	                      for d in m["contacto"])
-	legales = [_enlace(datos["privacidad"]["url"], datos["privacidad"]["texto"], c["blanco"], peso)]
+	legales = [_enlace(datos["privacidad"]["url"], datos["privacidad"]["texto"], c["blanco"], peso, baja=True)]
 	if datos["condiciones"]["aprobado"]:
-		legales.append(_enlace(datos["condiciones"]["url"], datos["condiciones"]["texto"], c["blanco"], peso))
+		legales.append(_enlace(datos["condiciones"]["url"], datos["condiciones"]["texto"], c["blanco"], peso, baja=True))
 	suave = f"margin:0 0 8px 0;color:{c['lavanda-media']};"
 	return (
 		f'<td data-marca="pie" style="background-color:{c["morado-hondo"]};padding:32px;font-family:{pila};'

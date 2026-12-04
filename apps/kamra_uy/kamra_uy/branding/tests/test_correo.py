@@ -103,6 +103,9 @@ class TestEnvolver(CorreoTestCase):
 		html = correo.envolver(CUERPO, "en")
 		self.assertIn(f'href="{WEB}/en/conditions"', html)
 		self.assertIn("Condiciones UT en", html)
+		# HR-420: a 390 px baja entero a la línea siguiente si cabe en ella; sin nowrap (a 360 no cabría en ninguna)
+		self.assertIn("display:inline-block", estilo(html, f'href="{WEB}/en/conditions"'))
+		self.assertNotIn("nowrap", estilo(html, f'href="{WEB}/en/conditions"'))
 		self.assertNotIn("/condicoes", correo.envolver(CUERPO, "pt"))
 
 	def test_la_letra_y_los_colores_de_la_identidad(self):

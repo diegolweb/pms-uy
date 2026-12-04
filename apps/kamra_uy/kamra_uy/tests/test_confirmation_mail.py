@@ -13,9 +13,10 @@ Lo corre `bench run-tests --app kamra_uy` (o `--module kamra_uy.tests.test_confi
 """
 
 import email
+import json
 import unittest
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email import policy
 from unittest.mock import patch
 
@@ -686,6 +687,108 @@ class TestConfirmationMail(CobrosCase):
 		(log,) = [r for r in self.error_logs() if r.method == cancelada.HOTEL_LOG_TITLE]
 		self.assertEqual((log.reference_doctype, log.reference_name), ("Reservation", desk.name))
 		self.assertIn("RuntimeError", log.error or "")
+
+	# --- la cancelación de la plataforma en la copia al hotel (HR-423) ---
+
+	def channex_booking(self, surname: str, check_in: int, penalties: list | None) -> str:
+		"""Una reserva de Booking.com de 2 noches que entra por Channex (revision_events y _apply_event, como un webhook),
+		con `penalties` en rooms[].meta.cancel_penalties (None: la plataforma no manda ninguna). Su nombre."""
+		from kamra import channel_manager as cm
+		from kamra.channels import channex
+
+		if not getattr(self, "conn", None):
+			self.conn = frappe.get_doc({"doctype": "Channel Manager Connection", "property": PROP, "provider": "AioSell",
+			                            "active": 1, "external_property_id": "ut-hr423"}).insert(ignore_permissions=True)
+			frappe.get_doc({"doctype": "Channel Room Mapping", "connection": self.conn.name, "room_type": self.rt,
+			                "external_room_id": "ut-hr423"}).insert(ignore_permissions=True)
+		ref = "UT423-" + frappe.generate_hash(length=8)
+		room = {"checkin_date": d(check_in), "checkout_date": d(check_in + 2), "room_type_id": "ut-hr423",
+		        "rate_plan_id": "rp", "amount": "260.00", "days": {d(check_in): "130.00", d(check_in + 1): "130.00"},
+		        "occupancy": {"adults": 2, "children": 0}}
+		if penalties is not None:
+			room["meta"] = {"cancel_penalties": penalties}
+		for e in channex.revision_events({"id": "rev-" + ref, "ota_reservation_code": ref, "ota_name": "Booking.com",
+		                                  "status": "new", "amount": "260.00", "currency": "USD",
+		                                  "payment_collect": "property", "payment_type": "credit_card",
+		                                  "customer": {"name": "UT", "surname": surname}, "rooms": [room]}):
+			out = cm._apply_event(self.conn, e)
+			self.assertEqual(out["result"], "booked", out)
+		self.ota_ref = ref
+		return frappe.db.get_value("Reservation", {"property": PROP, "ota_ref": ref})
+
+	def copies_of(self, surname: str) -> list[str]:
+		return [cuerpo(m) for m in self.hotel_mails() if f"UT {surname} - " in m["subject"]]
+
+	def test_the_hotel_copy_of_a_platform_booking_tells_the_cancellation_the_platform_sent(self):
+		"""HR-423: la copia al hotel («Nueva Reserva» y «Reserva Cancelada») de una de Booking dice la cancelación de ESA
+		reserva como la manda la plataforma (fechas dd/mm/aaaa, hora de Uruguay), no la del hotel; y la no reembolsable,
+		como tal."""
+		from kamra import channel_manager as cm
+		from kamra.channel_payments import PENALTIES_FIELD
+		from kamra.channels import channex
+		from frappe.utils import getdate
+
+		confirmation.ensure_fields()
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 5, "cancellation_fee": "Full Stay",
+		                                       "no_show_charge": "Full Stay"})
+		frappe.clear_document_cache("Property", PROP)
+		# Channex: gratis desde que se reservó y el total desde 5 días antes, a las 00:00 de Uruguay (03:00 UTC)
+		res = self.channex_booking("Booking 423", 60, [
+			{"amount": "0.00", "currency": "USD", "from": f"{d(0)}T00:00:00"},
+			{"amount": "260.00", "currency": "USD", "from": f"{d(55)}T03:00:00"}])
+		self.assertEqual(len(json.loads(frappe.db.get_value("Reservation", res, PENALTIES_FIELD))), 2)
+		dia = lambda n: getdate(d(n)).strftime("%d/%m/%Y")  # noqa: E731
+		esperado = (">Cancelación<",
+		            f"Cancelación gratuita hasta el {dia(54)} a las 23:59 (hora de Uruguay).",
+		            f"Desde el {dia(55)} a las 00:00 (hora de Uruguay), la penalidad es de US$ 260.",
+		            "Es la política de Booking.com para esta reserva.")
+		(nueva,) = self.copies_of("Booking 423")
+		for literal in esperado:
+			with self.subTest(literal=literal):
+				self.assertIn(literal, nueva)
+		self.assertNotIn("Puedes cancelar sin costo", nueva)  # la del hotel (5 días), no
+		# la plataforma la cancela: su «Reserva Cancelada», con la misma
+		(e,) = channex.revision_events({"id": "cxl-" + self.ota_ref, "status": "cancelled",
+		                                "ota_reservation_code": self.ota_ref, "ota_name": "Booking.com"})
+		cm._apply_event(self.conn, e)
+		self.assertEqual(self.status(res), "Cancelled")
+		(_, cancelada) = self.copies_of("Booking 423")
+		self.assertIn(texts.BORRADORES["es"]["cancelada"], cancelada)
+		for literal in esperado:
+			with self.subTest(literal=literal):
+				self.assertIn(literal, cancelada)
+
+		# una no reembolsable: el total desde el momento en que se reservó
+		desde = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S")
+		self.channex_booking("Sin devolucion 423", 70, [{"amount": "260.00", "currency": "USD", "from": desde}])
+		(copia,) = self.copies_of("Sin devolucion 423")
+		self.assertIn("No reembolsable: si se cancela, la penalidad es de US$ 260.", copia)
+		self.assertNotIn("Cancelación gratuita", copia)
+
+	def test_without_a_penalty_from_the_platform_the_hotel_copy_has_no_cancellation(self):
+		"""HR-423: si la plataforma no manda su penalidad, la copia no dice ninguna: tampoco la regla del hotel, que es la
+		que Kamra guarda entonces en ota_free_cancel_until."""
+		confirmation.ensure_fields()
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 5, "cancellation_fee": "Full Stay",
+		                                       "no_show_charge": "Full Stay"})
+		frappe.clear_document_cache("Property", PROP)
+		res = self.channex_booking("Sin penalidad 423", 60, None)
+		self.assertTrue(frappe.db.get_value("Reservation", res, "ota_free_cancel_until"))
+		(copia,) = self.copies_of("Sin penalidad 423")
+		self.assertIn(texts.BORRADORES["es"]["intro_recepcion"], copia)
+		for fuera in (">Cancelación<", "data-cancelacion", "Puedes cancelar sin costo"):
+			with self.subTest(fuera=fuera):
+				self.assertNotIn(fuera, copia)
+
+	def test_the_hotel_copy_of_a_web_booking_tells_the_cancellation_of_the_hotel(self):
+		"""HR-423: la de la web, como hoy: la política del hotel."""
+		self.cancellation_mail("es", free_cancel_days=5, cancellation_fee="Full Stay", no_show_charge="Full Stay")
+		(copia,) = [cuerpo(m) for m in self.hotel_mails()]
+		for literal in (">Cancelación<",
+		                "Puedes cancelar sin costo hasta 5 días antes de la llegada: te devolvemos el total."):
+			with self.subTest(literal=literal):
+				self.assertIn(literal, copia)
+		self.assertNotIn("Es la política de", copia)
 
 	# --- la cancelación (HR-291) y sus tramos (HR-301) ---
 

@@ -20,6 +20,7 @@ Kamra never stores or asks for card details.
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 
 import frappe
@@ -28,6 +29,12 @@ from frappe.utils import flt, getdate
 from kamra.authz import assert_property_access, require_perm
 
 COLLECTORS = ("Hotel", "Virtual card", "OTA")
+# HR-423: the channel's own cancel penalties of a booking, as it sent them
+# (JSON, kamra.channels.channex._penalties_of), for the hotel's copy of it.
+# kamra_uy creates the field (kamra_uy.notifications.confirmation.FIELDS);
+# without it, nothing is kept. Never ota_free_cancel_until for that: without
+# a penalty it falls back to the hotel's own rule.
+PENALTIES_FIELD = "uy_ota_cancel_penalties"
 HOTEL, VIRTUAL_CARD, PLATFORM = COLLECTORS
 # the ones the hotel charges (the guest at the desk, or the platform's card)
 HOTEL_COLLECTS = (HOTEL, VIRTUAL_CARD)
@@ -160,6 +167,9 @@ def apply_to(doc, e: dict) -> None:
 		None if free_days is None else int(free_days), booked_on,
 		_property_tz(doc.property))
 	doc.is_pay_at_hotel = 1 if collector == HOTEL else 0
+	if doc.meta.has_field(PENALTIES_FIELD):
+		penalties = e.get("cancel_penalties")
+		doc.set(PENALTIES_FIELD, json.dumps(penalties, sort_keys=True) if penalties else None)
 
 
 def _iso(value) -> str | None:

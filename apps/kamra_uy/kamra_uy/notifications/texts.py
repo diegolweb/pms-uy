@@ -427,6 +427,22 @@ ENLACE = {
 	},
 }
 
+# HR-423 (el fundador, 04-12: «Entiendo lo de booking, aprobado»), los textos NUEVOS de la «Cancelación» de la copia al
+# hotel de una reserva de plataforma (confirmation.compose_for_the_hotel): la de esa reserva, como la manda la
+# plataforma, no la del hotel. Solo en español, como toda la copia. Fuente «HR-423», D-HR-48 (copia interna del hotel:
+# no esperan su OK; se listan para su tanda de textos). Fechas dd/mm/aaaa y hora de Uruguay; «{importe}», con su moneda;
+# «{canal}», la plataforma como la tiene Kamra (el «Origen» del asunto).
+CANCELACION_PLATAFORMA_FUENTE = "HR-423"
+CANCELACION_PLATAFORMA = {
+	"gratis_hasta": "Cancelación gratuita hasta el {fecha} a las {hora} (hora de Uruguay).",
+	"no_reembolsable": "No reembolsable: si se cancela, la penalidad es de {importe}.",
+	"desde": "Desde el {fecha} a las {hora} (hora de Uruguay), la penalidad es de {importe}.",
+	"desde_sin_penalidad": "Desde el {fecha} a las {hora} (hora de Uruguay), sin penalidad.",
+	"sin_penalidad": "Cancelación gratuita, sin penalidad.",
+	"canal": "Es la política de {canal} para esta reserva.",
+}
+
+
 def habitacion(nombre_kamra: str, codigo: str | None, idioma: str) -> str:
 	"""El nombre de la habitación en el idioma del correo: en pt y en, el de la web por su código; si no, el de Kamra."""
 	codigo = (codigo or "").upper()

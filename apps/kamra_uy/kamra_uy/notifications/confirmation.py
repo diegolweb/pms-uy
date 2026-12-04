@@ -58,19 +58,27 @@ HR-417 (el fundador, 04-12): y cada cancelación de una reserva confirmada, de c
 «Reserva Cancelada» (kamra_uy.notifications.cancelada, `send_to_the_hotel`), con este mismo cuerpo (`compose_for_the_hotel`
 con `cancelada`).
 
-Los campos `uy_booking_language`, `uy_confirmation_mail_on`, `uy_confirmation_mail_hash` y `uy_hotel_mail_on` los crea
-`ensure_fields` (after_install y after_migrate).
+HR-423 (el fundador, 04-12): en la copia al hotel de una reserva de plataforma, «Cancelación» es la de ESA reserva como
+la mandó la plataforma (`_cancelacion_de_la_plataforma`, de las penalidades que kamra.channel_payments guarda en
+PENALTIES_FIELD al ingerirla), no la del hotel; si la plataforma no mandó ninguna, la sección no sale.
+
+Los campos `uy_booking_language`, `uy_confirmation_mail_on`, `uy_confirmation_mail_hash`, `uy_hotel_mail_on` y
+`uy_ota_cancel_penalties` (HR-423) los crea `ensure_fields` (after_install y after_migrate).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from datetime import timedelta
 from email.utils import formataddr
 from html import escape
+from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import cint, date_diff, flt, getdate, now_datetime
+from frappe.utils import cint, date_diff, flt, get_datetime, get_system_timezone, getdate, now_datetime
+from kamra.channel_payments import PENALTIES_FIELD
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import cancelacion, formato
@@ -114,6 +122,11 @@ FIELDS = {
 		 "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1, "insert_after": HOTEL_FIELD, "module": MODULE,
 		 "description": "La huella (sha256) del correo al que salió la confirmación (HR-398b): el enlace de una gestión "
 		                "de la IA solo va a ese correo."},
+		{"fieldname": PENALTIES_FIELD, "label": "Penalidades de cancelación de la plataforma", "fieldtype": "Code",
+		 "options": "JSON", "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1, "insert_after": SENT_TO_FIELD,
+		 "module": MODULE,
+		 "description": "Las penalidades de cancelación de esta reserva como las manda la plataforma (HR-423; las guarda "
+		                "kamra.channel_payments al ingerirla): la «Cancelación» de la copia al hotel."},
 	],
 }
 
@@ -345,6 +358,8 @@ def compose_for_the_hotel(res, cancelada: str | None = None) -> dict:
 	datos["solicitudes"] = (res.get("special_requests") or "").strip()
 	if de_plataforma(res):  # la de una plataforma: nada del pago (lo cobra la plataforma o el hotel, después)
 		datos.update(pagado=0, recibo=None, sin_pago=True)
+		# HR-423: y la cancelación de ESA reserva como la manda la plataforma; si no la manda, ninguna
+		datos["cancelacion"] = _cancelacion_de_la_plataforma(res, datos["moneda"])
 	if cancelada:
 		datos["cancelada"] = cancelada
 	fechas = "-".join(getdate(x).strftime("%d/%m/%Y") for x in (res.check_in_date, res.check_out_date))
@@ -353,6 +368,55 @@ def compose_for_the_hotel(res, cancelada: str | None = None) -> dict:
 	           f" - Origen: {_origen(res)}")
 	_, html = render(datos, "es")
 	return {"to": to, "subject": subject, "message": correo.envolver(html, "es"), "sender": sender(prop)}
+
+
+def _cancelacion_de_la_plataforma(res, moneda: str) -> dict | None:
+	"""HR-423: {titulo, parrafos} de la cancelación de `res` con las penalidades que mandó la plataforma (PENALTIES_FIELD,
+	kamra.channels.channex._penalties_of), o None si no mandó ninguna. Nunca `ota_free_cancel_until`: sin penalidad de
+	la plataforma, Kamra pone ahí la regla del hotel. Una penalidad que corre desde antes de que la reserva entrara en
+	Kamra es una no reembolsable; si no, la cancelación es gratuita hasta el minuto antes de la primera."""
+	from kamra.channel_payments import _utc_instant
+
+	from kamra_uy.notifications.cancelada import URUGUAY
+
+	try:
+		crudas = json.loads(res.get(PENALTIES_FIELD) or "null") or []
+	except ValueError:
+		return None
+	filas = []
+	for p in crudas if isinstance(crudas, list) else []:
+		desde = _utc_instant(p.get("from")) if isinstance(p, dict) and p.get("from") else None
+		if desde:
+			filas.append((desde, flt(p.get("amount")), (p.get("currency") or moneda).upper()))
+	if not filas:
+		return None
+	filas.sort(key=lambda f: f[0])
+	t, zona = texts.CANCELACION_PLATAFORMA, ZoneInfo(URUGUAY)
+
+	def cuando(instante) -> dict:
+		local = instante.astimezone(zona)
+		return {"fecha": local.strftime("%d/%m/%Y"), "hora": local.strftime("%H:%M")}
+
+	def importe(fila) -> str:
+		return formato.importe(fila[1], fila[2], "es")
+
+	cobra = next((i for i, f in enumerate(filas) if f[1] > 0), None)
+	if cobra is None:
+		parrafos = [t["sin_penalidad"]]
+	else:
+		entro = get_datetime(res.get("creation") or now_datetime())
+		if entro.tzinfo is None:
+			entro = entro.replace(tzinfo=ZoneInfo(get_system_timezone() or "UTC"))
+		primera = filas[cobra]
+		if primera[0] <= entro:
+			parrafos, siguientes = [t["no_reembolsable"].format(importe=importe(primera))], filas[cobra + 1:]
+		else:
+			parrafos = [t["gratis_hasta"].format(**cuando(primera[0] - timedelta(minutes=1)))]
+			siguientes = filas[cobra:]
+		parrafos += [t["desde"].format(importe=importe(f), **cuando(f[0])) if f[1] > 0
+		             else t["desde_sin_penalidad"].format(**cuando(f[0])) for f in siguientes]
+	parrafos.append(t["canal"].format(canal=_origen(res)))
+	return {"titulo": texts.CANCELACION["es"]["titulo"], "parrafos": parrafos}
 
 
 def _origen(res) -> str:
@@ -620,8 +684,11 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		partes.append(f"<p>{escape(t['horario'].format(entrada=datos['entrada'], salida=datos['salida_hora']))}</p>")
 	if datos.get("cancelacion"):
 		c = datos["cancelacion"]
-		titulo, textos = cancelacion.parrafos(idioma, c["dias"], c["cargo"], c["no_show"], tramos=c["tramos"],
-		                                      no_reembolsable=c["no_reembolsable"])
+		if "parrafos" in c:  # HR-423: la de la plataforma, en la copia al hotel
+			titulo, textos = c["titulo"], c["parrafos"]
+		else:
+			titulo, textos = cancelacion.parrafos(idioma, c["dias"], c["cargo"], c["no_show"], tramos=c["tramos"],
+			                                      no_reembolsable=c["no_reembolsable"])
 		partes.append(f'<h2 style="margin:24px 0 4px 0;font-size:18px;line-height:24px;">{escape(titulo)}</h2>'
 		              + "".join(f'<p data-cancelacion style="margin:0 0 8px 0;">{escape(x)}</p>' for x in textos))
 	if datos["direccion"]:

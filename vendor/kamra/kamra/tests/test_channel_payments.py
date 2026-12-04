@@ -65,3 +65,20 @@ class FreeCancelUntilTestCase(UnitTestCase):
 			"payment_type": "credit_card", "rooms": rooms})
 		self.assertEqual((e["payment_collect"], e["payment_type"], e["penalty_from"]),
 		                 ("property", "credit_card", "2026-12-22T03:00:00"))
+
+	def test_each_event_keeps_its_room_penalties_as_the_channel_sent_them(self):
+		"""HR-423: the hotel's copy of a booking tells that booking's own policy:
+		each room's penalties, unparsable ones left out; none when it sends none."""
+		room = {"checkin_date": "2026-12-27", "checkout_date": "2026-12-29", "room_type_id": "rt",
+		        "rate_plan_id": "rp", "amount": "500.00", "occupancy": {"adults": 2}}
+		penalties = [{"amount": "0.00", "currency": "USD", "from": "2026-11-27T02:06:44"},
+		             {"amount": "500.00", "currency": "USD", "from": "2026-12-22T03:00:00"},
+		             {"amount": "n/a", "from": "2026-12-23T03:00:00"}, {"amount": "10.00"}]
+		first, second = channex.revision_events({
+			"id": "rev", "ota_reservation_code": "5513", "ota_name": "Booking.com", "status": "new",
+			"amount": "1000.00", "currency": "USD", "payment_collect": "ota", "payment_type": "bank_transfer",
+			"rooms": [{**room, "meta": {"cancel_penalties": penalties}}, room]})
+		self.assertEqual(first["cancel_penalties"], [
+			{"amount": 0.0, "currency": "USD", "from": "2026-11-27T02:06:44"},
+			{"amount": 500.0, "currency": "USD", "from": "2026-12-22T03:00:00"}])
+		self.assertIsNone(second["cancel_penalties"])
