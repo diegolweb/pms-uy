@@ -602,6 +602,91 @@ class TestConfirmationMail(CobrosCase):
 			doc.save(ignore_permissions=True)
 		self.assertEqual(len(self.hotel_mails()), 4)
 
+	# --- la copia al hotel de la cancelación (HR-417) ---
+
+	def cancelled_copies(self) -> list[dict]:
+		return [m for m in self.hotel_mails() if m["subject"].startswith("Reserva Cancelada: ")]
+
+	def test_every_cancelled_booking_also_mails_the_hotel_once_from_the_web_or_a_platform(self):
+		"""HR-417: la confirmada que se cancela, de la web o de una plataforma, manda UNA «Reserva Cancelada» al correo
+		de la Property; lo que nunca se confirmó, ninguna; y el aviso al huésped (HR-374) sigue igual."""
+		from kamra.api import _do_cancel
+		from kamra.channel_manager import _release
+		from kamra.reservation_state import expire_holds
+		from frappe.utils import getdate
+
+		from kamra_uy.notifications import cancelada
+
+		with patch.object(cancelada, "get_system_timezone", return_value="UTC"):  # Uruguay, UTC-3 todo el año
+			self.assertEqual(cancelada.cancelada_el("2031-04-01 02:30:00"),
+			                 "Cancelada el 31/03/2031 a las 23:30 (hora de Uruguay).")
+
+		# la de la web, pagada: su «Nueva Reserva»; al cancelarla, UNA «Reserva Cancelada» con arriba cuándo
+		res = self.book("pt")["reservation"]
+		frappe.db.set_value("Reservation", res, "special_requests", "Cuna")
+		self.assertEqual(self.pay(res)["status"], "Applied")
+		self.assertEqual(len(self.hotel_mails()), 1)
+		_do_cancel(frappe.get_doc("Reservation", res), no_fee=True)
+		self.assertEqual(self.status(res), "Cancelled")
+		(copia,) = self.cancelled_copies()
+		self.assertEqual(copia["subject"],
+		                 "Reserva Cancelada: UT Ana Confirmación - UT UYC - 01/04/2031-04/04/2031 - Origen: Web")
+		html = cuerpo(copia)
+		cuando = cancelada.cancelada_el(frappe.db.get_value("Reservation", res, "cancelled_on"))
+		self.assertIn(cuando, html)
+		self.assertLess(html.index(texts.BORRADORES["es"]["cancelada"]), html.index(cuando))
+		self.assertLess(html.index(cuando), html.index(confirmation.SOLICITUDES))
+		self.assertLess(html.index(confirmation.SOLICITUDES), html.index(res))
+		for fuera in (APPROVED["es"]["confirmada"], texts.TEXTOS["es"]["intro"], texts.TEXTOS["es"]["factura"],
+		              "Origen:"):
+			self.assertNotIn(fuera, html)
+		self.assertTrue(frappe.db.get_value("Reservation", res, cancelada.HOTEL_FIELD))
+		# el huésped: su confirmación y su aviso de cancelación (HR-374), los dos en su idioma, y nada más
+		self.assertEqual([m["subject"] for m in self.mails(res)],
+		                 [texts.TEXTOS["pt"]["asunto"].format(hotel=PROP),
+		                  texts.BORRADORES["pt"]["asunto_cancelada"].format(hotel=PROP)])
+		# la misma reserva guardada otra vez: ninguna más
+		doc = frappe.get_doc("Reservation", res)
+		doc.cancellation_note = "otro guardado"
+		doc.save(ignore_permissions=True)
+		self.assertEqual(len(self.cancelled_copies()), 1)
+
+		# la de una plataforma, cancelada por la plataforma (kamra.channel_manager, por _do_cancel): UNA, sin nada del
+		# pago; al huésped, nada
+		ota = make_reservation(PROP, self.rt, d(90), d(92), status="Confirmed", source="OTA", channel="Booking.com",
+		                       ota_ref="UT-417-OTA", guest=make_guest("UT Plataforma 417", email="ota-417-ut@example.com"))
+		_do_cancel(frappe.get_doc("Reservation", ota.name), reason="Booked elsewhere", no_fee=True,
+		           issue_credit_note=0)
+		self.assertEqual(self.status(ota.name), "Cancelled")
+		fechas = "-".join(getdate(x).strftime("%d/%m/%Y") for x in (d(90), d(92)))
+		self.assertEqual([m["subject"] for m in self.cancelled_copies()][1:],
+		                 [f"Reserva Cancelada: UT Plataforma 417 - UT UYC - {fechas} - Origen: Booking.com"])
+		self.assertNotIn(APPROVED["es"]["pagado"], self.cancelled_copies()[1]["html"])
+		self.assertEqual(self.mails(ota.name), [])
+
+		# lo que nunca fue una reserva confirmada: una de la web retenida que caduca y una solicitud de una plataforma
+		# que se suelta sin confirmar, ninguna
+		held = self.book("es", check_in=100)["reservation"]
+		frappe.db.set_value("Reservation", held, "hold_expires_on", now_datetime() - timedelta(minutes=1))
+		expire_holds()
+		self.assertEqual(self.status(held), "Cancelled")
+		req = make_reservation(PROP, self.rt, d(110), d(112), status="Requested", source="OTA", channel="Expedia",
+		                       ota_ref="UT-417-REQ", guest=make_guest("UT Solicitud 417"))
+		_release(frappe.get_doc("Reservation", req.name), "Booked elsewhere", "UT")
+		self.assertEqual(self.status(req.name), "Cancelled")
+		self.assertEqual(len(self.cancelled_copies()), 2)
+
+		# la copia que no puede salir no frena la cancelación: su porqué, sin datos personales, al Error Log
+		desk = make_reservation(PROP, self.rt, d(120), d(122), source="Manual", guest=make_guest("UT Recepción 417"))
+		with patch.object(cancelada, "compose_for_the_hotel", side_effect=RuntimeError):
+			_do_cancel(frappe.get_doc("Reservation", desk.name), no_fee=True)
+		self.assertEqual(self.status(desk.name), "Cancelled")
+		self.assertEqual(len(self.cancelled_copies()), 2)
+		self.assertFalse(frappe.db.get_value("Reservation", desk.name, cancelada.HOTEL_FIELD))
+		(log,) = [r for r in self.error_logs() if r.method == cancelada.HOTEL_LOG_TITLE]
+		self.assertEqual((log.reference_doctype, log.reference_name), ("Reservation", desk.name))
+		self.assertIn("RuntimeError", log.error or "")
+
 	# --- la cancelación (HR-291) y sus tramos (HR-301) ---
 
 	def cancellation_mail(self, lang: str, **policy) -> str:

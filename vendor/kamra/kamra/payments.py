@@ -25,13 +25,16 @@ def _settings(property: str):
 
 def create_payment_link(folio_name: str, amount: float | None = None,
                         purpose: str = "Stay bill",
-                        return_url: str | None = None, expires_at=None) -> dict:
+                        return_url: str | None = None, expires_at=None,
+                        guest_page: bool = False) -> dict:
 	"""A link for the folio's balance - or, before arrival, for an explicit
 	amount (a booking deposit), when the folio has no charges yet.
 	`return_url` is where the gateway sends the guest after paying, and
 	`expires_at` (a naive datetime in the system time zone) when the link
 	stops charging, for gateways that take them (see
-	localization.create_gateway_link)."""
+	localization.create_gateway_link). `guest_page` (the desk's buttons)
+	sends the guest to the hotel's own payment page where the gateway's
+	provider offers one; test mode keeps its fake link."""
 	from kamra import localization as loc
 
 	folio = frappe.get_doc("Folio", folio_name)
@@ -57,6 +60,7 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 			pack, settings,
 			return_url=return_url,
 			expires_at=expires_at,
+			guest_page=guest_page,
 			amount=amount,
 			currency=currency.upper(),
 			reference=folio.name,

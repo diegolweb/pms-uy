@@ -48,6 +48,8 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         # HR-413: el pago que registra recepción, y su correo al huésped.
         "kamra.api.record_advance": "kamra_uy.notifications.pago.record_advance",
         "kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
+        # HR-419: «Enviar por correo» del enlace de pago, con la marca.
+        "kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",
     }
 
 

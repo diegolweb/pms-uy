@@ -59,13 +59,19 @@ def _aware(value):
 
 
 def create_link(settings, *, amount: float, currency: str, reference: str, description: str, customer: dict,
-                notes: dict, return_url: str | None = None, expires_at=None) -> tuple[str, str]:
+                notes: dict, return_url: str | None = None, expires_at=None,
+                guest_page: bool = False) -> tuple[str, str]:
 	"""(link_id, url) de un enlace que el servicio de cobros pide a Mercado Pago. `reference` es el folio.
 
 	`return_url` es adónde vuelve el huésped tras pagar cuando Kamra la pide (la reserva web: /kamra/book?booking=…,
 	HR-31); sin ella, `hr_payment_return_url` del sitio o la página /pago. `expires_at` es cuándo deja de cobrar cuando
 	Kamra lo pide (HR-398b: la diferencia de un cambio de fechas, a las 2 h, con la solicitud); sin él, la caducidad de la
-	retención de la reserva, si la tiene."""
+	retención de la reserva, si la tiene.
+
+	`guest_page` (HR-418: solo los dos botones de recepción) da, en vez de la página de Mercado Pago, la de la web del
+	hotel («Pagar tu reserva», `link_page.page_url`) con el token firmado del enlace y lo pagado en el folio ahora, si el
+	sitio tiene `hr_payment_page_url` y el folio es de una reserva; si no, la de Mercado Pago, como siempre. El enlace en
+	core es el mismo en los dos casos."""
 	if (currency or "").upper() not in CURRENCIES:
 		frappe.throw(texts.CURRENCY)
 	folio = frappe.get_doc("Folio", reference)
@@ -91,7 +97,34 @@ def create_link(settings, *, amount: float, currency: str, reference: str, descr
 		link = _client(settings).post(LINKS_PATH, body, str(uuid.uuid4()))
 	except CoreError as e:
 		_throw(e, texts.LINK_FAILED)
+	if guest_page and folio.reservation:
+		page = _guest_page_url(link["link_id"], folio)
+		if page:
+			return link["link_id"], page
 	return link["link_id"], link["url"]
+
+
+def _guest_page_url(link_id: str, folio) -> str | None:
+	"""La dirección de «Pagar tu reserva» del enlace (HR-418) en el idioma de la reserva, o None sin `hr_payment_page_url`
+	o si core dio un enlace que no tiene la forma de los suyos (entonces, la página de Mercado Pago)."""
+	from kamra_uy.payments import link_page
+	from kamra_uy.pure.link_page import page_language
+
+	if not frappe.conf.get(link_page.CONF_KEY):
+		return None
+	try:
+		token = link_page.token_for(link_id, folio.payments_total)
+	except ValueError:
+		frappe.log_error(title=link_page.LOG_TITLE,
+		                 message=f"folio {folio.name}: core dio un enlace sin la forma de los suyos; va el de Mercado Pago")
+		return None
+	lang = page_language(frappe.get_doc("Reservation", folio.reservation).get(link_page.LANGUAGE_FIELD))
+	url = link_page.page_url(token, lang)
+	if not url:
+		frappe.log_error(title=link_page.LOG_TITLE,
+		                 message=f"folio {folio.name}: {link_page.CONF_KEY} no vale (https, con {{lang}}, sin ? ni #); "
+		                         "va el enlace de Mercado Pago")
+	return url
 
 
 def _link_path(link_id: str, tail: str = "") -> str:

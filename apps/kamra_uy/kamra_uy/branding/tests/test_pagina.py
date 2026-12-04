@@ -69,3 +69,12 @@ class TestPaginaConMarca(PaginaTestCase):
 			self.assertIn(pie, envuelto)
 			self.assertIn(MARCA["idiomas"][idioma]["derechos"], pie)
 		self.assertEqual(pagina.marco("pt-BR")["pie"], pagina.marco("pt")["pie"])
+
+	def test_el_pie_lleva_su_letra_y_un_enlace_legal_baja_entero_sin_nowrap(self):
+		"""HR-415b: a 390 px «Condiciones de reserva y cancelación» se partía teniendo sitio. El <p> de la página pisaba la
+		letra del pie (16 o 18,4 px en vez de los 14 de su celda) y el corte caía dentro del enlace; en bloque, baja entero a
+		la línea siguiente. Sin nowrap: si no cabe en ninguna línea (360 px), se parte y no hay desplazamiento lateral."""
+		estilo = pagina.marco("es")["estilo"]
+		self.assertIn(".con-marca .marco-pie p { font-size: inherit; line-height: inherit; }", estilo)
+		self.assertIn(".con-marca .marco-pie p a { display: inline-block; }", estilo)
+		self.assertNotIn("nowrap", estilo)

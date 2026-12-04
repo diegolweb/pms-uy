@@ -1,0 +1,285 @@
+"""«Pagar tu reserva» (HR-418): los enlaces de pago de recepción llevan a la página de la web, y la página solo cobra un
+enlace que se puede cobrar, sin importe propio.
+
+Es dinero (handoff-HR-418 §4): una prueba por comportamiento. Core va simulado como en test_card (el doble de CoreClient,
+con enlaces de UUID como los de core); el resto (Kamra, el folio, el idioma, la clave de cifrado) es el de verdad.
+"""
+
+import inspect
+import uuid
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import frappe
+from kamra import api as kamra_api
+from kamra import payments as kamra_payments
+from kamra import public_api
+
+from kamra_uy.core.client import CoreError
+from kamra_uy.payments import link_page
+from kamra_uy.payments.tests.fixtures import CobrosCase
+from kamra_uy.pure import link_page as rules
+
+CORE = "http://core.example.com"
+ORIGIN = "https://web.example.com"
+TEMPLATE = f"{ORIGIN}/{{lang}}/reserva/pagar"
+PUBLIC_KEY = "TEST-00000000-not-a-real-public-key"
+CHARGE = {"amount": "73690.40", "currency": "UYU", "exchange_rate": "40.7129", "rate_as_of": "2026-12-03"}
+EQUIVALENTS = [{"currency": "USD", "amount": "1810.00"}, {"currency": "BRL", "amount": "10647.08"}]
+WALLET_URL = "http://mp-mock:8080/checkout/v1/redirect?pref_id=wallet-1"
+APPROVED = {"payment_id": "0b0c1d2e-1111-4222-8333-777777777777", "provider_payment_id": "1234567890",
+            "status": "approved", "status_detail": "accredited", "three_ds": None}
+SENTINEL_TOKEN = "SENTINEL-TOK-418"
+
+
+class Core:
+	"""El doble de CoreClient para los enlaces: ids de UUID, el estado y la caducidad de cada uno, el cobro y el saldo."""
+
+	def __init__(self):
+		self.links: dict[str, dict] = {}
+		self.calls: list[tuple] = []
+		self.card_reply: dict = APPROVED
+		self.fail: dict[str, Exception] = {}
+
+	def __call__(self, base_url, api_key, *a, **k):
+		return self
+
+	def post(self, path, body, idempotency_key):
+		self.calls.append(("POST", path, body, idempotency_key))
+		kind = path.rsplit("/", 1)[-1]
+		if kind in self.fail:
+			raise self.fail[kind]
+		if path == "/v1/payments/links":
+			link_id = str(uuid.uuid4())
+			self.links[link_id] = {"status": "pending", "amount": body.get("amount"), "currency": body.get("currency"),
+			                       "expires_at": (datetime.now(UTC) + timedelta(hours=72)).isoformat()}
+			return {"link_id": link_id, "url": f"http://mp-mock:8080/checkout/v1/redirect?pref_id={link_id}"}
+		if kind == "card-payments":
+			return self.card_reply
+		if kind == "wallet":
+			return {"url": WALLET_URL}
+		raise AssertionError(f"ruta inesperada {path}")
+
+	def get(self, path):
+		self.calls.append(("GET", path, None, None))
+		if "get" in self.fail:
+			raise self.fail["get"]
+		link_id = path.rsplit("/", 1)[-1]
+		link = self.links[link_id]
+		return {"link_id": link_id, "url": f"http://mp-mock:8080/checkout/v1/redirect?pref_id={link_id}",
+		        "status": link["status"], "expires_at": link["expires_at"], "amount": link["amount"],
+		        "currency": link["currency"], "purpose": "deposit", "created_at": datetime.now(UTC).isoformat(),
+		        "card": {"public_key": PUBLIC_KEY, "charge": CHARGE, "equivalents": EQUIVALENTS}}
+
+	def charges(self, since: int) -> list[tuple]:
+		"""Lo que cobra o pide el saldo (no la lectura del enlace) desde la llamada `since`."""
+		return [c for c in self.calls[since:] if c[0] == "POST" and c[1].rsplit("/", 1)[-1] in ("card-payments", "wallet")]
+
+
+class TestLinkPage(CobrosCase):
+	def setUp(self):
+		super().setUp()
+		frappe.local.lang = "en"
+		conf = patch.dict(frappe.conf, {"hr_core_base_url": CORE, "booking_return_origins": [ORIGIN],
+		                                link_page.CONF_KEY: TEMPLATE})
+		conf.start()
+		self.addCleanup(conf.stop)
+		self.core = Core()
+		double = patch("kamra_uy.payments.mercadopago.CoreClient", self.core)
+		double.start()
+		self.addCleanup(double.stop)
+		self.addCleanup(frappe.local.response.pop, "http_status_code", None)
+
+	def desk_link(self, status: str = "Confirmed", amount: float = 1810, **fields) -> tuple[str, str, dict, str]:
+		"""Una reserva con el «Enviar enlace de pago» de recepción: (reserva, folio, lo que devuelve, el token)."""
+		res, folio = self.booking(status=status, **fields)
+		out = kamra_api.deposit_payment_link(res, amount=amount)
+		_, _, token = out["url"].partition("#t=")
+		return res, folio, out, token
+
+	def pay(self, token: str, **over) -> dict:
+		args = {"card_token": "tok-card-ut-418", "payment_method_id": "visa", "payer_email": "pagador-ut@example.com",
+		        "charge_amount": CHARGE["amount"], "charge_currency": CHARGE["currency"]}
+		args.update(over)
+		return link_page.pay(token, **args)
+
+	def status_code(self):
+		return frappe.local.response.pop("http_status_code", None)
+
+	# --- 1. el token -----------------------------------------------------------------------------------------
+
+	def test_the_three_are_public_and_post_only(self):
+		for fn in (link_page.view, link_page.pay, link_page.wallet):
+			self.assertIn(fn, frappe.whitelisted)
+			self.assertIn(fn, frappe.guest_methods)
+			self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[fn], ["POST"])
+
+	def test_an_altered_token_is_invalid_403_and_core_is_not_asked(self):
+		_, _, _, token = self.desk_link()
+		link, cents, sig = token.split(".")
+		flipped = ("0" if sig[0] != "0" else "1") + sig[1:]
+		n = len(self.core.calls)
+		for wrong in (f"{uuid.uuid4()!s}.{cents}.{sig}", f"{link}.{int(cents) + 1}.{sig}", f"{link}.{cents}.{flipped}",
+		              "nada", ""):
+			self.assertEqual(link_page.view(wrong), {"code": "invalid"}, wrong)
+			self.assertEqual(self.status_code(), 403)
+			self.assertEqual(self.pay(wrong)["code"], "invalid")
+			self.assertEqual(self.status_code(), 403)
+			self.assertEqual(link_page.wallet(wrong), {"url": None, "code": "invalid"})
+			self.assertEqual(self.status_code(), 403)
+		self.assertEqual(self.core.calls[n:], [])
+
+	def test_a_newer_link_on_the_folio_replaces_the_old_one(self):
+		res, _, _, old = self.desk_link()
+		new = kamra_api.deposit_payment_link(res, amount=500)["url"].partition("#t=")[2]
+		n = len(self.core.calls)
+		self.assertEqual(link_page.view(old), {"code": "replaced"})
+		self.assertEqual(self.status_code(), 403)
+		self.assertEqual(self.pay(old)["code"], "replaced")
+		self.assertEqual(self.status_code(), 403)
+		self.assertEqual(link_page.wallet(old)["code"], "replaced")
+		self.assertEqual(self.core.calls[n:], [])
+		self.assertIsNone(link_page.view(new)["code"])
+
+	# --- 2. la URL: solo los dos botones de recepción y solo con la configuración ------------------------------
+
+	def test_the_desk_deposit_link_goes_to_the_page_and_the_folio_keeps_the_link_as_today(self):
+		res, folio, out, token = self.desk_link(amount=1810)
+		self.assertEqual(out["url"], f"{ORIGIN}/es/reserva/pagar#t={token}")
+		self.assertEqual(rules.parse_token(link_page._key(), token), (out["link_id"], 0))
+		row = frappe.db.get_value("Folio", folio, ["payment_link_id", "payment_link_url", "payment_link_amount"],
+		                          as_dict=True)
+		self.assertEqual((row.payment_link_id, row.payment_link_url, float(row.payment_link_amount)),
+		                 (out["link_id"], out["url"], 1810.0))
+		self.assertIn(out["url"], out["message"])  # lo que recepción copia o manda por WhatsApp
+		# el enlace del folio (el saldo en la estadía), igual; en el idioma de la reserva web
+		frappe.db.set_value("Reservation", res, link_page.LANGUAGE_FIELD, "pt")
+		frappe.db.set_value("Folio", folio, "balance", 250)
+		url = kamra_api.folio_payment_link(folio)["url"]
+		self.assertTrue(url.startswith(f"{ORIGIN}/pt/reserva/pagar#t="), url)
+
+	def test_without_the_config_the_desk_keeps_mercado_pago(self):
+		res, _ = self.booking(status="Confirmed")
+		with patch.dict(frappe.conf, {link_page.CONF_KEY: ""}):
+			url = kamra_api.deposit_payment_link(res, amount=100)["url"]
+		self.assertTrue(url.startswith("http://mp-mock:8080/"), url)
+		# una plantilla que no vale (sin {lang}) tampoco cambia nada: Mercado Pago, con su Error Log
+		with patch.dict(frappe.conf, {link_page.CONF_KEY: f"{ORIGIN}/es/reserva/pagar"}):
+			url = kamra_api.deposit_payment_link(res, amount=100)["url"]
+		self.assertTrue(url.startswith("http://mp-mock:8080/"), url)
+
+	def test_the_web_booking_and_a_change_keep_mercado_pago_even_with_the_config(self):
+		res, folio = self.booking(status="Pending Payment")
+		self.assertTrue(public_api._deposit_link(res, 300, None).startswith("http://mp-mock:8080/"))
+		# la diferencia de un cambio (assistant_changes) y los demás llamadores: create_payment_link sin guest_page
+		out = kamra_payments.create_payment_link(folio, amount=120, purpose="Stay change")
+		self.assertTrue(out["url"].startswith("http://mp-mock:8080/"), out["url"])
+
+	# --- 3. lo que no se paga no llega al cobro -----------------------------------------------------------------
+
+	def assert_refused_without_charging(self, token: str, code: str):
+		n = len(self.core.calls)
+		view = link_page.view(token)
+		self.assertEqual(view["code"], code)
+		self.assertEqual((view["card"], view["mp_url"]), (False, None))
+		self.assertTrue(view["reservation"]["name"])  # 200 con los datos de la reserva
+		self.assertIsNone(self.status_code())
+		self.assertEqual(self.pay(token)["code"], code)
+		self.assertEqual(link_page.wallet(token), {"url": None, "code": code})
+		self.assertEqual(self.core.charges(n), [], code)
+
+	def test_a_cancelled_booking_is_cancelled(self):
+		res, _, _, token = self.desk_link()
+		frappe.db.set_value("Reservation", res, "status", "Cancelled")
+		self.assert_refused_without_charging(token, "cancelled")
+
+	def test_a_closed_folio_is_closed(self):
+		_, folio, _, token = self.desk_link()
+		frappe.db.set_value("Folio", folio, "status", "Closed")
+		self.assert_refused_without_charging(token, "closed")
+
+	def test_a_link_core_has_paid_is_paid(self):
+		_, _, out, token = self.desk_link()
+		self.core.links[out["link_id"]]["status"] = "paid"
+		self.assert_refused_without_charging(token, "paid")
+
+	def test_an_expired_link_is_expired(self):
+		_, _, out, token = self.desk_link()
+		self.core.links[out["link_id"]]["expires_at"] = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+		self.assert_refused_without_charging(token, "expired")
+		self.core.links[out["link_id"]]["status"] = "expired"
+		self.assert_refused_without_charging(token, "expired")
+
+	def test_a_payment_taken_after_the_link_makes_it_paid_since(self):
+		res, _, _, token = self.desk_link(amount=1810)
+		kamra_api.record_advance(res, 200, mode="Cash")
+		self.assert_refused_without_charging(token, "paid_since")
+
+	def test_with_core_down_it_is_unavailable_and_nothing_is_charged(self):
+		_, _, _, token = self.desk_link()
+		self.core.fail["get"] = CoreError(503, "upstream_unavailable", retryable=True)
+		self.assert_refused_without_charging(token, "unavailable")
+
+	# --- 4. el importe es el del enlace ---------------------------------------------------------------------------
+
+	def test_view_shows_the_booking_this_payment_and_the_card_without_contact_data(self):
+		res, _, _, token = self.desk_link(amount=1810)
+		view = link_page.view(token)
+		self.assertEqual((view["code"], view["card"], view["public_key"], view["mp_url"]), (None, True, PUBLIC_KEY, None))
+		self.assertEqual(view["link"]["amount"], 1810.0)
+		self.assertEqual(view["charge"], {"amount": 73690.40, "currency": "UYU", "exchange_rate": "40.7129",
+		                                  "rate_as_of": "2026-12-03"})
+		self.assertEqual(view["reservation"]["name"], res)
+		text = frappe.as_json(view)
+		for private in ("huesped-cobros@example.com", "email", "phone"):
+			self.assertNotIn(private, text)
+
+	def test_pay_sends_core_no_amount_and_the_same_card_token_gives_the_same_key(self):
+		_, _, out, token = self.desk_link(amount=1810)
+		# el método no admite un importe: la firma es la de card.pay (los pesos vistos solo para comparar)
+		self.assertEqual(list(inspect.signature(link_page.pay).parameters), [
+			"token", "card_token", "payment_method_id", "issuer_id", "payer_email", "identification_type",
+			"identification_number", "device_id", "charge_amount", "charge_currency"])
+		n = len(self.core.calls)
+		self.assertEqual(self.pay(token)["status"], "approved")
+		self.assertEqual(self.pay(token)["status"], "approved")
+		first, second = [c for c in self.core.calls[n:] if c[1].endswith("/card-payments")]
+		self.assertEqual(first[1], f"/v1/payments/links/{out['link_id']}/card-payments")
+		self.assertEqual(set(first[2]), {"token", "payment_method_id", "payer", "expected_charge"})
+		self.assertEqual(first[2]["expected_charge"], {"amount": CHARGE["amount"], "currency": "UYU"})
+		self.assertEqual(first[3], second[3])
+
+	def test_a_charge_changed_of_core_reaches_the_web_as_charge_changed(self):
+		_, _, _, token = self.desk_link()
+		self.core.fail["card-payments"] = CoreError(409, "charge_changed", "los pesos cambiaron")
+		self.assertEqual(self.pay(token)["code"], "charge_changed")
+
+	def test_the_card_token_and_the_page_token_never_reach_an_error_log(self):
+		_, _, _, token = self.desk_link()
+		self.core.fail["card-payments"] = CoreError(500, "internal_error", f"boom {SENTINEL_TOKEN} {token}")
+		started = frappe.utils.now_datetime() - timedelta(seconds=1)
+		self.assertEqual(self.pay(token, card_token=SENTINEL_TOKEN)["code"], "unavailable")
+		logs = frappe.get_all("Error Log", {"creation": [">=", started], "method": link_page.LOG_TITLE}, pluck="error")
+		self.assertTrue(logs)
+		for text in logs:
+			self.assertNotIn(SENTINEL_TOKEN, text)
+			self.assertNotIn(token, text)
+
+	def test_an_unexpected_error_in_view_is_unavailable_and_its_log_has_no_token(self):
+		_, _, _, token = self.desk_link()
+		started = frappe.utils.now_datetime() - timedelta(seconds=1)
+		with patch("kamra_uy.payments.mercadopago.link_card", side_effect=RuntimeError(f"boom {token}")):
+			self.assertEqual(link_page.view(token), {"code": "unavailable"})
+		self.assertEqual(self.status_code(), 503)
+		logs = frappe.get_all("Error Log", {"creation": [">=", started], "method": link_page.LOG_TITLE}, pluck="error")
+		self.assertTrue(logs)
+		for text in logs:
+			self.assertIn("RuntimeError", text)
+			self.assertNotIn(token, text)
+
+	def test_wallet_goes_back_to_the_return_of_the_link(self):
+		_, _, out, token = self.desk_link()
+		n = len(self.core.calls)
+		self.assertEqual(link_page.wallet(token), {"url": WALLET_URL, "code": None})
+		(call,) = self.core.charges(n)
+		self.assertEqual((call[1], call[2]), (f"/v1/payments/links/{out['link_id']}/wallet", {}))

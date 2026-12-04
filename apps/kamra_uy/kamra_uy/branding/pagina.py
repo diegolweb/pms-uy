@@ -22,6 +22,15 @@ from kamra_uy.branding import marca as marca_
 # El ancho de la tarjeta, el del correo; por debajo de esto más el margen, la tarjeta ocupa el ancho con 16 px a cada lado.
 ANCHO = correo.ANCHO_TARJETA
 
+# HR-415b: el pie no partía «Condiciones de reserva y cancelación» teniendo sitio. Dos causas:
+# - el <p> de la página (16 px en /recibo, 18,4 en /pago) pisaba la letra del pie: sus <p> solo traen margen y color, y la
+#   letra (14/20) la heredan de su celda, como en el correo;
+# - los dos enlaces legales van en la misma línea («Política de privacidad · Condiciones…») y el corte caía DENTRO del
+#   segundo. En bloque (inline-block), un enlace baja entero a la línea siguiente cuando cabe en ella, y solo se parte por
+#   dentro si no cabe en ninguna: sin `nowrap`, así que a 360 px no hay desplazamiento lateral.
+PIE = """  .con-marca .marco-pie p { font-size: inherit; line-height: inherit; }
+  .con-marca .marco-pie p a { display: inline-block; }"""
+
 
 def _estilo(m: dict) -> str:
 	c, f = m["color"], m["fuente"]
@@ -37,6 +46,7 @@ def _estilo(m: dict) -> str:
   .con-marca h1 {{ font-weight: {f["enfasis"]}; }}
   .con-marca th {{ color: {c["tinta-suave"]}; }}
   .con-marca .marco-pie table {{ width: 100%; border-collapse: collapse; }}
+{PIE}
   @media (max-width: {ANCHO + 32}px) {{
     .con-marca .marco {{ margin: 16px; }}
   }}

@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
-import { ArrowLeft, ArrowRightLeft, Printer, Trash2, X } from "lucide-react"
+import { ArrowLeft, ArrowRightLeft, Check, Copy, Link2, Printer, Trash2, X } from "lucide-react"
 import { Link, useNavigate, useParams } from "react-router-dom"
 import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { subscribeRealtime } from "../lib/realtime"
@@ -9,6 +9,7 @@ import AllowanceRequests from "../components/AllowanceRequests"
 import FolioDiscount from "../components/FolioDiscount"
 import ChangeCompany from "../components/ChangeCompany"
 import FiscalDocuments, { type FiscalDocumentsData } from "../components/FiscalDocuments"
+import { EmailPaymentLink } from "../components/DepositPanel"
 import { loadLocale, sellsAlcohol, taxRates, fmtAmount } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -375,6 +376,9 @@ export default function FolioView() {
     reference: string; amount: string; reason: string; key: string; error: string | null
   } | null>(null)
   const [gwAsking, setGwAsking] = useState(false)
+  // HR-419: the payment link just created here, with "Send by email" next to it
+  const [payLink, setPayLink] = useState<{ folio: string; url: string; link_id: string } | null>(null)
+  const [linkCopied, setLinkCopied] = useState(false)
   const gwAskingNow = useRef(false)  // two presses before a re-render ask once
   // refunds asked and not on the folio yet: payment reference -> how many
   // refund rows of it the folio will have once the gateway reports them
@@ -625,11 +629,14 @@ export default function FolioView() {
               disabled={busy}
               onClick={() =>
                 act(async () => {
-                  const r = await call<{ url: string }>(
+                  const r = await call<{ url: string; link_id: string }>(
                     "kamra.api.folio_payment_link",
                     { folio: folio.name },
                   )
-                  navigator.clipboard.writeText(r.url)
+                  setPayLink({ folio: folio.name, url: r.url, link_id: r.link_id })
+                  navigator.clipboard.writeText(r.url).catch(() => {
+                    /* clipboard blocked - the link is in view below */
+                  })
                 })
               }
               title={translate("Creates a payment link for the balance and copies it - send to the {v0}", { v0: String(data.stay.contact_preference === "Booker" &&
@@ -779,6 +786,42 @@ export default function FolioView() {
           )}
         </div>
       </div>
+
+      {payLink && payLink.folio === folio.name && (
+        <div
+          data-testid="folio-payment-link"
+          className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm print:hidden"
+        >
+          <Link2 className="size-4 shrink-0 text-zinc-400" aria-hidden />
+          <a
+            href={payLink.url}
+            target="_blank"
+            rel="noreferrer"
+            className="min-w-0 flex-1 truncate text-brand-700 hover:underline"
+          >
+            {payLink.url}
+          </a>
+          <Button
+            variant="outline"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(payLink.url)
+                setLinkCopied(true)
+                setTimeout(() => setLinkCopied(false), 1500)
+              } catch {
+                /* clipboard blocked - the link is selectable */
+              }
+            }}
+          >
+            {linkCopied ? <Check className="size-4" aria-hidden /> : <Copy className="size-4" aria-hidden />}
+            {linkCopied ? t("Copied") : t("Copy link")}
+          </Button>
+          <EmailPaymentLink key={payLink.link_id} linkId={payLink.link_id} folio={payLink.folio} />
+          <Button variant="ghost" aria-label={t("Close")} title={t("Close")} onClick={() => setPayLink(null)}>
+            <X className="size-4" aria-hidden />
+          </Button>
+        </div>
+      )}
 
       {showCancel && !open && (
         <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm print:hidden">

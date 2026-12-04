@@ -395,6 +395,38 @@ PAGO = {
 }
 
 
+# HR-419 (el fundador, 04-12: «2 sí, el botón»), los textos NUEVOS del correo del enlace de pago (el botón «Enviar por
+# correo» del panel de la reserva y del folio: kamra_uy.notifications.enlace). Como PAGO, aparte de los aprobados
+# (TEXTOS): fuente «HR-419», D-HR-48 (no esperan su OK; se listan para su tanda de textos). «{hotel}», el nombre de la
+# Property. El resto del correo (referencia, llegada, salida, habitación, contacto, ayuda, despedida) es el de TEXTOS.
+ENLACE_FUENTE = "HR-419"
+ENLACE = {
+	"es": {
+		"asunto": "Pago de tu reserva en {hotel}",
+		"titulo": "Pago de tu reserva",
+		"intro": "Te enviamos el enlace para pagar tu reserva. Estos son los datos de tu estadía.",
+		"a_pagar": "Importe a pagar",
+		"boton": "Pagar",
+		"enlace": "Si el botón no funciona, copia y pega este enlace en tu navegador:",
+	},
+	"pt": {
+		"asunto": "Pagamento da sua reserva no {hotel}",
+		"titulo": "Pagamento da sua reserva",
+		"intro": "Enviamos o link para você pagar a sua reserva. Estes são os dados da sua estadia.",
+		"a_pagar": "Valor a pagar",
+		"boton": "Pagar",
+		"enlace": "Se o botão não funcionar, copie e cole este link no seu navegador:",
+	},
+	"en": {
+		"asunto": "Payment for your booking at {hotel}",
+		"titulo": "Payment for your booking",
+		"intro": "Here is the link to pay for your booking. These are the details of your stay.",
+		"a_pagar": "Amount to pay",
+		"boton": "Pay",
+		"enlace": "If the button does not work, copy and paste this link into your browser:",
+	},
+}
+
 def habitacion(nombre_kamra: str, codigo: str | None, idioma: str) -> str:
 	"""El nombre de la habitación en el idioma del correo: en pt y en, el de la web por su código; si no, el de Kamra."""
 	codigo = (codigo or "").upper()

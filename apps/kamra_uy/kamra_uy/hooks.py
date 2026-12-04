@@ -192,6 +192,9 @@ override_whitelisted_methods = {
 	# y, con todo asentado, manda UN correo al huésped con lo pagado y su recibo (kamra_uy/notifications/pago.py)
 	"kamra.api.record_advance": "kamra_uy.notifications.pago.record_advance",
 	"kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
+	# HR-419: «Enviar por correo» del enlace de pago (el panel de la reserva y el folio), con la marca y en el idioma de
+	# la reserva (kamra_uy/notifications/enlace.py); la comprobación del enlace es la de Kamra
+	"kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",
 }
 
 # HR-349: los recibos de la reserva, en sus conexiones del escritorio (kamra_uy/receipts/issue.py)

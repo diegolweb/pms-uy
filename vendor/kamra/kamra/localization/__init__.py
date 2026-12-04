@@ -467,17 +467,21 @@ def _provider(pack, gateway: str | None):
 
 
 def create_gateway_link(pack, settings, return_url: str | None = None,
-                        expires_at=None, **link) -> tuple[str, str]:
+                        expires_at=None, guest_page: bool = False,
+                        **link) -> tuple[str, str]:
 	"""A live payment link on the property's own gateway account.
 	Returns (link id, url). `return_url`, where the gateway sends the guest
 	after paying, and `expires_at`, when the link stops charging, reach
 	providers whose create_link takes them; the others keep their own page
-	and their own expiry."""
+	and their own expiry. `guest_page` asks for the hotel's own payment page
+	instead of the gateway's, for providers that offer one."""
 	provider = _provider(pack, settings.gateway)
 	if return_url and _takes(provider.create_link, "return_url"):
 		link["return_url"] = return_url
 	if expires_at and _takes(provider.create_link, "expires_at"):
 		link["expires_at"] = expires_at
+	if guest_page and _takes(provider.create_link, "guest_page"):
+		link["guest_page"] = True
 	return provider.create_link(settings, **link)
 
 

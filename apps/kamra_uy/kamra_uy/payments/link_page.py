@@ -1,0 +1,294 @@
+"""«Pagar tu reserva» en la web del hotel: la página a la que llevan los enlaces de pago de recepción (HR-418).
+
+Con `hr_payment_page_url` en la configuración del sitio (`https://<web>/{lang}/reserva/pagar`), los dos botones de
+recepción de Kamra («Enviar enlace de pago» del panel de la reserva y el enlace del folio) dan al huésped
+`<plantilla>#t=<token>` en vez de la página de Mercado Pago (`mercadopago.create_link`). Sin ella, todo como antes.
+
+El enlace es el de siempre: core lo crea con los pesos fijados al dólar del BCU de la víspera hábil (HR-410) y el pago,
+venga de la tarjeta de esta página o del saldo de Mercado Pago, vuelve por el aviso firmado de core a
+`settle_payment_link` en ESE folio (el Advance, la confirmación y el correo de HR-413). Aquí no se toca nada de eso.
+
+Las tres llamadas son públicas (sin sesión, solo POST, con su `rate_limit`) y se apoyan en el token firmado del enlace
+(`kamra_uy.pure.link_page`):
+
+- `view(token)`: lo que enseña la página (los datos de la reserva, este pago y, si se puede pagar con tarjeta, la clave
+  pública y los pesos); `code` dice por qué no se puede pagar.
+- `pay(token, …)`: cobra con el token de un solo uso del Card Payment Brick, sin importe: core cobra el del enlace y
+  solo compara los pesos que vio el huésped (`charge_changed`, HR-366).
+- `wallet(token)`: la preferencia de Mercado Pago que solo admite el saldo; vuelve a la vuelta del enlace (/pago).
+
+Antes de pedir nada a core, `pay` y `wallet` comprueban lo mismo que `view` (D-S418-3, en `_payable_link`): un enlace
+que no se puede pagar no llega nunca al cobro. Ni el token de la página, ni el de la tarjeta, ni el documento, ni el
+email salen en un Error Log.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import frappe
+from frappe.rate_limiter import rate_limit
+from frappe.utils import date_diff, get_system_timezone
+
+from kamra_uy.core.client import CoreError
+from kamra_uy.payments import card, mercadopago
+from kamra_uy.pure import link_page as rules
+from kamra_uy.pure.payments import (
+	CURRENCIES,
+	card_code,
+	card_idempotency_key,
+	card_payment_request,
+	card_result,
+	core_error_is_logged,
+	wallet_idempotency_key,
+)
+
+CONF_KEY = "hr_payment_page_url"
+LOG_TITLE = "kamra_uy: página de pago del enlace de recepción"
+LANGUAGE_FIELD = "uy_booking_language"
+
+
+class _Link:
+	"""Un enlace de la página ya comprobado: su folio, su reserva, lo que dice core y por qué no se paga (`code`)."""
+
+	def __init__(self, folio, res, link_id: str, cents: int, settings, core_link: dict | None, code: str | None):
+		self.folio, self.res, self.link_id, self.cents = folio, res, link_id, cents
+		self.settings, self.core_link, self.code = settings, core_link, code
+
+
+def _key() -> str:
+	from frappe.utils.password import get_encryption_key
+
+	return get_encryption_key()
+
+
+def token_for(link_id: str, payments_total: float) -> str:
+	"""El token de la página de un enlace de core, con lo pagado en el folio al crearlo. ValueError si el enlace no tiene
+	la forma de uno de core."""
+	return rules.make_token(_key(), link_id, rules.paid_cents(payments_total))
+
+
+def page_url(token: str, lang: str) -> str | None:
+	"""La dirección de la página en `lang` con `#t=<token>`, o None si el sitio no tiene `hr_payment_page_url` (o no
+	vale: https, con {lang}, sin consulta ni fragmento)."""
+	return rules.page_url(frappe.conf.get(CONF_KEY), token, lang)
+
+
+def _log(link: _Link | None, what: str, secrets: tuple[str, ...] = ()) -> None:
+	"""El Error Log de un fallo, sin variables de los marcos y con el token de la página y los de la tarjeta tachados."""
+	res = link.res.name if link else None
+	message = f"reserva {res or '-'}, enlace {link.link_id if link else '-'}: {what}"
+	for secret in secrets:
+		if secret:
+			message = message.replace(secret, card.REDACTED)
+	frappe.log_error(title=LOG_TITLE, message=message,
+	                 reference_doctype="Reservation" if res else None, reference_name=res)
+
+
+def _forbidden(reply: dict) -> dict:
+	"""`invalid` y `replaced`: 403, sin nada de la reserva."""
+	frappe.local.response.http_status_code = 403
+	return reply
+
+
+def _inspect(token: str) -> _Link:
+	"""El enlace del token con el primer rechazo de D-S418-3 que le aplique (`code`, None si se puede pagar).
+
+	_Refused solo con `invalid` (forma o firma; o un folio sin reserva, que nunca tiene página) y `replaced` (ningún
+	folio tiene ese enlace: recepción mandó otro). Después, en su orden: `cancelled`, `closed` (sin preguntar a core),
+	`paid`, `expired`, `paid_since` y `unavailable` (core no contesta, o la propiedad ya no cobra con Mercado Pago)."""
+	parsed = rules.parse_token(_key(), token)
+	if not parsed:
+		raise card._Refused("invalid")
+	link_id, cents = parsed
+	folio_name = frappe.db.get_value("Folio", {"payment_link_id": link_id}, "name")
+	if not folio_name:
+		raise card._Refused("replaced")
+	folio = frappe.get_doc("Folio", folio_name)
+	if not folio.reservation:
+		raise card._Refused("invalid")
+	res = frappe.get_doc("Reservation", folio.reservation)
+	link = _Link(folio, res, link_id, cents, None, None, None)
+	link.code = rules.local_refusal(res.status, folio.status)
+	if link.code:
+		return link
+	link.settings = card._settings(folio.property)
+	if link.settings is None:
+		_log(link, "la propiedad no tiene Mercado Pago activo")
+	else:
+		try:
+			got = mercadopago.link_card(link.settings, link_id)
+			link.core_link = got if isinstance(got, dict) else None
+		except CoreError as error:
+			if core_error_is_logged(error.status, error.code):
+				_log(link, f"core respondió {error.status or 'sin respuesta'} {error.code}")
+	status = link.core_link.get("status") if link.core_link else None
+	expired = rules.expired_at(link.core_link.get("expires_at"), datetime.now(UTC)) if link.core_link else False
+	link.code = rules.remote_refusal(status, expired, folio.payments_total, cents)
+	return link
+
+
+def _payable_link(token: str) -> _Link:
+	"""El enlace, si se puede cobrar; si no, _Refused con su código (D-S418-3). Sin llamar al cobro de core."""
+	link = _inspect(token)
+	if link.code:
+		raise card._Refused(link.code)
+	return link
+
+
+def _reservation(link: _Link) -> dict:
+	"""Los datos de la reserva que enseña la página (D-S418-5): nunca el email, el teléfono ni el documento."""
+	res, folio = link.res, link.folio
+	totals = rules.stay_totals(folio_has_charges=bool(folio.get("charges")), grand_total=folio.grand_total,
+	                           amount_after_tax=res.amount_after_tax, payments_total=folio.payments_total)
+	first_name = frappe.db.get_value("Guest", res.guest, "first_name") if res.guest else None
+	return {
+		"name": res.name,
+		"property_name": frappe.get_cached_value("Property", res.property, "property_name") or res.property,
+		"room_type_name": (frappe.get_cached_value("Room Type", res.room_type, "room_type_name") or res.room_type)
+		if res.room_type else None,
+		"check_in_date": str(res.check_in_date) if res.check_in_date else None,
+		"check_out_date": str(res.check_out_date) if res.check_out_date else None,
+		"nights": max(date_diff(res.check_out_date, res.check_in_date), 0)
+		if res.check_in_date and res.check_out_date else None,
+		"adults": int(res.adults or 0),
+		"children": int(res.children or 0),
+		"first_name": first_name or None,
+		**totals,
+		"currency": card._currency(res),
+	}
+
+
+def _this_payment(link: _Link) -> dict:
+	"""Este pago: el importe del enlace (el de core; si no contesta, el que guardó el folio), su motivo y su caducidad."""
+	core = link.core_link or {}
+	try:
+		amount = float(core.get("amount"))
+	except (TypeError, ValueError):
+		amount = float(link.folio.payment_link_amount or 0)
+	currency = core.get("currency") if core.get("currency") in CURRENCIES else card._currency(link.res)
+	purpose = core.get("purpose") if isinstance(core.get("purpose"), str) else None
+	return {"amount": amount, "currency": currency, "purpose": purpose,
+	        "expires_at": rules.in_zone(core.get("expires_at"), get_system_timezone())}
+
+
+def _http_url(value) -> str | None:
+	from urllib.parse import urlsplit
+
+	if not isinstance(value, str) or not value:
+		return None
+	return value if urlsplit(value).scheme in ("https", "http") and urlsplit(value).netloc else None
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=240, seconds=3600)
+def view(token: str) -> dict:
+	"""Lo que enseña la página. Solo lee: abrir el enlace no cobra ni pide nada nuevo a core.
+
+	{code: None | cancelled | closed | paid | expired | paid_since | unavailable, language: es | pt | en,
+	reservation: {name, property_name, room_type_name, check_in_date, check_out_date, nights, adults, children,
+	first_name, total, paid, pending, currency}, link: {amount, currency, purpose, expires_at},
+	card: bool, public_key, charge: {amount, currency, exchange_rate, rate_as_of} | None, equivalents: [{amount, currency}],
+	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; sin ella y pagable, `mp_url`, la
+	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid` y `replaced`: 403 y {code}. Un fallo inesperado: 503 y
+	{code: unavailable}, con su Error Log sin el token (la página lo trata como el fallo del servidor de hoy)."""
+	link = None
+	try:
+		link = _inspect(token)
+		return _view_of(link)
+	except card._Refused as refused:
+		return _forbidden({"code": refused.code})
+	except Exception:
+		_log(link, frappe.get_traceback(with_context=False), (token,))
+		frappe.local.response.http_status_code = 503
+		return {"code": "unavailable"}
+
+
+def _view_of(link: _Link) -> dict:
+	"""La respuesta de `view` para un enlace ya inspeccionado."""
+	out = {"code": link.code, "language": rules.page_language(link.res.get(LANGUAGE_FIELD)),
+	       "reservation": _reservation(link), "link": _this_payment(link), "card": False, "public_key": None,
+	       "charge": None, "equivalents": [], "mp_url": None}
+	if link.code:
+		return out
+	core_card = link.core_link.get("card") if isinstance(link.core_link.get("card"), dict) else {}
+	key = core_card.get("public_key") or None
+	charge = card._charge_of(core_card.get("charge"))
+	if key and charge:
+		as_of = core_card["charge"].get("rate_as_of")
+		return {**out, "card": True, "public_key": key,
+		        "charge": {**charge, "rate_as_of": as_of if isinstance(as_of, str) else None},
+		        "equivalents": card._equivalents_of(core_card.get("equivalents"))}
+	return {**out, "mp_url": _http_url(link.core_link.get("url"))}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=20, seconds=3600)
+def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = "", payer_email: str = "",
+        identification_type: str = "", identification_number: str = "", device_id: str = "",
+        charge_amount: str = "", charge_currency: str = "") -> dict:
+	"""Cobra este enlace con el token de la tarjeta. La respuesta de `card.pay` ({status, status_detail, payment_id,
+	provider_payment_id, three_ds, code}).
+
+	Sin importe: core cobra el del enlace. `charge_amount`/`charge_currency` son los pesos que enseñó `view`, solo para
+	que core compare (`charge_changed` si cambiaron, sin cobrar). Si el enlace no se puede pagar, su código de D-S418-3
+	sin llamar al cobro; `invalid` y `replaced`, con 403."""
+	secrets = (token, card_token, identification_number, payer_email)
+	link = None
+	try:
+		link = _payable_link(token)
+		email = payer_email or (frappe.db.get_value("Guest", link.res.guest, "email") if link.res.guest else "") or ""
+		secrets = (*secrets, email)
+		try:
+			body = card_payment_request(
+				card_token=card_token, payment_method_id=payment_method_id, issuer_id=issuer_id, payer_email=email,
+				identification_type=identification_type, identification_number=identification_number,
+				device_id=device_id, charge_amount=charge_amount, charge_currency=charge_currency)
+		except ValueError as error:
+			_log(link, f"los datos de la tarjeta no pasan: {error}", secrets)
+			return card._failed("invalid")
+		try:
+			reply = mercadopago.card_payment(link.settings, link.link_id, body,
+			                                 card_idempotency_key(link.link_id, body["token"]))
+		except CoreError as error:
+			code = card_code(error.status, error.code)
+			if core_error_is_logged(error.status, error.code) or code == "invalid":
+				_log(link, f"core no aceptó el cobro: {error}", secrets)
+			return card._failed(code)
+		return card_result(reply)
+	except card._Refused as refused:
+		if refused.code in rules.FORBIDDEN:
+			return _forbidden(card._failed(refused.code))
+		return card._failed(refused.code)
+	except Exception:
+		_log(link, frappe.get_traceback(with_context=False), secrets)
+		return card._failed("unavailable")
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=3600)
+def wallet(token: str) -> dict:
+	"""La dirección de Mercado Pago para pagar este enlace con el saldo de la cuenta: {url, code}. Vuelve a la vuelta del
+	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid` y `replaced`,
+	con 403."""
+	link = None
+	try:
+		link = _payable_link(token)
+		try:
+			reply = mercadopago.wallet_link(link.settings, link.link_id, wallet_idempotency_key(link.link_id, None))
+		except CoreError as error:
+			if core_error_is_logged(error.status, error.code):
+				_log(link, f"core respondió {error.status or 'sin respuesta'} {error.code}")
+			return {"url": None, "code": card_code(error.status, error.code)}
+	except card._Refused as refused:
+		if refused.code in rules.FORBIDDEN:
+			return _forbidden({"url": None, "code": refused.code})
+		return {"url": None, "code": refused.code}
+	except Exception:
+		_log(link, frappe.get_traceback(with_context=False), (token,))
+		return {"url": None, "code": "unavailable"}
+	url = _http_url(reply.get("url") if isinstance(reply, dict) else None)
+	if not url:
+		_log(link, "core no dio la dirección del saldo")
+		return {"url": None, "code": "unavailable"}
+	return {"url": url, "code": None}

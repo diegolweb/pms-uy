@@ -1000,7 +1000,7 @@ def deposit_payment_link(reservation: str, amount: float | None = None):
 	from kamra.folio import open_folio
 	from kamra.payments import create_payment_link
 	link = create_payment_link(open_folio(res), amount=amount,
-	                           purpose="Booking deposit")
+	                           purpose="Booking deposit", guest_page=True)
 	prop = frappe.get_cached_value("Property", res.property, "property_name")
 	link["message"] = _(
 		"Hello {guest}, please pay the deposit of {cur} {amount} to secure "
@@ -1130,7 +1130,7 @@ def confirm_pending_reservation(reservation: str):
 @require_perm("Folio", "bill")
 def folio_payment_link(folio: str):
 	from kamra.payments import create_payment_link
-	return create_payment_link(folio)
+	return create_payment_link(folio, guest_page=True)
 
 
 @frappe.whitelist()
@@ -9628,3 +9628,116 @@ def pending_deposit_refunds(property: str):
 			})
 
 	return pending
+
+
+# --- a payment link, emailed to the guest ------------------------------------
+# The desk's "Email it", next to "Copy message" and "WhatsApp", wherever a
+# payment link is created (the booking's deposit panel and the folio). The
+# server reads the link from its record - never a URL or an amount sent by
+# the browser - and mails the guest on the booking. A site may dress the
+# email in its own brand: email_payment_link is the whitelisted method to
+# override (override_whitelisted_methods), payment_link_to_email the check
+# it reuses.
+
+_LINK_MAIL_INACTIVE = ("Cancelled", "No Show")
+
+
+def _payment_link_booking(reservation: str | None, folio: str | None):
+	"""The booking the desk is looking at: named directly, or through one of
+	its folios. A folio of no booking (a house or group account) has no guest
+	to email."""
+	if folio:
+		of = frappe.db.get_value("Folio", folio, "reservation")
+		if not of:
+			frappe.throw("This folio is not a booking's: there is no guest to email.")
+		if reservation and reservation != of:
+			frappe.throw("This payment link is not this booking's.")
+		reservation = of
+	if not reservation:
+		frappe.throw("Name the booking or the folio of the payment link.")
+	res = frappe.get_doc("Reservation", reservation)
+	assert_property_access(res.property)
+	return res
+
+
+def _booking_guest_email(res) -> str:
+	return (frappe.db.get_value("Guest", res.guest, "email") or "").strip() if res.get("guest") else ""
+
+
+@frappe.whitelist()
+@require_perm("Folio", "bill")
+def payment_link_recipient(reservation: str | None = None, folio: str | None = None):
+	"""Where "Email it" sends a payment link of this booking (or folio): the
+	email of the booking's guest, or None - the button then says why not."""
+	return {"email": _booking_guest_email(_payment_link_booking(reservation, folio)) or None}
+
+
+def payment_link_to_email(link_id: str, reservation: str | None = None, folio: str | None = None) -> dict:
+	"""The payment link `link_id` as its record holds it, once checked that it
+	can be emailed: it is the current link of a folio of this booking (of
+	`folio`, if named), the folio is open, the booking is not cancelled, the
+	link has not been paid, and the guest has an email. Raises with the reason
+	otherwise. {link_id, url, amount, currency, folio, reservation (the doc),
+	email}."""
+	res = _payment_link_booking(reservation, folio)
+	link_id = str(link_id or "").strip()
+	row = frappe.db.get_value(
+		"Folio", {"reservation": res.name, "payment_link_id": link_id},
+		["name", "status", "payment_link_url", "payment_link_amount"], as_dict=True) if link_id else None
+	if not row or (folio and row.name != folio):
+		# a newer link replaced it on the folio, or it is another booking's
+		frappe.throw("This payment link is not this booking's current link: create a new one.")
+	if row.status == "Closed":
+		frappe.throw("The folio is closed: this payment link can no longer be paid.")
+	if res.status in _LINK_MAIL_INACTIVE:
+		frappe.throw("This booking is cancelled or a no-show: its payment link is not sent.")
+	# a link paid in test mode (simulate_payment_link), or by a gateway that
+	# names the payment after its link, posts a row with the link's id
+	if frappe.db.exists("Folio Payment", {"parenttype": "Folio", "parent": row.name,
+	                                      "reference": link_id, "payment_kind": ("!=", "Refund")}):
+		frappe.throw("This payment link has already been paid.")
+	url = (row.payment_link_url or "").strip()
+	if not url.startswith(("https://", "http://")):
+		frappe.throw("This payment link has no address to send.")
+	email = _booking_guest_email(res)
+	if not email:
+		frappe.throw("The guest has no email address: add one to send the link by email.")
+	from kamra import localization as loc
+	currency = frappe.get_cached_value("Property", res.property, "currency") \
+		or loc.default_currency(loc.pack_for(res.property))
+	return {"link_id": link_id, "url": url, "amount": flt(row.payment_link_amount),
+	        "currency": (currency or "").upper(), "folio": row.name, "reservation": res,
+	        "email": email}
+
+
+def log_payment_link_email(link: dict) -> None:
+	"""The emailed link in the savings ledger, next to its "send_payment_link"
+	(no address: the ledger is read by more people than the folio)."""
+	from kamra.savings import log_action
+	log_action("email_payment_link", "Folio", link["folio"], link["reservation"].property,
+	           minutes_saved=2, rationale=f"Payment link {link['link_id']} emailed to the guest of "
+	                                      f"{link['reservation'].name}")
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Folio", "bill")
+def email_payment_link(link_id: str, reservation: str | None = None, folio: str | None = None):
+	"""Email the guest of the booking its payment link `link_id`: one email,
+	queued, with the link and its amount as the folio's record holds them
+	(payment_link_to_email). The same permission as creating the link."""
+	from frappe.utils import escape_html
+	link = payment_link_to_email(link_id, reservation, folio)
+	res = link["reservation"]
+	prop = frappe.get_cached_value("Property", res.property, "property_name") or res.property
+	amount = f"{link['currency']} {link['amount']:,.2f}"
+	url = escape_html(link["url"])
+	frappe.sendmail(
+		recipients=[link["email"]],
+		subject=f"Payment for your booking {res.name} at {prop}",
+		message=(f"<p>Hello {escape_html(res.guest_name or '')},</p>"
+		         f"<p>Please pay <strong>{amount}</strong> for your booking {escape_html(res.name)} at "
+		         f"{escape_html(prop)} ({res.check_in_date} → {res.check_out_date}).</p>"
+		         f'<p><a href="{url}">Pay {amount}</a></p><p>{url}</p>'),
+		reference_doctype="Reservation", reference_name=res.name)
+	log_payment_link_email(link)
+	return {"sent_to": link["email"], "link_id": link["link_id"]}

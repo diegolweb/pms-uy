@@ -8,14 +8,25 @@ solo si el huésped tiene correo, solo las de la web y las de recepción, nunca 
 plataforma), y una sola vez (`uy_cancellation_mail_on`). Una reserva que nunca se confirmó (retenida que caduca o se
 suelta) no lo lleva: no llegó a ser suya. Sus textos van tras texts.BORRADORES_OK: apagado, no sale. Y nunca
 frena la cancelación: si no puede encolarse, se deshace solo el correo y su porqué va al Error Log de la reserva.
+
+HR-417 (el fundador, 04-12: «Necesito que las cancelaciones tambien lleguen al correo reservas@, al igual que lo hacen
+todas las reservas nuevas. Que lleguen todas, tanto de OTAs como de la web»): al pasar de Confirmed a Cancelled una
+reserva de CUALQUIER origen (la web, recepción o una plataforma, también la baja de una modificación de Booking), el
+hotel recibe en el correo de la Property, el de su «Nueva Reserva» (HR-408), una copia con el asunto «Reserva Cancelada:
+<nombre> - <tipo de habitación> - dd/mm/aaaa-dd/mm/aaaa - Origen: <origen>» y el mismo cuerpo que aquella, con arriba
+del todo que está cancelada y cuándo (hora de Uruguay). Una vez por reserva (`uy_hotel_cancellation_mail_on`), sin
+depender del aviso al huésped ni de sus textos; no la lleva lo que nunca fue una reserva confirmada (una retenida que
+caduca o se suelta, una solicitud sin confirmar), ni la carga de la planilla ni una instalación (como la de HR-408), y
+nunca frena la cancelación (su propio savepoint; su porqué, sin datos personales, al Error Log de la reserva).
 """
 
 from __future__ import annotations
 
 from html import escape
+from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import flt, now_datetime
+from frappe.utils import flt, get_datetime, get_system_timezone, now_datetime
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import confirmation, formato, texts
@@ -26,12 +37,20 @@ SENT_FIELD = "uy_cancellation_mail_on"
 LOG_TITLE = "kamra_uy: aviso de cancelación sin enviar"
 _SAVEPOINT = "kamra_uy_cancellation_mail"
 SOURCES = (confirmation.SOURCE, *confirmation.RECEPCION)
+HOTEL_FIELD = "uy_hotel_cancellation_mail_on"  # HR-417: la copia al hotel de la cancelación, encolada
+HOTEL_LOG_TITLE = "kamra_uy: copia al hotel de la cancelación sin enviar"
+_HOTEL_SAVEPOINT = "kamra_uy_hotel_cancellation_mail"
+URUGUAY = "America/Montevideo"  # sin horario de verano desde 2015
+CANCELADA_EL = "Cancelada el {fecha} a las {hora} (hora de Uruguay)."
 
 FIELDS = {
 	"Reservation": [
 		{"fieldname": SENT_FIELD, "label": "Aviso de cancelación encolado", "fieldtype": "Datetime", "read_only": 1,
 		 "no_copy": 1, "print_hide": 1, "insert_after": confirmation.SENT_FIELD, "module": MODULE,
 		 "description": "Cuándo se encoló el aviso de cancelación al huésped: sale una sola vez."},
+		{"fieldname": HOTEL_FIELD, "label": "Copia al hotel de la cancelación encolada", "fieldtype": "Datetime",
+		 "read_only": 1, "no_copy": 1, "print_hide": 1, "insert_after": SENT_FIELD, "module": MODULE,
+		 "description": "Cuándo se encoló la copia de la cancelación al correo del hotel (HR-417): sale una sola vez."},
 	],
 }
 
@@ -52,10 +71,25 @@ def _cancelled_now(doc) -> bool:
 	return bool(before) and before.get("status") == "Confirmed"
 
 
+def _hotel_copy_due(doc) -> bool:
+	"""HR-417: una reserva confirmada de cualquier origen que pasa a Cancelled y no tiene todavía su copia al hotel. Como
+	la de HR-408: nada con la carga de la planilla (`kamra_uy_sin_copia_al_hotel`) ni en una instalación o migración."""
+	if doc.get("status") != "Cancelled" or doc.get(HOTEL_FIELD):
+		return False
+	if confirmation._loading() or frappe.flags.get(confirmation.HOTEL_QUIET):
+		return False
+	before = doc.get_doc_before_save()
+	return bool(before) and before.get("status") == "Confirmed"
+
+
 def on_reservation_update(doc, method=None) -> None:
-	"""on_update de Reservation: la reserva confirmada que se cancela se lleva su aviso, una vez."""
+	"""on_update de Reservation: la reserva confirmada que se cancela se lleva su aviso, una vez; y el hotel, su copia
+	(HR-417), con su propia marca."""
+	hotel = _hotel_copy_due(doc)
 	if _cancelled_now(doc):
 		send(doc)
+	if hotel:
+		send_to_the_hotel(doc)
 
 
 def send(res) -> bool:
@@ -135,3 +169,53 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 	partes.append(f'<p style="margin-top:24px;">{escape(b["ayuda_cancelada"])}</p>')
 	partes.append(f"<p>{escape(b['despedida_cancelada'].format(hotel=datos['hotel']))}</p>")
 	return b["asunto_cancelada"].format(hotel=datos["hotel"]), "".join(p for p in partes if p)
+
+
+# --- la copia al hotel (HR-417) ----------------------------------------------------------------------------------
+
+
+def send_to_the_hotel(res) -> bool:
+	"""Encola la «Reserva Cancelada» al correo de la Property y la marca (HR-417). False si no pudo (Error Log; si la
+	Property no tiene correo, solo un aviso en el log del proceso, como la de HR-408). Si no se puede montar o encolar,
+	se deshace solo ella, nunca la cancelación ni el aviso al huésped."""
+	frappe.db.savepoint(_HOTEL_SAVEPOINT)
+	try:
+		if frappe.db.get_value("Reservation", res.name, HOTEL_FIELD, for_update=True):
+			mail = None
+		else:
+			mail = compose_for_the_hotel(res)
+			frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
+			                sender=mail["sender"])
+			sent = now_datetime()
+			frappe.db.set_value("Reservation", res.name, HOTEL_FIELD, sent, update_modified=False)
+	except confirmation.PropertySinCorreo:
+		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)
+		frappe.logger("kamra_uy").warning(f"copia al hotel de la cancelación sin enviar: la Property no tiene correo "
+		                                  f"({res.name})")
+		return False
+	except Exception as e:
+		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)
+		# sin traza: ni el destinatario ni las variables locales (HR-21)
+		frappe.log_error(title=HOTEL_LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
+		                 reference_name=res.name)
+		return False
+	frappe.db.release_savepoint(_HOTEL_SAVEPOINT)
+	if not mail:
+		return False
+	res.set(HOTEL_FIELD, sent)  # que otro save de esta misma copia no lo borre
+	return True
+
+
+def compose_for_the_hotel(res) -> dict:
+	"""{to, subject, message, sender}: la copia de la «Nueva Reserva» (confirmation.compose_for_the_hotel) con el asunto
+	«Reserva Cancelada: …» y, arriba del todo, cuándo se canceló."""
+	return confirmation.compose_for_the_hotel(res, cancelada=cancelada_el(res.get("cancelled_on") or now_datetime()))
+
+
+def cancelada_el(cuando) -> str:
+	"""«Cancelada el dd/mm/aaaa a las hh:mm (hora de Uruguay).» de `cuando`, que Kamra guarda en la hora del sistema."""
+	momento = get_datetime(cuando)
+	if momento.tzinfo is None:
+		momento = momento.replace(tzinfo=ZoneInfo(get_system_timezone() or "UTC"))
+	local = momento.astimezone(ZoneInfo(URUGUAY))
+	return CANCELADA_EL.format(fecha=local.strftime("%d/%m/%Y"), hora=local.strftime("%H:%M"))

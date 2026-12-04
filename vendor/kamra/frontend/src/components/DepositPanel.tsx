@@ -3,8 +3,8 @@
     guest folio as an Advance, so the balance at check-in is right. Used in
     the reservation drawer and on the booking-confirmed screen. */
 
-import { useState } from "react"
-import { Check, Copy, Link2, MessageCircle } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { Check, Copy, Link2, Mail, MessageCircle } from "lucide-react"
 import { call, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -51,9 +51,12 @@ export default function DepositPanel(props: {
   const [advKey, setAdvKey] = useState(newIdempotencyKey)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [link, setLink] = useState<{ url: string; message: string; test_mode: boolean } | null>(
-    null,
-  )
+  const [link, setLink] = useState<{
+    url: string
+    link_id: string
+    message: string
+    test_mode: boolean
+  } | null>(null)
   const [copied, setCopied] = useState(false)
 
   if (!deposit.can_take && !deposit.paid) return null
@@ -95,6 +98,7 @@ export default function DepositPanel(props: {
     try {
       const r = await call<{
         url: string
+        link_id: string
         message: string
         test_mode: boolean
         deposit: DepositState
@@ -305,6 +309,7 @@ export default function DepositPanel(props: {
                   >
                     <MessageCircle className="size-4" aria-hidden />{translate("WhatsApp")}</a>
                 )}
+                <EmailPaymentLink key={link.link_id} linkId={link.link_id} reservation={props.reservation} />
                 {link.test_mode && (
                   <Button variant="ghost" disabled={busy} onClick={simulate}>
                     {t("Simulate payment (test mode)")}
@@ -325,5 +330,90 @@ export default function DepositPanel(props: {
         </div>
       )}
     </div>
+  )
+}
+
+
+/*  "Send by email" for a payment link just created (HR-419), next to "Copy
+    message" and "WhatsApp" - here and on the folio. The server mails the guest
+    on the booking the link as its record holds it (kamra.api.email_payment_link:
+    never a URL or an amount from here). Enabled only when the guest has an
+    email (kamra.api.payment_link_recipient), with the reason in view when not;
+    once sent it says where, and the same link is not sent again (a new link
+    remounts it: key={link_id}). Rendered inside a wrapping button row: its
+    note takes a line of its own at the end of the row. */
+export function EmailPaymentLink(props: { linkId: string; reservation?: string; folio?: string }) {
+  const { t } = useT()
+  const [to, setTo] = useState<string | null | undefined>(undefined)
+  const [sentTo, setSentTo] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const sending = useRef(false)
+  const target = props.folio ? { folio: props.folio } : { reservation: props.reservation }
+
+  useEffect(() => {
+    let live = true
+    call<{ email: string | null }>("kamra.api.payment_link_recipient", target).then(
+      (r) => live && setTo(r.email || null),
+      (e) => {
+        if (!live) return
+        setTo(null)
+        setError(serverError(e))
+      },
+    )
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.linkId, props.reservation, props.folio])
+
+  async function send() {
+    if (sending.current || sentTo) return // a second click never sends it twice
+    sending.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await call<{ sent_to: string }>("kamra.api.email_payment_link", {
+        link_id: props.linkId,
+        ...target,
+      })
+      setSentTo(r.sent_to)
+    } catch (e) {
+      sending.current = false
+      setError(serverError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const noEmail = to === null && !error
+  const note = sentTo
+    ? t("Sent to {email}", { email: sentTo })
+    : noEmail
+      ? t("The guest has no email: add one to their profile to send the link by email.")
+      : null
+  return (
+    <>
+      <Button
+        variant="outline"
+        data-testid="email-payment-link"
+        disabled={busy || !to || !!sentTo}
+        title={noEmail ? (note ?? undefined) : to ? t("Send to {email}", { email: to }) : undefined}
+        onClick={send}
+      >
+        {sentTo ? <Check className="size-4" aria-hidden /> : <Mail className="size-4" aria-hidden />}
+        {busy ? t("Sending…") : sentTo ? t("Sent") : t("Send by email")}
+      </Button>
+      {(note || error) && (
+        <p
+          role={error ? "alert" : "status"}
+          className={
+            "order-last basis-full text-xs " + (error ? "text-rose-700" : sentTo ? "text-emerald-700" : "text-zinc-500")
+          }
+        >
+          {error ? translate(error) : note}
+        </p>
+      )}
+    </>
   )
 }

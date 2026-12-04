@@ -54,6 +54,10 @@ huésped no tiene nada que borrar aquí: sin su correo, ya no casa con nada. Las
 HR-413 (el fundador, 03-12): un pago registrado antes de la llegada (a mano, por el enlace o la web) manda UN correo al
 huésped con lo pagado, lo que falta y el recibo de ese pago; lo decide kamra_uy.notifications.pago (`send_pago`).
 
+HR-417 (el fundador, 04-12): y cada cancelación de una reserva confirmada, de cualquier origen, manda al mismo correo su
+«Reserva Cancelada» (kamra_uy.notifications.cancelada, `send_to_the_hotel`), con este mismo cuerpo (`compose_for_the_hotel`
+con `cancelada`).
+
 Los campos `uy_booking_language`, `uy_confirmation_mail_on`, `uy_confirmation_mail_hash` y `uy_hotel_mail_on` los crea
 `ensure_fields` (after_install y after_migrate).
 """
@@ -324,13 +328,15 @@ def _una_linea(texto) -> str:
 	return " ".join(str(texto or "").split())
 
 
-def compose_for_the_hotel(res) -> dict:
+def compose_for_the_hotel(res, cancelada: str | None = None) -> dict:
 	"""{to, subject, message, sender} de la copia del hotel (HR-408): al correo de la Property, con el asunto que pidió
 	el fundador, que termina en «- Origen: …» (HR-416), y el cuerpo del correo del huésped en español, con sus solicitudes
 	especiales arriba del todo si escribió alguna (HR-416: arriba va eso, no el origen). La de
 	una plataforma, con la entrada de las de recepción (no dice «Recibimos tu pago») y sin nada del pago; sus
 	solicitudes son lo que Kamra guarda de la plataforma en `special_requests` (los comentarios del huésped y el
-	contacto que la ficha del huésped no admite)."""
+	contacto que la ficha del huésped no admite).
+	`cancelada` (HR-417, kamra_uy.notifications.cancelada): la frase de cuándo se canceló; el asunto empieza por
+	«Reserva Cancelada» y el cuerpo dice arriba del todo que lo está y cuándo."""
 	prop = _property(res)
 	to = (prop.email or "").strip()
 	if not to:
@@ -339,8 +345,11 @@ def compose_for_the_hotel(res) -> dict:
 	datos["solicitudes"] = (res.get("special_requests") or "").strip()
 	if de_plataforma(res):  # la de una plataforma: nada del pago (lo cobra la plataforma o el hotel, después)
 		datos.update(pagado=0, recibo=None, sin_pago=True)
+	if cancelada:
+		datos["cancelada"] = cancelada
 	fechas = "-".join(getdate(x).strftime("%d/%m/%Y") for x in (res.check_in_date, res.check_out_date))
-	subject = (f"Nueva Reserva: {_una_linea(datos['nombre'])} - {_una_linea(datos['habitacion'])} - {fechas}"
+	titulo = "Reserva Cancelada" if cancelada else "Nueva Reserva"
+	subject = (f"{titulo}: {_una_linea(datos['nombre'])} - {_una_linea(datos['habitacion'])} - {fechas}"
 	           f" - Origen: {_origen(res)}")
 	_, html = render(datos, "es")
 	return {"to": to, "subject": subject, "message": correo.envolver(html, "es"), "sender": sender(prop)}
@@ -573,23 +582,33 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		filas.append((t["total"], total))
 
 	partes = []
+	# HR-417: la copia al hotel de una cancelación dice arriba del todo, bien visible, que está cancelada y cuándo, en
+	# lugar del «Reserva confirmada», el saludo, la entrada y la factura (que es del check-in) del correo del huésped
+	if datos.get("cancelada"):
+		partes.append(f'<h1 style="margin:0 0 8px 0;font-size:24px;line-height:32px;">'
+		              f'{escape(texts.BORRADORES[idioma]["cancelada"])}</h1>'
+		              f'<p data-cancelada style="margin:0 0 16px 0;"><strong>{escape(datos["cancelada"])}</strong></p>')
 	# HR-408/HR-416: solo en la copia del hotel, y arriba del todo, lo que el huésped escribió en «Solicitudes
 	# especiales» de la web (o lo que Kamra guarda de la plataforma); sin solicitudes, empieza como la del huésped
 	if datos.get("solicitudes"):
 		lineas = "<br>".join(escape(x) for x in datos["solicitudes"].splitlines())
 		partes.append(f'<h2 style="margin:0 0 4px 0;font-size:18px;line-height:24px;">{escape(SOLICITUDES)}</h2>'
 		              f'<p data-solicitudes style="margin:0 0 16px 0;">{lineas}</p>')
+	if not datos.get("cancelada"):
+		partes += [
+			f'<h1 style="margin:0 0 16px 0;font-size:24px;line-height:32px;">{escape(t["confirmada"])}</h1>',
+			f"<p>{escape(t['saludo'].format(nombre=datos['nombre']))}</p>" if datos["nombre"] else "",
+			f"<p>{escape(_entrada(datos, idioma))}</p>",
+		]
 	partes += [
-		f'<h1 style="margin:0 0 16px 0;font-size:24px;line-height:32px;">{escape(t["confirmada"])}</h1>',
-		f"<p>{escape(t['saludo'].format(nombre=datos['nombre']))}</p>" if datos["nombre"] else "",
-		f"<p>{escape(_entrada(datos, idioma))}</p>",
 		'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
 		'style="border-collapse:collapse;margin:16px 0 24px 0;">' + "".join(_fila(*f) for f in filas) + "</table>",
 	]
 	# el correo es el aviso del pago, no un comprobante fiscal (23-11, el fundador): la factura, siempre en el check-in;
 	# que lo pagado es el total, solo si se pagó todo (la misma condición que la fila «Total · Pagado»)
 	pago = [t["pagado_total"]] if pagado_todo else []
-	partes.append(f"<p data-factura>{escape(' '.join([*pago, t['factura']]))}</p>")
+	if not datos.get("cancelada"):
+		partes.append(f"<p data-factura>{escape(' '.join([*pago, t['factura']]))}</p>")
 	# HR-349 (D-HR-74): el recibo del hotel de ese pago, con su enlace (la página /recibo, que se puede imprimir)
 	if datos.get("recibo"):
 		antes, _, despues = t["recibo"].partition("{numero}")
