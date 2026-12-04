@@ -26,7 +26,9 @@ export interface AssistantDetail {
   state_until: string | null
   escalated_reason: string | null
   escalated_summary: string | null
-  draft: { draft_id: string; text: string; at: string | null } | null
+  /** to_complete: left with a hand-over for missing information; it goes
+   *  only once edited (the server refuses it as it came). */
+  draft: { draft_id: string; text: string; at: string | null; to_complete?: boolean } | null
   assistant_message_ids: string[]
 }
 export type AssistantStates = Record<
@@ -190,6 +192,9 @@ export function HandoffPill() {
   )
 }
 
+/** Equal but for spacing, as the server compares a draft with what is sent. */
+const sameText = (a: string, b: string) => a.split(/\s+/).join(" ").trim() === b.split(/\s+/).join(" ").trim()
+
 const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString(uiDateLocale(undefined), { hour: "2-digit", minute: "2-digit" })
 
@@ -285,6 +290,11 @@ export function AssistantPanel({
   const resume = () => act(async () => void (await call(`${METHOD}.resume`, args)))
 
   const { state, mode } = detail
+  // a draft the AI left half-written for missing information: not as it came
+  // (what is missing is the hand-over summary, in the strip above)
+  const mustComplete = Boolean(draft?.to_complete) && sameText(editing ? text : (draft?.text ?? ""), draft?.text ?? "")
+  const blockSend = busy || !canSend || mode === "off" || mustComplete || !(editing ? text : (draft?.text ?? "")).trim()
+
   // off and active: the assistant is not in this conversation, nothing to pause
   const showStrip = !(mode === "off" && state === "active")
   if (!showStrip && !draft && !changes.cards.length) return null
@@ -351,16 +361,18 @@ export function AssistantPanel({
               {draft.text}
             </p>
           )}
+          {mustComplete && (
+            <p className="mt-2 text-xs font-medium text-amber-800">
+              {t("Complete this draft before sending it: the assistant was missing information.")}
+            </p>
+          )}
           {changes.attached && (
             <div className="mt-2">
               <ChangeCard change={changes.attached} onChanged={reload} attached />
             </div>
           )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button
-              disabled={busy || !canSend || mode === "off" || !(editing ? text : draft.text).trim()}
-              onClick={() => sendDraft()}
-            >
+            <Button disabled={blockSend} onClick={() => sendDraft()}>
               <Send className="size-4" aria-hidden />
               {t("Send")}
             </Button>
@@ -368,7 +380,7 @@ export function AssistantPanel({
               <Button
                 variant="outline"
                 className="whitespace-nowrap"
-                disabled={busy || !canSend || mode === "off" || !(editing ? text : draft.text).trim()}
+                disabled={blockSend}
                 onClick={() => sendDraft(true)}
               >
                 {t("Send without the change")}

@@ -786,7 +786,8 @@ def suggest(property: str, channel: str, conversation: str, text: str, meta=None
 	draft_id = frappe.generate_hash(length=16)
 	if change_request:
 		assistant_changes().attach(property, facts, change_request, draft_id)
-	frappe.db.set_value(DT, name, {"draft_id": draft_id, "draft_text": text, "draft_meta": meta,
+	# a new draft is another text, whole: the to-complete mark is Kamra's to put, not the caller's
+	frappe.db.set_value(DT, name, {"draft_id": draft_id, "draft_text": text, "draft_meta": _unmarked(meta),
 	                               "draft_at": now_datetime(), **_PENDING_CLEARED})
 	return {"draft_id": draft_id}
 
@@ -879,9 +880,13 @@ def escalate(property: str, channel: str, conversation: str, reason: str, summar
 		# the desk paused it from the inbox: it is theirs until they give it
 		# back - a hand-over would end that pause on its own after 24 hours
 		_conflict(_("The conversation is with the desk now."))
-	frappe.db.set_value(DT, name, {"state": "escalated", "state_until": None,
-	                               "escalated_reason": reason, "escalated_summary": summary or None,
-	                               "escalated_at": now_datetime(), **_PENDING_CLEARED})
+	values = {"state": "escalated", "state_until": None, "escalated_reason": reason,
+	          "escalated_summary": summary or None, "escalated_at": now_datetime(), **_PENDING_CLEARED}
+	if reason == "missing_info" and row.draft_id:
+		# the draft stays "to complete" while it is the current one: giving the
+		# conversation back, or its 24 hours, do not complete it (HR-414b)
+		values["draft_meta"] = _marked_to_complete(row.draft_meta)
+	frappe.db.set_value(DT, name, values)
 	from kamra.notifications import record
 	doctype, ref = _bell_reference(facts, name)
 	record(property, "front-desk", _("Needs a person: {0}").format(_reason_label(reason)),
@@ -978,10 +983,63 @@ def detail(property: str, channel: str, conversation: str) -> dict:
 		"state_until": _iso_local(row.state_until) if row and state == "paused" else None,
 		"escalated_reason": row.escalated_reason if row and escalated else None,
 		"escalated_summary": row.escalated_summary if row and escalated else None,
-		"draft": {"draft_id": row.draft_id, "text": row.draft_text, "at": _iso_local(row.draft_at)}
+		"draft": {"draft_id": row.draft_id, "text": row.draft_text, "at": _iso_local(row.draft_at),
+		          "to_complete": _to_complete(row)}
 		if row and row.draft_id else None,
 		"assistant_message_ids": _json_list(row.assistant_messages) if row else [],
 	}
+
+
+# Kamra's own key in the assistant's draft_meta: the draft of a hand-over for missing information.
+TO_COMPLETE_KEY = "kamra_to_complete"
+
+
+def _marked_to_complete(meta) -> str:
+	"""`draft_meta` with the to-complete mark: the assistant's note is kept
+	(wrapped under "meta" when it is not a JSON object)."""
+	try:
+		note = json.loads(meta) if meta else {}
+	except ValueError:
+		note = meta
+	if not isinstance(note, dict):
+		note = {"meta": note}
+	note[TO_COMPLETE_KEY] = 1
+	return json.dumps(note, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _unmarked(meta):
+	if not _draft_marked(meta):
+		return meta
+	note = json.loads(meta)
+	note.pop(TO_COMPLETE_KEY, None)
+	return json.dumps(note, ensure_ascii=False, separators=(",", ":"), default=str) if note else None
+
+
+def _draft_marked(meta) -> bool:
+	try:
+		note = json.loads(meta) if meta else None
+	except ValueError:
+		return False
+	return isinstance(note, dict) and bool(note.get(TO_COMPLETE_KEY))
+
+
+def _to_complete(row, now=None) -> bool:
+	"""The draft of a hand-over for missing information: the assistant wrote
+	what it knew and left the rest to the desk (`escalated_summary` says
+	what is missing), so it may stop mid-sentence. It goes out only once
+	the desk has edited it. The mark rides on the draft (`escalate` puts it
+	there), so giving the conversation back or its 24 hours do not lift it;
+	a new draft, sending or discarding it, do. A hand-over from before the
+	mark still counts while it lasts."""
+	if not (row and row.draft_id):
+		return False
+	return _draft_marked(row.get("draft_meta")) or (
+		effective_state(row, now) == "escalated" and row.get("escalated_reason") == "missing_info")
+
+
+def _same_text(a, b) -> bool:
+	"""Equal but for spacing: a space added at the end is not completing it."""
+	return " ".join(str(a or "").split()) == " ".join(str(b or "").split())
 
 
 def _current_draft(property: str, channel: str, conversation: str, draft_id: str):
@@ -1001,11 +1059,15 @@ def send_draft(property: str, channel: str, conversation: str, draft_id: str, te
 	assistant's reply, approved. Draft or Auto; 409 if draft_id is not the
 	current one. A change the draft carries runs now (409 and nothing sent
 	if it no longer holds; ChangeExpired if it expired); drop_change=1 sends
-	the text and rejects it."""
+	the text and rejects it. The draft of a hand-over for missing
+	information goes only edited (409 as it came: the guest would get a
+	half-written reply)."""
 	text = _text(text)
 	facts, row = _current_draft(property, channel, conversation, draft_id)
 	if mode_for(property, facts.provider) == "off":
 		_conflict(_("The assistant is off for this conversation."))
+	if _to_complete(row) and _same_text(text, row.draft_text):
+		_conflict(_("Complete this draft before sending it: the assistant was missing information."))
 	changes = assistant_changes()
 	request = changes.drafted(property, facts, row.draft_id)
 	change = None

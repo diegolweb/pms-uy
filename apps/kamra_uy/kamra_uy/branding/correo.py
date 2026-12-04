@@ -116,6 +116,13 @@ def _pie(m: dict, datos: dict, idioma: str = "es") -> str:
 	)
 
 
+def _logo(m: dict, datos: dict) -> str:
+	"""El logo de la cabecera, enlazado a la web en el idioma de `datos` (también lo pone la página: branding/pagina.py)."""
+	return (f'<a data-marca="enlace-logo" href="{escape(datos["inicio"])}" '
+	        f'style="{_a(m["color"]["morado"], False, m["fuente"]["texto"])}">'
+	        f'{_img(m["urls"]["logo"], m["activos"]["logo"], m["nombre"])}</a>')
+
+
 def envolver(cuerpo_html: str, idioma: str | None = None) -> str:
 	"""El cuerpo (HTML de confianza: lo escribe el código que manda el correo) con la marca en ese idioma."""
 	m = marca_.guardada()
@@ -133,9 +140,7 @@ def envolver(cuerpo_html: str, idioma: str | None = None) -> str:
 		f'<table {tabla} width="100%" data-marca="tarjeta" style="max-width:{ANCHO_TARJETA}px;'
 		f'background-color:{c["blanco"]};border-radius:{m["radio"]["llavero"]};border-collapse:separate;'
 		'overflow:hidden;">'
-		'<tr><td data-marca="cabecera" style="padding:32px 32px 8px 32px;">'
-		f'<a data-marca="enlace-logo" href="{escape(datos["inicio"])}" '
-		f'style="{_a(c["morado"], False, m["fuente"]["texto"])}">{_img(m["urls"]["logo"], m["activos"]["logo"], m["nombre"])}</a></td></tr>'
+		f'<tr><td data-marca="cabecera" style="padding:32px 32px 8px 32px;">{_logo(m, datos)}</td></tr>'
 		f'<tr><td data-marca="cuerpo" style="padding:24px 32px 32px 32px;font-family:{pila};font-size:16px;'
 		f'line-height:24px;font-weight:{m["fuente"]["texto"]};color:{c["tinta"]};">{cuerpo_html}</td></tr>'
 		f"<tr>{_pie(m, datos, idioma)}</tr>"

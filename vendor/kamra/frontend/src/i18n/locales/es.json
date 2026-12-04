@@ -7371,5 +7371,6 @@
   "too many links for this booking today": "demasiados enlaces hoy para esta reserva",
   "{amount} back to the holder": "Se le devuelven {amount} al titular",
   "Lower total, nothing to refund": "Baja el total, sin nada que devolver",
-  "The change in this draft expired and nothing was sent. Discard the draft or write the reply yourself.": "La gestión de este borrador caducó y no se envió nada. Descarta el borrador o escribe la respuesta a mano."
+  "The change in this draft expired and nothing was sent. Discard the draft or write the reply yourself.": "La gestión de este borrador caducó y no se envió nada. Descarta el borrador o escribe la respuesta a mano.",
+  "Complete this draft before sending it: the assistant was missing information.": "Completa este borrador antes de enviarlo: a la IA le faltaba información."
 }

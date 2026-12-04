@@ -327,6 +327,16 @@ def for_reservation(reservation: str) -> dict | None:
 	return {"numero": rows[0].receipt_no, "url": url(rows[0])}
 
 
+def for_payment(payment_row: str | None) -> dict | None:
+	"""HR-413 (D-S413-5): el recibo de UNA línea de pago (`payment_row`), el del correo de ese pago: {numero, url}, o
+	None si no lo tiene (aún no se emitió: lo hará el barrido)."""
+	if not payment_row:
+		return None
+	row = frappe.db.get_value(DOCTYPE, {"payment_row": payment_row, "kind": model.RECEIPT},
+	                          ["name", "receipt_no", "access_key"], as_dict=True)
+	return {"numero": row.receipt_no, "url": url(row)} if row else None
+
+
 def by_key(name: str | None, key: str | None) -> dict | None:
 	"""El recibo `name` si `key` es su clave (comparación en tiempo constante); si no, None. Para /recibo."""
 	import hmac

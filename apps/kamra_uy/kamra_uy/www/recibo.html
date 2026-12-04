@@ -22,9 +22,12 @@
     body { background: #fff; }
     main { box-shadow: none; margin: 0; max-width: none; padding: 0; }
   }
+{%- if marco %}{{ marco.estilo }}{% endif %}
 </style>
 </head>
-<body>
-<main>{% if found %}{{ body }}{% else %}<p role="status">{{ message | e }}</p>{% endif %}</main>
-</body>
+<body{% if marco %} class="con-marca"{% endif %}>
+{% if marco %}<div class="marco"><header class="marco-cabecera">{{ marco.cabecera }}</header>
+{% endif %}<main>{% if found %}{{ body }}{% else %}<p role="status">{{ message | e }}</p>{% endif %}</main>
+{% if marco %}<footer class="marco-pie">{{ marco.pie }}</footer></div>
+{% endif %}</body>
 </html>

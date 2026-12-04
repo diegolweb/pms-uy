@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
 <title>{{ title | e }}</title>
 <style>
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
@@ -15,9 +16,13 @@
   .in_process { border-top: 4px solid #b54708; }
   .failed { border-top: 4px solid #b42318; }
   .demo { border-top: 4px solid #667085; }
+{%- if marco %}{{ marco.estilo }}{% endif %}
 </style>
 </head>
-<body>
-<main class="{{ outcome }}"><p role="status">{{ message | e }}</p></main>
-</body>
+<body{% if marco %} class="con-marca"{% endif %}>
+{% if marco %}<div class="marco {{ outcome }}"><header class="marco-cabecera">{{ marco.cabecera }}</header>
+<main><p role="status">{{ message | e }}</p></main>
+<footer class="marco-pie">{{ marco.pie }}</footer></div>
+{% else %}<main class="{{ outcome }}"><p role="status">{{ message | e }}</p></main>
+{% endif %}</body>
 </html>

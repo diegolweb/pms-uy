@@ -483,6 +483,73 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 		                              "text": "La cochera cuesta 10 USD por noche."})
 		self.assertEqual(NOTICES, [])
 
+	def test_a_draft_left_for_missing_information_goes_only_completed(self):
+		# the guest would get a half-written reply ("About the long-stay discount:")
+		self.settings(booking="Draft")
+		tid = self.th("completa")
+		self.thread(tid, count=1)
+		self.pull()
+		args = {"property": self.property, "channel": "ota", "conversation": tid}
+		half = "Sobre el descuento por estadía larga:"
+		draft = ac.suggest(**args, text=half)
+		ac.escalate(**args, reason="missing_info", summary="Falta: el descuento por estadía larga: hay un borrador.")
+		self.assertTrue(ac.detail(**args)["draft"]["to_complete"])
+		with self.channex():
+			for as_it_came in (half, "  Sobre el descuento\npor estadía larga:  "):
+				with self.assertRaises(ac.AssistantConflict):
+					ac.send_draft(**args, draft_id=draft["draft_id"], text=as_it_came)
+		self.assertEqual((self.posts(), self.row("ota", tid).draft_id), ([], draft["draft_id"]))
+
+		done = f"{half} un 10 % desde 7 noches."
+		with self.channex():
+			out = ac.send_draft(**args, draft_id=draft["draft_id"], text=done)
+		self.assertEqual((out["text"], len(self.posts()), self.row("ota", tid).draft_id), (done, 1, None))
+
+		# a draft left with a hand-over for any other reason goes as it came
+		ac.resume(**args)
+		draft = ac.suggest(**args, text="Llama ya al 911.")
+		ac.escalate(**args, reason="safety", summary="Se siente mal: hay un borrador.")
+		self.assertFalse(ac.detail(**args)["draft"]["to_complete"])
+		with self.channex():
+			ac.send_draft(**args, draft_id=draft["draft_id"], text="Llama ya al 911.")
+		self.assertEqual(len(self.posts()), 2)
+
+	def test_a_draft_left_for_missing_information_stays_to_complete_after_the_hand_over(self):
+		# HR-414b: giving the conversation back, or its 24 hours, leave the draft as it was: still half-written
+		self.settings(booking="Draft")
+		tid = self.th("completa-tras")
+		self.thread(tid, count=1)
+		self.pull()
+		args = {"property": self.property, "channel": "ota", "conversation": tid}
+		half = "Sobre el descuento por estadía larga:"
+		draft = ac.suggest(**args, text=half, meta={"turn_id": "t1"})
+		ac.escalate(**args, reason="missing_info", summary="Falta: el descuento: hay un borrador.")
+		ac.resume(**args)
+		self.assertTrue(ac.detail(**args)["draft"]["to_complete"])
+		with self.channex(), self.assertRaises(ac.AssistantConflict):
+			ac.send_draft(**args, draft_id=draft["draft_id"], text=half)
+
+		ac.escalate(**args, reason="missing_info", summary="Falta: el descuento: hay un borrador.")
+		frappe.db.set_value(ac.DT, self.row("ota", tid).name, "escalated_at",
+		                    now_datetime() - timedelta(hours=25))
+		self.assertEqual(ac.detail(**args)["state"], "active")
+		self.assertTrue(ac.detail(**args)["draft"]["to_complete"])
+		with self.channex(), self.assertRaises(ac.AssistantConflict):
+			ac.send_draft(**args, draft_id=draft["draft_id"], text=half)
+		self.assertEqual(self.posts(), [])
+
+		done = f"{half} un 10 % desde 7 noches."
+		with self.channex():
+			ac.send_draft(**args, draft_id=draft["draft_id"], text=done)
+		self.assertEqual(len(self.posts()), 1)
+
+		# a new draft is whole: it goes as it came, even if the caller's note carried Kamra's mark
+		draft = ac.suggest(**args, text="El desayuno es de 7 a 10.", meta={ac.TO_COMPLETE_KEY: 1})
+		self.assertFalse(ac.detail(**args)["draft"]["to_complete"])
+		with self.channex():
+			ac.send_draft(**args, draft_id=draft["draft_id"], text="El desayuno es de 7 a 10.")
+		self.assertEqual(len(self.posts()), 2)
+
 	# --- (7) second pass: the erasure and the assistant's own reply -------------
 
 	def test_erasing_a_whatsapp_guest_leaves_neither_their_draft_nor_their_number(self):

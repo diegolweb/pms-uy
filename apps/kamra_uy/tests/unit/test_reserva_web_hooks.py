@@ -45,6 +45,9 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         "kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",
         # HR-377: la web comprueba un vale (cupón) antes de reservar.
         "kamra.public_api.check_voucher": "kamra_uy.booking.voucher.check_voucher",
+        # HR-413: el pago que registra recepción, y su correo al huésped.
+        "kamra.api.record_advance": "kamra_uy.notifications.pago.record_advance",
+        "kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
     }
 
 

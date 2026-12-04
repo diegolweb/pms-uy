@@ -161,6 +161,11 @@ class TestFormato(unittest.TestCase):
 # --- el correo (Frappe) --------------------------------------------------------------------------------------------
 
 
+def cuerpo(mail: dict) -> str:
+	"""El <body> del HTML de un correo encolado (sin el <head>, que repite el asunto en su <title>)."""
+	return mail["html"].split("</head>", 1)[-1]
+
+
 class Core:
 	"""El doble de CoreClient para `book`: solo el enlace de pago del folio."""
 
@@ -360,16 +365,22 @@ class TestConfirmationMail(CobrosCase):
 		body = event("payment.approved", self.folio(res), amount=f"{frappe.db.get_value('Reservation', res, 'advance_due'):.2f}")
 		self.assertEqual(webhook.receive(*signed(body))["status"], "Applied")
 		self.assertEqual(webhook.receive(*signed(body)), {"duplicate": True})  # el mismo aviso, otra vez
+		self.assertEqual(len(self.mails(res)), 1)
+		# HR-413 (C-2, el fundador, 03-12: «Pagos que no son a mano: Si»): OTRO pago sobre la ya confirmada manda SU
+		# correo de pago, uno; nunca otra confirmación
 		self.assertEqual(self.pay(res, amount=1, payment_id=str(uuid.uuid4()))["status"], "Applied")  # otro pago
 		frappe.get_doc("Reservation", res).save(ignore_permissions=True)  # la reserva se guarda otra vez
-		self.assertEqual(len(self.mails(res)), 1)
+		confirmada = texts.TEXTOS["es"]["asunto"].format(hotel=PROP)
+		self.assertEqual([m["subject"] for m in self.mails(res)],
+		                 [confirmada, texts.PAGO["es"]["asunto_pago"].format(hotel=PROP)])
 		# ni aunque vuelva a retenida y se confirme otra vez
 		from kamra.api import _confirm_status
 
 		frappe.db.set_value("Reservation", res, "status", "Pending Payment")
 		_confirm_status(frappe.get_doc("Reservation", res))
 		self.assertEqual(self.status(res), "Confirmed")
-		self.assertEqual(len(self.mails(res)), 1)
+		self.assertEqual(len(self.mails(res)), 2)
+		self.assertEqual([m["subject"] for m in self.mails(res)].count(confirmada), 1)
 
 	def test_the_vat_notice_only_when_a_night_is_in_high_season(self):
 		# TODAY de los fixtures es 2031-03-12: la Semana de Turismo de 2031 acaba el 13-abr y la alta vuelve el 16-nov
@@ -500,9 +511,13 @@ class TestConfirmationMail(CobrosCase):
 		self.assertEqual((mail["to"], mail["subject"]), ([GUEST_MAIL], texts.TEXTOS["pt"]["asunto"].format(hotel=PROP)))
 		self.assertNotIn(confirmation.SOLICITUDES, mail["html"], "el correo del huésped no cambia")
 		(hotel,) = self.hotel_mails()
-		self.assertEqual(hotel["subject"], "Nueva Reserva: UT Ana Confirmación - UT UYC - 01/04/2031-04/04/2031")
-		self.assertIn(">Origen: Web</p>", hotel["html"])  # su <p data-origen>, con el estilo que deja premailer
-		self.assertLess(hotel["html"].index("Origen: Web"), hotel["html"].index(APPROVED["es"]["confirmada"]))
+		# HR-416: el origen, al final del asunto; arriba del cuerpo, las solicitudes (una sola vez), no el origen
+		self.assertEqual(hotel["subject"],
+		                 "Nueva Reserva: UT Ana Confirmación - UT UYC - 01/04/2031-04/04/2031 - Origen: Web")
+		self.assertNotIn("Origen:", cuerpo(hotel))  # el asunto también va en el <title> del HTML: se mira el cuerpo
+		self.assertEqual(hotel["html"].count(confirmation.SOLICITUDES), 1)
+		self.assertEqual(hotel["html"].count("Cuna &amp; silla"), 1)
+		self.assertLess(hotel["html"].index("Cuna &amp; silla"), hotel["html"].index(APPROVED["es"]["confirmada"]))
 		for literal in (APPROVED["es"]["confirmada"], texts.TEXTOS["es"]["intro"], res, HOTEL_ADDRESS,
 		                confirmation.SOLICITUDES, "Cuna &amp; silla<br>Llegamos tarde"):
 			with self.subTest(literal=literal):
@@ -548,8 +563,11 @@ class TestConfirmationMail(CobrosCase):
 		                       guest=make_guest("UT Plataforma", email="plataforma-ut@example.com"))
 		self.assertEqual(self.mails(ota.name), [])
 		hotel = self.hotel_mails()[1]
-		self.assertEqual(hotel["subject"], "Nueva Reserva: UT Plataforma - UT UYC - 11/05/2031-13/05/2031")
-		self.assertIn("Origen: Expedia", hotel["html"])
+		self.assertEqual(hotel["subject"],
+		                 "Nueva Reserva: UT Plataforma - UT UYC - 11/05/2031-13/05/2031 - Origen: Expedia")
+		self.assertNotIn("Origen:", cuerpo(hotel))
+		self.assertLess(hotel["html"].index("Llegamos a las 23 h"),
+		                hotel["html"].index(APPROVED["es"]["confirmada"]))
 		self.assertIn(texts.BORRADORES["es"]["intro_recepcion"], hotel["html"])
 		self.assertIn("Llegamos a las 23 h", hotel["html"])
 		for pago in (texts.TEXTOS["es"]["intro"], APPROVED["es"]["pagado"], texts.TEXTOS["es"]["pagado_total"]):
@@ -568,13 +586,15 @@ class TestConfirmationMail(CobrosCase):
 		self.assertEqual(confirm_pending_reservation(held.name)["status"], "Confirmed")
 		frappe.get_doc("Reservation", held.name).save(ignore_permissions=True)
 		self.assertEqual(len(self.hotel_mails()), 3)
-		self.assertIn("Origen: Booking.com", self.hotel_mails()[2]["html"])
+		self.assertTrue(self.hotel_mails()[2]["subject"].endswith(" - Origen: Booking.com"))
+		# sin solicitudes, la copia empieza como la del huésped
+		self.assertNotIn(confirmation.SOLICITUDES, self.hotel_mails()[2]["html"])
 		self.assertEqual(self.mails(held.name), [])
 		# la de recepción sin correo del huésped se lleva la suya; y una reserva vieja (sin las marcas) que vuelve de
 		# Checked In a Confirmed (kamra.api.reverse_check_in, el mismo guardado) no es una reserva nueva (HR-408b)
 		desk = make_reservation(PROP, self.rt, d(80), d(82), source="Manual", guest=make_guest("UT Recepción 408"))
 		self.assertEqual(len(self.hotel_mails()), 4)
-		self.assertIn("Origen: Recepción", self.hotel_mails()[3]["html"])
+		self.assertTrue(self.hotel_mails()[3]["subject"].endswith(" - Origen: Recepción"))
 		frappe.db.set_value("Reservation", desk.name, {"status": "Checked In", confirmation.HOTEL_FIELD: None})
 		doc = frappe.get_doc("Reservation", desk.name)
 		doc.status = "Confirmed"

@@ -116,10 +116,13 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 
 	kind = event["type"]
 	if kind == "payment.approved":
+		antes = _booking_status(folio)  # HR-413 (C-2): antes de asentar, que la retenida la confirma el propio pago
 		out = payments.handle_webhook(GATEWAY, payload, headers)
 		if out.get("ignored"):
 			return NEEDS_ATTENTION, "ignored by the gateway door", texts.ACTION_NO_FOLIO
 		_remember_payer(folio, event)
+		if out.get("posted") and antes == "Confirmed":
+			_mail_the_payment(folio, event)
 		return (APPLIED, "posted" + _charged_note(event), None) if out.get("posted") else \
 			(DUPLICATE, "payment already posted", None)
 
@@ -143,6 +146,21 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 	if out.get("reason") == "duplicate":
 		return DUPLICATE, "chargeback already posted", None
 	return NEEDS_ATTENTION, f"chargeback posted: {left:.2f}", texts.ACTION_CHARGEBACK
+
+
+def _mail_the_payment(folio: str, event: dict) -> None:
+	"""HR-413 (C-2, el fundador, 03-12): el enlace o la tarjeta de la web que paga una reserva que ya estaba confirmada
+	manda al huésped el correo de ese pago, con su recibo (kamra_uy.notifications.pago.tras_pago: nunca lanza). La línea
+	es la de la referencia del pago (kamra.payments.settle_payment_link: una por referencia y folio). La que confirma una
+	retenida ya lleva su confirmación (confirmation.on_reservation_update): aquí no pasa."""
+	from kamra_uy.notifications import pago
+
+	reservation = frappe.db.get_value("Folio", folio, "reservation")
+	fila = frappe.db.get_value("Folio Payment", {"parenttype": "Folio", "parent": folio,
+	                                             "reference": event["payment_id"], "payment_kind": ["!=", "Refund"]},
+	                           "name")
+	if reservation:
+		pago.tras_pago(reservation, "Confirmed", fila)
 
 
 def _remember_payer(folio: str, event: dict) -> None:

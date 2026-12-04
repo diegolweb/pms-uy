@@ -50,6 +50,18 @@ def test_los_textos_de_hr400_son_borradores_declarados_en_los_tres_idiomas() -> 
 		assert all(v.strip() for v in texts.CAMBIO[idioma].values()), idioma
 
 
+def test_los_textos_de_hr413_estan_completos_en_los_tres_idiomas_y_fuera_de_los_aprobados() -> None:
+	# HR-413 (el fundador, 03-12): el asunto y la entrada del correo del pago y la fila «lo que falta», con su fuente
+	# (D-HR-48: no esperan su OK, se listan); aparte de TEXTOS, como CAMBIO
+	assert texts.PAGO_FUENTE == "HR-413"
+	claves = {"asunto_pago", "intro_pago", "pendiente"}
+	assert not claves & set(texts.TEXTOS["es"]), "un texto nuevo no se mezcla con los aprobados"
+	for idioma in ("es", "pt", "en"):
+		assert set(texts.PAGO[idioma]) == claves, idioma
+		assert all(v.strip() for v in texts.PAGO[idioma].values()), idioma
+		assert "{importe}" in texts.PAGO[idioma]["intro_pago"] and "{hotel}" in texts.PAGO[idioma]["asunto_pago"], idioma
+
+
 def test_cada_texto_del_correo_lleva_su_fuente() -> None:
 	assert set(texts.FUENTES) == set(texts.TEXTOS["es"])
 	assert set(texts.FUENTES.values()) == {"HR-175", "D-HR-48"}

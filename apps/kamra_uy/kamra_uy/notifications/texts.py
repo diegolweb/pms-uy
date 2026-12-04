@@ -368,6 +368,33 @@ CAMBIO = {
 }
 
 
+# HR-413 (el fundador, 03-12: «Si marco un pago a mano, quiero que se le envie un email al cliente»), los textos NUEVOS
+# del correo del pago (kamra_uy.notifications.pago): el asunto y la entrada del correo que sale cuando la reserva ya
+# tenía su confirmación, y la fila «lo que falta» de todos los correos de confirmación con un pago parcial. Como CAMBIO,
+# van aparte de los aprobados (TEXTOS): fuente «HR-413», D-HR-48 (no esperan su OK; se listan para su tanda de textos).
+# «{importe}» es lo que se recibió en ese pago (con otra moneda, «$ 20.000 (US$ 490)»); «{hotel}», el nombre de la Property.
+PAGO_FUENTE = "HR-413"
+PAGO = {
+	"es": {
+		"asunto_pago": "Recibimos tu pago: tu reserva en {hotel}",
+		"intro_pago": "Recibimos tu pago de {importe} y tu reserva está confirmada. Estos son los datos de tu estadía.",
+		"pendiente": "Pendiente de pago",
+	},
+	"pt": {
+		"asunto_pago": "Recebemos o seu pagamento: sua reserva no {hotel}",
+		"intro_pago": "Recebemos o seu pagamento de {importe} e a sua reserva está confirmada. Estes são os dados da sua "
+		              "estadia.",
+		"pendiente": "Saldo a pagar",
+	},
+	"en": {
+		"asunto_pago": "We have received your payment: your booking at {hotel}",
+		"intro_pago": "We have received your payment of {importe} and your booking is confirmed. Here are the details of "
+		              "your stay.",
+		"pendiente": "Balance due",
+	},
+}
+
+
 def habitacion(nombre_kamra: str, codigo: str | None, idioma: str) -> str:
 	"""El nombre de la habitación en el idioma del correo: en pt y en, el de la web por su código; si no, el de Kamra."""
 	codigo = (codigo or "").upper()

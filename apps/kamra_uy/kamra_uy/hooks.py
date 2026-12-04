@@ -188,6 +188,10 @@ override_whitelisted_methods = {
 	"kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",
 	# HR-377: el código de descuento de la web, con su motivo (no una frase en inglés) y un tope por IP
 	"kamra.public_api.check_voucher": "kamra_uy.booking.voucher.check_voucher",
+	# HR-413: el pago que registra recepción (el panel «Pago de la reserva» y «Añadir pago») pasa por el de Kamra tal cual
+	# y, con todo asentado, manda UN correo al huésped con lo pagado y su recibo (kamra_uy/notifications/pago.py)
+	"kamra.api.record_advance": "kamra_uy.notifications.pago.record_advance",
+	"kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
 }
 
 # HR-349: los recibos de la reserva, en sus conexiones del escritorio (kamra_uy/receipts/issue.py)

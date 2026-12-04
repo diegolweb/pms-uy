@@ -450,3 +450,4 @@ Cancellation with a fee to decide on {0},Cancelamento com taxa para decidir em {
 A change with a refund was undone on {0}: the guest owes {1} again,Uma alteração com reembolso foi desfeita em {0}: o hóspede volta a dever {1}
 The booking changed since the guest confirmed ({0}): nothing was charged or cancelled. Handle it from the booking.,A reserva mudou desde que o hóspede confirmou ({0}): nada foi cobrado nem cancelado. Resolva pela reserva.
 The change this draft carries expired after {0} hours: send the draft without it or ask the assistant again.,A alteração deste rascunho expirou após {0} horas: envie o rascunho sem ela ou peça de novo ao assistente.
+Complete this draft before sending it: the assistant was missing information.,Complete este rascunho antes de enviá-lo: faltava informação à IA.

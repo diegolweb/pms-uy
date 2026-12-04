@@ -216,9 +216,14 @@ class SettingsTestCase(ConserjeCase):
 		self.assertEqual((put["method"], put["path"]), ("PUT", f"/v1/properties/{PROP_PATH}/settings"))
 		self.assertTrue(self.verified(put))
 		body = put["json"]
-		self.assertEqual(body["greeting"], {"es": {
-			"with_name": "Hola {nombre}, soy el asistente virtual del Hotel Roosevelt",
-			"without_name": "Hola, soy el asistente virtual del Hotel Roosevelt"}})
+		# los tres idiomas nacen con saludo (HR-414): sin él, el conserje no avisa de que es una IA en pt ni en en
+		self.assertEqual(body["greeting"], {
+			"es": {"with_name": "Hola {nombre}, soy el asistente virtual del Hotel Roosevelt",
+			       "without_name": "Hola, soy el asistente virtual del Hotel Roosevelt"},
+			"pt": {"with_name": "Olá {nombre}, sou o assistente virtual do Hotel Roosevelt",
+			       "without_name": "Olá, sou o assistente virtual do Hotel Roosevelt"},
+			"en": {"with_name": "Hi {nombre}, I'm the virtual assistant at Hotel Roosevelt",
+			       "without_name": "Hi, I'm the virtual assistant at Hotel Roosevelt"}})
 		self.assertEqual((body["handoff_notice"], body["emergency_notice"]), ({}, {}))
 		self.assertEqual((body["model"], body["retention_days"]), ("claude-sonnet-5-5", 90))
 		self.assertEqual((body["monthly_cap_usd"], body["max_auto_replies_per_hour"]), (100, 6))
@@ -237,7 +242,9 @@ class SettingsTestCase(ConserjeCase):
 		self.assertEqual(self.fake.sent("/settings")[-1]["json"]["retention_days"], 30)
 
 	def test_a_greeting_without_its_pair_or_its_name_is_refused(self):
-		doc = frappe.get_doc({"doctype": outbox.SETTINGS, "property": PROP, "greeting_pt_with_name": "Olá {nombre}"})
+		# el par vacío a propósito: los dos nacen con su saludo por defecto (HR-414)
+		doc = frappe.get_doc({"doctype": outbox.SETTINGS, "property": PROP, "greeting_pt_with_name": "Olá {nombre}",
+		                      "greeting_pt_without_name": ""})
 		self.assertRaises(frappe.ValidationError, doc.insert, ignore_permissions=True)
 		doc = frappe.get_doc({"doctype": outbox.SETTINGS, "property": PROP, "greeting_en_with_name": "Hi",
 		                      "greeting_en_without_name": "Hi"})

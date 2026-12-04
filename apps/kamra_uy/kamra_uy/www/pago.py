@@ -4,7 +4,8 @@ No confirma nada por su cuenta (lo confirma el aviso firmado que llega aparte): 
 idioma del navegador (español, portugués de Brasil o inglés; español si no hay otro). Si `external_reference` es el
 enlace de un folio, nombra la propiedad; nunca el huésped ni importes. Sin JavaScript ni recursos externos.
 
-Los textos están aprobados (D-HR-48, 22-11: el fundador aprobó todos los textos).
+Los textos están aprobados (D-HR-48, 22-11: el fundador aprobó todos los textos). HR-415: con la marca aplicada, la
+página lleva el marco de los correos (el logo arriba y el pie, en el idioma de la página: kamra_uy/branding/pagina.py).
 """
 
 from __future__ import annotations
@@ -103,7 +104,10 @@ def _property_name(external_reference: str | None) -> str | None:
 def get_context(context):
     import frappe
 
+    from kamra_uy.branding import pagina
+
     params = dict(frappe.form_dict or {})
     accept = frappe.request.headers.get("Accept-Language") if getattr(frappe, "request", None) else None
     context.no_cache = 1
     context.update(view(params, accept, _property_name(params.get("external_reference"))))
+    context.marco = pagina.marco(context.lang)

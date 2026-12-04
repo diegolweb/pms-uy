@@ -80,12 +80,15 @@
   {
    "fieldname": "greeting_pt_with_name",
    "fieldtype": "Small Text",
-   "label": "Saludo en portugués, con nombre"
+   "label": "Saludo en portugués, con nombre",
+   "default": "Olá {nombre}, sou o assistente virtual do Hotel Roosevelt",
+   "description": "Tiene que llevar {nombre}: el nombre de pila de la reserva."
   },
   {
    "fieldname": "greeting_pt_without_name",
    "fieldtype": "Small Text",
-   "label": "Saludo en portugués, sin nombre"
+   "label": "Saludo en portugués, sin nombre",
+   "default": "Olá, sou o assistente virtual do Hotel Roosevelt"
   },
   {
    "fieldname": "column_break_greeting_pt",
@@ -95,12 +98,15 @@
   {
    "fieldname": "greeting_en_with_name",
    "fieldtype": "Small Text",
-   "label": "Saludo en inglés, con nombre"
+   "label": "Saludo en inglés, con nombre",
+   "default": "Hi {nombre}, I'm the virtual assistant at Hotel Roosevelt",
+   "description": "Tiene que llevar {nombre}: el nombre de pila de la reserva."
   },
   {
    "fieldname": "greeting_en_without_name",
    "fieldtype": "Small Text",
-   "label": "Saludo en inglés, sin nombre"
+   "label": "Saludo en inglés, sin nombre",
+   "default": "Hi, I'm the virtual assistant at Hotel Roosevelt"
   },
   {
    "fieldname": "section_knowledge",
@@ -267,7 +273,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-03 20:00:00.000000",
+ "modified": "2026-12-03 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Conserje",
  "name": "UY Conserje Settings",
