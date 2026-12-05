@@ -20,6 +20,12 @@ Las tres llamadas son públicas (sin sesión, solo POST, con su `rate_limit`) y 
 Antes de pedir nada a core, `pay` y `wallet` comprueban lo mismo que `view` (D-S418-3, en `_payable_link`): un enlace
 que no se puede pagar no llega nunca al cobro. Ni el token de la página, ni el de la tarjeta, ni el documento, ni el
 email salen en un Error Log.
+
+HR-427 (el fundador, 05-12): sin correo del huésped, la página le pide el suyo a quien paga (HR-424) y le promete el
+recibo por correo. `pay` lo deja en el folio junto al enlace (PAYER_EMAIL_FIELD y PAYER_LINK_FIELD, sin historial, como
+el documento de HR-360) ANTES de cobrar, porque el aviso de core puede llegar antes de que `pay` termine; el aviso
+(kamra_uy.payments.webhook) lo usa como destinatario del correo de ese pago (confirmation.al_pagador) y lo borra; una
+tarjeta rechazada también lo borra. Nunca va al huésped: quien paga puede ser otro. Los dos campos los crea `ensure_fields` (after_install y after_migrate).
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from kamra_uy.payments import card, mercadopago
 from kamra_uy.pure import link_page as rules
 from kamra_uy.pure.payments import (
 	CURRENCIES,
+	EMAIL_MAX,
 	card_code,
 	card_idempotency_key,
 	card_payment_request,
@@ -45,6 +52,21 @@ from kamra_uy.pure.payments import (
 )
 
 CONF_KEY = "hr_payment_page_url"
+MODULE = "Kamra UY"
+PAYER_EMAIL_FIELD = "uy_link_payer_email"  # HR-427: el correo que escribió quien paga, si la reserva no tiene
+PAYER_LINK_FIELD = "uy_link_payer_link"  # el enlace de ese pago: el correo solo vale para él
+FIELDS = {
+	"Folio": [
+		{"fieldname": PAYER_LINK_FIELD, "label": "Enlace pagado con el correo de quien paga", "fieldtype": "Data",
+		 "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1, "insert_after": "payment_link_amount",
+		 "module": MODULE},
+		{"fieldname": PAYER_EMAIL_FIELD, "label": "Correo de quien paga el enlace", "fieldtype": "Data",
+		 "length": EMAIL_MAX, "read_only": 1, "hidden": 1, "no_copy": 1, "print_hide": 1, "insert_after": PAYER_LINK_FIELD,
+		 "module": MODULE,
+		 "description": "HR-427: el que escribió en «Pagar tu reserva» quien paga una reserva sin correo; el recibo de ese "
+		                "pago va a él. Se borra al llegar el pago."},
+	],
+}
 LOG_TITLE = "kamra_uy: página de pago del enlace de recepción"
 LANGUAGE_FIELD = "uy_booking_language"
 
@@ -55,6 +77,44 @@ class _Link:
 	def __init__(self, folio, res, link_id: str, cents: int, settings, core_link: dict | None, code: str | None):
 		self.folio, self.res, self.link_id, self.cents = folio, res, link_id, cents
 		self.settings, self.core_link, self.code = settings, core_link, code
+
+
+def ensure_fields() -> None:
+	"""Crea o pone al día los campos del Folio (after_install, after_migrate). Idempotente."""
+	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+
+	create_custom_fields(FIELDS, update=True)
+
+
+def payer_email_for(folio: str | None, link_id: str | None) -> str | None:
+	"""HR-427: el correo que escribió quien paga el enlace `link_id` del folio, o None (otro enlace, o ninguno)."""
+	if not folio or not link_id:
+		return None
+	got = frappe.db.get_value("Folio", folio, [PAYER_LINK_FIELD, PAYER_EMAIL_FIELD], as_dict=True)
+	if not got or got.get(PAYER_LINK_FIELD) != str(link_id):
+		return None
+	return got.get(PAYER_EMAIL_FIELD) or None
+
+
+def forget_payer_email_of(folio: str | None, event: dict) -> None:
+	"""HR-427: el correo de quien pagó fuera del folio si el aviso `payment.approved` de SU enlace no llega a asentarse
+	(core lo ignora, folio cerrado, otra moneda): ese pago ya no manda correo y es un dato personal."""
+	if event.get("type") == "payment.approved" and payer_email_for(folio, event.get("link_id")):
+		forget_payer_email(folio)
+
+
+def forget_payer_email(folio: str | None) -> None:
+	"""HR-427: el correo de quien pagó fuera del folio, en cuanto su pago llegó (es un dato personal)."""
+	if folio and frappe.db.get_value("Folio", folio, PAYER_EMAIL_FIELD):
+		frappe.db.set_value("Folio", folio, {PAYER_LINK_FIELD: None, PAYER_EMAIL_FIELD: None}, update_modified=False)
+
+
+def _remember_payer_email(link: _Link, email: str) -> None:
+	"""HR-427: el correo de quien paga, en el folio junto a su enlace y confirmado antes de cobrar (el aviso de core
+	puede llegar antes de que `pay` termine). Sin historial de cambios: es un dato personal."""
+	frappe.db.set_value("Folio", link.folio.name, {PAYER_LINK_FIELD: link.link_id, PAYER_EMAIL_FIELD: email},
+	                    update_modified=False)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- el correo de quien paga, en el folio antes de cobrarlo
 
 
 def _key() -> str:
@@ -241,7 +301,8 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 	link = None
 	try:
 		link = _payable_link(token)
-		email = payer_email or (frappe.db.get_value("Guest", link.res.guest, "email") if link.res.guest else "") or ""
+		guest_email = (frappe.db.get_value("Guest", link.res.guest, "email") if link.res.guest else "") or ""
+		email = payer_email or guest_email
 		secrets = (*secrets, email)
 		try:
 			body = card_payment_request(
@@ -251,15 +312,22 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 		except ValueError as error:
 			_log(link, f"los datos de la tarjeta no pasan: {error}", secrets)
 			return card._failed("invalid")
+		remembered = not is_payer_email(guest_email)
+		if remembered:
+			# HR-427: sin correo del huésped (la página lo pidió: `has_email` falso), el recibo va al que escribió
+			_remember_payer_email(link, body["payer"]["email"])
 		try:
 			reply = mercadopago.card_payment(link.settings, link.link_id, body,
 			                                 card_idempotency_key(link.link_id, body["token"]))
-		except CoreError as error:
+		except CoreError as error:  # el correo se queda: sin respuesta, core pudo cobrar igual
 			code = card_code(error.status, error.code)
 			if core_error_is_logged(error.status, error.code) or code == "invalid":
 				_log(link, f"core no aceptó el cobro: {error}", secrets)
 			return card._failed(code)
-		return card_result(reply)
+		result = card_result(reply)
+		if remembered and result["status"] == "rejected":
+			forget_payer_email(link.folio.name)  # rechazada: no hay pago que avisar; si reintenta, lo vuelve a dejar
+		return result
 	except card._Refused as refused:
 		if refused.code in rules.FORBIDDEN:
 			return _forbidden(card._failed(refused.code))

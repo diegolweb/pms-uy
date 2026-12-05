@@ -330,7 +330,9 @@ def check_arrivals_pending(property: str, bd: str, run_at=None) -> dict:
 		elif o.outcome == "hold":
 			label = f"Held as a late arrival ({o.reason})"
 		else:
-			label = "Stays Due In until the next audit (one day later)"
+			label = ("Left as it is (arrivals check in automatically, "
+			         "No Shows are set by hand)" if pol.auto_check_in
+			         else "Stays Due In until the next audit (one day later)")
 		items.append({
 			**_stay_cols(res),
 			"eta": res.get("eta") or None,
@@ -748,7 +750,7 @@ def _void_and_allowance_spikes(property: str, bd: str) -> list[dict]:
 	voids = frappe.db.sql(
 		"""SELECT actor, DATE(creation), reference_doctype, reference_name
 		   FROM `tabAgent Action Log`
-		   WHERE property = %s AND action_type IN ('void_charge', 'pos_void_item')
+		   WHERE property = %s AND action_type IN ('void_charge', 'pos_void_item', 'pos_refund')
 		     AND DATE(creation) BETWEEN %s AND %s""", (property, since, bd))
 	allowances = frappe.db.sql(
 		"""SELECT requested_by, DATE(requested_on), 'Allowance Request', name

@@ -50,6 +50,7 @@
 "kamra.owners.block_unit",
 "kamra.owners.book_unit",
 "kamra.owners.desk",
+"kamra.owners.my_overview",
 "kamra.owners.my_portal",
 "kamra.owners.my_statement",
 "kamra.owners.release_block",

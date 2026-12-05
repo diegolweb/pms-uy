@@ -25,6 +25,15 @@ class ChannelManagerConnection(Document):
 		if self.provider in NEEDS_PROPERTY_ID and self.external_property_id:
 			# pasted with a space, the feed filter and every ARI value would miss the property
 			self.external_property_id = self.external_property_id.strip()
+		if self.endpoint and (self.is_new() or self.has_value_changed("endpoint")):
+			# the stored API key is sent there: configure only, public https only
+			if not self.is_new() and not self.flags.ignore_permissions and \
+					not frappe.has_permission(self.doctype, "configure",
+					                          ignore_share_permissions=True):
+				frappe.throw("Changing the API endpoint needs the configure permission.",
+				             frappe.PermissionError)
+			from kamra.webhooks import validate_target_url
+			self.endpoint = validate_target_url(self.endpoint)
 		if not self.active:
 			return
 		if missing_property_id(self):

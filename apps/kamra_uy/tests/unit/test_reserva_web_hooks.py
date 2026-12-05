@@ -78,6 +78,7 @@ def test_los_campos_se_crean_al_instalar_y_en_cada_migrate() -> None:
                                "kamra_uy.booking.residence.ensure_fields",
                                "kamra_uy.contact.form.ensure_fields",  # HR-314: el destinatario de la web
                                "kamra_uy.payments.payer.ensure_fields",  # HR-360: quien pagó
+                               "kamra_uy.payments.link_page.ensure_fields",  # HR-427: el correo de quien paga
                                "kamra_uy.fiscal.agency.ensure_fields",  # HR-236: la agencia del MINTUR
                                "kamra_uy.notifications.cancelada.ensure_fields"], hook  # HR-374: el aviso de cancelación
 

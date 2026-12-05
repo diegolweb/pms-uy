@@ -16,7 +16,10 @@ kamra_localization = {"Uruguay": "kamra_uy.localization.uruguay"}
 # pagar queda en «Pago pendiente» con la retención de la propiedad (hold_minutes, 120) y vence sola como la de la web
 # (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). Es el valor por defecto de las
 # propiedades del sitio; la que lo apague en Ajustes manda (vendor/kamra/kamra/settings.py, kamra_setting_defaults).
-kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1}
+# HR-426 (D-426-3): Kamra 2.8.6 aplica por primera vez el tope de devolución en efectivo por cajero (max_cash_refund,
+# 5000 por defecto; 0 = sin tope) y recepción no es supervisora: el hotel sigue sin tope, como hasta la 2.8.2. Los
+# Cashier y Property Setting que ya guardaban el 5000 de antes (sin efecto) los pone a 0 el parche sin_tope_efectivo.
+kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1, "max_cash_refund": 0}
 
 # Campos propios (tasas de IVA de la propiedad, país de residencia del huésped) y las opciones de modo de pago que
 # añaden «Tarjeta local» y «Tarjeta extranjera». Solo lo del módulo Kamra UY: nunca lo de otra app.
@@ -153,6 +156,9 @@ kamra_on_change_applied = ["kamra_uy.notifications.cambio.on_change_applied"]
 # HR-398b: a qué correo salió la confirmación de una reserva, para siempre (la cola de correo de Frappe se borra a los 30
 # días): Kamra le pregunta a kamra_uy si el correo del huésped es ese (kamra_uy/notifications/confirmation.py, went_to).
 kamra_holder_email = ["kamra_uy.notifications.confirmation.went_to"]
+# HR-426: la reserva de la web con el teléfono y el nombre de un perfil que tiene OTRO correo va a un perfil nuevo con el
+# escrito (Kamra 2.8.6 ya no cambia el correo del perfil hallado: los correos de esta reserva irían al viejo)
+kamra_public_booking_guest = ["kamra_uy.booking.perfil.guest_for_web_booking"]
 
 # Monitoreo (HR-21): el cliente de Sentry de cada proceso, con el filtro de datos personales, también si lo creó Frappe
 # (FRAPPE_SENTRY_DSN); y el escritorio sin el DSN, para que ningún error del navegador salga sin filtro.
@@ -167,12 +173,15 @@ extend_bootinfo = ["kamra_uy.health.sentry.extend_bootinfo"]
 # HR-360: el documento de quien pagó por Mercado Pago, en la Reservation (kamra_uy/payments/payer.py)
 # HR-236: la constancia del MINTUR de la agencia de viajes, en la Corporate Account (kamra_uy/fiscal/agency.py)
 # HR-374: cuándo salió el aviso de cancelación al huésped, en la Reservation (kamra_uy/notifications/cancelada.py)
+# HR-427: el correo de quien paga «Pagar tu reserva» sin correo del huésped, en el Folio (kamra_uy/payments/link_page.py)
 after_install = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
-                 "kamra_uy.fiscal.agency.ensure_fields", "kamra_uy.notifications.cancelada.ensure_fields"]
+                 "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
+                 "kamra_uy.notifications.cancelada.ensure_fields"]
 after_migrate = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
-                 "kamra_uy.fiscal.agency.ensure_fields", "kamra_uy.notifications.cancelada.ensure_fields"]
+                 "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
+                 "kamra_uy.notifications.cancelada.ensure_fields"]
 
 # El IVA del residente al reservar (HR-266, D-HR-47): book de la página pública (la de la web y la de /book de Kamra)
 # pide en Uruguay la residencia declarada y cobra con ella el IVA de cada noche, y booking_status lleva su desglose

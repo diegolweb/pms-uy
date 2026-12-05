@@ -3,8 +3,10 @@ pago devuelve una devolución, qué dice el recibo y su cuerpo HTML.
 
 - Recibo: el dinero que entra (`Payment` o `Advance`) en el folio de una reserva que todavía no llegó (Retenida,
   Pago pendiente o Confirmada: las mismas de `kamra.payments.settle_payment_link`). La web, el enlace de pago y
-  recepción antes del check-in. Después del check-in el dinero lo cubre la factura (D-HR-32); la fianza
-  (`Security Deposit`) no es un pago de la reserva.
+  recepción antes del check-in. Después del check-in el dinero lo cubre la factura (D-HR-32), salvo el enlace de
+  recepción que el huésped ya alojado paga en «Pagar tu reserva» (HR-427, D-HR-112): ese también lleva recibo, que la
+  página se lo promete; lo que registra recepción durante la estancia, no. La fianza (`Security Deposit`) no es un pago
+  de la reserva.
 - Constancia de devolución: una devolución (`Refund`) de un pago que tiene recibo, antes del check-in o con la reserva
   ya cancelada o no presentada, con el importe negativo. Después del check-in, lo que se devuelve va en la nota de
   crédito.
@@ -25,15 +27,19 @@ RECEIPT, REFUND = "Receipt", "Refund"
 PRE_ARRIVAL = ("Pending Payment", "Held", "Confirmed")
 # con la reserva en casa o cerrada, el dinero lo cubre la factura y lo devuelto, su nota de crédito
 INVOICED = ("Checked In", "Checked Out")
+STAY = "Checked In"
 MONEY_IN = ("Payment", "Advance")
 IDIOMAS = tuple(TEXTOS)
 
 
-def kind_for(payment_kind: str | None, amount, reservation_status: str | None) -> str | None:
+def kind_for(payment_kind: str | None, amount, reservation_status: str | None,
+             enlace_alojado: bool = False) -> str | None:
 	"""RECEIPT, REFUND o None para una línea de pago nueva del folio de una reserva en `reservation_status`. Un REFUND
-	solo deja constancia si devuelve un pago con recibo (`refunded_payment`)."""
+	solo deja constancia si devuelve un pago con recibo (`refunded_payment`); después del check-in, nunca (la nota de
+	crédito). `enlace_alojado` (HR-427): la línea la asienta el aviso del enlace pagado con el huésped ya alojado."""
 	value = float(amount or 0)
-	if payment_kind in MONEY_IN and value > 0 and reservation_status in PRE_ARRIVAL:
+	if payment_kind in MONEY_IN and value > 0 and (reservation_status in PRE_ARRIVAL
+	                                                or (enlace_alojado and reservation_status == STAY)):
 		return RECEIPT
 	if payment_kind == "Refund" and value < 0 and reservation_status and reservation_status not in INVOICED:
 		return REFUND

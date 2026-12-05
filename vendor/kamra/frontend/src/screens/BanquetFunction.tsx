@@ -65,7 +65,7 @@ import {
 import { Steps, stepsFor, type StepId } from "./banquet/Steps"
 import Economics from "./banquet/Economics"
 import MenuComposer from "./banquet/MenuComposer"
-import { t as translate, useUILanguage } from "../lib/i18n"
+import { t as translate, tn, useUILanguage } from "../lib/i18n"
 
 export default function BanquetFunction() {
   useUILanguage()
@@ -89,14 +89,22 @@ export default function BanquetFunction() {
   }, [])
 
   const act = useCallback(
-    async (work: () => Promise<unknown>) => {
+    async (
+      work: () => Promise<unknown>,
+      // When the storekeeper is looking at a sheet, the failure belongs
+      // there. Otherwise it stays on this page.
+      reportError?: (message: string | null) => void,
+    ) => {
       setBusy(true)
       setError(null)
+      reportError?.(null)
       try {
         await work()
         load()
       } catch (e) {
-        setError(serverError(e))
+        const message = serverError(e)
+        if (reportError) reportError(message)
+        else setError(message)
       } finally {
         setBusy(false)
       }
@@ -185,7 +193,7 @@ export default function BanquetFunction() {
         <Money
           label={translate("Received")}
           value={fn.advance_received}
-          sub={translate("{v0} receipt{v1}", { v0: String(fn.receipts.length), v1: String(fn.receipts.length === 1 ? "" : "s") })}
+          sub={tn(fn.receipts.length, "{n} receipt", "{n} receipts")}
         />
         <Money
           label={translate("Balance")}
@@ -599,12 +607,14 @@ function DetailTab({
   useEffect(() => {
     listResource("Room", {
       fields: ["name", "room_number", "room_type"],
+      // only the rooms of the hotel the function is in
+      filters: [["property", "=", fn.property]],
       orderBy: "room_number asc",
-      limit: 300,
+      limit: 1000,
     })
       .then(setRooms)
       .catch(() => {})
-  }, [])
+  }, [fn.property])
 
   return (
     <div className="space-y-4">

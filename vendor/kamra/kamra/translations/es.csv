@@ -9,6 +9,7 @@ No payment link has been sent for this booking.,No se envió ningún enlace de p
 Only a housekeeping supervisor can pass an inspection or verify a clean.,Solo un supervisor de pisos puede aprobar una inspección o verificar una limpieza.
 Only a housekeeping supervisor can assign tasks.,Solo un supervisor de pisos puede asignar tareas.
 Say why the company changes - it goes on the record.,Indique por qué cambia la empresa: queda registrado.
+Stolen / Damaged Items,Artículos robados / dañados
 move must be rules or guest.,move debe ser rules o guest.
 The stay already bills to that company.,La estadía ya se factura a esa empresa.
 Pick an active company.,Elija una empresa activa.
@@ -1570,3 +1571,131 @@ A change with a refund was undone on {0}: the guest owes {1} again,Se deshizo un
 The booking changed since the guest confirmed ({0}): nothing was charged or cancelled. Handle it from the booking.,La reserva cambió desde que el huésped confirmó ({0}): no se cobró ni se canceló nada. Atiéndelo desde la reserva.
 The change this draft carries expired after {0} hours: send the draft without it or ask the assistant again.,El cambio de este borrador caducó a las {0} horas: envía el borrador sin él o pídeselo otra vez al asistente.
 Complete this draft before sending it: the assistant was missing information.,Completa este borrador antes de enviarlo: a la IA le faltaba información.
+A price cannot be below zero.,El precio no puede ser menor que cero.
+{0} has no buying unit.,{0} no tiene unidad de compra.
+A buying unit must hold more than zero {0}.,Una unidad de compra debe contener más de cero {0}.
+The buying unit of {0} changed. Close the window and open it again.,La unidad de compra de {0} cambió. Cierre la ventana y ábrala de nuevo.
+The unit of {0} changed. Close the window and open it again.,La unidad de {0} cambió. Cierre la ventana y ábrala de nuevo.
+Give a buying unit both a name and how many {0} it holds.,Indique el nombre de la unidad de compra y cuántos {0} contiene.
+"{0} already has stock history or is on a recipe, so its unit stays {1}.","{0} ya tiene historial de existencias o está en una receta, así que su unidad sigue siendo {1}."
+Pick a date and time.,Elija fecha y hora.
+A stock entry cannot be dated in the future.,Un movimiento de existencias no puede tener fecha futura.
+A reason is required to cancel.,Se necesita un motivo para cancelar.
+Stock entry not found.,No se encontró el movimiento de existencias.
+This entry is already cancelled.,Este movimiento ya está cancelado.
+"Only deliveries, stock takes and wastage can be cancelled.","Solo se pueden cancelar entregas, inventarios y mermas."
+{0} tracks its own stock: its recipe is that one item. Stop tracking to change it.,{0} controla su propio stock: su receta es ese único artículo. Deje de controlarlo para cambiarla.
+{0} has a recipe. Delete the recipe first.,{0} tiene una receta. Elimínela primero.
+{0} already tracks its own stock.,{0} ya controla su propio stock.
+An ingredient called {0} already exists. Pick it instead.,Ya existe un ingrediente llamado {0}. Elíjalo.
+Tracking stock also needs the right to manage stock.,Controlar stock requiere también permiso para gestionar existencias.
+Approved by,Aprobado por
+Given back as,Devuelto como
+POS refunds,Reembolsos POS
+Refund,Reembolso
+Refunded,Reembolsado
+Refunded by,Reembolsado por
+"Payment details are set by the till, not by editing the bill.","Los datos de pago los registra la caja, no se editan en la cuenta."
+"Refunds are made at the till, and are never edited or deleted.",Los reembolsos se hacen en caja y nunca se editan ni se eliminan.
+"This bill has a refund, so its payment mode can't change.",Esta cuenta tiene un reembolso; no se puede cambiar la forma de pago.
+Correct this on the room's bill at the desk.,Corríjalo en la cuenta de la habitación en recepción.
+Only a bill paid at the outlet can be refunded.,Solo se puede reembolsar una cuenta pagada en el punto de venta.
+"This bill has no payment record, so it can't be refunded here.",Esta cuenta no tiene registro de pago; no se puede reembolsar aquí.
+Nothing is left to refund on this bill.,No queda nada por reembolsar en esta cuenta.
+The amount must be above zero.,El importe debe ser mayor que cero.
+You can refund up to {0}.,Puede reembolsar hasta {0}.
+That line is not on this bill.,Esa línea no está en esta cuenta.
+Pick at least one item.,Elija al menos un artículo.
+Only {0} of {1} left to refund.,Solo quedan {0} de {1} por reembolsar.
+"Refund the whole bill, chosen items, or an amount.","Reembolse la cuenta completa, artículos elegidos o un importe."
+{0} can't go back to stock.,{0} no puede volver al stock.
+Pick a refund reason.,Elija un motivo de reembolso.
+Say why in the note.,Explique el motivo en la nota.
+An AI agent can never refund.,Un agente de IA nunca puede reembolsar.
+Try again from the refund window.,Inténtelo de nuevo desde la ventana de reembolso.
+Money goes back as {0}.,El dinero se devuelve como {0}.
+The amount to give back has changed: it is now {0}. Check it and refund again.,El importe a devolver ha cambiado: ahora es {0}. Compruébelo y vuelva a reembolsar.
+This attempt already refunded {0}. Close the window to see it.,Este intento ya reembolsó {0}. Cierre la ventana para verlo.
+"{0} already has stock history, so ""Made here"" stays as it is.","{0} ya tiene historial de existencias, así que «Hecho aquí» se queda como está."
+"Say how much one batch makes, above zero.","Indique cuánto rinde un lote, por encima de cero."
+Something made here needs at least one ingredient in its recipe.,Algo hecho aquí necesita al menos un ingrediente en su receta.
+"{0} is used to make {1}, so it cannot be made here itself.","{0} se usa para hacer {1}, así que no puede ser hecho aquí."
+{0} cannot be made from itself.,{0} no puede hacerse a partir de sí mismo.
+{0} is made here too. Use only bought ingredients.,{0} también se hace aquí. Use solo ingredientes comprados.
+{0} recipe(s) use this ingredient. Deactivate it instead.,{0} receta(s) usan este ingrediente. Desactívelo en su lugar.
+{0} (in {1}),{0} (en {1})
+"{0} is made here. Record it with Produce, not as a delivery.","{0} se hace aquí. Regístrelo con Producir, no como una entrega."
+"Say how much was made, above zero.","Indique cuánto se hizo, por encima de cero."
+{0} is not made here.,{0} no se hace aquí.
+The recipe of {0} just changed. Try again.,La receta de {0} acaba de cambiar. Inténtelo de nuevo.
+{0} is made here itself. Take it out of the recipe of {1}.,{0} también se hace aquí. Quítelo de la receta de {1}.
+That is too little to take anything from stock.,Es demasiado poco para descontar algo de las existencias.
+"Only deliveries, stock takes, wastage and production batches can be cancelled.","Solo se pueden cancelar entregas, inventarios, mermas y lotes de producción."
+A stock entry cannot be dated before {0}.,Un movimiento de existencias no puede tener fecha anterior a {0}.
+Room {0} is not in this hotel.,La habitación {0} no es de este hotel.
+A ticket can only be linked to one in the same hotel.,Un ticket solo puede vincularse a otro del mismo hotel.
+This hotel does not sell day-use stays. Book at least one night.,Este hotel no vende estancias de uso diurno. Reserve al menos una noche.
+Prices can be changed on a confirmed or in-house booking only.,Los precios solo se pueden cambiar en una reserva confirmada o con el huésped alojado.
+"A day-use stay is priced by its time slot, not night by night.","Una estadía de uso diurno se cobra por su franja horaria, no noche por noche."
+This booking has no nightly rates to change.,Esta reserva no tiene tarifas por noche que cambiar.
+"This booking is priced as a whole (an OTA total, or an amount typed by the desk), not night by night.","Esta reserva tiene un precio total (el de una plataforma o un importe escrito por recepción), no noche por noche."
+"A discount can't be posted as a charge: it would add to the bill. Use Give a discount, or pass an allowance.",Un descuento no se puede cargar como un cargo: se sumaría a la cuenta. Use «Hacer un descuento» o registre una bonificación.
+That is already the guest on this booking.,Ese ya es el huésped de esta reserva.
+Guest changed from {0} to {1}.,Huésped cambiado de {0} a {1}.
+"Send the nights to change as [{date, price}].","Envíe las noches a cambiar como [{date, price}]."
+Only an active stay can be made exempt or liable.,Solo una estadía activa puede quedar exenta o sujeta.
+A change of exemption needs a reason. It goes on the record.,Un cambio de exención necesita un motivo. Queda en el registro.
+One of these guests also has records at a property you don't manage. Ask an admin with access to every property to merge them.,Uno de estos huéspedes también tiene registros en una propiedad que usted no administra. Pida a un administrador con acceso a todas las propiedades que los una.
+"Type the new guest's name, or pick an existing guest.",Escriba el nombre del nuevo huésped o elija un huésped existente.
+"The old guest's ID scan could not be removed, so the guest was not changed. Try again.","No se pudo eliminar el documento escaneado del huésped anterior, así que no se cambió el huésped. Inténtelo de nuevo."
+Prices cannot be changed,No se pueden cambiar los precios
+Taking the levy off nights already billed needs the right to correct charges.,Quitar la tasa de noches ya facturadas requiere el permiso para corregir cargos.
+"A levy line is on an invoiced folio. Post an allowance there, or cancel the invoice first.",Hay una línea de tasa en un folio facturado. Registre allí una bonificación o anule primero la factura.
+This file type can't be uploaded. Use one of: {0}.,No se puede subir este tipo de archivo. Use uno de estos: {0}.
+SUPERVISOR_REQUIRED: a cash refund above {0} needs a supervisor's approval.,SUPERVISOR_REQUIRED: una devolución en efectivo de más de {0} necesita la aprobación de un supervisor.
+Tax rate {0}% is not allowed. Use one of: {1}.,La tasa de impuesto del {0}% no está permitida. Use una de estas: {1}.
+The guest can only be changed before check-in. This booking is {0}.,El huésped solo se puede cambiar antes del check-in. Esta reserva está {0}.
+People listed in online check-in and removed: {0}.,Personas registradas en el check-in en línea y eliminadas: {0}.
+Nightly prices changed: {0}. The other nights keep their price.,Precios por noche cambiados: {0}. Las demás noches mantienen su precio.
+"This booking has {0}, so its nights cannot be priced one by one.","Esta reserva tiene {0}, así que sus noches no se pueden tarifar una por una."
+Guest {0} was not found.,No se encontró el huésped {0}.
+{0} is not a night of this booking.,{0} no es una noche de esta reserva.
+"The night of {0} is already on the bill, so its price cannot be changed here.","La noche del {0} ya está en la cuenta, así que su precio no se puede cambiar aquí."
+"This change re-prices the stay from {0} to {1}. Show the guest the new total, then save it with expected_total.",Este cambio modifica el precio de la estadía de {0} a {1}. Muestre al huésped el nuevo total y luego guárdelo con expected_total.
+"The new total is {0}, not the {1} you were shown. The booking may have changed in the meantime: look at the new price and save again.","El nuevo total es {0}, no los {1} que se le mostraron. Puede que la reserva haya cambiado mientras tanto: revise el nuevo precio y vuelva a guardar."
+"Guest {0} is blacklisted{1}. Only a Hotel Admin can book a blacklisted guest, with a reason.","El huésped {0} está en la lista negra{1}. Solo un administrador del hotel puede reservarle, indicando un motivo."
+"This phone number belongs to a blacklisted guest. Only a Hotel Admin can book them, with a reason.","Este número de teléfono pertenece a un huésped en la lista negra. Solo un administrador del hotel puede reservarle, indicando un motivo."
+"Kamra Agent can only email reports to staff of this site, not {0}.","El agente de Kamra solo puede enviar informes por correo al personal de este sitio, no a {0}."
+That outlet is not at this property.,Ese punto de venta no es de esta propiedad.
+Enter a number for the low-stock level.,Ingrese un número para el nivel de stock bajo.
+A low-stock level cannot be below zero.,El nivel de stock bajo no puede ser menor que cero.
+Only IT can change the Kamra Connect hub address.,Solo TI puede cambiar la dirección del hub de Kamra Connect.
+{0}: {1} is listed twice.,{0}: {1} figura dos veces.
+{0}: {1} belongs to another outlet.,{0}: {1} pertenece a otro punto de venta.
+A group needs a name.,Un grupo necesita un nombre.
+This outlet already has a group called {0}.,Este punto de venta ya tiene un grupo llamado {0}.
+A choice needs a name.,Una opción necesita un nombre.
+{0}: a choice cannot take money off the price.,{0}: una opción no puede descontar del precio.
+The receipt logo must be an uploaded file or an https link.,El logo del comprobante debe ser un archivo subido o un enlace https.
+The levy must be between 0 and 100%.,El recargo debe estar entre 0 y 100%.
+The levy is not available while this property's e-invoicing is on: the e-invoice is built from the item lines and would not include it.,La tasa no está disponible mientras la facturación electrónica de esta propiedad esté activa: la factura electrónica se arma con las líneas de artículos y no la incluiría.
+Pick a visa type: {0}.,Elija un tipo de visa: {0}.
+Add at least one choice.,Agregue al menos una opción.
+Outlet not found.,No se encontró el punto de venta.
+Group not found.,No se encontró el grupo.
+Every choice needs a name.,Cada opción necesita un nombre.
+A group cannot move to another outlet.,Un grupo no se puede pasar a otro punto de venta.
+{0} does not offer that choice.,{0} no ofrece esa opción.
+A group takes {0} choices at most.,Un grupo admite como máximo {0} opciones.
+{0}: choose {1}. Choices: {2}.,{0}: elija {1}. Opciones: {2}.
+{0}: {1} takes one choice only.,{0}: {1} admite una sola opción.
+{0}: {1} takes at most {2} choices.,{0}: {1} admite como máximo {2} opciones.
+{0} is in this group twice.,{0} está dos veces en este grupo.
+{0}: every ingredient needs a quantity above zero.,{0}: cada ingrediente necesita una cantidad mayor que cero.
+{0} is not a dish of this outlet.,{0} no es un plato de este punto de venta.
+Property {0} not found,No se encontró la propiedad {0}
+You don't have units at any property.,No tiene unidades en ninguna propiedad.
+{0} has staff roles: their property access is left as set in Staff & Access.,{0} tiene roles de personal: su acceso a propiedades se deja como está en Personal y acceso.
+This guest also stayed at a property you don't manage. Ask an admin with access to every property to erase them.,Este huésped también se alojó en una propiedad que usted no administra. Pida a un administrador con acceso a todas las propiedades que lo elimine.
+The number of children cannot be negative.,La cantidad de niños no puede ser negativa.
+Property name can't be empty.,El nombre de la propiedad no puede quedar vacío.

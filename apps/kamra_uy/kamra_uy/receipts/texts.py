@@ -1,7 +1,8 @@
 """Los textos del recibo del hotel (HR-349, D-HR-74), en es, pt y en. Sin frappe.
 
 El recibo es lo que el hotel entrega al cobrar una reserva antes del check-in (la web, el enlace de pago o recepción):
-no es un CFE, y la factura se emite en el check-in (D-HR-74, respuesta 4 del estudio contable). La devolución de un
+no es un CFE, y la factura se emite en el check-in (D-HR-74, respuesta 4 del estudio contable). También el enlace que
+paga el huésped ya alojado (HR-427, D-HR-112): su «La factura se emite en el check-in» sigue siendo cierto. La devolución de un
 pago con recibo deja su constancia, con el importe negativo.
 
 Aprobados con todos los textos (D-HR-48, 22-11): lo que no le guste al fundador se cambia después. Aquí no va ningún

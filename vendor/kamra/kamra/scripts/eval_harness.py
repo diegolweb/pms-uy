@@ -612,6 +612,33 @@ def t5():
 		pass
 
 
+@check("voucher: the bill takes the voucher off the room levy too, so it equals the booked total")
+def t_voucher_levy_bill():
+	from kamra.api import create_booking
+	from kamra.folio import open_folio, post_room_night
+	saved = frappe.db.get_value("Property", P, ["room_levy_percent"], as_dict=True)
+	frappe.db.set_value("Property", P, "room_levy_percent", 10)
+	frappe.clear_document_cache("Property", P)
+	try:
+		name = create_booking(P, RT, "2037-03-03", "2037-03-05", "Eval Voucher Levy",
+		                      "+91 70000 00777", adults=2, voucher_code="EVAL10")["reservation"]
+		res = frappe.get_doc("Reservation", name)
+		assert float(res.discount_amount) > 0, res.discount_amount
+		open_folio(res)
+		for night in ("2037-03-03", "2037-03-04"):
+			post_room_night(frappe.get_doc("Reservation", name), night)
+		folio = frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"})
+		billed = float(frappe.db.get_value("Folio", folio, "grand_total"))
+		# a levy added on top is posted in whole cents a night at a time
+		assert abs(billed - float(res.amount_after_tax)) <= 0.011 * 2, (billed, res.amount_after_tax)
+		levy_off = frappe.db.count("Folio Charge", {
+			"parent": folio, "charge_type": "Discount", "description": ("like", "%levy%")})
+		assert levy_off == 1, levy_off
+	finally:
+		frappe.db.set_value("Property", P, "room_levy_percent", saved.room_levy_percent)
+		frappe.clear_document_cache("Property", P)
+
+
 @check("guardrail blocks rates outside floor/ceiling")
 def t6():
 	from kamra.api import set_room_rate
@@ -1141,6 +1168,50 @@ def t23():
 	# 90 min over on a 20-min SLA → straight to level 2 (manager)
 	assert d.breached == 1, "overdue task not marked breached"
 	assert d.escalation_level == 2, d.escalation_level
+
+
+@check("CRS search: each hotel comes with its currency, and its rates are the quote's own")
+def t_crs_search_currency():
+	from kamra import crs
+	from kamra.pricing import quote
+	found = [p for p in crs.crs_search("2036-02-03", "2036-02-05")["properties"]
+	         if p["property"] == P]
+	assert found, "the harness hotel has no room to offer"
+	assert found[0].get("currency") == crs._locale(P)["currency"], found[0].keys()
+	room = found[0]["room_types"][0]
+	total = quote(P, room["room_type"], "2036-02-03", "2036-02-05", 2, 0)["amount_after_tax"]
+	assert room["total"] == round(total, 3), (room["total"], total)
+
+
+@check("CRS trip total: the stays as printed add up to it")
+def t_crs_trip_total():
+	from kamra import crs
+	two = [{"currency": "INR", "amount": 100.125}, {"currency": "INR", "amount": 100.125}]
+	assert crs._sum(two, "amount") == 200.26, crs._sum(two, "amount")
+	assert crs._sum([], "amount") == 0, crs._sum([], "amount")
+
+
+@check("trip advance: a stay's sen never get it refused, and three decimals are kept")
+def t_trip_advance_rounding():
+	from unittest.mock import patch
+
+	from kamra import crs
+
+	def trip(currency, *amounts):
+		return {"name": "EVAL-TRIP", "advance_required": 0, "advance_paid": 0, "legs": [{
+			"reservation": f"EVAL-{i}", "property": P, "property_name": P,
+			"check_in_date": "2036-02-03", "check_out_date": "2036-02-05",
+			"status": "Confirmed", "currency": currency, "currency_symbol": "",
+			"amount_after_tax": a, "advance_percent": 100, "advance_required": a,
+			"advance_paid": 0, "deposit_due": a} for i, a in enumerate(amounts)]}
+
+	with patch("kamra.crs.get_itinerary", return_value=trip("IDR", 935000.4, 715000.0)):
+		plan = crs._trip_advance("EVAL-TRIP")
+		assert plan["amount"] == 1650000.4, plan["amount"]
+	with patch("kamra.crs.get_itinerary", return_value=trip("KWD", 100.125, 100.125)):
+		plan = crs._trip_advance("EVAL-TRIP", 200.25)
+		shares = [leg["share"] for leg in plan["legs"]]
+		assert shares == [100.125, 100.125], shares
 
 
 @check("CRS access guard: a property-restricted user is blocked from others")
@@ -2311,6 +2382,97 @@ def t41():
 			pass
 	finally:
 		frappe.set_user(me)  # nosemgrep: frappe-setuser -- controlled user context switch; target user is validated and scope-limited in this flow
+
+
+@check("kitchen stock: a never-moved ingredient can be picked, a negative low-stock level is refused")
+def t_kitchen_stock_pick_and_level():
+	from kamra import inventory
+
+	outlet = frappe.get_doc({
+		"doctype": "POS Outlet", "property": P, "outlet_name": "Pick Kitchen",
+		"outlet_type": "Restaurant", "gst_rate": 5,
+	}).insert(ignore_permissions=True).name
+	milk = inventory.save_ingredient(P, "Pick Milk", "L", cost_per_unit=20)["name"]
+
+	# the shelf list is what the outlet holds; the pickers also offer the rest
+	assert milk not in [r["ingredient"] for r in inventory.stock_list(P, outlet)]
+	picked = [r for r in inventory.stock_list(P, outlet, include_unstocked=1)
+	          if r["ingredient"] == milk]
+	assert [(r["qty_on_hand"], r["stocked"]) for r in picked] == [(0, 0)], picked
+
+	inventory.receive_stock(P, outlet, [{"ingredient": milk, "qty": 2}])
+	inventory.set_par_level(P, outlet, milk, 5)
+	held = [r for r in inventory.stock_list(P, outlet) if r["ingredient"] == milk]
+	assert [(r["qty_on_hand"], r["status"]) for r in held] == [(2, "LOW")], held
+	try:
+		inventory.set_par_level(P, outlet, milk, -1)
+		raise AssertionError("a negative low-stock level was accepted")
+	except frappe.ValidationError:
+		pass
+
+
+@check("kitchen stock: another property's outlet is refused for receipts, counts, wastage and levels")
+def t_kitchen_stock_foreign_outlet():
+	from kamra import inventory
+
+	other = frappe.get_doc({
+		"doctype": "Property", "property_name": "EVAL Other Stock Hotel",
+	}).insert(ignore_permissions=True).name
+	foreign = frappe.get_doc({
+		"doctype": "POS Outlet", "property": other, "outlet_name": "Foreign Kitchen",
+		"outlet_type": "Restaurant", "gst_rate": 5,
+	}).insert(ignore_permissions=True).name
+	milk = inventory.save_ingredient(P, "Foreign Milk", "L", cost_per_unit=20)["name"]
+
+	calls = {
+		"receipt": lambda: inventory.receive_stock(
+			P, foreign, [{"ingredient": milk, "qty": 1, "cost_per_unit": 99}]),
+		"stock take": lambda: inventory.adjust_stock(
+			P, foreign, [{"ingredient": milk, "counted_qty": 1}], "count"),
+		"wastage": lambda: inventory.record_wastage(P, foreign, milk, 1, "spilt"),
+		"low-stock level": lambda: inventory.set_par_level(P, foreign, milk, 3),
+	}
+	for what, call in calls.items():
+		try:
+			call()
+			raise AssertionError(f"a {what} was accepted at another property's outlet")
+		except frappe.ValidationError as e:
+			assert "not at this property" in str(e), e
+	assert not frappe.db.exists("Ingredient Stock", {"outlet": foreign})
+	assert frappe.db.get_value("Ingredient", milk, "cost_per_unit") == 20
+
+
+@check("kitchen stock: boxes are received as pieces and the cost becomes the average of purchases")
+def t_stock_cost_average():
+	from kamra import inventory, settings
+
+	outlet = frappe.get_doc({
+		"doctype": "POS Outlet", "property": P, "outlet_name": "Average Kitchen",
+		"outlet_type": "Restaurant", "gst_rate": 5,
+	}).insert(ignore_permissions=True).name
+	cups = inventory.save_ingredient(
+		P, "Average Cups", "pc", cost_per_unit=2000, buy_uom="box", buy_size=24)["name"]
+	settings.save_settings(P, "fnb", {"stock_cost_method": "Average of purchases"})
+	try:
+		# the edit form shows the unit read-only once the record says it is locked
+		assert frappe.get_doc("Ingredient", cups).as_dict().get("unit_locked") == 0, \
+			"an unused ingredient reports a locked unit"
+		inventory.adjust_stock(P, outlet, [{"ingredient": cups, "counted_qty": 12}],
+		                       note="eval opening")
+		assert frappe.get_doc("Ingredient", cups).as_dict().get("unit_locked") == 1, \
+			"an ingredient with stock history does not report its unit as locked"
+		inventory.receive_stock(P, outlet, [{
+			"ingredient": cups, "qty": 2, "in_buying_unit": 1, "buy_uom": "box",
+			"cost_per_unit": 60000}])
+		held = [r for r in inventory.stock_list(P, outlet) if r["ingredient"] == cups]
+		assert [r["qty_on_hand"] for r in held] == [60], held
+		cost = frappe.db.get_value("Ingredient", cups, "cost_per_unit")
+		assert cost == 2400, cost
+		bought = inventory.ingredient_ledger(P, outlet, cups, purchases_only=1)
+		assert [(r["purchase_qty"], r["purchase_uom"], r["purchase_price"]) for r in bought] \
+			== [(2, "box", 60000)], bought
+	finally:
+		settings.save_settings(P, "fnb", {"stock_cost_method": "Last price paid"})
 
 
 def _id_photo(colour=(180, 40, 40)):
@@ -3978,6 +4140,68 @@ def t74():
 	# and the chefs get it split by section
 	tandoor = next(k for k in ind["by_kitchen"] if k["kitchen"] == "Tandoor")
 	assert tandoor["dishes"][0]["portions"] == 200, tandoor
+
+
+@check("banquet: issuing the indent takes the stock off the outlet, and only the difference after")
+def t_banquet_issue_indent():
+	from kamra import banquet as bq
+	from kamra import inventory
+
+	b = _banquet_setup()
+	store = frappe.get_doc({
+		"doctype": "POS Outlet", "property": P, "outlet_name": "Banquet Store",
+		"outlet_type": "Restaurant", "gst_rate": 5,
+	}).insert(ignore_permissions=True).name
+	fn = _function(day_offset=260)
+	bq.update_function(fn, {"pax_guaranteed": 200})
+	bq.add_menu(fn, b["menu"])
+	bq.compose_menu(fn, b["menu"], [{"course": _starter(b), "dish": b["dish_veg"]}])
+	bq.set_status(fn, "Confirmed")
+	inventory.receive_stock(P, store, [{"ingredient": b["onion"], "qty": 50}])
+
+	out = bq.issue_indent(fn, store)
+	assert out["issued"] == 1, out
+	move = frappe.get_all(
+		"Ingredient Ledger Entry",
+		filters={"outlet": store, "reference_name": fn},
+		fields=["reason", "qty_change", "balance_after"])
+	assert [(m.reason, m.qty_change, m.balance_after) for m in move] \
+		== [("Consumed", -40, 10)], move
+
+	# a second press takes nothing; fifty more guests take their 10 kg only
+	assert bq.issue_indent(fn, store)["issued"] == 0
+	bq.update_function(fn, {"pax_guaranteed": 250})
+	onion = next(r for r in bq.kitchen_indent(fn)["ingredients"]
+	             if r["ingredient"] == b["onion"])
+	assert (onion["required"], onion["issued"], onion["to_issue"], onion["short_by"]) \
+		== (50, 40, 10, 0), onion
+	bq.issue_indent(fn, store)
+	assert frappe.db.get_value(
+		"Ingredient Stock", f"{store}::{b['onion']}", "qty_on_hand") == 0
+
+
+@check("banquet: the indent counts the shelf of the outlet it will be issued from")
+def t_banquet_indent_outlet_shelf():
+	from kamra import banquet as bq
+	from kamra import inventory
+
+	b = _banquet_setup()
+	full, empty = [frappe.get_doc({
+		"doctype": "POS Outlet", "property": P, "outlet_name": name,
+		"outlet_type": "Restaurant", "gst_rate": 5,
+	}).insert(ignore_permissions=True).name for name in ("Shelf Full", "Shelf Empty")]
+	fn = _function(day_offset=262)
+	bq.update_function(fn, {"pax_guaranteed": 200})
+	bq.add_menu(fn, b["menu"])
+	bq.compose_menu(fn, b["menu"], [{"course": _starter(b), "dish": b["dish_veg"]}])
+	inventory.receive_stock(P, full, [{"ingredient": b["onion"], "qty": 100}])
+
+	def onion(outlet):
+		return next((r["on_hand"], r["short_by"]) for r in bq.kitchen_indent(fn, outlet)["ingredients"]
+		            if r["ingredient"] == b["onion"])
+
+	assert onion(full) == (100, 0), onion(full)
+	assert onion(empty) == (0, 40), onion(empty)
 
 
 @check("banquet: the night bills what was served, not what was quoted")
@@ -5969,7 +6193,7 @@ def t160():
 	_stay(VP, villa, ci, co)
 	assert api._available_rooms_raw(VP, bed, ci, co) == [], "member rooms still on desk sale"
 	assert _left(VP, bed, ci, co) == 0, "member rooms still on the booking engine"
-	assert cm._sellable(VP, bed, ci, co) == 0
+	assert cm._sellable_by_night(VP, bed, ci, co) == [0, 0]
 	cal = api.availability_calendar(VP, ci, 3)
 	cells = {r["room_type"]: [c["available"] for c in r["cells"]] for r in cal["room_types"]}
 	assert cells[bed] == [0, 0, 2], cells
@@ -6116,7 +6340,7 @@ def t165():
 	api.save_group_blocks(name, [{"room_type": bed, "rooms_blocked": 3}],
 	                      status="Confirmed")
 	assert _left(GP, bed, ci, co) == 1, _left(GP, bed, ci, co)
-	assert cm._sellable(GP, bed, ci, co) == 1
+	assert cm._sellable_by_night(GP, bed, ci, co) == [1, 1]
 	api.pickup_group_room(name, bed, "Eval Bride")
 	# the pickup is a real reservation; the hold shrinks by one
 	assert api._block_hold(GP, bed, ci, co) == 2
@@ -6303,6 +6527,50 @@ def t131():
 		_assert_level(folio)
 	finally:
 		frappe.db.set_value("Property", P, "room_levy_percent", saved.room_levy_percent)
+		frappe.clear_document_cache("Property", P)
+
+@check("meal plan: with tax inside the price, the bill's meal lines equal the quote")
+def t_meal_plan_tax_inside():
+	from kamra.folio import post_room_night
+	saved = frappe.db.get_value("Property", P, "rates_include_tax")
+	frappe.db.set_value("Property", P, "rates_include_tax", 1)
+	frappe.clear_document_cache("Property", P)
+	try:
+		mp = frappe.db.get_value("Meal Plan", {"property": P, "code": "CP"}) or \
+			frappe.get_doc({"doctype": "Meal Plan", "property": P, "code": "CP",
+			                "label": "Eval Breakfast", "price_per_adult": 300,
+			                }).insert(ignore_permissions=True).name
+		price = float(frappe.db.get_value("Meal Plan", mp, "price_per_adult"))
+		res, folio = _in_house("Eval Meal Tax", "+91 70000 00757", "2036-06-03",
+		                       "2036-06-04", _ledger_room("L757"))
+		res.meal_plan = mp
+		res.save(ignore_permissions=True)
+		post_room_night(frappe.get_doc("Reservation", res.name), "2036-06-03")
+		lines = [c for c in frappe.get_doc("Folio", folio).charges
+		         if c.charge_type == "Meal Plan"]
+		shown = price * (res.adults or 1)
+		billed = sum(c.total for c in lines)
+		assert abs(billed - shown) < 0.001, (billed, shown)
+	finally:
+		frappe.db.set_value("Property", P, "rates_include_tax", saved)
+		frappe.clear_document_cache("Property", P)
+
+@check("extra guests: with tax inside the price, the bill adds no second tax")
+def t_extra_guest_tax_inside():
+	from kamra.folio import post_room_night
+	saved = frappe.db.get_value("Property", P, "rates_include_tax")
+	frappe.db.set_value("Property", P, "rates_include_tax", 1)
+	frappe.clear_document_cache("Property", P)
+	try:
+		res, folio = _in_house("Eval Extra Tax", "+91 70000 00758", "2036-06-06",
+		                       "2036-06-07", _ledger_room("L758"))
+		frappe.db.set_value("Reservation", res.name, "over_capacity_charge", 700)
+		post_room_night(frappe.get_doc("Reservation", res.name), "2036-06-06")
+		billed = sum(c.total for c in frappe.get_doc("Folio", folio).charges
+		             if c.charge_type == "Extra Guests")
+		assert abs(billed - 700) < 0.001, billed
+	finally:
+		frappe.db.set_value("Property", P, "rates_include_tax", saved)
 		frappe.clear_document_cache("Property", P)
 
 @check("ledger: night audit room nights and the no-show fee land on the ledger")
@@ -11793,6 +12061,33 @@ def t_capacity_rooms_out_of_sale():
 	short_stay.check_out_date = n3
 	short_stay.save(ignore_permissions=True)
 
+@check("stays with no room number come off sale everywhere, and a whole villa sells once")
+def t_capacity_roomless_stays():
+	from kamra import api
+	from kamra import channel_manager as cm
+	from kamra.kamra.doctype.reservation.reservation import InventoryRefused
+	RP = "EVAL Inv Roomless"
+	bed, villa, _r = _inv_property(RP, "IRL", rooms=2)
+	ci, co = add_days(nowdate(), 74), add_days(nowdate(), 76)
+	_stay(RP, bed, ci, co, name="No Room Yet")  # as a channel booking arrives
+	_stay(RP, bed, ci, co, status="Pending Payment", name="Unpaid Hold")
+	assert _left(RP, bed, ci, co) == 0, "booking page still offers a sold type"
+	cal = api.availability_calendar(RP, ci, 2)
+	cells = {r["room_type"]: [c["available"] for c in r["cells"]] for r in cal["room_types"]}
+	assert cells[bed] == [0, 0], cells
+	assert cm._sellable_by_night(RP, bed, ci, co) == [0, 0], "channels still offered an unpaid hold"
+	# the villa type has no rooms of its own: it is one thing to sell
+	vci, vco = add_days(co, 3), add_days(co, 5)
+	_stay(RP, villa, vci, vco, name="Villa First")
+	frappe.db.savepoint("eval_villa_twice")
+	try:
+		_stay(RP, villa, vci, vco, name="Villa Second")
+		raise AssertionError("sold the whole villa twice")
+	except InventoryRefused:
+		pass
+	frappe.db.rollback(save_point="eval_villa_twice")
+	assert _left(RP, villa, vci, vco) == 0
+
 @check("a night the desk prices by hand is quoted, booked, locked and billed at that price")
 def t_night_prices_book():
 	from kamra.api import create_booking, get_quote
@@ -11827,6 +12122,117 @@ def t_night_prices_total():
 	q = get_quote(P, RT, ci, add_days(ci, 3), night_prices=[
 		{"date": add_days(ci, i), "price": p} for i, p in enumerate((33.34, 33.33, 33.33))])
 	assert q["room_total"] == 100, q["room_total"]
+
+
+@check("the desk re-prices a night of a saved stay; the other nights keep the rate they were booked at")
+def t_night_prices_saved_stay():
+	from kamra.api import (
+		PriceConfirmationRequired, create_booking, set_stay_prices, stay_prices_preview, stay_rates)
+	ci, co = "2033-09-10", "2033-09-13"
+	out = create_booking(P, RT, ci, co, "Eval Saved Night", phone="+91 70000 00636")
+	res = frappe.get_doc("Reservation", out["reservation"])
+	before = [float(r.rate) for r in res.night_rates]
+	total = float(res.amount_after_tax)
+	assert res.auto_price == 1 and len(before) == 3, (res.auto_price, before)
+	d2 = add_days(ci, 1)
+	typed = [{"date": d2, "price": 5000}]
+	# the preview writes nothing, and the save needs the new price confirmed
+	pv = stay_prices_preview(res.name, typed)
+	assert pv["needs_confirmation"] and pv["new_amount"] != total, pv
+	res.reload()
+	assert res.auto_price == 1 and float(res.amount_after_tax) == total
+	try:
+		set_stay_prices(res.name, typed)
+		raise AssertionError("a change in the total was saved without the total shown")
+	except PriceConfirmationRequired:
+		pass
+	# a save that carries a total other than the one the preview showed is refused too
+	try:
+		set_stay_prices(res.name, typed, expected_total=pv["new_amount"] + 1)
+		raise AssertionError("a save with a stale total was accepted")
+	except PriceConfirmationRequired as e:
+		assert "not the" in str(e), e
+	res.reload()
+	assert res.auto_price == 1 and float(res.amount_after_tax) == total
+	# the rate card moves after the booking: the nights left alone must not follow it
+	rt = frappe.get_doc("Room Type", RT)
+	old_base = rt.base_price
+	frappe.db.set_value("Room Type", RT, "base_price", float(old_base) * 2)
+	frappe.clear_document_cache("Room Type", RT)
+	try:
+		set_stay_prices(res.name, typed, expected_total=pv["new_amount"])
+	finally:
+		frappe.db.set_value("Room Type", RT, "base_price", old_base)
+		frappe.clear_document_cache("Room Type", RT)
+	res.reload()
+	assert res.auto_price == 0
+	assert [float(r.hand_price) for r in res.night_rates] == [0, 5000, 0], res.night_rates
+	rows = [float(r.rate) for r in res.night_rates]
+	assert rows[0] == before[0] and rows[2] == before[2], (rows, before)
+	shown = [n["price"] for n in stay_rates(res.name)["nights"]]
+	assert shown[1] == 5000, shown
+	assert float(res.amount_after_tax) > total
+
+
+@check("a booking moves to a different guest before check-in: new profile, the old one untouched, refused after check-in")
+def t_change_booking_guest():
+	from kamra.api import change_booking_guest, create_booking
+	ci, co = "2033-10-10", "2033-10-12"
+	out = create_booking(P, RT, ci, co, "Eval Original Guest", phone="+91 70000 00637")
+	res = frappe.get_doc("Reservation", out["reservation"])
+	old = res.guest
+	swap = change_booking_guest(res.name, guest_name="Eval Arrived Guest", phone="+91 70000 00638")
+	res.reload()
+	assert swap["new_profile"] and res.guest == swap["guest"] != old, (swap, res.guest, old)
+	assert res.guest_name == "Eval Arrived Guest", res.guest_name
+	assert frappe.db.get_value("Guest", old, "full_name") == "Eval Original Guest"
+	try:
+		change_booking_guest(res.name, guest=old, reason="")
+		res.reload()
+		frappe.db.set_value("Reservation", res.name, "status", "Checked In")
+		change_booking_guest(res.name, guest_name="Late Guest", phone="+91 70000 00639")
+		raise AssertionError("the guest of a checked-in booking was changed")
+	except frappe.ValidationError as e:
+		assert "before check-in" in str(e), e
+	finally:
+		frappe.db.set_value("Reservation", res.name, "status", "Confirmed")
+
+
+@check("a guest change removes the people the old guest listed in online check-in, not the desk's own")
+def t_change_guest_online_companions():
+	from kamra import api
+	from kamra.public_api import _merge_precheckin_occupants
+	out = api.create_booking(P, RT, "2033-12-10", "2033-12-12", "Eval Online Party",
+	                         phone="+91 70000 00641")
+	res = frappe.get_doc("Reservation", out["reservation"])
+	api.add_occupant_names(res.name, ["Eval Desk Row"])
+	_merge_precheckin_occupants(res, [{"full_name": "Eval Desk Row"}, {"full_name": "Eval Online Row"}])
+	swap = api.change_booking_guest(res.name, guest_name="Eval Other Party", phone="+91 70000 00642")
+	res.reload()
+	assert swap["removed_occupants"] == 1, swap
+	assert [o.full_name for o in res.occupants] == ["Eval Desk Row"], res.occupants
+
+
+@check("a blacklisted phone number still stops a booking; a Hotel Admin's override books the name typed")
+def t_blacklisted_number_books_typed_name():
+	from kamra import api
+	banned = _guest("Eval Listed Number", "+91 70000 00640")
+	frappe.db.set_value("Guest", banned, {"blacklisted": 1, "blacklist_reason": "eval"})
+	kw = dict(property=P, room_type=RT, check_in_date="2033-11-10", check_out_date="2033-11-11",
+	          guest_name="Eval Someone Else", phone="+91 70000 00640")
+	try:
+		api.create_booking(**kw)
+		raise AssertionError("a blacklisted number booked without an override")
+	except frappe.ValidationError as e:
+		assert "blacklisted" in str(e).lower(), e
+	try:
+		out = api.create_booking(**kw, blacklist_override_reason="shared family phone")
+	finally:
+		frappe.flags.kamra_blacklist_override = None
+	booked = frappe.db.get_value("Reservation", out["reservation"], ["guest", "guest_name"], as_dict=True)
+	assert booked.guest != banned and booked.guest_name == "Eval Someone Else", booked
+	assert frappe.db.exists("Agent Action Log", {
+		"reference_name": banned, "action_type": "blacklist_override"})
 
 
 @check("typed nights with a voucher or without the right to set rates are refused")
@@ -11887,6 +12293,111 @@ def t_folio_no_close_in_house():
 		"reservation": res.name, "parenttype": "Folio"}, "parent") == out["new_folio"]
 
 
+@check("POS: an outlet's levy is added after discount, taxed or not as set, kept once paid, and refused where every bill is e-invoiced")
+def t_pos_outlet_levy():
+	from kamra import pos
+
+	for doctype, field in (("POS Outlet", "levy_percent"), ("POS Outlet", "levy_taxable"),
+	                       ("POS Order", "levy_amount"), ("POS Order", "levy_taxable")):
+		assert frappe.get_meta(doctype).has_field(field), (doctype, field)
+
+	P6 = "EVAL Levy Hotel"
+	if not frappe.db.exists("Property", P6):
+		frappe.get_doc({"doctype": "Property", "property_name": P6, "city": "Ubud",
+		                "country": "Indonesia"}).insert(ignore_permissions=True)
+	outlet = frappe.get_doc({
+		"doctype": "POS Outlet", "property": P6, "outlet_name": "Eval Levy Warung",
+		"outlet_type": "Restaurant", "gst_rate": 10,
+		"levy_label": "Service charge", "levy_percent": 10, "levy_taxable": 1,
+	}).insert(ignore_permissions=True).name
+	nasi, teh = (frappe.get_doc({
+		"doctype": "Menu Item", "property": P6, "outlet": outlet, "item_name": label,
+		"category": "Food", "price": price, "is_veg": 0, "available": 1,
+		"prep_station": "Kitchen"}).insert(ignore_permissions=True).name
+		for label, price in (("Eval Levy Nasi Goreng", 35000), ("Eval Levy Es Teh", 12000)))
+
+	def bill(taxable=1):
+		frappe.db.set_value("POS Outlet", outlet, "levy_taxable", taxable)
+		o = pos.create_order(outlet, [{"menu_item": nasi, "qty": 1},
+		                              {"menu_item": teh, "qty": 2}],
+		                     property=P6, table_no="T1", order_type="Dine In")["order"]
+		pos.apply_discount(o, 9000, "regular")
+		return o
+
+	# 59.000 less 9.000 = 50.000; levy 10% = 5.000; tax 10% on 55.000 (taxed levy) or 50.000
+	o = bill(taxable=1)
+	doc = frappe.get_doc("POS Order", o)
+	assert (doc.levy_amount, doc.order_total) == (5000, 55000), (doc.levy_amount, doc.order_total)
+	b = pos.bill_data(o)
+	assert b["levy"]["amount"] == 5000 and b["taxable"] == 55000 and b["grand_total"] == 60500, b
+	o2 = bill(taxable=0)
+	b2 = pos.bill_data(o2)
+	assert b2["taxable"] == 50000 and b2["grand_total"] == 60000, b2
+
+	# paid, the bill keeps its levy even when the outlet drops it afterwards
+	pos.pay_order(o, "Cash")
+	frappe.db.set_value("POS Outlet", outlet, "levy_percent", 0)
+	paid = frappe.get_doc("POS Order", o)
+	paid.save(ignore_permissions=True)
+	assert (paid.levy_amount, paid.order_total) == (5000, 55000), (paid.levy_amount, paid.order_total)
+
+	# a country that e-invoices every POS bill (Saudi Arabia) takes no levy
+	PS = "EVAL Levy Riyadh"
+	if not frappe.db.exists("Property", PS):
+		frappe.get_doc({"doctype": "Property", "property_name": PS, "city": "Riyadh",
+		                "country": "Saudi Arabia", "currency": "SAR",
+		                "gstin": "310122393500003"}).insert(ignore_permissions=True)
+	try:
+		frappe.get_doc({
+			"doctype": "POS Outlet", "property": PS, "outlet_name": "Eval Levy Majlis",
+			"outlet_type": "Restaurant", "gst_rate": 15, "levy_percent": 10,
+		}).insert(ignore_permissions=True)
+	except frappe.ValidationError:
+		pass
+	else:
+		raise AssertionError("a Saudi outlet was allowed a levy")
+
+
+@check("POS outlet: the receipt logo takes only an uploaded file or an https link, and the bill's barcode is on unless the outlet turns it off")
+def t_pos_outlet_receipt():
+	from kamra import pos
+
+	PR = "EVAL Receipt Hotel"
+	if not frappe.db.exists("Property", PR):
+		frappe.get_doc({"doctype": "Property", "property_name": PR, "city": "Ubud",
+		                "country": "Indonesia"}).insert(ignore_permissions=True)
+	outlet = frappe.get_doc({
+		"doctype": "POS Outlet", "property": PR, "outlet_name": "Eval Receipt Warung",
+		"outlet_type": "Restaurant", "gst_rate": 10,
+	}).insert(ignore_permissions=True)
+	assert int(outlet.print_barcode) == 1, outlet.print_barcode      # on by default
+
+	for ok in ("/files/logo.png", "/private/files/logo.png", "https://example.com/logo.png", ""):
+		doc = frappe.get_doc("POS Outlet", outlet.name)
+		doc.logo = ok
+		doc.save(ignore_permissions=True)
+	for bad in ("javascript:alert(1)", "http://example.com/logo.png", "data:image/svg+xml;base64,PHN2Zz4=",
+	            "//example.com/logo.png", "/files/../etc/passwd", '/files/x.png" onerror="y',
+	            "/files/%2e%2e/etc/passwd", "/files/%2E%2E/x.png"):
+		doc = frappe.get_doc("POS Outlet", outlet.name)
+		doc.logo = bad
+		try:
+			doc.save(ignore_permissions=True)
+		except frappe.ValidationError:
+			continue
+		raise AssertionError(f"a receipt logo of {bad!r} was accepted")
+
+	dish = frappe.get_doc({
+		"doctype": "Menu Item", "property": PR, "outlet": outlet.name, "item_name": "Eval Receipt Nasi",
+		"category": "Food", "price": 35000, "is_veg": 0, "available": 1, "prep_station": "Kitchen",
+	}).insert(ignore_permissions=True).name
+	order = pos.create_order(outlet.name, [{"menu_item": dish, "qty": 1}], property=PR,
+	                         table_no="T1", order_type="Dine In")["order"]
+	assert pos.bill_data(order)["barcode"] == 1, pos.bill_data(order)["barcode"]
+	frappe.db.set_value("POS Outlet", outlet.name, "print_barcode", 0)
+	assert pos.bill_data(order)["barcode"] == 0, pos.bill_data(order)["barcode"]
+
+
 @check("a price with tax and the levy inside bills to exactly that price; with neither inside nothing changes")
 def t_rates_include_levy():
 	from kamra.api import _apply_country_defaults
@@ -11943,6 +12454,52 @@ def t_rates_include_levy():
 	finally:
 		frappe.db.rollback(save_point=sp)
 		frappe.clear_document_cache("Property", "EVAL Levy Hotel")
+
+
+@check("a stay exempt from the levy is billed without it, and stays equal to its bill when extended")
+def t_levy_exempt_billed():
+	from kamra.api import _apply_country_defaults
+	from kamra.folio import open_folio, post_room_night
+
+	sp = "levy_exempt_state"
+	frappe.db.savepoint(sp)
+	try:
+		values = {"property_name": "EVAL Exempt Hotel", "country": "Indonesia",
+		          "city": "Jakarta", "rates_include_tax": 1,
+		          "rates_include_levy": 1, "room_levy_percent": 10}
+		_apply_country_defaults(values)
+		prop = frappe.get_doc({"doctype": "Property", **values}).insert(ignore_permissions=True)
+		rt = frappe.get_doc({
+			"doctype": "Room Type", "property": prop.name,
+			"room_type_code": "STD", "room_type_name": "Standard",
+			"base_price": 331, "base_occupancy": 2,
+			"adults_capacity": 2, "children_capacity": 1,
+		}).insert(ignore_permissions=True)
+		guest = frappe.get_doc({"doctype": "Guest", "first_name": "Exempt Eval"}
+		                       ).insert(ignore_permissions=True)
+		res = frappe.get_doc({
+			"doctype": "Reservation", "property": prop.name, "room_type": rt.name,
+			"guest": guest.name, "status": "Confirmed", "adults": 2, "children": 0,
+			"check_in_date": "2033-10-10", "check_out_date": "2033-10-11", "levy_exempt": 1})
+		res.flags.allow_past_check_in = True
+		res.insert(ignore_permissions=True)
+		open_folio(res)
+		post_room_night(res, "2033-10-10")
+		res = frappe.get_doc("Reservation", res.name)
+		res.check_out_date = "2033-10-12"
+		res.save(ignore_permissions=True)
+		post_room_night(frappe.get_doc("Reservation", res.name), "2033-10-11")
+		levy = frappe.get_all("Folio Charge", filters={
+			"reservation": res.name, "charge_type": "Room Levy"}, pluck="amount")
+		assert not levy, levy
+		grand = float(frappe.db.get_value("Folio", {"reservation": res.name}, "grand_total"))
+		total = float(frappe.db.get_value("Reservation", res.name, "amount_after_tax"))
+		# 331 holds 10% levy: the exempt guest pays 331 / 1.1 a night
+		assert abs(total - 2 * 331 / 1.1) < 1e-5, total
+		assert abs(grand - total) < 1e-5, (grand, total)
+	finally:
+		frappe.db.rollback(save_point=sp)
+		frappe.clear_document_cache("Property", "EVAL Exempt Hotel")
 
 
 @check("night audit: seeded anomalies are flagged with a reason and rows, and wait for history (#558)")
@@ -12041,7 +12598,18 @@ def t_early_arrival_check_in():
 		ota = api.create_booking(P, RT, add_days(day, 2), add_days(day, 4), "Eval Early OTA",
 		                         phone="+91 70000 06403", booked_via="Booking.com",
 		                         ota_ref="EVAL-EA-6403", ota_total=9000)["reservation"]
-		_refused(api.check_in, ota, early_arrival=1, confirm_price=1, contains="fixed price")
+		# a fixed price stay (an OTA total) keeps that price for the nights
+		# sold and adds the early ones on top, once the new total is confirmed
+		ota_room = _ledger_room("L6403")
+		_refused(api.check_in, ota, early_arrival=1, room=ota_room,
+		         exc=api.PriceConfirmationRequired)
+		ota_quote = api.amend_stay_preview(ota, day, add_days(day, 4), early_arrival=1)
+		assert ota_quote["new_amount"] > 9000, ota_quote
+		api.check_in(ota, early_arrival=1, confirm_price=1, room=ota_room)
+		after = frappe.db.get_value("Reservation", ota,
+		                            ["status", "nights", "amount_after_tax"], as_dict=True)
+		assert after.status == "Checked In" and after.nights == 4, after
+		assert abs(after.amount_after_tax - ota_quote["new_amount"]) < 0.01, (ota_quote, after)
 		# a voucher's discount is on the whole stay, so its nights are all re-quoted
 		vou = api.create_booking(P, RT, add_days(day, 2), add_days(day, 4), "Eval Early Voucher",
 		                         phone="+91 70000 06404", voucher_code="EVAL10")["reservation"]
@@ -12302,6 +12870,351 @@ def t_card_network_agent_paths():
 	assert (bill().card_network, bill().card_last4) == (None, None), bill()
 
 
+@check("menu choices: the server prices and judges them, the line and the kitchen keep them, stock follows them")
+def t_menu_modifiers():
+	from kamra import inventory, menu_modifiers as mm, pos
+	outlet, dish = _eval_bill_outlet("Eval Choices")
+	beans = frappe.get_doc({"doctype": "Ingredient", "property": P, "ingredient_name": "Eval Choice Beans",
+	                        "uom": "g", "is_active": 1}).insert(ignore_permissions=True).name
+	inventory.receive_stock(P, outlet, [{"ingredient": beans, "qty": 500}])
+	ice = mm.save_modifier_group(outlet, "Ice", [{"option_name": "Normal"}, {"option_name": "Less"}],
+	                             items=[dish], required=1, sort_order=1)["name"]
+	extras = mm.save_modifier_group(
+		outlet, "Extras", [{"option_name": "Shot", "price": 60,
+		                    "ingredients": [{"ingredient": beans, "qty": 18}]},
+		                   {"option_name": "Caramel", "price": 50}],
+		items=[dish], multi=1, max_choices=1, sort_order=2)["name"]
+	pick = lambda g, n: frappe.db.get_value("Menu Modifier Option", {"modifier_group": g, "option_name": n}, "name")
+
+	# a compulsory group left open, and more than the limit, are refused before anything is written
+	for picks, why in (([], "choose Ice"),
+	                   ([pick(ice, "Normal"), pick(extras, "Shot"), pick(extras, "Caramel")], "at most 1")):
+		try:
+			pos.create_order(outlet, [{"menu_item": dish, "qty": 1, "modifiers": picks}], table_no="C1")
+		except frappe.ValidationError as e:
+			assert why in str(e), (why, e)
+		else:
+			raise AssertionError(f"choices accepted that should be refused: {why}")
+
+	# the till sends ids only; the line is the dish plus the choices, and keeps its own copy
+	o = pos.send_order(outlet, [{"menu_item": dish, "qty": 2, "rate": 1,
+	                             "modifiers": [pick(ice, "Less"), pick(extras, "Shot")]}],
+	                   property=P, table_no="C1")
+	line = frappe.get_doc("POS Order", o["order"]).items[0]
+	assert (line.rate, line.modifier_total, line.amount) == (360, 60, 720), (line.rate, line.modifier_total, line.amount)  # the dish is 300
+	assert o["fired_items"][0]["modifiers"] == ["Less", "Shot"], o["fired_items"]
+	kds = [q for q in pos.kitchen_queue(P, outlet) if q["name"] == o["order"]][0]
+	assert kds["items"][0]["modifiers"] == ["Less", "Shot"], kds["items"]
+	assert pos.bill_data(o["order"])["items"][0]["modifiers"] == ["Less", "Shot"]
+	assert frappe.db.get_value("Ingredient Stock", f"{outlet}::{beans}", "qty_on_hand") == 500 - 36, "the choice took no stock"
+
+	# a price finer than money is kept whole, and a voided line's choices count as waste
+	fine = mm.save_modifier_group(outlet, "Fine", [{"option_name": "Fils", "price": 0.125}],
+	                              items=[dish], sort_order=3)["name"]
+	o2 = pos.send_order(outlet, [{"menu_item": dish, "qty": 1, "modifiers": [
+		pick(ice, "Normal"), pick(fine, "Fils"), pick(extras, "Shot")]}], property=P, table_no="C2")
+	finer = frappe.get_doc("POS Order", o2["order"]).items[0]
+	assert abs(finer.modifier_total - 60.125) < 1e-6 and abs(finer.rate - 360.125) < 1e-6, (finer.rate, finer.modifier_total)
+	frappe.db.set_value("Ingredient", beans, "cost_per_unit", 10)
+	pos.void_item(o2["order"], finer.name, reason="eval spilled")
+	waste = [r for r in inventory.wastage_report(P, outlet)["lines"] if r["order_name"] == o2["order"]]
+	assert waste and waste[0]["value"] == 180, ("the choice's beans are not in the wastage value", waste)
+
+	# editing the price, then deleting the group, leaves the bill as it was sold
+	frappe.db.set_value("Menu Modifier Option", pick(extras, "Shot"), "price", 999)
+	frappe.db.set_value("Menu Item", dish, "price", 999)
+	mm.delete_modifier_group(extras)
+	pos.add_items(o["order"], [{"menu_item": dish, "qty": 1, "modifiers": [pick(ice, "Normal")]}])
+	rows = frappe.get_doc("POS Order", o["order"]).items
+	assert (rows[0].rate, rows[0].amount) == (360, 720), "a later price change re-priced a line already on the bill"
+	assert [c["name"] for c in mm.load(rows[0].modifiers)] == ["Less", "Shot"]
+	assert not frappe.db.exists("Menu Modifier Group", extras)
+	assert not frappe.db.count("Menu Modifier Option", {"modifier_group": extras})
+
+
+@check("kitchen stock: back-dated entries and a cancel keep the shelf and the summary agreeing")
+def t_stock_backdate_and_cancel():
+	from frappe.utils import add_days, add_to_date, now_datetime, nowdate
+
+	from kamra import inventory
+	outlet, _dish = _eval_bill_outlet("Eval Corrections")
+	cups = frappe.get_doc({"doctype": "Ingredient", "property": P, "ingredient_name": "Eval Correction Cups",
+	                       "uom": "pc"}).insert(ignore_permissions=True).name
+	ago = lambda hours: str(add_to_date(now_datetime(), hours=-hours))
+	shelf = lambda: frappe.db.get_value("Ingredient Stock", f"{outlet}::{cups}", "qty_on_hand")
+	inventory.adjust_stock(P, outlet, [{"ingredient": cups, "counted_qty": 40}], note="eval count",
+	                       posted_at=ago(24))
+	# goods that arrived before that count are already inside it
+	inventory.receive_stock(P, outlet, [{"ingredient": cups, "qty": 10}], posted_at=ago(48))
+	assert shelf() == 40, ("a delivery dated before the count moved today's stock", shelf())
+	got = inventory.receive_stock(P, outlet, [{"ingredient": cups, "qty": 5}])
+	assert shelf() == 45, shelf()
+	row = frappe.db.get_value("Ingredient Ledger Entry", {"batch_id": got["batch_id"]})
+	inventory.cancel_stock_entry(P, row, "eval: entered twice")
+	assert shelf() == 40, ("cancelling the delivery left", shelf())
+	rows = inventory.stock_summary(P, add_days(nowdate(), -7), nowdate(), outlet=outlet)["rows"]
+	ending = [r["ending"] for r in rows if r["ingredient"] == cups]
+	assert ending == [40], ("the summary disagrees with the shelf", ending)
+
+
+@check("kitchen stock: a bill closed without a kitchen ticket takes the dish and its choices")
+def t_unsent_lines_take_stock():
+	from kamra import inventory, menu_modifiers as mm, pos
+	from kamra import settings as st
+	outlet, dish = _eval_bill_outlet("Eval Held")
+	beans = frappe.get_doc({"doctype": "Ingredient", "property": P, "ingredient_name": "Eval Held Beans",
+	                        "uom": "g"}).insert(ignore_permissions=True).name
+	inventory.receive_stock(P, outlet, [{"ingredient": beans, "qty": 500}])
+	doc = frappe.get_doc("Menu Item", dish)
+	doc.set("recipe", [{"ingredient": beans, "qty": 18}])
+	doc.save(ignore_permissions=True)
+	group = mm.save_modifier_group(
+		outlet, "Held extras", [{"option_name": "Shot", "price": 60,
+		                         "ingredients": [{"ingredient": beans, "qty": 10}]}], items=[dish])["name"]
+	shot = frappe.db.get_value("Menu Modifier Option", {"modifier_group": group})
+	shelf = lambda: frappe.db.get_value("Ingredient Stock", f"{outlet}::{beans}", "qty_on_hand")
+	tills = st.get_setting(P, "use_cashier_tills")
+	st.save_settings(P, "finance", {"use_cashier_tills": 0})
+	try:
+		order = pos.create_order(outlet, [{"menu_item": dish, "qty": 2, "modifiers": [shot]}],
+		                         table_no="H1")["order"]
+		assert shelf() == 500, "an unsent bill took stock before it closed"
+		pos.pay_order(order, "Cash")
+		assert shelf() == 500 - 2 * (18 + 10), ("held then paid left", shelf())
+	finally:
+		st.save_settings(P, "finance", {"use_cashier_tills": tills})
+
+
+@check("POS refunds: never more than was paid, own stock comes back, the PIN follows the setting")
+def t_pos_refunds():
+	from kamra import inventory, pos, pos_refunds
+	from kamra import settings as st
+	outlet, dish = _eval_bill_outlet("Eval Refunds")
+	bottle = inventory.track_item_stock(dish, uom="bottle")["ingredient"]
+	inventory.receive_stock(P, outlet, [{"ingredient": bottle, "qty": 10}])
+	shelf = lambda: frappe.db.get_value("Ingredient Stock", f"{outlet}::{bottle}", "qty_on_hand")
+	tills = st.get_setting(P, "use_cashier_tills")
+	pins = frappe.db.get_value("Property", P, "require_cashier_pin")
+	st.save_settings(P, "finance", {"use_cashier_tills": 0})
+	frappe.db.set_value("Property", P, "require_cashier_pin", 0)
+	try:
+		order = pos.create_order(outlet, [{"menu_item": dish, "qty": 3}], table_no="R1")["order"]
+		pos.pay_order(order, "Cash")
+		paid = frappe.db.get_value("POS Order", order, "paid_amount")
+		assert paid > 0 and shelf() == 7, (paid, shelf())
+		row = frappe.get_doc("POS Order", order).items[0].name
+
+		def give(kind="whole", **kw):
+			return pos_refunds.refund_bill(order, kind, "Cash", "POS-REF-WRONG",
+			                               idempotency_key=frappe.generate_hash(length=16), **kw)
+
+		# someone who may approve, where the property asks no PIN: nothing to type
+		first = give("items", lines=[{"row": row, "qty": 1, "back_to_stock": 1}])
+		assert abs(first["amount"] - round(paid / 3, 2)) < 0.005 and shelf() == 8, (first, shelf())
+		frappe.db.set_value("Property", P, "require_cashier_pin", 1)
+		frappe.db.delete("Cashier PIN", {"name": "Administrator"})
+		_refused(give)
+		frappe.db.set_value("Property", P, "require_cashier_pin", 0)
+		give()
+		given = sum(frappe.get_all("POS Refund", filters={"pos_order": order}, pluck="amount"))
+		assert abs(given - paid) < 0.005, ("gave back", given, "of", paid)
+		_refused(give)
+		assert shelf() == 8, "an unticked refund moved stock"
+	finally:
+		frappe.db.set_value("Property", P, "require_cashier_pin", pins or 0)
+		st.save_settings(P, "finance", {"use_cashier_tills": tills})
+
+
+@check("kitchen stock: an entry dated further back than the hotel allows is refused")
+def t_stock_backdate_limit():
+	from frappe.utils import add_days, nowdate
+
+	from kamra import inventory, settings
+
+	outlet, _dish = _eval_bill_outlet("Eval Backdate Limit")
+	cups = inventory.save_ingredient(P, "Eval Limit Cups", "pc", cost_per_unit=10)["name"]
+	day = lambda back: f"{add_days(nowdate(), -back)} 12:00:00"
+	line = [{"ingredient": cups, "qty": 1}]
+	settings.save_settings(P, "finance", {"stock_backdate_days": 2})
+	try:
+		try:
+			inventory.receive_stock(P, outlet, line, posted_at=day(3))
+			raise AssertionError("a delivery dated three days back was accepted with a two day limit")
+		except frappe.ValidationError as e:
+			assert "cannot be dated before" in str(e), e
+		inventory.receive_stock(P, outlet, line, posted_at=day(2))
+		assert inventory.entry_limit(P) == {"earliest": str(add_days(nowdate(), -2))}
+	finally:
+		settings.save_settings(P, "finance", {"stock_backdate_days": 0})
+	inventory.receive_stock(P, outlet, line, posted_at=day(30))
+	held = frappe.db.get_value("Ingredient Stock", f"{outlet}::{cups}", "qty_on_hand")
+	assert held == 2, held
+
+
+@check("restaurant orders export: typed text cannot run as a spreadsheet formula")
+def t_orders_export_formulas():
+	import csv
+	import io
+
+	from kamra import pos
+
+	outlet, dish = _eval_bill_outlet("Eval Export Cells")
+	order = pos.create_order(outlet, [{"menu_item": dish, "qty": 1}], table_no="=1+1")["order"]
+	frappe.db.set_value("POS Order", order, "customer_name", "@SUM(A1)")
+	rows = list(csv.reader(io.StringIO(pos.orders_export(outlet)["csv"].lstrip("\ufeff"))))
+	mine = next(r for r in rows if r[0] == order)
+	assert (mine[6], mine[8]) == ("'=1+1", "'@SUM(A1)"), (mine[6], mine[8])
+	assert float(mine[14]) > 0, mine[14]
+@check("POS refunds on a rupiah hotel go back in whole rupiah and still add up to what was paid")
+def t_pos_refunds_whole_units():
+	from kamra import pos, pos_refunds
+	from kamra import settings as st
+	outlet, dish = _eval_bill_outlet("Eval Rupiah Refunds")
+	tills = st.get_setting(P, "use_cashier_tills")
+	was = frappe.db.get_value("Property", P, ["currency", "require_cashier_pin"], as_dict=True)
+	st.save_settings(P, "finance", {"use_cashier_tills": 0})
+	frappe.db.set_value("Property", P, {"currency": "IDR", "require_cashier_pin": 0})
+	frappe.clear_document_cache("Property", P)
+	try:
+		order = pos.create_order(outlet, [{"menu_item": dish, "qty": 3}], table_no="R2")["order"]
+		pos.apply_discount(order, 50, "regular")
+		pos.pay_order(order, "Cash")
+		paid = frappe.db.get_value("POS Order", order, "paid_amount")
+		assert paid == 892.5, paid
+		row = frappe.get_doc("POS Order", order).items[0].name
+
+		def give():
+			return pos_refunds.refund_bill(
+				order, "items", "Cash", "POS-REF-WRONG", lines=[{"row": row, "qty": 1}],
+				idempotency_key=frappe.generate_hash(length=16))["amount"]
+
+		given = [give(), give(), give()]
+		assert given == [298, 298, 296.5], ("a third of 892.50 each time", given)
+	finally:
+		frappe.db.set_value("Property", P, {
+			"currency": was.currency, "require_cashier_pin": was.require_cashier_pin or 0})
+		frappe.clear_document_cache("Property", P)
+		st.save_settings(P, "finance", {"use_cashier_tills": tills})
+
+
+@check("a stay in one room takes that room's unit and the whole-property unit, not the other rooms")
+def t_room_stay_competition():
+	from kamra.siu.availability import availability
+	RP = "EVAL Room Stay Unit"
+	bed, _villa, rooms = _inv_property(RP, "RSU", rooms=3)
+	whole = frappe.db.get_value("Sellable Unit", {"property": RP, "unit_kind": "whole_property"}, "name")
+	assert whole, "no whole-property unit for the villa type"
+	# The whole-property unit lists the rooms it uses (a unit can say so: the form allows it). Its links are the
+	# older rows (get_all returns the newest first), so a "last link wins" lookup used to count a stay in one room against the whole unit.
+	unit = frappe.get_doc("Sellable Unit", whole)
+	for room in rooms:
+		unit.append("physical_rooms", {"room": room})
+	unit.save(ignore_permissions=True)
+	frappe.db.sql("UPDATE `tabSellable Unit Room` SET creation = '2000-01-01 00:00:00' WHERE parent = %s", whole)
+	ci, co = add_days(nowdate(), 80), add_days(nowdate(), 82)
+	stay = _stay(RP, bed, ci, co, room=rooms[0], name="Room Stay Unit")
+	# a stay that names only its room, as an imported or older one does
+	frappe.db.set_value("Reservation", stay.name, "sellable_unit", None)
+	own = {r: frappe.db.get_value("Sellable Unit Room", {"room": r, "parent": ("!=", whole)}, "parent") for r in rooms}
+	sold = {row["siu"]: row["sellable"] for row in availability(RP, check_in_date=ci, check_out_date=co)}
+	assert sold[own[rooms[0]]] == 0, ("the booked room is still for sale", sold)
+	assert sold[own[rooms[1]]] == 1 and sold[own[rooms[2]]] == 1, ("a stay in one room closed the other rooms", sold)
+	assert sold[whole] == 0, ("the whole property is still for sale over a booked room", sold)
+
+@check("a night added to an OTA-priced stay is added to its total")
+def t_ota_total_follows_dates():
+	from kamra import api
+	rt, _rooms = _t300_rooms("OTAD")
+	start = add_days(nowdate(), 50)
+	name = api.create_booking(P, rt, start, add_days(start, 2), "Eval Ota Longer",
+	                          phone="+91 70000 31104", adults=2, booked_via="Agoda",
+	                          ota_ref="EVAL-OTA-31104", ota_total=7000)["reservation"]
+	shown = api.amend_stay_preview(name, start, add_days(start, 3))
+	assert shown["needs_confirmation"] and shown["new_amount"] > 7000, shown
+	_refused(api.amend_stay, name, start, add_days(start, 3),
+	         exc=api.PriceConfirmationRequired)
+	api.amend_stay(name, start, add_days(start, 3), confirm_price=1)
+	res = frappe.get_doc("Reservation", name)
+	assert abs(float(res.amount_after_tax) - shown["new_amount"]) < 0.01, res.amount_after_tax
+	nights = sum(float(n.rate) * (1 + float(n.gst_rate) / 100) for n in res.night_rates)
+	assert abs(float(res.amount_after_tax) - nights) < 0.05, (res.amount_after_tax, nights)
+
+
+@check("a charge posted by hand is never a \"Discount\": it would add to the bill")
+def t_no_discount_charge():
+	from frappe.utils import flt
+	from kamra import api
+	from kamra.folio import open_folio
+	g = _guest("Eval Discount Charge", "+91 70000 00991")
+	res = _res(g, "2037-11-09", "2037-11-10", ROOM)
+	res.status = "Checked In"
+	res.save(ignore_permissions=True)
+	folio = open_folio(res)
+	before = flt(frappe.db.get_value("Folio", folio, "balance"))
+	for call, target in ((api.add_folio_charge, folio), (api.post_stay_charge, res.name)):
+		try:
+			call(target, "Discount", "eval promo", 500)
+			raise AssertionError("a Discount charge was posted")
+		except frappe.ValidationError as e:
+			assert "allowance" in str(e), str(e)
+	assert flt(frappe.db.get_value("Folio", folio, "balance")) == before, "the bill moved"
+
+
+@check("a room move that kept the price keeps it when the stay is extended")
+def t_moved_price_survives_extension():
+	from kamra import api
+	rt, (room, _) = _t300_rooms("KPST")
+	better, (upgrade, _) = _t300_rooms("KPUP")
+	frappe.db.set_value("Room Type", better, "base_price", 6000)
+	start = add_days(nowdate(), 40)
+	name = api.create_booking(P, rt, start, add_days(start, 2), "Eval Free Upgrade",
+	                          phone="+91 70000 31103", adults=2)["reservation"]
+
+	def rates():
+		doc = frappe.get_doc("Reservation", name)
+		return [float(n.rate) for n in sorted(doc.night_rates, key=lambda n: str(n.stay_date))]
+
+	booked = rates()
+	api.move_reservation(name, upgrade, reason="eval free upgrade", confirm_price=1,
+	                     rate_mode="source")
+	api.amend_stay(name, start, add_days(start, 3), confirm_price=1)
+	after = rates()
+	assert after[:2] == booked, f"booked nights re-priced: {booked} became {after[:2]}"
+	assert after[2] > booked[0], f"the added night is not at the new room's rate: {after}"
+
+
+@check("check-in says what is still to pay after a down payment")
+def t_checkin_left_to_pay():
+	from kamra import api
+	from kamra.checkin import _billing
+	rt, _rooms = _t300_rooms("LTPY")
+	name = api.create_booking(P, rt, nowdate(), str(add_days(nowdate(), 1)),
+	                          "Eval Down Payment", phone="+91 70000 31102", adults=2)["reservation"]
+	api.record_advance(name, 1000)
+	res = frappe.get_doc("Reservation", name)
+	shown = _billing(res)
+	want = float(res.amount_after_tax) - 1000
+	assert abs(float(shown["advance_paid"]) - 1000) < 0.01, shown["advance_paid"]
+	assert abs(float(shown["balance_due"]) - want) < 0.01, \
+		f"left to pay {shown['balance_due']}, expected {want}"
+
+
+@check("walk-in books the extra guest it was quoted with")
+def t_walk_in_party():
+	from kamra import api
+	rt, (_busy, free) = _t300_rooms("TWIP")
+	frappe.db.set_value("Room Type", rt, "max_extra_beds", 1)
+	out = api.walk_in(P, rt, free, add_days(nowdate(), 1), "Eval Walk Party",
+	                  phone="+91 70000 31101", adults=3, defer_check_in=1,
+	                  over_capacity_guests=1, over_capacity_charge=800,
+	                  over_capacity_reason="eval extra bed")
+	res = frappe.get_doc("Reservation", out["reservation"])
+	assert (res.over_capacity_guests, float(res.over_capacity_charge)) == (1, 800.0), \
+		(res.over_capacity_guests, res.over_capacity_charge)
+	assert abs(float(out["amount_after_tax"]) - float(res.amount_after_tax)) < 0.01, out
+	assert float(res.amount_after_tax) > 4000 * 1.05 + 800 - 0.01, res.amount_after_tax
+
+
 def execute():
 	global RT, ROOM
 	# frappe.locale.get_locale_value crashes (UnboundLocalError) when no
@@ -12319,7 +13232,7 @@ def execute():
 		RT, ROOM = setup()
 		for fn in (t1, t2, t3, t3b, t3c, t3d, t3f, t3g, t3h, t530, t3i, t3j, t4,
 		           t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16,
-		           t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28,
+		           t17, t18, t19, t20, t21, t22, t23, t24, t_crs_search_currency, t_crs_trip_total, t_trip_advance_rounding, t25, t26, t27, t28,
 		           t29, t30, t31, t32, t33, t34, t35, t36, t37, t38, t39, t39b, t39c, t39d,
 		           t40, t41, t42, t43, t44, t45, t46, t47, t47b, t47c, t47d, t48,
 		           t49, t50, t51, t53, t54, t55, t56, t57, t58, t59, t60, t61,
@@ -12343,7 +13256,7 @@ def execute():
 		           t370, t371, t372, t373, t374, t375, t376,
 		           t217, t260, t261, t262, t263, t264,
 		           t380, t381, t382, t383, t384, t536, t385, t386, t387, t388, t_nicaragua_pack,
-		           t_philippines_pack,
+		           t_philippines_pack, t_voucher_levy_bill,
 		           t_concurrency_guards, t_safe_deposit_race, t_service_account_scope,
 		           t_app_pairing, t_ai_guest_booking, t_ar_settle_idempotent, t_ar_settle_race,
 		           t_ar_balance_from_entries,
@@ -12351,13 +13264,25 @@ def execute():
 		           t_cash_count, t_export_gl, t_gl_stamp, t_mcp_occupancy_on_books,
 		           t_mcp_correct, t_mcp_refund,
 		           t_ar_tax_withheld,
+		           t_capacity_roomless_stays,
 		           t_mcp_transfer, t_no_show_credit, t_pos_till_with_tax,
 		           t_pos_outlet_bank_transfer_qris,
 		           t_capacity_rooms_out_of_sale, t_night_prices_book, t_night_prices_total,
+		           t_night_prices_saved_stay, t_change_booking_guest,
+		           t_blacklisted_number_books_typed_name,
+		           t_change_guest_online_companions,
 		           t_night_prices_refused, t_folio_no_close_in_house,
-		           t_rates_include_levy,
+		           t_extra_guest_tax_inside,
+		           t_rates_include_levy, t_levy_exempt_billed, t_pos_outlet_levy, t_pos_outlet_receipt,
 		           t_audit_anomalies, t_early_arrival_check_in,
-		           t_ota_contact_never_drops_booking, t_card_network, t_card_network_agent_paths):
+		           t_ota_contact_never_drops_booking, t_card_network, t_card_network_agent_paths,
+		           t_menu_modifiers, t_kitchen_stock_pick_and_level, t_banquet_issue_indent,
+		           t_banquet_indent_outlet_shelf, t_kitchen_stock_foreign_outlet,
+		           t_stock_cost_average, t_stock_backdate_and_cancel,
+		           t_unsent_lines_take_stock, t_pos_refunds,
+		           t_pos_refunds_whole_units, t_room_stay_competition,
+		           t_meal_plan_tax_inside, t_stock_backdate_limit,
+		           t_orders_export_formulas, t_walk_in_party, t_checkin_left_to_pay, t_moved_price_survives_extension, t_no_discount_charge, t_ota_total_follows_dates):
 			fn()
 	finally:
 		frappe.flags.kamra_checkin_steps_off = False

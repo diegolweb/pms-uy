@@ -22,7 +22,7 @@ FRONT_DESK = {"arrivals", "departures", "in_house", "no_shows_cancels",
 HK = {"hk_tasks", "room_status", "lost_found", "laundry_orders"}
 OPS = {"service_tickets"}
 FO_EXTRA = {"shift_handover", "early_departures"}
-FNB = {"pos_orders", "pos_items", "kitchen_times"}
+FNB = {"pos_orders", "pos_items", "pos_refunds", "kitchen_times"}
 
 # role -> (report tools, custom-report datasets, packs) it must get, exactly
 EXPECTED = {
@@ -108,7 +108,7 @@ class AgentReportAccessTestCase(AuditTestCase):
 			self.assertFalse(desk & money, pack)
 			self.assertIn("qty", desk)
 		self.assertIn("covers", columns("Front Desk", "fnb"))
-		self.assertTrue({"grand_total", "amount"} <= columns("Finance", "fnb"))
+		self.assertLessEqual({"grand_total", "amount"}, columns("Finance", "fnb"))
 
 	def test_housekeeping_pack_runs_every_section(self):
 		email = "ut.reports.housekeeping@test.local"

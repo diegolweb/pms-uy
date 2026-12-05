@@ -499,6 +499,8 @@ export interface BookingOptions {
   }[]
   property: {
     sell_message: string | null
+    /** 0 when the hotel sells no day-use (hourly) stays */
+    offer_day_use?: 0 | 1
     free_cancel_days: number
     cancellation_fee: "None" | "First Night" | "Full Stay"
     no_show_charge: "None" | "First Night" | "Full Stay"
@@ -507,6 +509,9 @@ export interface BookingOptions {
     pets_allowed: 0 | 1
     pet_charge: number
     pet_charge_basis: "Per stay" | "Per night"
+    /** the property charges a room levy (city tax) the desk can waive per stay */
+    has_levy: 0 | 1
+    room_levy_label: string
     /** the property's standard times, HH:MM */
     checkin_time: string
     checkout_time: string
@@ -614,6 +619,8 @@ export interface QuoteParams {
   /** where the guest lives, where the country taxes by it (vocabulary
    *  asks_residence): "1" lives there, "0" does not */
   tax_resident?: "1" | "0"
+  /** 1 = this stay pays no room levy (city tax) */
+  levy_exempt?: number
   /** nights the desk priced by hand; the rest are priced by Kamra */
   night_prices?: NightPrice[]
 }
@@ -1410,6 +1417,9 @@ export interface KitchenIndent {
     category: string | null
     uom: string
     required: number
+    /** What this function has already had off the shelf, and what is left. */
+    issued: number
+    to_issue: number
     on_hand: number
     short_by: number
     cost: number
@@ -1653,8 +1663,9 @@ export const banquet = {
     }>("kamra.banquet.compose_menu", { function: fn, menu, picks }),
 
   // the kitchen, and the night itself
-  indent: (fn: string) =>
-    call<KitchenIndent>("kamra.banquet.kitchen_indent", { function: fn }),
+  /** `outlet` counts on hand and short on that outlet's shelf only. */
+  indent: (fn: string, outlet?: string) =>
+    call<KitchenIndent>("kamra.banquet.kitchen_indent", { function: fn, ...(outlet ? { outlet } : {}) }),
   issueIndent: (fn: string, outlet: string) =>
     call<{ ok: boolean; issued: number }>("kamra.banquet.issue_indent", {
       function: fn,

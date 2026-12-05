@@ -48,14 +48,17 @@ import CheckOutDialog from "../components/CheckOutDialog"
 import CheckInDialog from "../components/CheckInDialog"
 import StayInstructions from "../components/StayInstructions"
 import OtaMessagesCard from "../components/OtaMessagesCard"
-import { cur, moneyLocale } from "../lib/money"
-import { t as translate, useUILanguage } from "../lib/i18n"
+import StayRates from "../components/StayRates"
+import ChangeGuestDialog from "../components/ChangeGuestDialog"
+import { useAuth } from "../lib/auth"
+import { cur, fmtAmount } from "../lib/money"
+import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { momentParts } from "../lib/localDates"
 import { isoDate } from "../lib/stay"
 import type { PlatformCollection } from "../lib/api"
 
 const inr = (n: number) =>
-  `${cur()}` + Number(n || 0).toLocaleString(moneyLocale(), { maximumFractionDigits: 0 })
+  `${cur()}` + fmtAmount(n || 0)
 
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
 function CollectionNotice({ c, lang }: { c: PlatformCollection; lang: string }) {
@@ -258,6 +261,8 @@ export default function ReservationDetail({
   const [reinstated, setReinstated] = useState<string[]>([])
   const [reverseKeys, setReverseKeys] = useState<string | null>(null)
   const [changingRoom, setChangingRoom] = useState(false)
+  const [changingGuest, setChangingGuest] = useState(false)
+  const { allowed } = useAuth()
   const [declineReason, setDeclineReason] = useState("")
 
   const refresh = useCallback(() => {
@@ -546,7 +551,7 @@ export default function ReservationDetail({
             <Field label={translate("Nights")} value={d.nights} />
             <Field
               label={translate("Guests")}
-              value={`${d.adults} adult${d.adults === 1 ? "" : "s"}${
+              value={`${tn(d.adults, "{n} adult", "{n} adults")}${
                 d.children ? ` · ${d.children} child` : ""
               }`}
             />
@@ -567,6 +572,7 @@ export default function ReservationDetail({
               <Field label={translate("Pre-check-in")} value={d.precheckin_status} />
             )}
           </dl>
+          <StayRates reservation={name} onSaved={() => { refresh(); reload() }} />
           {d.booked_check_out_date && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
               {translate("Left early: booked to {date}.", { date: d.booked_check_out_date })}
@@ -625,13 +631,24 @@ export default function ReservationDetail({
           icon={<User className="size-4" />}
           title={translate("Guest")}
           action={
-            d.guest ? (
-              <Link
-                to={`/guests/${encodeURIComponent(d.guest.name)}`}
-                onClick={onClose}
-                className="text-xs font-medium text-brand-700 hover:underline"
-              >{translate("Guest journey →")}</Link>
-            ) : undefined
+            <span className="flex items-center gap-3">
+              {/* before check-in only: a different person arrived for the booking */}
+              {!["Checked In", "Checked Out", "Cancelled", "No Show"].includes(d.status) &&
+                allowed("Reservation", "handle_stays", ["Front Desk", "Hotel Admin"]) && (
+                  <button
+                    type="button"
+                    className="text-xs font-medium text-brand-700 hover:underline"
+                    onClick={() => setChangingGuest(true)}
+                  >{translate("Change guest")}</button>
+                )}
+              {d.guest && (
+                <Link
+                  to={`/guests/${encodeURIComponent(d.guest.name)}`}
+                  onClick={onClose}
+                  className="text-xs font-medium text-brand-700 hover:underline"
+                >{translate("Guest journey →")}</Link>
+              )}
+            </span>
           }
         >
           {d.guest ? (
@@ -643,7 +660,7 @@ export default function ReservationDetail({
                 label={translate("History")}
                 value={
                   d.guest.stays > 0
-                    ? `${d.guest.stays} stay${d.guest.stays === 1 ? "" : "s"}${
+                    ? `${tn(d.guest.stays, "{n} stay", "{n} stays")}${
                         d.guest.last_stay ? ` · last ${d.guest.last_stay}` : ""
                       }`
                     : "First stay"
@@ -962,6 +979,20 @@ export default function ReservationDetail({
             setCheckingOut(false)
             onClose()
             navigate("/", { state: { checkout: resName } })
+          }}
+        />
+      )}
+      {changingGuest && (
+        <ChangeGuestDialog
+          reservation={d.name}
+          guestName={d.guest?.full_name ?? ""}
+          guestPhone={d.guest?.phone}
+          onlineCheckIn={["Submitted", "Verified"].includes(d.precheckin_status ?? "")}
+          onClose={() => setChangingGuest(false)}
+          onDone={() => {
+            setChangingGuest(false)
+            refresh()
+            reload()
           }}
         />
       )}

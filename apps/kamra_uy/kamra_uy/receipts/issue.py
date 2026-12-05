@@ -38,6 +38,9 @@ DOCTYPE = "UY Receipt"
 LOG_TITLE = "kamra_uy: recibo del cobro de la reserva sin emitir"
 _SAVEPOINT = "kamra_uy_receipt"
 _QUIET = ("in_import", "in_install", "in_migrate", "in_patch")
+# HR-427 (D-HR-112): lo pone el aviso del enlace pagado con el huésped ya alojado (payments.webhook) mientras
+# core lo asienta
+STAY_LINK_FLAG = "kamra_uy_recibo_enlace_alojado"
 # el contador de la serie de cada Property, en tabSeries (la tabla de las series de Frappe; varchar(100))
 _SERIES = "kamra_uy.receipt:"
 # lo que el Error Log del recibo sin emitir le dice al barrido, y lo que el barrido anota al resolverlo
@@ -60,7 +63,8 @@ def on_folio_update(doc, method=None) -> None:
 		return
 	status = frappe.db.get_value("Reservation", doc.reservation, "status")
 	for row in new:
-		kind = model.kind_for(row.payment_kind, row.amount, status)
+		kind = model.kind_for(row.payment_kind, row.amount, status,
+		                      enlace_alojado=bool(frappe.flags.get(STAY_LINK_FLAG)))
 		if not kind:
 			continue
 		refund_of = _receipt_refunded(doc, row) if kind == model.REFUND else None

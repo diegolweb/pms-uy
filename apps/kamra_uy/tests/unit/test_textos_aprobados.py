@@ -62,6 +62,18 @@ def test_los_textos_de_hr413_estan_completos_en_los_tres_idiomas_y_fuera_de_los_
 		assert "{importe}" in texts.PAGO[idioma]["intro_pago"] and "{hotel}" in texts.PAGO[idioma]["asunto_pago"], idioma
 
 
+def test_los_textos_de_hr427_estan_completos_en_los_tres_idiomas_y_fuera_de_los_aprobados() -> None:
+	# HR-427 (D-HR-112): el título y la entrada del «pago» al huésped ya alojado, con su fuente (D-HR-48: se listan)
+	assert texts.ALOJADO_FUENTE == "HR-427"
+	claves = {"titulo_alojado", "intro_alojado"}
+	assert not claves & (set(texts.TEXTOS["es"]) | set(texts.PAGO["es"])), "un texto nuevo no se mezcla con los otros"
+	for idioma in ("es", "pt", "en"):
+		assert set(texts.ALOJADO[idioma]) == claves, idioma
+		assert all(v.strip() for v in texts.ALOJADO[idioma].values()), idioma
+		assert "{importe}" in texts.ALOJADO[idioma]["intro_alojado"], idioma
+		assert "confirm" not in texts.ALOJADO[idioma]["intro_alojado"].lower(), idioma
+
+
 def test_cada_texto_del_correo_lleva_su_fuente() -> None:
 	assert set(texts.FUENTES) == set(texts.TEXTOS["es"])
 	assert set(texts.FUENTES.values()) == {"HR-175", "D-HR-48"}

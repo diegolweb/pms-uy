@@ -40,6 +40,8 @@ MODULES = [
     ("api", "Core (front desk, folios, guests, rooms)", ""),
     ("booking_requests", "Request to Book (accept / decline)", ""),
     ("pos", "Restaurant POS & kitchen", ""),
+    ("pos_refunds", "POS refunds (money back on a paid outlet bill)",
+     "Refunds need the approve right, or an approver's user and cashier PIN; AI agents are refused. A repeated idempotency_key pays once."),
     ("onboarding", "Setup checklist (finish setting up a property)", ""),
     ("rates", "Rates (rate calendar, what moves a rate)", "These explain a price; they never set one. The quote is the only source of a charge."),
     ("tickets", "Service tickets (assign, resolve, timeline)", ""),
@@ -147,13 +149,13 @@ def literal(node):
 
 def perm_roles(doctype, ptype):
     """Default roles for a permission type: the doctype JSON's DocPerm."""
-    import json
     import os
     slug = doctype.replace(" ", "_").lower()
     path = os.path.join(os.path.dirname(__file__), "..", "kamra", "kamra", "doctype",
                         slug, slug + ".json")
     try:
-        perms = json.load(open(path)).get("permissions", [])  # nosemgrep: frappe-security-file-traversal -- path is derived from the app source tree, not from user input
+        with open(path) as f:  # nosemgrep: frappe-security-file-traversal -- path is derived from the app source tree, not from user input
+            perms = json.load(f).get("permissions", [])
     except OSError:
         return []
     return [p["role"] for p in perms if p.get(ptype) and not p.get("permlevel")]

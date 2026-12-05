@@ -21,7 +21,8 @@
   "last_sender",
   "is_closed",
   "no_reply_needed",
-  "notified_count"
+  "notified_count",
+  "notified_guest_at"
  ],
  "fields": [
   {
@@ -118,6 +119,14 @@
    "label": "Notified Count",
    "read_only": 1,
    "description": "Messages already announced in the bell."
+  },
+  {
+   "fieldname": "notified_guest_at",
+   "fieldtype": "Datetime",
+   "label": "Guest Message Notified At",
+   "read_only": 1,
+   "hidden": 1,
+   "description": "Channex's time (UTC) of the last guest message announced in the bell: a higher message count with no newer guest message is not a new message (HR-428)."
   }
  ],
  "permissions": [
@@ -158,7 +167,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-11-26 22:00:00.000000",
- "modified": "2026-11-26 22:00:00.000000",
+ "modified": "2026-12-05 04:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

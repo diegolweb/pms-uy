@@ -104,25 +104,46 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 	"""(estado, detalle sin datos personales, qué hacer si lo tiene que revisar Finanzas)."""
 	if not folio:
 		return NEEDS_ATTENTION, f"folio_not_found: {event['folio'][:140]}", texts.ACTION_NO_FOLIO
+	from kamra_uy.payments import link_page
+
 	currency = (frappe.get_cached_value("Property", prop, "currency") or "").upper()
 	if currency != event["currency"]:
+		link_page.forget_payer_email_of(folio, event)  # HR-427: ese pago no se asienta, su correo no se usa
 		return NEEDS_ATTENTION, f"currency {event['currency']} != {currency or '-'}", texts.ACTION_CURRENCY
 	if event["type"] == "payment.approved" and _booking_status(folio) in LATE:
 		return _late_payment(folio, payload, headers, event)
 	if frappe.db.get_value("Folio", folio, "status") == "Closed":
+		link_page.forget_payer_email_of(folio, event)  # HR-427: ídem
 		return NEEDS_ATTENTION, "folio_closed", texts.ACTION_FOLIO_CLOSED
 
 	from kamra import payments
 
 	kind = event["type"]
 	if kind == "payment.approved":
+		from kamra_uy.notifications import confirmation
+
 		antes = _booking_status(folio)  # HR-413 (C-2): antes de asentar, que la retenida la confirma el propio pago
-		out = payments.handle_webhook(GATEWAY, payload, headers)
-		if out.get("ignored"):
-			return NEEDS_ATTENTION, "ignored by the gateway door", texts.ACTION_NO_FOLIO
-		_remember_payer(folio, event)
-		if out.get("posted") and antes == "Confirmed":
-			_mail_the_payment(folio, event)
+		# HR-427: sin correo del huésped, el de quien pagó en «Pagar tu reserva»: su confirmación o su «pago», con el
+		# recibo, van a él (el gancho de la reserva que confirma una retenida y _mail_the_payment)
+		quien_paga = link_page.payer_email_for(folio, event["link_id"])
+		from kamra_uy.receipts import issue
+
+		with confirmation.al_pagador(frappe.db.get_value("Folio", folio, "reservation"), quien_paga):
+			# HR-427 (D-HR-112): con el huésped ya alojado, la línea del enlace también lleva recibo (receipts.model)
+			frappe.flags[issue.STAY_LINK_FLAG] = antes == "Checked In"
+			try:
+				out = payments.handle_webhook(GATEWAY, payload, headers)
+			finally:
+				frappe.flags[issue.STAY_LINK_FLAG] = False
+			if out.get("ignored"):
+				if quien_paga:
+					link_page.forget_payer_email(folio)  # HR-427: core no lo asienta; su correo no se usa
+				return NEEDS_ATTENTION, "ignored by the gateway door", texts.ACTION_NO_FOLIO
+			_remember_payer(folio, event)
+			if out.get("posted") and antes in ("Confirmed", "Checked In"):
+				_mail_the_payment(folio, event, antes)
+		if quien_paga:
+			link_page.forget_payer_email(folio)
 		return (APPLIED, "posted" + _charged_note(event), None) if out.get("posted") else \
 			(DUPLICATE, "payment already posted", None)
 
@@ -148,11 +169,12 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 	return NEEDS_ATTENTION, f"chargeback posted: {left:.2f}", texts.ACTION_CHARGEBACK
 
 
-def _mail_the_payment(folio: str, event: dict) -> None:
+def _mail_the_payment(folio: str, event: dict, antes: str = "Confirmed") -> None:
 	"""HR-413 (C-2, el fundador, 03-12): el enlace o la tarjeta de la web que paga una reserva que ya estaba confirmada
 	manda al huésped el correo de ese pago, con su recibo (kamra_uy.notifications.pago.tras_pago: nunca lanza). La línea
 	es la de la referencia del pago (kamra.payments.settle_payment_link: una por referencia y folio). La que confirma una
-	retenida ya lleva su confirmación (confirmation.on_reservation_update): aquí no pasa."""
+	retenida ya lleva su confirmación (confirmation.on_reservation_update): aquí no pasa. HR-427 (el fundador, 05-12): con el
+	huésped ya alojado (`antes` Checked In), también: su «pago» con el recibo (pago.ENLACE_ALOJADO)."""
 	from kamra_uy.notifications import pago
 
 	reservation = frappe.db.get_value("Folio", folio, "reservation")
@@ -160,7 +182,7 @@ def _mail_the_payment(folio: str, event: dict) -> None:
 	                                             "reference": event["payment_id"], "payment_kind": ["!=", "Refund"]},
 	                           "name")
 	if reservation:
-		pago.tras_pago(reservation, "Confirmed", fila)
+		pago.tras_pago(reservation, pago.ENLACE_ALOJADO if antes == pago.ALOJADO else "Confirmed", fila)
 
 
 def _remember_payer(folio: str, event: dict) -> None:
@@ -197,6 +219,9 @@ def _late_payment(folio: str, payload: bytes, headers: dict, event: dict) -> tup
 	if out.get("ignored"):
 		return NEEDS_ATTENTION, "ignored by the gateway door", texts.ACTION_NO_FOLIO
 	_remember_payer(folio, event)
+	from kamra_uy.payments import link_page
+
+	link_page.forget_payer_email(folio)  # HR-427: una reserva que ya no lo esperaba no manda el correo del pago
 	if not out.get("posted"):
 		return DUPLICATE, "payment already posted", None
 	return NEEDS_ATTENTION, "late payment: posted", texts.ACTION_LATE_PAYMENT

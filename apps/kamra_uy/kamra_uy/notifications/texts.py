@@ -395,6 +395,27 @@ PAGO = {
 }
 
 
+# HR-427 (D-HR-112, el fundador, 05-12: «Opcion 1»), los textos NUEVOS del correo «pago» al huésped ya alojado que paga
+# el enlace de recepción en «Pagar tu reserva»: el título y la entrada, sin «tu reserva está confirmada». Como PAGO,
+# aparte de los aprobados (TEXTOS): fuente «HR-427», D-HR-48 (no esperan su OK; se listan para su tanda de textos).
+# «{importe}», como en PAGO.
+ALOJADO_FUENTE = "HR-427"
+ALOJADO = {
+	"es": {
+		"titulo_alojado": "Pago recibido",
+		"intro_alojado": "Recibimos tu pago de {importe}. Estos son los datos de tu estadía.",
+	},
+	"pt": {
+		"titulo_alojado": "Pagamento recebido",
+		"intro_alojado": "Recebemos o seu pagamento de {importe}. Estes são os dados da sua estadia.",
+	},
+	"en": {
+		"titulo_alojado": "Payment received",
+		"intro_alojado": "We have received your payment of {importe}. Here are the details of your stay.",
+	},
+}
+
+
 # HR-419 (el fundador, 04-12: «2 sí, el botón»), los textos NUEVOS del correo del enlace de pago (el botón «Enviar por
 # correo» del panel de la reserva y del folio: kamra_uy.notifications.enlace). Como PAGO, aparte de los aprobados
 # (TEXTOS): fuente «HR-419», D-HR-48 (no esperan su OK; se listan para su tanda de textos). «{hotel}», el nombre de la

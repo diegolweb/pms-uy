@@ -37,13 +37,16 @@ class FakeMessages:
 			{"rate_plan_id": None, "settings": {"listing_id": "casa-sin-mapear"}}]}
 
 	def thread(self, tid, *, count=1, sender="guest", provider="BookingCom", booking=None,
-	           prop="prop-ut", meta=None, channel=None) -> None:
+	           prop="prop-ut", meta=None, channel=None, at=None) -> None:
+		"""The thread with `count` messages, the last one `sender`'s at `at`
+		(by default a minute per message: a new message, a later time)."""
+		at = at or f"2026-11-26T12:{min(count, 59):02d}:00.000000"
 		self.threads[tid] = {"type": "message_thread", "id": tid, "attributes": {
 			"title": "Lucía Inventada", "is_closed": False, "provider": provider,
 			"message_count": count, "inserted_at": "2026-11-20T10:00:00.000000",
-			"last_message_received_at": "2026-11-26T12:00:00.000000",
+			"last_message_received_at": at,
 			"last_message": {"message": SECRET, "attachments": [], "sender": sender,
-			                 "inserted_at": "2026-11-26T12:00:00.000000"}, "meta": meta},
+			                 "inserted_at": at}, "meta": meta},
 			"relationships": {"property": {"data": {"type": "property", "id": prop}},
 			                  "booking": {"data": {"type": "booking", "id": booking} if booking else None},
 			                  "channel": {"data": {"type": "channel", "id": channel} if channel else None}}}
@@ -141,6 +144,53 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		for row in frappe.get_all(cmsg.DT, filters={"property": self.property}, fields=["*"]):
 			self.assertNotIn(SECRET, json.dumps(row, default=str))
 		self.assertNotIn(SECRET, logs[0].error)
+
+	def test_a_higher_count_with_the_same_guest_message_is_no_new_message(self):  # HR-428
+		"""Booking.com's "no reply needed" (the assistant marks it) raises
+		Channex's message_count with no new message: no bell, no turn for the
+		assistant, the mark stays. A later guest message rings once; a thread
+		indexed before HR-428 does not ring for its old message."""
+		told = []
+		later = "2026-12-04T16:38:42.123456"
+		self.fake.thread(self.th("bdc"), count=1)
+		self.pull()  # the quiet first pass
+
+		def bump(tid, count, received):
+			"""Channex after a mark: the count and the list's times move, the last message does not."""
+			self.fake.threads[tid]["attributes"].update(message_count=count, last_message_received_at=received)
+
+		with patch("kamra.assistant_conversations.ota_guest_message",
+		           side_effect=lambda *a, **k: told.append(a[4]) or True):
+			self.fake.thread(self.th("p"), count=5, at=later)  # her "thanks"
+			self.assertEqual(self.pull()["rang"], 1)
+			frappe.db.set_value(cmsg.DT, self.th("p"), "no_reply_needed", 1)  # the assistant marked it
+			for n, received in ((6, "2026-12-04T21:32:10.000000"), (7, "2026-12-04T21:36:12.000000")):
+				bump(self.th("p"), n, received)
+				self.assertEqual(self.pull()["rang"], 0)
+			row = frappe.db.get_value(cmsg.DT, self.th("p"), ["message_count", "no_reply_needed",
+			                                                  "notified_guest_at"], as_dict=True)
+			self.assertEqual((row.message_count, row.no_reply_needed, str(row.notified_guest_at)),
+			                 (7, 1, "2026-12-04 16:38:42.123456"))
+			self.assertEqual((len(self.bells()), told), (1, [5]))
+
+			self.fake.thread(self.th("p"), count=8, at="2026-12-05T09:00:00.000000")  # she writes again
+			self.assertEqual(self.pull()["rang"], 1)
+			self.assertEqual(self.pull()["rang"], 0)
+			self.assertEqual((len(self.bells()), told), (2, [5, 8]))
+			self.assertEqual(frappe.db.get_value(cmsg.DT, self.th("p"), "no_reply_needed"), 0)
+
+			# a thread indexed before HR-428 (no notified_guest_at): its old message stays quiet
+			self.fake.thread(self.th("old"), count=3, at=later)
+			bump(self.th("old"), 4, "2026-12-05T02:56:37.000000")
+			self.assertEqual(self.pull()["rang"], 1)
+			frappe.db.set_value(cmsg.DT, self.th("old"), "notified_guest_at", None)
+			bump(self.th("old"), 9, "2026-12-05T03:00:00.000000")
+			self.assertEqual(self.pull()["rang"], 0)
+			self.assertEqual(str(frappe.db.get_value(cmsg.DT, self.th("old"), "notified_guest_at")),
+			                 "2026-12-04 16:38:42.123456")
+			self.fake.thread(self.th("old"), count=10, at="2026-12-05T09:30:00.000000")  # its first new one
+			self.assertEqual(self.pull()["rang"], 1)
+			self.assertEqual((len(self.bells()), told), (4, [5, 8, 4, 10]))
 
 	def test_without_the_messages_app_the_pull_pauses_and_the_desk_sees_app_missing(self):
 		self.fake.thread(self.th("1"))

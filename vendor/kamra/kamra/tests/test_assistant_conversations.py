@@ -120,9 +120,7 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 				ignore_permissions=True)
 
 	def thread(self, tid, *, count, sender="guest", provider="BookingCom", booking=None, at=None):
-		self.fake.thread(tid, count=count, sender=sender, provider=provider, booking=booking)
-		if at:
-			self.fake.threads[tid]["attributes"]["last_message"]["inserted_at"] = at
+		self.fake.thread(tid, count=count, sender=sender, provider=provider, booking=booking, at=at)
 
 	def pull(self):
 		with patch.object(frappe.db, "commit"), patch.object(channex, "_request", side_effect=self.fake):
@@ -203,7 +201,7 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 		self.assertEqual(body, {"event_id": f"ota:{self.th('1')}:3", "property": self.property,
 		                        "channel": "ota", "conversation": self.th("1"), "provider": "BookingCom",
 		                        "reservation": res, "message_count": 3, "message_type": "text",
-		                        "occurred_at": "2026-11-26T12:00:00Z"})
+		                        "occurred_at": "2026-11-26T12:03:00Z"})
 		self.assertNotIn(SECRET, json.dumps(NOTICES))
 
 		self.thread(self.th("2"), count=1, sender="system")  # Airbnb/Booking system line

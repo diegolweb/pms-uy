@@ -47,7 +47,8 @@ OTHER = "TEST RBAC Other"
 SOP = ("SOP Template", "read_sops")
 TICKETS = ("Service Ticket", "handle_requests")
 
-BASELINE = json.load(open(os.path.join(os.path.dirname(__file__), "rbac_baseline.json")))
+with open(os.path.join(os.path.dirname(__file__), "rbac_baseline.json")) as _f:
+	BASELINE = json.load(_f)
 BUILTIN = ("Front Desk", "Finance", "Revenue Manager", "Night Auditor", "Housekeeping",
            "Housekeeping Supervisor", "F&B Manager", "Kamra Agent", "POS Integrator",
            "Hotel Admin", "System Manager")
@@ -153,14 +154,14 @@ class RbacTestCase(IntegrationTestCase):
 	def test_no_endpoint_uses_a_fixed_role_list(self):
 		"""require_roles is legacy (a hotel can't change it): every endpoint
 		in Kamra uses require_perm, and every gated one is introspectable."""
-		import kamra
-		root = os.path.dirname(kamra.__file__)
+		root = os.path.dirname(authz.__file__)  # the kamra package dir
 		found = set()
-		for mod in pkgutil.walk_packages(kamra.__path__, "kamra."):
+		for mod in pkgutil.walk_packages([root], "kamra."):
 			if mod.name.startswith(_SKIP) or mod.ispkg:
 				continue
 			path = os.path.join(root, *mod.name.split(".")[1:]) + ".py"
-			tree = ast.parse(open(path).read())
+			with open(path) as f:
+				tree = ast.parse(f.read())
 			for node in ast.walk(tree):
 				if isinstance(node, ast.FunctionDef):
 					for dec in node.decorator_list:
@@ -168,7 +169,8 @@ class RbacTestCase(IntegrationTestCase):
 						if name == "require_roles":
 							found.add(f"{mod.name}.{node.name}")
 		# Hotel Roosevelt (HR-342): v2.8.2 shipped with 86 endpoints still on
-		# require_roles, and the hotel keeps 6 of its own on fixed lists (who
+		# require_roles (v2.8.6, HR-426: 87, kamra.owners.my_overview joined),
+		# and the hotel keeps 6 of its own on fixed lists (who
 		# refunds, prices for Channex, residence). Frozen: no new one may join,
 		# and one that moves to require_perm leaves the list.
 		with open(os.path.join(os.path.dirname(__file__), "rbac_fixed_roles_frozen.json")) as f:
@@ -354,7 +356,8 @@ class RbacTestCase(IntegrationTestCase):
 		front = os.path.join(os.path.dirname(__file__), "../../frontend/src")
 		gates = set()
 		for rel in ("lib/apps.ts", "screens/ReportsHub.tsx"):
-			src = open(os.path.join(front, rel)).read()
+			with open(os.path.join(front, rel)) as f:
+				src = f.read()
 			gates |= set(re.findall(r'perm: \["([^"]+)", "([^"]+)"\]', src))
 		self.assertIn(("Folio Ledger Entry", "export_books"), gates)
 		for dt, pt in gates:

@@ -53,5 +53,16 @@
   "property_type": "Text",
   "value": "Razorpay\nCashfree\nMercado Pago",
   "module": "Kamra UY"
+ },
+ {
+  "doctype": "Property Setter",
+  "name": "Cashier-max_cash_refund-default",
+  "doc_type": "Cashier",
+  "doctype_or_field": "DocField",
+  "field_name": "max_cash_refund",
+  "property": "default",
+  "property_type": "Text",
+  "value": "0",
+  "module": "Kamra UY"
  }
 ]

@@ -2,11 +2,8 @@ import { useEffect, useId, useState } from "react"
 import { updateResource, serverError } from "../lib/resource"
 import { Button } from "./ui/button"
 import { t as translate, useUILanguage } from "../lib/i18n"
-import { useLocale } from "../lib/money"
-
-// alphabetical, "Other" last; the property country's own nationality goes first
-const NATIONALITIES = ["American", "Australian", "British", "Canadian", "Chinese", "French", "German",
-  "Indian", "Japanese", "Singaporean", "UAE"]
+import { normalizeNationality } from "../lib/nationalities"
+import NationalityList from "./NationalityList"
 
 const inputCls =
   "rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm " +
@@ -21,8 +18,6 @@ export default function EditableNationality(props: {
   variant?: "inline" | "row"
 }) {
   useUILanguage()
-  const home = useLocale().default_nationality?.trim() || ""
-  const options = [...(home ? [home] : []), ...NATIONALITIES.filter((n) => n !== home), "Other"]
   const listId = useId()
   const variant = props.variant ?? "inline"
   const displayed = props.value?.trim() || "-"
@@ -36,7 +31,7 @@ export default function EditableNationality(props: {
   }, [props.value, editing])
 
   async function save() {
-    const next = val.trim()
+    const next = normalizeNationality(val)
     if (!next) return
     setBusy(true)
     setError(null)
@@ -65,14 +60,10 @@ export default function EditableNationality(props: {
         onChange={(e) => setVal(e.target.value)}
         placeholder={translate("Nationality")}
         list={listId}
+        autoComplete="off"
+        onFocus={(e) => e.target.select()}
       />
-      <datalist id={listId}>
-        {options.map(
-          (n) => (
-            <option key={n} value={n} />
-          ),
-        )}
-      </datalist>
+      <NationalityList id={listId} />
       <Button
         variant="outline"
         className="!px-2 !py-1 text-xs"

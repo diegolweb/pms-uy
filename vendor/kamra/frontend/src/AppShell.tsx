@@ -5,6 +5,7 @@ import {
   IndianRupee,
   KeyRound,
   LayoutGrid,
+  LockKeyhole,
   LogOut,
   Menu,
   Moon,
@@ -52,6 +53,8 @@ import { SourceCodeLink } from "./components/SourceCodeLink"
 import AlertSettings from "./components/AlertSettings"
 import NotificationHost from "./components/NotificationHost"
 import NotificationBell from "./components/NotificationBell"
+import CashierPinDialog from "./components/CashierPinDialog"
+import { useCashierAuth } from "./lib/cashierAuth"
 
 
 // On-demand UI kept out of the entry chunk: the booking dialog opens on
@@ -128,6 +131,8 @@ function AccountMenu({
   const { t } = useT()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
+  const { status: pinStatus, refresh: refreshPinStatus } = useCashierAuth()
+  const [settingPin, setSettingPin] = useState(false)
   const [dark, setDark] = useState(() =>
     document.documentElement.classList.contains("dark"),
   )
@@ -231,6 +236,20 @@ function AccountMenu({
             <KeyRound className="size-4 shrink-0 text-zinc-500" aria-hidden />
             {t("Change password")}
           </button>
+          {pinStatus?.approves && (
+            <button
+              type="button"
+              role="menuitem"
+              className={itemCls}
+              onClick={() => {
+                setOpen(false)
+                setSettingPin(true)
+              }}
+            >
+              <LockKeyhole className="size-4 shrink-0 text-zinc-500" aria-hidden />
+              {t("Set my cashier PIN")}
+            </button>
+          )}
           <div className="my-1 border-t border-zinc-100" />
           <button
             type="button"
@@ -245,6 +264,10 @@ function AccountMenu({
             {t("Sign out")}
           </button>
         </div>
+      )}
+      {settingPin && (
+        <CashierPinDialog onClose={() => setSettingPin(false)}
+          onSaved={() => { setSettingPin(false); void refreshPinStatus() }} />
       )}
     </div>
   )
@@ -667,7 +690,7 @@ export default function AppShell() {
         </div>
       )}
       {!kiosk && !demoMode && <UpdateNag />}
-      {!kiosk && !demoMode && <SetupNag />}
+      {!kiosk && !demoMode && properties.some((p) => p.name === property) && <SetupNag />}
       <div className="flex min-h-0 flex-1">
       {!kiosk && (
       <aside className="hidden w-56 shrink-0 flex-col border-r border-zinc-200 bg-white px-3 py-5 sm:sticky sm:top-0 sm:flex sm:h-screen sm:overflow-y-auto sm:overscroll-contain">

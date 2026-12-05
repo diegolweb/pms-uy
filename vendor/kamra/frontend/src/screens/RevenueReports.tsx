@@ -6,12 +6,12 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import PickupPace from "../components/PickupPace"
-import { cur, moneyLocale } from "../lib/money"
+import { cur, fmtAmount } from "../lib/money"
 import { getLang } from "../lib/dir"
 import { t as translate, useUILanguage } from "../lib/i18n"
 
 const inr = (n: number) =>
-  Number(n || 0).toLocaleString(moneyLocale(), { maximumFractionDigits: 0 })
+  fmtAmount(n || 0)
 
 interface BvaRow {
   metric: string
@@ -323,7 +323,7 @@ function Contribution() {
                     <div className="flex items-center justify-end gap-2">
                       <div className="h-1.5 w-16 overflow-hidden rounded-full bg-zinc-100">
                         <div
-                          className="h-full rounded-full bg-brand-500"
+                          className="h-full rounded-full bg-brand-600"
                           style={{ width: `${r.share}%` }}
                         />
                       </div>

@@ -7,7 +7,7 @@ const CompanyExtras = lazy(() => import("../components/CompanyExtras"))
 const EventLinks = lazy(() => import("../components/EventLinks"))
 const GroupControl = lazy(() => import("../components/GroupControl"))
 const RoomTypeMedia = lazy(() => import("../components/RoomTypeMedia"))
-const OutletWaiters = lazy(() => import("../components/OutletWaiters"))
+const OutletExtras = lazy(() => import("../components/OutletExtras"))
 const ChannelConnectionActions = lazy(() => import("../components/ChannelConnectionActions"))
 const HkTaskMediaPanel = lazy(() =>
   import("../components/HkMedia").then((m) => ({ default: m.HkTaskMediaPanel })),
@@ -62,7 +62,7 @@ export const roomsConfig: ScreenConfig = {
     { field: "notes", label: "Notes", type: "data" },
     { field: "accessible", label: "Accessible room", type: "check", hint: "Allocation gives it to guests who need an accessible room." },
     { field: "accessibility_features", label: "Accessibility features", type: "data", hint: "For example: roll-in shower, grab bars, wide door.", dependsOn: (d) => !!Number(d.accessible) },
-    { field: "connects_to", label: "Connecting room", type: "link", linkDoctype: "Room", hint: "The room behind the connecting door. Kept on both rooms." },
+    { field: "connects_to", label: "Connecting room", type: "link", linkDoctype: "Room", linkPropertyScoped: true, hint: "The room behind the connecting door. Kept on both rooms." },
   ],
 }
 
@@ -260,7 +260,7 @@ export const holidayPackagesConfig: ScreenConfig = {
     { field: "ota_strategy", label: "OTA strategy", type: "select", options: ["Markup", "Stop Sell", "None"] },
     { field: "ota_daily_rate", label: "OTA daily rate", type: "float", hint: "Nightly rate pushed to OTAs during package" },
     { field: "advance_percent", label: "Advance deposit %", type: "float", hint: "Deposit required (e.g. 50 or 100)" },
-    { field: "non_refundable", label: "Non-refundable", type: "check" },
+    { field: "non_refundable", label: "Non-refundable", type: "check", defaultValue: 1 },
     { field: "inclusions", label: "Inclusions", type: "data", hint: "Breakfast, gala dinner, late checkout" },
     { field: "priority", label: "Priority", type: "int" },
     { field: "disabled", label: "Disabled", type: "check" },
@@ -368,7 +368,7 @@ export const experiencesConfig: ScreenConfig = {
     { field: "duration", label: "Duration (e.g. 90 min, half day)", type: "data" },
     { field: "description", label: "Description (shown to guests)", type: "data" },
     { field: "image_url", label: "Photo", type: "image" },
-    { field: "show_on_booking_page", label: "Show on the public booking page", type: "check" },
+    { field: "show_on_booking_page", label: "Show on the public booking page", type: "check", defaultValue: 1 },
     { field: "disabled", label: "Disabled", type: "check" },
   ],
 }
@@ -479,7 +479,7 @@ export const roomBlocksConfig: ScreenConfig = {
     { field: "note", label: "Note" },
   ],
   form: [
-    { field: "room", label: "Room", type: "link", linkDoctype: "Room", required: true },
+    { field: "room", label: "Room", type: "link", linkDoctype: "Room", linkPropertyScoped: true, required: true },
     { field: "reason", label: "Reason", type: "select", options: ["House Use", "VIP Hold", "Owner", "Maintenance", "Other"], required: true },
     { field: "from_date", label: "From date", type: "date", required: true },
     { field: "to_date", label: "To date (exclusive)", type: "date", required: true },
@@ -582,7 +582,7 @@ export const lostFoundConfig: ScreenConfig = {
   form: [
     { field: "condition", label: "Kind", type: "select", options: ["Found", "Missing", "Damaged"], required: true },
     { field: "item_description", label: "Item", type: "data", required: true },
-    { field: "found_in_room", label: "Room", type: "link", linkDoctype: "Room" },
+    { field: "found_in_room", label: "Room", type: "link", linkDoctype: "Room", linkPropertyScoped: true },
     { field: "found_on", label: "Logged on", type: "date", required: true },
     { field: "found_by", label: "Logged by", type: "data" },
     { field: "status", label: "Status", type: "select", options: ["In Storage", "Returned", "Disposed"] },
@@ -788,6 +788,12 @@ export const outletsConfig: ScreenConfig = {
     { field: "outlet_name", label: "Outlet name", type: "data", required: true },
     { field: "outlet_type", label: "Type", type: "select", options: ["Restaurant", "Room Service", "Bar", "Spa", "Shop", "Other"] },
     { field: "gst_rate", label: "Tax %", type: "float" },
+    { field: "levy_label", label: "Levy name", type: "data", ownRow: true,
+      hint: "Printed on the bill, for example Service charge. Empty means Service charge." },
+    { field: "levy_percent", label: "Levy amount %", type: "float", ownRow: true,
+      hint: "Added to every bill at this outlet, after any discount. 0 means no levy." },
+    { field: "levy_taxable", label: "Tax applies to the levy", type: "switch", ownRow: true, defaultValue: 1,
+      hint: "On: tax is charged on the bill plus the levy. Off: tax is charged on the bill only." },
     { field: "disabled", label: "Disabled", type: "check" },
     {
       field: "kot_mode",
@@ -797,8 +803,10 @@ export const outletsConfig: ScreenConfig = {
       hint: "Auto-accept and print: sending an order prints the KOT and shows it on the kitchen display as started. Kitchen presses Start: the pass accepts each ticket. Use F&B setting follows Settings > F&B.",
     },
   ],
-  extra: OutletWaiters,
+  extra: OutletExtras,
 }
+
+const isMadeHere = (d: Record<string, unknown>) => Number(d.is_made ?? 0) === 1
 
 export const ingredientsConfig: ScreenConfig = {
   doctype: "Ingredient",
@@ -816,22 +824,32 @@ export const ingredientsConfig: ScreenConfig = {
     { field: "ingredient_name", label: "Ingredient" },
     { field: "category", label: "Category" },
     { field: "uom", label: "Unit", badge: true },
-    { field: "cost_per_unit", label: `Cost / unit` },
+    { field: "cost_per_unit", label: `Cost / unit`, format: "unitCost" },
     { field: "is_active", label: "Active", badge: true },
   ],
   form: [
     { field: "ingredient_name", label: "Ingredient", type: "data", required: true },
     { field: "category", label: "Category", type: "data",
       hint: "Produce, Dairy, Dry Goods, Bar - free text" },
-    { field: "uom", label: "Unit", type: "select", required: true,
+    { field: "uom", label: "Unit", type: "data", required: true, lockedBy: "unit_locked",
       options: ["kg", "g", "L", "ml", "pc", "bottle", "packet"],
-      hint: "One unit only. Recipes and purchases both use it - buy and cook in the same unit (e.g. define in g if you cook in g)." },
-    { field: "cost_per_unit", label: "Cost / unit", type: "currency",
-      hint: "Last known cost, used to value wastage. Indicative only - not FIFO and not on the books." },
+      hint: "The one unit stock and recipes use, such as g, ml, pc or shot. It locks once stock or a recipe uses it." },
+    { field: "buy_uom", label: "Buying unit", type: "data",
+      hint: "Optional, e.g. box or sack." },
+    { field: "buy_size", label: "Stock units per buying unit", type: "float" },
+    { field: "cost_per_unit", label: "Cost / unit", type: "currency", onlyIfChanged: true,
+      dependsOn: (d) => !isMadeHere(d),
+      hint: "Updated when stock is received (Settings, F&B: last price or average). Change it here to set it yourself." },
     { field: "gst_rate", label: "Input GST %", type: "float",
       hint: "Tax paid when buying this." },
-    { field: "is_active", label: "Active", type: "check",
+    { field: "is_active", label: "Active", type: "check", defaultValue: 1,
       hint: "Turn off instead of deleting when a recipe or stock history uses it." },
+    { field: "is_made", label: "Made here (semi-finished)", type: "check",
+      hint: "Made in your kitchen in batches, such as a syrup or a sauce. Its cost comes from the recipe and it cannot be received as a delivery." },
+    { field: "batch_qty", label: "One batch makes", type: "float", dependsOn: isMadeHere,
+      ownRow: true, hint: "In the stock unit." },
+    { field: "recipe", label: "Made from", type: "recipe", dependsOn: isMadeHere, onlyIfChanged: true,
+      hint: "What one batch uses, from bought ingredients." },
   ],
 }
 
@@ -871,10 +889,12 @@ export const menuItemsConfig: ScreenConfig = {
       optionsFrom: "allergens",
       options: ["Egg", "Dairy", "Nuts", "Peanuts", "Gluten", "Soy", "Shellfish", "Fish", "Sesame", "Sulphites"],
       hint: "Edit the list under Settings → F&B → Menu master lists. Matched against the guest allergy note on the kitchen display." },
+    { field: "modifier_groups", label: "Choices", type: "choice_groups",
+      hint: "The groups this dish asks about when it goes on the bill: milk, ice, extras. A group belongs to one outlet. Make and edit groups under Menu → Choices." },
     { field: "is_veg", label: "Vegetarian", type: "check" },
     { field: "is_alcohol", label: "Alcohol", type: "check", dependsOn: sellsAlcohol,
       hint: "Alcohol always bills the guest folio, never the company" },
-    { field: "available", label: "Available", type: "check" },
+    { field: "available", label: "Available", type: "check", defaultValue: 1 },
   ],
 }
 
@@ -910,7 +930,7 @@ export const channelConnectionsConfig: ScreenConfig = {
     { field: "tpl_precheckin", label: "Template: self check-in link", type: "data", hint: "Args: guest, link" },
     { field: "tpl_payment_request", label: "Template: payment request", type: "data", hint: "Args: guest, amount, note" },
     { field: "tpl_room_charge", label: "Template: room charge alert", type: "data", hint: "Args: guest, amount, what and where, balance. Sent only when Front Desk settings turn on room charge alerts" },
-    { field: "active", label: "Active", type: "check" },
+    { field: "active", label: "Active", type: "check", defaultValue: 1 },
   ],
 }
 
@@ -1050,7 +1070,7 @@ export const transactionCodesConfig: ScreenConfig = {
       options: [
         "Room", "Meal Plan", "Food & Beverage", "Minibar", "Laundry", "Spa", "Taxi",
         "Early Check-in", "Late Checkout", "Early Departure", "Cleaning Fee", "Extra Guests",
-        "Pet Charge", "Room Levy", "Discount", "Misc", "Allowance", "Opening Balance",
+        "Pet Charge", "Room Levy", "Discount", "Stolen / Damaged Items", "Misc", "Allowance", "Opening Balance",
       ],
       hint: "Maps to Folio Charge.charge_type for display on older lines." },
     { field: "disabled", label: "Disabled", type: "check",

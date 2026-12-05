@@ -58,6 +58,13 @@ HR-417 (el fundador, 04-12): y cada cancelación de una reserva confirmada, de c
 «Reserva Cancelada» (kamra_uy.notifications.cancelada, `send_to_the_hotel`), con este mismo cuerpo (`compose_for_the_hotel`
 con `cancelada`).
 
+HR-427 (el fundador, 05-12, «Arregla eso»): la página «Pagar tu reserva» de una reserva sin correo le pide el suyo a
+quien paga (HR-424) y le promete el recibo por correo. Mientras se asienta ese pago (el aviso de core,
+kamra_uy.payments.webhook), `al_pagador` deja ese correo como destinatario del correo de ese pago (`destinatario`): la
+confirmación con su recibo, o el «pago», con la regla de siempre (HR-425 incluida: de plataforma, en texto llano). Nunca
+se guarda en el huésped (quien paga puede ser otro: una empresa, un familiar) y la confirmación que va a él no deja
+huella (HR-398b): quien paga no es el titular y no recibe el enlace de una gestión de la IA.
+
 HR-423 (el fundador, 04-12): en la copia al hotel de una reserva de plataforma, «Cancelación» es la de ESA reserva como
 la mandó la plataforma (`_cancelacion_de_la_plataforma`, de las penalidades que kamra.channel_payments guarda en
 PENALTIES_FIELD al ingerirla), no la del hotel; si la plataforma no mandó ninguna, la sección no sale.
@@ -71,6 +78,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from datetime import timedelta
 from email.utils import formataddr
 from html import escape
@@ -84,6 +92,7 @@ from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import cancelacion, formato
 from kamra_uy.notifications import texts
 from kamra_uy.notifications.texts import TEXTOS
+from kamra_uy.pure.payments import is_payer_email
 from kamra_uy.pure.turismo import aviso_iva_residentes
 
 MODULE = "Kamra UY"
@@ -91,6 +100,8 @@ LANGUAGE_FIELD = "uy_booking_language"
 SENT_FIELD = "uy_confirmation_mail_on"
 SENT_TO_FIELD = "uy_confirmation_mail_hash"  # HR-398b: la huella del correo al que salió
 HOTEL_FIELD = "uy_hotel_mail_on"  # HR-408: la copia del hotel, encolada
+# HR-427: frappe.flags[PAGADOR_FLAG]: {reserva: el correo que escribió quien paga su enlace}, mientras se asienta el pago
+PAGADOR_FLAG = "kamra_uy_correo_de_quien_paga"
 HOTEL_QUIET = "kamra_uy_sin_copia_al_hotel"  # HR-408: la carga de la planilla (no son reservas nuevas)
 SOURCE = "Website"
 RECEPCION = ("Manual", "Phone", "Walk-in")  # las que carga recepción (HR-374); OTA, AI Agent y PMS, no
@@ -267,7 +278,8 @@ def send(res, por_pago: str | None = None) -> bool:
 			mail = compose(res, por_pago=por_pago)
 		if mail:
 			encolar(mail, res)
-			sent, huella_ = now_datetime(), huella(mail["to"])
+			# HR-427: la que va a quien pagó el enlace no deja huella: no es el titular (sin autoservicio de la IA)
+			sent, huella_ = now_datetime(), None if mail.get("pagador") else huella(mail["to"])
 			frappe.db.set_value("Reservation", res.name, {SENT_FIELD: sent, SENT_TO_FIELD: huella_},
 			                    update_modified=False)
 	except Exception as e:
@@ -431,6 +443,38 @@ def guest_email(res) -> str:
 	return (frappe.db.get_value("Guest", res.guest, "email") or "").strip() if res.get("guest") else ""
 
 
+def destinatario(res) -> tuple[str, bool]:
+	"""A quién va el correo de un pago de `res` y si es quien pagó (HR-427): el del huésped si vale para cobrar (el
+	`has_email` de la página del enlace, pure.payments.is_payer_email: con él la página no pidió otro); si no, el que
+	escribió quien paga mientras se asienta su pago (`al_pagador`); si tampoco, el del huésped tal cual ("": a nadie)."""
+	propio = guest_email(res)
+	pagador = (frappe.flags.get(PAGADOR_FLAG) or {}).get(res.get("name"))
+	if pagador and not is_payer_email(propio):
+		return pagador, True
+	return propio, False
+
+
+@contextmanager
+def al_pagador(reservation: str | None, email: str | None):
+	"""HR-427: mientras dura, el correo de un pago de `reservation` sin correo del huésped va a `email`, el que escribió
+	quien paga en la página del enlace. Sin los dos, nada cambia."""
+	if not reservation or not email:
+		yield
+		return
+	pagadores = frappe.flags.get(PAGADOR_FLAG)
+	if pagadores is None:
+		pagadores = frappe.flags[PAGADOR_FLAG] = {}
+	antes = pagadores.get(reservation)
+	pagadores[reservation] = email
+	try:
+		yield
+	finally:
+		if antes is None:
+			pagadores.pop(reservation, None)
+		else:
+			pagadores[reservation] = antes
+
+
 def sender(prop) -> str | None:
 	"""«Hotel Roosevelt» <reservas@…>: el correo de la Property, con su nombre (HR-374). Frappe manda por la cuenta
 	saliente de ese correo; si no hay ninguna, por la de por defecto, con su dirección."""
@@ -460,10 +504,10 @@ PROPERTY_FIELDS = ["property_name", "address_line", "city", "phone", "email", "c
 
 
 def compose(res, por_pago: str | None = None) -> dict | None:
-	"""{to, subject, message, sender, reply_to, idioma} del correo de `res`, o None si el huésped no tiene correo.
+	"""{to, subject, message, sender, reply_to, idioma} del correo de `res`, o None si no hay a quién (`destinatario`).
 	Con `por_pago` (HR-413, D-S413-5/6), la entrada «Recibimos tu pago…» también en las de recepción y el recibo de esa
 	línea (sin él, sin línea de recibo)."""
-	to = guest_email(res)
+	to, pagador = destinatario(res)
 	if not to:
 		return None
 	prop = _property(res)
@@ -473,7 +517,8 @@ def compose(res, por_pago: str | None = None) -> dict | None:
 		datos.update(recepcion=False, recibo=_recibo_del_pago(por_pago))
 	subject, html = render(datos, idioma)
 	return {"to": to, "subject": subject, "message": correo.envolver(html, idioma), "sender": sender(prop),
-	        "reply_to": datos["correo"] or None, "idioma": idioma, "texto": texto_si_plataforma(res, html, idioma)}
+	        "reply_to": datos["correo"] or None, "idioma": idioma, "texto": texto_si_plataforma(res, html, idioma),
+	        "pagador": pagador}
 
 
 PAGO_LOG_TITLE = "kamra_uy: correo del pago sin enviar"
@@ -502,22 +547,25 @@ def send_pago(res, fila: str) -> bool:
 def compose_pago(res, fila: str) -> dict | None:
 	"""{to, subject, message, sender, reply_to, idioma} del correo «pago» (HR-413): el de la confirmación con su asunto y
 	su entrada («Recibimos tu pago de {importe}…»), lo pagado hasta hoy y el recibo de esa línea. La de una plataforma,
-	sin la política de cancelación (manda la de la plataforma). None si el huésped no tiene correo."""
-	to = guest_email(res)
+	sin la política de cancelación (manda la de la plataforma), y la del huésped alojado también (HR-427). None si no
+	hay a quién (`destinatario`)."""
+	to, pagador = destinatario(res)
 	if not to:
 		return None
 	prop = _property(res)
 	idioma = marca.idioma(res.get(LANGUAGE_FIELD) or prop.booking_language)
 	datos = _datos(res, prop, idioma)
 	p = texts.PAGO[idioma]
-	datos.update(recibo=_recibo_del_pago(fila),
-	             intro_pago=p["intro_pago"].format(importe=_importe_del_pago(fila, datos["moneda"], idioma)))
-	if de_plataforma(res):
-		datos["cancelacion"] = None
+	alojado = res.get("status") == "Checked In"
+	intro = texts.ALOJADO[idioma]["intro_alojado"] if alojado else p["intro_pago"]
+	datos.update(recibo=_recibo_del_pago(fila), alojado=alojado,
+	             intro_pago=intro.format(importe=_importe_del_pago(fila, datos["moneda"], idioma)))
+	if de_plataforma(res) or alojado:
+		datos["cancelacion"] = None  # HR-427: al huésped ya alojado, la política de cancelación ya no le dice nada
 	_, html = render(datos, idioma)
 	return {"to": to, "subject": p["asunto_pago"].format(hotel=datos["hotel"]), "message": correo.envolver(html, idioma),
 	        "sender": sender(prop), "reply_to": datos["correo"] or None, "idioma": idioma,
-	        "texto": texto_si_plataforma(res, html, idioma)}
+	        "texto": texto_si_plataforma(res, html, idioma), "pagador": pagador}
 
 
 def texto_si_plataforma(res, html: str, idioma: str) -> str | None:
@@ -674,9 +722,13 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		lineas = "<br>".join(escape(x) for x in datos["solicitudes"].splitlines())
 		partes.append(f'<h2 style="margin:0 0 4px 0;font-size:18px;line-height:24px;">{escape(SOLICITUDES)}</h2>'
 		              f'<p data-solicitudes style="margin:0 0 16px 0;">{lineas}</p>')
+	# HR-427 (D-HR-112): al huésped ya alojado, su pago sin «Reserva confirmada», la factura (ya es la del check-in),
+	# el IVA de la reserva ni la hora del check-in
+	alojado = bool(datos.get("alojado"))
 	if not datos.get("cancelada"):
+		titulo = texts.ALOJADO[idioma]["titulo_alojado"] if alojado else t["confirmada"]
 		partes += [
-			f'<h1 style="margin:0 0 16px 0;font-size:24px;line-height:32px;">{escape(t["confirmada"])}</h1>',
+			f'<h1 style="margin:0 0 16px 0;font-size:24px;line-height:32px;">{escape(titulo)}</h1>',
 			f"<p>{escape(t['saludo'].format(nombre=datos['nombre']))}</p>" if datos["nombre"] else "",
 			f"<p>{escape(_entrada(datos, idioma))}</p>",
 		]
@@ -687,17 +739,20 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 	# el correo es el aviso del pago, no un comprobante fiscal (23-11, el fundador): la factura, siempre en el check-in;
 	# que lo pagado es el total, solo si se pagó todo (la misma condición que la fila «Total · Pagado»)
 	pago = [t["pagado_total"]] if pagado_todo else []
-	if not datos.get("cancelada"):
+	if not datos.get("cancelada") and not alojado:
 		partes.append(f"<p data-factura>{escape(' '.join([*pago, t['factura']]))}</p>")
+	elif alojado and pago:
+		partes.append(f"<p>{escape(pago[0])}</p>")
 	# HR-349 (D-HR-74): el recibo del hotel de ese pago, con su enlace (la página /recibo, que se puede imprimir)
 	if datos.get("recibo"):
 		antes, _, despues = t["recibo"].partition("{numero}")
 		enlace = correo.enlace(datos["recibo"]["numero"], datos["recibo"]["url"])
 		partes.append(f"<p data-recibo>{escape(antes)}{enlace}{escape(despues)}</p>")
-	if aviso_iva_residentes(datos["llegada"], datos["salida"]):
+	if aviso_iva_residentes(datos["llegada"], datos["salida"]) and not alojado:
 		partes.append(f'<p data-aviso="iva">{escape(t["iva"])}</p>')
 	if datos["entrada"] and datos["salida_hora"]:
-		partes.append(f"<p>{escape(t['horario'].format(entrada=datos['entrada'], salida=datos['salida_hora']))}</p>")
+		horario = t["horario"].format(entrada=datos["entrada"], salida=datos["salida_hora"])
+		partes.append(f"<p>{escape(horario.partition(' · ')[2] if alojado else horario)}</p>")  # el alojado: su check-out
 	if datos.get("cancelacion"):
 		c = datos["cancelacion"]
 		if "parrafos" in c:  # HR-423: la de la plataforma, en la copia al hotel

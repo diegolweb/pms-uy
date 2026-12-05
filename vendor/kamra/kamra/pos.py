@@ -48,7 +48,9 @@ def outlets(property: str):
 	setting, so the till never has to know where the answer came from."""
 	rows = frappe.get_all(
 		"POS Outlet", filters={"property": property, "disabled": 0},
-		fields=["name", "outlet_name", "outlet_type", "gst_rate", "kot_mode"],
+		fields=["name", "outlet_name", "outlet_type", "gst_rate", "kot_mode",
+		        "logo", "receipt_design", "levy_label", "levy_percent",
+		        "levy_taxable"],
 		order_by="outlet_name")
 	for r in rows:
 		r["auto_kot"] = 1 if _auto_kot(property, r.kot_mode) else 0
@@ -79,32 +81,60 @@ def pos_menu(outlet: str):
 		"Menu Item",
 		filters={"outlet": outlet, "available": 1},
 		fields=["name", "item_name", "category", "price", "is_veg",
-		        "is_alcohol", "image", "description", "prep_station"],
+		        "is_alcohol", "image", "description", "prep_station",
+		        "stock_ingredient"],
 		order_by="category, item_name")
+	# the choice groups a dish asks about (milk, size, extras): each group once,
+	# and per dish only the ids of the groups it offers
+	from kamra.menu_modifiers import menu_payload
+	groups, offered = menu_payload([it.name for it in items])
+	# items with their own stock say what this outlet has left of them, so the
+	# till can warn at zero (it never refuses a sale)
+	own = [i.stock_ingredient for i in items if i.stock_ingredient]
+	held = dict(frappe.get_all(
+		"Ingredient Stock", filters={"outlet": outlet, "ingredient": ["in", own]},
+		fields=["ingredient", "qty_on_hand"], as_list=True)) if own else {}
+	for it in items:
+		stock = it.pop("stock_ingredient")
+		if stock:
+			it["stock_left"] = float(held.get(stock) or 0)
 	cats: dict[str, list] = {}
 	for it in items:
+		if offered.get(it.name):
+			it["group_ids"] = offered[it.name]
 		cats.setdefault(it.category or "Other", []).append(it)
-	return {"outlet": outlet,
+	return {"outlet": outlet, "modifier_groups": groups,
 	        "categories": [{"category": c, "items": v} for c, v in cats.items()]}
 
 
 def _load_items(rows):
 	"""Normalise incoming order lines and price them from the menu (the
-	guest/caller never sets the price - only qty and instructions)."""
+	guest/caller never sets the price - only qty, instructions and the ids of
+	the choices ticked). A dish's choices are judged against the groups it
+	offers and priced here; the line's rate is the dish's price plus them, and
+	the line keeps its own copy of what was chosen (kamra.menu_modifiers)."""
+	from kamra import menu_modifiers
 	if isinstance(rows, str):
 		rows = frappe.parse_json(rows)
+	rows = rows or []
+	# the choice groups of every dish on the order, looked up once for all lines
+	offered = menu_modifiers.groups_for_items([r.get("menu_item") for r in rows])
 	out = []
-	for r in rows or []:
+	for r in rows:
 		mi = frappe.db.get_value(
 			"Menu Item", r.get("menu_item"),
 			["item_name", "price", "available"], as_dict=True)
 		if not mi or not mi.available:
 			continue
+		chosen, extra = menu_modifiers.resolve(
+			mi.item_name, offered.get(r["menu_item"], []), r.get("modifiers"))
 		out.append({
 			"menu_item": r["menu_item"],
 			"item_name": mi.item_name,
 			"qty": max(1, float(r.get("qty") or 1)),
-			"rate": float(mi.price or 0),
+			"rate": float(mi.price or 0) + extra,
+			"modifiers": menu_modifiers.dump(chosen),
+			"modifier_total": extra,
 			"instructions": (r.get("instructions") or "")[:140] or None,
 			"kot_status": "New",
 		})
@@ -120,6 +150,12 @@ def _courses_of(doc) -> dict:
 		return {}
 	return {m.name: (m.course or DEFAULT_COURSE) for m in frappe.get_all(
 		"Menu Item", filters={"name": ["in", ids]}, fields=["name", "course"])}
+
+
+def _choices_of(it) -> list:
+	"""A line's choices as sold: [{group, option, name, price}]."""
+	from kamra.menu_modifiers import load
+	return load(it.modifiers)
 
 
 def _allergy_hits(allergy_note: str | None, allergens: str | None) -> list:
@@ -254,20 +290,25 @@ def move_room_bill(order: str, room: str, reason: str, pin: str | None = None):
 		"Folio Charge",
 		filters={"parenttype": "Folio", "description": ("like", f"%({doc.name})%"),
 		         "reservation": doc.reservation},
-		fields=["name", "parent", "idx", "posting_date", "is_alcohol", "amount"])
+		fields=["name", "parent", "idx", "posting_date", "is_alcohol", "amount"],
+		order_by="idx")
 	if not rows:
 		frappe.throw(_("Couldn't find this bill on the room's folio. It may have "
 		              "been moved or voided already."))
 	# split on the folio, or partly allowed off: moving one piece would
-	# leave the rest on the wrong guest
-	if len(rows) != 1 or abs(float(rows[0].amount or 0) - float(doc.order_total or 0)) > 0.009:
+	# leave the rest on the wrong guest. The bill's lines are its items and,
+	# when the outlet has a levy, the levy line: together they are the total.
+	expected = 2 if float(doc.levy_amount or 0) > 0 else 1
+	if len(rows) != expected or abs(sum(float(r.amount or 0) for r in rows)
+	                                - float(doc.order_total or 0)) > 0.009:
 		frappe.throw(_("This bill was split or changed on the folio, so it can't be "
 		              "moved in one go. Move its lines from the folio instead."))
 	row = rows[0]
 	# an allowance carries no link to its charge: one posted after this bill
 	# on the same folio may be against it, and would stay with the wrong guest
 	if frappe.db.exists("Folio Charge", {"parenttype": "Folio", "parent": row.parent,
-	                                     "charge_type": "Allowance", "idx": (">", row.idx)}):
+	                                     "charge_type": "Allowance",
+	                                     "idx": (">", max(int(r.idx) for r in rows))}):
 		frappe.throw(_("An allowance was posted on this folio after the bill. Reverse "
 		              "the allowance first, then move the bill."))
 	if frappe.db.get_value("Folio", row.parent, "status") == "Closed":
@@ -285,7 +326,7 @@ def move_room_bill(order: str, room: str, reason: str, pin: str | None = None):
 		frappe.get_doc("Reservation", new_res), "Food & Beverage",
 		is_alcohol=bool(row.is_alcohol)))
 	from kamra.webhooks import emit_folio_posted
-	for line in move_charges(src, dst, [row.name], reservation=new_res):
+	for line in move_charges(src, dst, [r.name for r in rows], reservation=new_res):
 		emit_folio_posted(dst, line)
 	doc.db_set({"room": new_room, "reservation": new_res,
 	            "guest": _bill_guest(new_res, None)}, update_modified=False)
@@ -665,12 +706,14 @@ def split_order(order: str, item_rows, table_no: str | None = None):
 		"items": [{
 			"menu_item": it.menu_item, "item_name": it.item_name,
 			"qty": it.qty, "rate": it.rate,
+			"modifiers": it.modifiers, "modifier_total": it.modifier_total,
 			"instructions": it.instructions, "kot_status": it.kot_status,
 			"fired_at": it.fired_at, "started_at": it.started_at,
 			"prepared_at": it.prepared_at, "picked_up_at": it.picked_up_at,
 			# a split moves food that is already cooked and already deducted;
 			# carrying the flag is what stops the new bill deducting it twice
 			"stock_posted": it.stock_posted,
+			"stock_item": it.stock_item,
 		} for it in move],
 	})
 	new.insert(ignore_permissions=True)
@@ -689,8 +732,12 @@ def order_detail(order: str):
 	the live lines the kitchen already has: while it is zero the captain can
 	cancel the bill alone; after that a supervisor approves."""
 	from kamra.authz import POS_APPROVE, is_supervisor
+	from kamra.pos_refunds import history
 	doc = frappe.get_doc("POS Order", order)
 	return {
+		"refunded_amount": float(doc.refunded_amount or 0),
+		"paid_amount": float(doc.paid_amount or 0),
+		"refunds": history(doc.name),
 		"state": _order_list_state(doc),
 		"creation": str(doc.creation), "guest": doc.guest,
 		"reservation": doc.reservation, "allergy_note": doc.allergy_note,
@@ -714,10 +761,14 @@ def order_detail(order: str):
 		"paid": doc.paid, "payment_mode": doc.payment_mode,
 		"discount_amount": doc.discount_amount, "discount_reason": doc.discount_reason,
 		"subtotal": doc.subtotal, "order_total": doc.order_total,
+		# what the outlet's levy added to this bill (the tax base follows levy_taxable)
+		"levy_label": doc.levy_label, "levy_percent": doc.levy_percent,
+		"levy_taxable": doc.levy_taxable, "levy_amount": doc.levy_amount,
 		"kot_fired": doc.kot_fired, "notes": doc.notes,
 		"items": [
 			{"row": it.name, "menu_item": it.menu_item, "item_name": it.item_name,
 			 "qty": it.qty, "rate": it.rate, "amount": it.amount,
+			 "modifiers": _choices_of(it), "modifier_total": it.modifier_total,
 			 "instructions": it.instructions, "kot_status": it.kot_status,
 			 "fired_at": it.fired_at, "started_at": it.started_at,
 			 "prepared_at": it.prepared_at, "picked_up_at": it.picked_up_at,
@@ -787,6 +838,7 @@ def fire_kot(order: str, course: str | None = None):
 def _fire(doc, course: str | None = None) -> dict:
 	"""fire_kot on a loaded order. Saves the order once, so a caller that
 	has just changed it (send_round) pays for one write, not two."""
+	from kamra.menu_modifiers import names_of, option_ids_of
 	courses = _courses_of(doc) if course else {}
 	now = frappe.utils.now()
 	fired = []
@@ -802,7 +854,8 @@ def _fire(doc, course: str | None = None) -> dict:
 				it.started_at = now  # auto KOT: nobody presses Start
 			# what the till prints on the thermal ticket...
 			fired.append({"item_name": it.item_name, "qty": it.qty,
-			              "instructions": it.instructions})
+			              "instructions": it.instructions,
+			              "modifiers": names_of(it.modifiers)})
 			# ...and what the stock engine needs. Kept apart deliberately:
 			# the ticket is a human artefact, this is bookkeeping. Rows, not
 			# dicts: a line send_round just appended has no name until save.
@@ -834,7 +887,8 @@ def _fire(doc, course: str | None = None) -> dict:
 	from kamra.inventory import consume_for_lines
 	alerts = consume_for_lines(doc, [
 		{"row": it.name, "menu_item": it.menu_item, "qty": it.qty,
-		 "stock_posted": it.stock_posted} for it in fired_rows])
+		 "stock_posted": it.stock_posted,
+		 "modifiers": option_ids_of(it.modifiers)} for it in fired_rows])
 	ticket = {
 		"kot_no": doc.kot_no, "at": now, "round": _next_kot_round(doc),
 		"nc": bool(doc.nc), "nc_by": doc.nc_authorized_by,
@@ -952,6 +1006,7 @@ def kitchen_queue(property: str, outlet: str | None = None,
 
 	`fired_at` per line is what the display ages against - a table that sat an
 	hour over drinks must not hand the kitchen a ticket that is already red."""
+	from kamra.menu_modifiers import names_of
 	filters = {"property": property, "status": "Preparing", "kot_fired": 1}
 	if outlet:
 		filters["outlet"] = outlet
@@ -979,7 +1034,7 @@ def kitchen_queue(property: str, outlet: str | None = None,
 	# names: the display polls this, so it must not scale with ticket count.
 	rows = frappe.get_all(
 		"POS Order Item", filters={"parent": ["in", [o.name for o in orders]]},
-		fields=["name", "parent", "item_name", "qty", "instructions",
+		fields=["name", "parent", "item_name", "qty", "instructions", "modifiers",
 		        "kot_status", "menu_item", "voided", "void_reason",
 		        "void_seen", "fired_at", "started_at", "prepared_at", "idx"],
 		order_by="idx asc")
@@ -1005,6 +1060,8 @@ def kitchen_queue(property: str, outlet: str | None = None,
 		meta = menu.get(r.menu_item) or {}
 		if station and meta.get("prep_station") != station:
 			continue
+		# the cook reads the choices' names under the dish
+		r["modifiers"] = names_of(r.modifiers)
 		if r.voided:
 			r["state"] = "cancelled"
 		elif r.kot_status == "New":
@@ -1252,15 +1309,14 @@ def pay_order(order: str, mode: str, pin: str | None = None,
 		frappe.throw(_("This is an NC (complimentary) bill - close it with "
 		              "Deliver, there is nothing to collect."))
 	prop = doc.property
-	from kamra.authz import require_cashier_pin
+	from kamra.authz import is_agent_identity, require_cashier_pin
 	require_cashier_pin(prop, pin)
 	from kamra.cashier import record_cashier_txn, require_open_session
 	sess = None
 	try:
 		sess = require_open_session(prop, doc.outlet)
 	except Exception:
-		if "Kamra Agent" not in frappe.get_roles() and \
-		   frappe.session.user != "Administrator":
+		if not is_agent_identity():
 			raise
 	from kamra.card_network import clean as clean_card
 	card_network, card_last4 = clean_card(mode, card_network, card_last4)
@@ -1271,9 +1327,13 @@ def pay_order(order: str, mode: str, pin: str | None = None,
 	doc.status = "Delivered"
 	doc.save(ignore_permissions=True)
 	_flag_cleaning_if_freed(doc)
-	# the till takes what the guest paid: the bill with its tax
+	# the till takes what the guest paid: the bill with its tax. Kept on the
+	# bill too: it is the most a refund can give back, whatever rates change
+	tax = _bill_tax(doc)[1]
+	paid = round(float(doc.order_total or 0) + tax, 2)
+	doc.db_set({"paid_amount": paid, "paid_tax": tax})
 	record_cashier_txn(
-		prop, "Payment", mode, round(float(doc.order_total or 0) + _bill_tax(doc)[1], 2),
+		prop, "Payment", mode, paid,
 		pos_order=doc.name, reference=f"POS {doc.name}", session=sess,
 		card_network=card_network, card_last4=card_last4)
 	# a paid outlet bill is a (simplified) tax invoice where the pack says so
@@ -1298,6 +1358,13 @@ def change_payment_mode(order: str, mode: str, reason: str = "",
 	counted and closed, the day's cash is final and a manager must correct it
 	from the till screens. Changing to Card can carry the card network (and
 	last 4) from the slip; the old mode's card details always go with it."""
+	from kamra.pos_refunds import lock_bill, refunds_of
+	# one money correction at a time on a bill (a refund takes the same lock),
+	# read after it: end the transaction this request has been reading in
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- nothing written yet; the reads after the lock need a fresh snapshot
+	lock_bill(order)
+	if refunds_of(order):
+		frappe.throw(_("This bill has a refund, so its payment mode can't change."))
 	doc = frappe.get_doc("POS Order", order)
 	_assert_outlet_mode(doc.property, mode)
 	from kamra.card_network import clean as clean_card
@@ -1601,6 +1668,26 @@ def _order_list_state(o) -> str:
 	return "sent" if o.get("kot_fired") else "open"
 
 
+def _before_tax(refund) -> float:
+	from kamra.pos_refunds import before_tax
+	return before_tax(refund)
+
+
+def _refunds_of_bills(outlet: str, start, end, mode: str | None = None,
+                      order_type: str | None = None) -> list:
+	"""(refund, its bill's order type) for the outlet's refunds in a period,
+	kept to one way of giving money back and one kind of order when asked."""
+	from kamra.pos_refunds import refunds_between
+
+	rows = [r for r in refunds_between(start, end, outlet=outlet)
+	        if not mode or r.mode == mode]
+	kinds = dict(frappe.get_all(
+		"POS Order", filters={"name": ["in", [r.pos_order for r in rows] or [""]]},
+		fields=["name", "order_type"], as_list=True))
+	return [(r, kinds.get(r.pos_order) or "Other") for r in rows
+	        if not order_type or kinds.get(r.pos_order) == order_type]
+
+
 # most bills one history query looks at; a year at a busy outlet fits easily
 ORDERS_LIST_MAX = 5000
 
@@ -1639,7 +1726,8 @@ def orders_list(outlet: str, date: str | None = None, to_date: str | None = None
 	fields = ["name", "status", "order_type", "room", "reservation", "table_no",
 	          "customer_name", "guest", "order_total", "paid", "payment_mode",
 	          "nc", "posted_to_folio", "kot_fired", "kot_no", "guests",
-	          "creation", "cancel_reason", "captain", "waiter", "settled_by"]
+	          "creation", "cancel_reason", "captain", "waiter", "settled_by",
+	          "refunded_amount", "paid_amount"]
 	or_filters = None
 	qq = (q or "").strip()[:60]
 	if qq:
@@ -1692,6 +1780,18 @@ def orders_list(outlet: str, date: str | None = None, to_date: str | None = None
 			totals["by_type"][key] = totals["by_type"].get(key, 0.0) + amt
 		elif st == "cancelled":
 			totals["cancelled"] += amt
+	# money given back counts on its own day, under the way it went back; a
+	# search or a state filter picks bills, so it shows no refund figures
+	totals["refunds"] = totals["net"] = None
+	if not qq and not state:
+		totals["refunds"] = 0.0
+		for r, bill_type in _refunds_of_bills(outlet, start, end, mode, order_type):
+			back = _before_tax(r)
+			totals["refunds"] += back
+			totals["by_mode"][r.mode] = totals["by_mode"].get(r.mode, 0.0) - back
+			totals["by_type"][bill_type] = totals["by_type"].get(bill_type, 0.0) - back
+		totals["refunds"] = round(totals["refunds"], 2)
+		totals["net"] = round(totals["sales"] - totals["refunds"], 2)
 	totals["sales"] = round(totals["sales"], 2)
 	totals["cancelled"] = round(totals["cancelled"], 2)
 	totals["by_mode"] = {k: round(v, 2) for k, v in totals["by_mode"].items()}
@@ -1736,6 +1836,8 @@ def orders_list(outlet: str, date: str | None = None, to_date: str | None = None
 			"stale": 1 if st == "open" and age >= stale_after else 0,
 			"carried": r.get("carried", 0), "cancel_reason": r.cancel_reason,
 			"served_by": _served_by(r), "cashier": _full_name(r.settled_by),
+			"refunded": float(r.get("refunded_amount") or 0),
+			"paid_amount": float(r.get("paid_amount") or 0),
 		})
 	return {"from": str(start), "to": str(end), "rows": out, "counts": counts,
 	        "total": len(shown), "has_more": skip + page < len(shown),
@@ -1764,6 +1866,7 @@ def orders_export(outlet: str, date: str | None = None, to_date: str | None = No
 	from frappe.utils import getdate, nowdate
 	prop = frappe.db.get_value("POS Outlet", outlet, "property")
 	from kamra.crs import assert_property_access
+	from kamra.csv_cells import safe_cell
 	assert_property_access(prop)
 	today = getdate(nowdate())
 	start = getdate(date) if date else today
@@ -1811,6 +1914,11 @@ def orders_export(outlet: str, date: str | None = None, to_date: str | None = No
 	buf = io.StringIO()
 	w = csv.writer(buf)
 	w.writerow(EXPORT_COLUMNS)
+
+	def write(cells):
+		# names, tables and reasons are typed by people: none may run as a formula
+		w.writerow([safe_cell(c) for c in cells])
+
 	n = 0
 	for r in rows:
 		st = _order_list_state(r)
@@ -1818,7 +1926,7 @@ def orders_export(outlet: str, date: str | None = None, to_date: str | None = No
 			continue
 		n += 1
 		created = frappe.utils.get_datetime(r.creation)
-		w.writerow([
+		write([
 			r.name, r.kot_no or "", created.date().isoformat(),
 			created.strftime("%H:%M"), outlet_name, r.order_type or "",
 			r.table_no or "", (r.room or "").split("-")[-1] if r.room else "",
@@ -1829,6 +1937,26 @@ def orders_export(outlet: str, date: str | None = None, to_date: str | None = No
 			float(r.order_total or 0), r.nc_authorized_by or "", r.captain or "",
 			r.cancel_reason or "", r.cancelled_by or "",
 			_served_by(r) or "", _full_name(r.settled_by) or ""])
+	# each refund of the period is its own row, taking money off its own day
+	if not qq and not state:
+		made = _refunds_of_bills(outlet, start, end, mode, order_type)
+		bills = {b.name: b for b in frappe.get_all(
+			"POS Order", filters={"name": ["in", [x.pos_order for x, _t in made] or [""]]},
+			fields=["name", "kot_no", "table_no", "room", "reservation", "customer_name",
+			        "customer_phone"])}
+		for x, bill_type in made:
+			b = bills[x.pos_order]
+			when = frappe.utils.get_datetime(x.creation)
+			n += 1
+			write([
+				x.pos_order, b.kot_no or "", when.date().isoformat(), when.strftime("%H:%M"),
+				outlet_name, bill_type, b.table_no or "",
+				(b.room or "").split("-")[-1] if b.room else "",
+				b.customer_name or stays.get(b.reservation) or "",
+				_shown_phone(b.customer_phone) or "", "refund", x.mode,
+				frappe.db.count("POS Refund Line", {"parent": x.name}), 0.0,
+				-round(_before_tax(x), 2), "", "", "", "", "",
+				_full_name(x.refunded_by) or ""])
 	return {"filename": f"orders-{outlet_name}-{start}_{end}.csv".replace(" ", "-"),
 	        "csv": "\ufeff" + buf.getvalue(), "rows": n}
 
@@ -2060,8 +2188,11 @@ def _outlet_history(outlet: str, order: str | None, g, stay) -> dict:
 				fields=["parent", "item_name", "qty"], order_by="idx asc"):
 			what.setdefault(it.parent, []).append(
 				f"{it.item_name} x{float(it.qty or 0):g}")
-	spend = sum(float(r.order_total or 0) for r in rows
-	            if r.status == "Delivered" and not r.nc)
+	sold = [r for r in rows if r.status == "Delivered" and not r.nc]
+	spend = sum(float(r.order_total or 0) for r in sold)
+	spend -= sum(_before_tax(x) for x in frappe.get_all(
+		"POS Refund", filters={"pos_order": ["in", [r.name for r in sold] or [""]]},
+		fields=["amount", "tax_amount"]))
 	return {
 		"visits": len({str(r.creation)[:10] for r in rows}),
 		"bills": len(rows),
@@ -2075,12 +2206,21 @@ def _outlet_history(outlet: str, order: str | None, g, stay) -> dict:
 	}
 
 
+def _bill_tax_base(doc) -> float:
+	"""What the outlet's tax is charged on: the bill after discount, plus the
+	levy when the levy is taxed. An untaxed levy stays outside the base."""
+	total = float(doc.order_total or 0)
+	if doc.get("levy_taxable") is not None and not int(doc.levy_taxable):
+		return total - float(doc.get("levy_amount") or 0)
+	return total
+
+
 def _bill_tax(doc) -> tuple[float, float]:
 	"""The outlet's tax rate on this bill and the tax amount, as the bill
 	prints it. The guest pays order_total plus this tax."""
 	rate = frappe.db.get_value("POS Outlet", doc.outlet, "gst_rate")
 	rate = 0.0 if doc.nc else float(5 if rate is None else rate)
-	return rate, round(float(doc.order_total or 0) * rate / 100, 2)
+	return rate, round(_bill_tax_base(doc) * rate / 100, 2)
 
 
 @frappe.whitelist()
@@ -2090,10 +2230,11 @@ def bill_data(order: str):
 	live lines, the discount, and the CGST/SGST split at the outlet's rate."""
 	doc = frappe.get_doc("POS Order", order)
 	outlet = frappe.db.get_value(
-		"POS Outlet", doc.outlet, ["outlet_name"], as_dict=True)
+		"POS Outlet", doc.outlet, ["outlet_name", "logo", "receipt_design", "print_barcode"],
+		as_dict=True)
 	property_name = frappe.db.get_value(
 		"Property", doc.property, "property_name") or doc.property
-	taxable = float(doc.order_total or 0)
+	taxable = _bill_tax_base(doc)
 	gst_rate, gst_amount = _bill_tax(doc)
 	# the tax is named and split the country's way (CGST+SGST in India,
 	# a single VAT line in the Gulf)
@@ -2114,6 +2255,11 @@ def bill_data(order: str):
 		             if doc.paid else None,
 		"order": doc.name, "kot_no": doc.kot_no, "status": doc.status,
 		"property_name": property_name, "outlet_name": outlet.outlet_name,
+		# the outlet's receipt logo (a file URL, or None) and how the items print
+		"logo": outlet.logo or None,
+		"receipt_design": outlet.receipt_design or "Columns",
+		# the outlet's "print a barcode" switch (on unless turned off)
+		"barcode": 0 if outlet.print_barcode is not None and not int(outlet.print_barcode) else 1,
 		"order_type": doc.order_type, "table_no": doc.table_no,
 		"room_no": (doc.room or "").split("-")[-1] if doc.room else None,
 		"customer_name": doc.customer_name,
@@ -2123,12 +2269,15 @@ def bill_data(order: str):
 		"served_by": _served_by(doc), "cashier": _full_name(doc.settled_by),
 		"items": [
 			{"item_name": it.item_name, "qty": it.qty, "rate": it.rate,
-			 "amount": it.amount}
+			 "amount": it.amount, "modifiers": [c["name"] for c in _choices_of(it)]}
 			for it in doc.items if not it.voided],
 		"subtotal": doc.subtotal, "discount_amount": doc.discount_amount,
 		"taxable": taxable, "gst_rate": gst_rate,
 		"cgst": round(gst_amount / 2, 2), "sgst": round(gst_amount / 2, 2),
-		"grand_total": round(taxable + gst_amount, 2),
+		"grand_total": round(float(doc.order_total or 0) + gst_amount, 2),
+		# the outlet's levy as charged on this bill (None when there is none)
+		"levy": {"label": doc.levy_label or "", "percent": doc.levy_percent,
+		         "amount": doc.levy_amount} if float(doc.levy_amount or 0) else None,
 		"paid": doc.paid, "payment_mode": doc.payment_mode,
 		"nc": doc.nc, "nc_authorized_by": doc.nc_authorized_by,
 		"nc_note": doc.nc_note,
@@ -2171,6 +2320,10 @@ def outlet_dashboard(outlet: str, date: str | None = None,
 
 	gross = sum(float(o.order_total or 0) for o in sold)
 	covers = sum(int(o.guests or 0) for o in closed)
+	# money given back in the period, whichever day its bill was sold
+	back = _refunds_of_bills(outlet, day, end[:10])
+	given_back = [r for r, _t in back]
+	refunded = sum(_before_tax(r) for r in given_back)
 
 	def bucket(rows, key):
 		out: dict[str, dict] = {}
@@ -2196,8 +2349,30 @@ def outlet_dashboard(outlet: str, date: str | None = None,
 		t = top.setdefault(it.item_name, {"qty": 0.0, "amount": 0.0})
 		t["qty"] += float(it.qty or 0)
 		t["amount"] += float(it.qty or 0) * float(it.rate or 0)
+	returned = frappe.get_all(
+		"POS Refund Line", filters={"parent": ["in", [r.name for r in given_back] or [""]],
+		                            "parenttype": "POS Refund"},
+		fields=["order_item", "item_name", "qty"])
+	rates = dict(frappe.get_all(
+		"POS Order Item", filters={"name": ["in", [x.order_item for x in returned] or [""]]},
+		fields=["name", "rate"], as_list=True))
+	for x in returned:
+		if x.item_name in top:
+			top[x.item_name]["qty"] -= float(x.qty or 0)
+			top[x.item_name]["amount"] -= float(x.qty or 0) * float(rates.get(x.order_item) or 0)
 	top_items = [{"item_name": k, **v} for k, v in
-	             sorted(top.items(), key=lambda kv: -kv[1]["qty"])][:10]
+	             sorted(top.items(), key=lambda kv: -kv[1]["qty"]) if v["qty"] > 0][:10]
+
+	def less_refunds(rows, refunds):
+		"""Buckets net of the money given back, each refund under its label."""
+		out = {b["label"]: b for b in rows}
+		for label, r in refunds:
+			b = out.setdefault(label, {"label": label, "bills": 0, "total": 0.0})
+			b["total"] -= _before_tax(r)
+		return sorted(out.values(), key=lambda b: -b["total"])
+
+	by_tender = less_refunds(bucket(sold, tender), [(r.mode, r) for r in given_back])
+	by_order_type = less_refunds(bucket(sold, lambda o: o.order_type), [(t, r) for r, t in back])
 
 	# a cancelled bill voids every line; those show once, as the cancellation
 	cancelled_names = {o.name for o in cancelled}
@@ -2238,8 +2413,10 @@ def outlet_dashboard(outlet: str, date: str | None = None,
 		"bills": len(sold),
 		"covers": covers,
 		"avg_bill": round(gross / len(sold), 2) if sold else 0,
-		"by_order_type": bucket(sold, lambda o: o.order_type),
-		"by_tender": bucket(sold, tender),
+		"by_order_type": by_order_type,
+		"by_tender": by_tender,
+		"refunds": {"count": len(given_back), "amount": round(refunded, 2)},
+		"net_sales": round(gross - refunded, 2),
 		"open_bills": [{
 			"name": o.name, "label": _label(o), "status": o.status,
 			"order_type": o.order_type, "order_total": o.order_total,

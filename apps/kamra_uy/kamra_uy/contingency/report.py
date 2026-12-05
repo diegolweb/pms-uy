@@ -3,7 +3,7 @@ abrir y qué cerrar en cada extranet, contra lo último que recepción marcó co
 
 Las libres salen del MISMO cálculo que Kamra empuja a un channel manager (`kamra.channel_manager.ari_snapshot`): las
 habitaciones sin reserva asignada de `_available_rooms_raw` menos los cupos de grupo (`_block_hold`), topadas por
-`_sellable`, que también descuenta las reservas SIN número de habitación (así llega una reserva de plataforma), con el
+`_sellable_by_night`, que también descuenta las reservas SIN número de habitación (así llega una reserva de plataforma), con el
 bloqueo villa/habitación y las Sellable Units si la propiedad las usa. `_available_rooms_raw` solo no basta: no ve una
 reserva sin habitación, y el plan abriría cupos que ya están vendidos.
 """
@@ -84,7 +84,7 @@ def is_active(property: str) -> bool:
 def free_by_night(property: str, room_type: str, start: date, days: int) -> list[int]:
 	"""Habitaciones libres de un tipo, noche a noche desde `start`: el cálculo por día de `ari_snapshot` de Kamra."""
 	from kamra.api import _available_rooms_raw, _block_hold
-	from kamra.channel_manager import _sellable
+	from kamra.channel_manager import _sellable_by_night
 	from kamra.kamra.doctype.reservation.reservation import villa_locked_nights
 	from kamra.siu.availability import capacity_by_night, has_active_sius
 
@@ -93,6 +93,8 @@ def free_by_night(property: str, room_type: str, start: date, days: int) -> list
 	siu_caps = capacity_by_night(property, room_type, str(start), str(end)) if use_siu else []
 	locked = villa_locked_nights(property, room_type, start, end)
 	total = frappe.db.count("Room", {"room_type": room_type})
+	# como ari_snapshot desde Kamra 2.8.6 (HR-426): lo vendible de cada noche, pedido una vez para toda la ventana
+	sellable = _sellable_by_night(property, room_type, start, end) if total else None
 	out = []
 	for i in range(days):
 		d = add_days(start, i)
@@ -106,8 +108,8 @@ def free_by_night(property: str, room_type: str, start: date, days: int) -> list
 		else:
 			base = len(_available_rooms_raw(property, room_type, d, d2))
 		free = max(0, base - hold)
-		if total:
-			free = min(free, _sellable(property, room_type, d, d2))
+		if sellable:
+			free = min(free, sellable[i])
 		out.append(int(free))
 	return out
 

@@ -5,19 +5,24 @@ Es dinero (handoff-HR-418 §4): una prueba por comportamiento. Core va simulado 
 con enlaces de UUID como los de core); el resto (Kamra, el folio, el idioma, la clave de cifrado) es el de verdad.
 """
 
+import email
 import inspect
 import uuid
 from datetime import UTC, datetime, timedelta
+from email import policy
 from unittest.mock import patch
 
 import frappe
 from kamra import api as kamra_api
 from kamra import payments as kamra_payments
 from kamra import public_api
+from kamra.folio import open_folio
+from kamra.tests.audit_fixtures import d, make_guest, make_reservation, make_room
 
 from kamra_uy.core.client import CoreError
-from kamra_uy.payments import link_page
-from kamra_uy.payments.tests.fixtures import CobrosCase
+from kamra_uy.notifications import confirmation
+from kamra_uy.payments import link_page, webhook
+from kamra_uy.payments.tests.fixtures import PROP, CobrosCase, event, signed
 from kamra_uy.pure import link_page as rules
 
 CORE = "http://core.example.com"
@@ -250,6 +255,83 @@ class TestLinkPage(CobrosCase):
 		self.assertEqual(self.pay(token, payer_email="")["status"], "approved")
 		(call,) = [c for c in self.core.calls[n:] if c[1].endswith("/card-payments")]
 		self.assertEqual(call[2]["payer"]["email"], "huesped-cobros@example.com")
+
+	def mails(self, res: str) -> list[tuple[list[str], list[str], str]]:
+		"""(destinatarios, tipos MIME de sus partes, su texto ya decodificado) de lo encolado a la reserva `res`, en orden."""
+		out = []
+		for name in frappe.get_all("Email Queue", {"reference_doctype": "Reservation", "reference_name": res},
+		                           pluck="name", order_by="creation asc"):
+			doc = frappe.get_doc("Email Queue", name)
+			msg = email.message_from_string(doc.message, policy=policy.default)
+			parts = [p for p in msg.walk() if not p.is_multipart()]
+			out.append(([r.recipient for r in doc.recipients], [p.get_content_type() for p in parts],
+			            "\n".join(str(p.get_content()) for p in parts)))
+		return out
+
+	def paid_on_the_page(self, res: str, folio: str, token: str, payer_email: str) -> list:
+		"""`pay` con `payer_email` y el aviso `payment.approved` de core de ese enlace: lo encolado por ese pago."""
+		before = len(self.mails(res))
+		self.assertEqual(self.pay(token, payer_email=payer_email)["status"], "approved")
+		link_id = frappe.db.get_value("Folio", folio, "payment_link_id")
+		self.payment_id = str(uuid.uuid4())
+		body = event("payment.approved", folio, link_id=link_id, payment_id=self.payment_id, amount="1810.00")
+		self.assertEqual(webhook.receive(*signed(body))["status"], "Applied")
+		self.assertFalse(frappe.db.get_value("Folio", folio, link_page.PAYER_EMAIL_FIELD))  # llegó: se borra
+		return self.mails(res)[before:]
+
+	def test_hr427_without_a_booking_email_the_payment_mail_goes_to_the_email_typed_on_the_page(self):
+		# HR-427: la página promete el recibo por correo; sin correo en la reserva, va al que escribió quien paga
+		self.outbox()
+		payer = "empresa-paga-427-ut@example.com"
+
+		# reserva sin correo: UN correo de su pago (aquí la confirmación con su recibo, que nunca tuvo), al que escribió;
+		# el huésped sigue sin correo y la confirmación no deja huella (quien paga no es el titular: sin gestión de la IA)
+		res, folio, _, token = self.desk_link(amount=1810)
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		frappe.db.set_value("Guest", guest, "email", "")
+		frappe.db.set_value("Reservation", res, {confirmation.SENT_FIELD: None, confirmation.SENT_TO_FIELD: None})
+		((to, kinds, _),) = self.paid_on_the_page(res, folio, token, payer)
+		self.assertEqual(to, [payer])
+		self.assertIn("text/html", kinds)
+		self.assertFalse(frappe.db.get_value("Guest", guest, "email"))
+		self.assertTrue(frappe.db.get_value("Reservation", res, confirmation.SENT_FIELD))
+		self.assertFalse(frappe.db.get_value("Reservation", res, confirmation.SENT_TO_FIELD))
+
+		# reserva con correo: la página manda `payer_email` vacío (HR-424) y el correo va al de la reserva, como antes
+		# (cada reserva, sus noches: el cupo del tipo de habitación no se agota)
+		res, folio, _, token = self.desk_link(amount=1810, check_in_date=d(10), check_out_date=d(12))
+		((to, _, _),) = self.paid_on_the_page(res, folio, token, "")
+		self.assertEqual(to, ["huesped-cobros@example.com"])
+
+		# de plataforma que cobra el hotel, sin correo: el «pago», a quien pagó, en text/plain (HR-425)
+		res, folio, _, token = self.desk_link(amount=1810, check_in_date=d(15), check_out_date=d(17), source="OTA",
+		                                      channel="Booking.com",
+		                                      ota_ref=f"UT-427-{uuid.uuid4().hex[:8]}", ota_collect="Hotel")
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		frappe.db.set_value("Guest", guest, "email", "")
+		((to, kinds, _),) = self.paid_on_the_page(res, folio, token, payer)
+		self.assertEqual(to, [payer])
+		self.assertEqual(kinds, ["text/plain"])
+		self.assertFalse(frappe.db.get_value("Guest", guest, "email"))
+
+		# ya alojado (el enlace del folio, durante la estancia): UN correo con el recibo de ese pago, al de la reserva;
+		# lo que registra recepción durante la estancia sigue sin correo (D-S413-4: test_pago_a_mano, S8)
+		guest = make_guest("UT Alojado 427", email="alojado-427-ut@example.com", residence_country="Argentina",
+		                   uy_document_country="Argentina")  # el check-in lo exige (HR-304)
+		res = make_reservation(PROP, self.rt, d(0), d(2), status="Checked In", room=make_room(PROP, self.rt, "M427"),
+		                       guest=guest, source="Manual").name
+		folio = open_folio(frappe.get_doc("Reservation", res))
+		_, _, token = kamra_payments.create_payment_link(folio, amount=1810, purpose="Stay bill",
+		                                                 guest_page=True)["url"].partition("#t=")
+		((to, _, message),) = self.paid_on_the_page(res, folio, token, "")
+		self.assertEqual(to, ["alojado-427-ut@example.com"])
+		row = frappe.db.get_value("Folio Payment", {"parent": folio, "reference": self.payment_id}, "name")
+		key = frappe.db.get_value("UY Receipt", {"payment_row": row, "kind": "Receipt"}, "access_key")
+		self.assertTrue(key, "la línea no tiene recibo")
+		self.assertIn(key, message)
+		self.assertNotIn("confirmada", message.lower())  # D-HR-112: su pago, no una reserva confirmada
+		self.assertNotIn("check-in", message.lower())  # ni la factura ni la hora del check-in, que ya pasó
+		self.assertEqual(frappe.db.get_value("Reservation", res, "status"), "Checked In")
 
 	def test_pay_sends_core_no_amount_and_the_same_card_token_gives_the_same_key(self):
 		_, _, out, token = self.desk_link(amount=1810)

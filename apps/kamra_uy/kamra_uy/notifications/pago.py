@@ -27,6 +27,11 @@ recibo; no cambia la marca ni la huella de la confirmación (HR-398b). Una de pl
 siempre el correo «pago», sin la política de cancelación (manda la de la plataforma), y nunca la marca. Un correo por
 pago, nunca dos; una réplica (doble clic) no manda nada; y el correo nunca frena el pago: su propio savepoint y, si no
 sale, su porqué al Error Log sin datos personales (HR-21).
+
+HR-427 (el fundador, 05-12, «Haz ese arreglo también»): el enlace de recepción pagado con el huésped ya alojado (Checked
+In; «Pagar tu reserva» le promete el recibo por correo) también manda el correo «pago» con su recibo: el aviso de core
+llama a `tras_pago` con `ENLACE_ALOJADO` como estado de antes. Lo que registra recepción durante la estancia sigue sin
+correo (D-S413-4): sus envoltorios pasan el estado de verdad, nunca esa marca.
 """
 
 from __future__ import annotations
@@ -41,6 +46,9 @@ from kamra_uy.notifications import confirmation
 PAGO_FLAG = "kamra_uy_pago_a_mano"  # frappe.flags[PAGO_FLAG]: set de nombres de reserva con un pago a mano en curso
 COBROS = ("Payment", "Advance")  # lo recibido para la estadía (receipts.model.MONEY_IN); la garantía, fuera
 LOG_TITLE = confirmation.PAGO_LOG_TITLE
+# HR-427: el «antes» con que el aviso de core pide el correo de un enlace pagado con el huésped alojado (no es un estado)
+ENLACE_ALOJADO = "enlace con el huésped alojado"
+ALOJADO = "Checked In"
 _SAVEPOINT = "kamra_uy_pago_mail"
 
 
@@ -139,6 +147,9 @@ def tras_pago(reservation: str, antes: str | None, fila: str | None) -> str | No
 
 def _decide(reservation: str, antes: str | None, fila: str | None) -> str | None:
 	res = frappe.get_doc("Reservation", reservation)
+	if antes == ENLACE_ALOJADO:
+		# HR-427: el enlace pagado durante la estancia: el «pago» con su recibo, sin copia al hotel (no es reserva nueva)
+		return _al_huesped(res, antes, fila) if res.status == ALOJADO else None
 	if res.status != "Confirmed":
 		return None  # D-S413-4: solo antes de la llegada; un pago que no confirma (desde el folio de una Held), nada
 	# HR-408 (D-S413-10): la copia al hotel, con su regla de siempre y sin depender del correo del huésped; leída antes
@@ -173,9 +184,10 @@ def _al_huesped(res, antes: str | None, fila: str | None) -> str | None:
 	plataforma = confirmation.de_plataforma(res)
 	if plataforma and res.get("ota_collect") != "Hotel":
 		return None  # S17: la tarjeta virtual de la plataforma o lo que cobró la plataforma: el huésped no nos pagó
-	if not confirmation.guest_email(res):
-		return None  # S14: sin correo, a nadie
-	if plataforma:  # C-1: el recibo de lo que nos pagó; nunca la confirmación (la manda la plataforma)
+	if not confirmation.destinatario(res)[0]:
+		return None  # S14: sin correo, a nadie (HR-427: el de quien pagó el enlace, si lo escribió en la página)
+	if plataforma or antes == ENLACE_ALOJADO:
+		# C-1: el recibo de lo que nos pagó; nunca la confirmación (la manda la plataforma). HR-427: y el alojado, tampoco
 		return "pago" if confirmation.send_pago(res, fila) else None
 	if antes in confirmation.BEFORE_CONFIRMED or not res.get(confirmation.SENT_FIELD):
 		# el pago la confirmó (S1, S2) o nunca recibió su confirmación (S5): la de siempre, con este pago
