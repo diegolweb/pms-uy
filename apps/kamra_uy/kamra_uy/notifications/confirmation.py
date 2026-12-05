@@ -266,9 +266,7 @@ def send(res, por_pago: str | None = None) -> bool:
 		else:
 			mail = compose(res, por_pago=por_pago)
 		if mail:
-			frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
-			                sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
-			                reference_name=res.name)
+			encolar(mail, res)
 			sent, huella_ = now_datetime(), huella(mail["to"])
 			frappe.db.set_value("Reservation", res.name, {SENT_FIELD: sent, SENT_TO_FIELD: huella_},
 			                    update_modified=False)
@@ -475,7 +473,7 @@ def compose(res, por_pago: str | None = None) -> dict | None:
 		datos.update(recepcion=False, recibo=_recibo_del_pago(por_pago))
 	subject, html = render(datos, idioma)
 	return {"to": to, "subject": subject, "message": correo.envolver(html, idioma), "sender": sender(prop),
-	        "reply_to": datos["correo"] or None, "idioma": idioma}
+	        "reply_to": datos["correo"] or None, "idioma": idioma, "texto": texto_si_plataforma(res, html, idioma)}
 
 
 PAGO_LOG_TITLE = "kamra_uy: correo del pago sin enviar"
@@ -490,9 +488,7 @@ def send_pago(res, fila: str) -> bool:
 	try:
 		mail = compose_pago(res, fila)
 		if mail:
-			frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
-			                sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
-			                reference_name=res.name)
+			encolar(mail, res)
 	except Exception as e:
 		frappe.db.rollback(save_point=_PAGO_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
@@ -520,7 +516,27 @@ def compose_pago(res, fila: str) -> dict | None:
 		datos["cancelacion"] = None
 	_, html = render(datos, idioma)
 	return {"to": to, "subject": p["asunto_pago"].format(hotel=datos["hotel"]), "message": correo.envolver(html, idioma),
-	        "sender": sender(prop), "reply_to": datos["correo"] or None, "idioma": idioma}
+	        "sender": sender(prop), "reply_to": datos["correo"] or None, "idioma": idioma,
+	        "texto": texto_si_plataforma(res, html, idioma)}
+
+
+def texto_si_plataforma(res, html: str, idioma: str) -> str | None:
+	"""HR-425 (el fundador, 04-12): al huésped de una reserva de plataforma (Booking, Expedia, Despegar…: su origen,
+	`de_plataforma`, no el dominio del correo) el correo le llega como mensaje interno de la plataforma, que convierte el
+	HTML en texto y lo descoloca: el suyo va en texto llano, con los mismos textos (correo.texto). None: en HTML, como
+	ahora (las reservas propias; las copias al hotel no pasan por aquí)."""
+	return correo.texto(html, idioma) if de_plataforma(res) else None
+
+
+def encolar(mail: dict, res):
+	"""Encola el correo `mail` (de compose, compose_pago o enlace.compose) al huésped de `res`, desde el correo de la
+	Property y con las respuestas a él; con su «texto» (HR-425), en una sola parte text/plain."""
+	cola = frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
+	                       sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
+	                       reference_name=res.name)
+	if mail.get("texto"):
+		correo.solo_texto(cola, mail["texto"])
+	return cola
 
 
 def _importe_del_pago(fila: str, moneda: str, idioma: str) -> str:

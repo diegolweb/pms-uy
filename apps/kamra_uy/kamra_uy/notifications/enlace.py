@@ -49,9 +49,7 @@ def email_payment_link(link_id: str, reservation: str | None = None, folio: str 
 	res = link["reservation"]
 	mail = compose(res, link)
 	try:
-		frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
-		                sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
-		                reference_name=res.name)
+		confirmation.encolar(mail, res)  # HR-425: al de una plataforma, en texto
 	except Exception as e:
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
 		frappe.log_error(title=LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
@@ -100,11 +98,14 @@ def compose(res, link: dict) -> dict:
 	}
 	subject, html = render(datos, idioma)
 	return {"to": link["email"], "subject": subject, "message": correo.envolver(html, idioma),
-	        "sender": confirmation.sender(prop), "reply_to": datos["correo"] or None, "idioma": idioma}
+	        "sender": confirmation.sender(prop), "reply_to": datos["correo"] or None, "idioma": idioma,
+	        "texto": confirmation.texto_si_plataforma(res, render(datos, idioma, en_texto=True)[1], idioma)}
 
 
-def render(datos: dict, idioma: str) -> tuple[str, str]:
-	"""(asunto, cuerpo HTML) en `idioma`. Lo que viene de la reserva va escapado; el enlace, en el botón y como texto."""
+def render(datos: dict, idioma: str, en_texto: bool = False) -> tuple[str, str]:
+	"""(asunto, cuerpo HTML) en `idioma`. Lo que viene de la reserva va escapado; el enlace, en el botón y como texto.
+	`en_texto` (HR-425, el de una plataforma): en texto no hay botón, así que sin «Si el botón no funciona…» ni la URL
+	repetida; el botón queda como «Pagar: <URL>»."""
 	t, e = TEXTOS[idioma], texts.ENLACE[idioma]
 	filas = [
 		(t["referencia"], datos["referencia"]),
@@ -122,8 +123,8 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		'style="border-collapse:collapse;margin:16px 0 8px 0;">'
 		+ "".join(confirmation._fila(r, v) for r, v in filas if v) + "</table>",
 		correo.boton(e["boton"], datos["url"]),
-		f'<p data-enlace style="word-break:break-all;">{escape(e["enlace"])}<br>'
-		f'{correo.enlace(datos["url"], datos["url"])}</p>',
+		"" if en_texto else (f'<p data-enlace style="word-break:break-all;">{escape(e["enlace"])}<br>'
+		                     f'{correo.enlace(datos["url"], datos["url"])}</p>'),
 	]
 	contacto = [escape(datos["telefono"])] if datos["telefono"] else []
 	if datos["correo"]:

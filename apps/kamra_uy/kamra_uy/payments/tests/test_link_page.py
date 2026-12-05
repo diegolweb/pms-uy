@@ -230,9 +230,26 @@ class TestLinkPage(CobrosCase):
 		self.assertEqual(view["charge"], {"amount": 73690.40, "currency": "UYU", "exchange_rate": "40.7129",
 		                                  "rate_as_of": "2026-12-03"})
 		self.assertEqual(view["reservation"]["name"], res)
+		# HR-424: solo si el huésped tiene email (un sí/no); el email, nunca
+		self.assertIs(view["reservation"].pop("has_email"), True)
 		text = frappe.as_json(view)
-		for private in ("huesped-cobros@example.com", "email", "phone"):
+		for private in ("huesped-cobros@example.com", "email", "phone", "@"):
 			self.assertNotIn(private, text)
+
+	def test_view_says_no_email_when_the_guest_has_none_or_a_bad_one(self):
+		res, _, _, token = self.desk_link(amount=1810)
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		for value in ("", "no-es-un-correo"):
+			frappe.db.set_value("Guest", guest, "email", value)
+			self.assertIs(link_page.view(token)["reservation"]["has_email"], False)
+
+	def test_pay_with_an_empty_payer_email_charges_with_the_guest_email(self):
+		# HR-424: con `has_email`, la página manda `payer_email` vacío y Kamra pone el de la reserva
+		_, _, _, token = self.desk_link(amount=1810)
+		n = len(self.core.calls)
+		self.assertEqual(self.pay(token, payer_email="")["status"], "approved")
+		(call,) = [c for c in self.core.calls[n:] if c[1].endswith("/card-payments")]
+		self.assertEqual(call[2]["payer"]["email"], "huesped-cobros@example.com")
 
 	def test_pay_sends_core_no_amount_and_the_same_card_token_gives_the_same_key(self):
 		_, _, out, token = self.desk_link(amount=1810)

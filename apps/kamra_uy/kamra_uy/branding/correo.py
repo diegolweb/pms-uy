@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from html import escape
+from html.parser import HTMLParser
 from urllib.parse import quote
 
 import frappe
@@ -189,3 +190,197 @@ def boton(rotulo: str, url: str) -> str:
 		f'<tr><td style="border-radius:{radio};background-color:{c["amarillo"]};">'
 		f'<a data-marca="cta" href="{escape(url)}" style="{estilo}">{escape(rotulo)}</a></td></tr></table>'
 	)
+
+
+# --- HR-425: el mismo correo, en texto ---------------------------------------------------------------------------
+# El fundador, 04-12: a un huésped de Booking el correo le llegó como mensaje interno de la plataforma, que convierte el
+# HTML en texto y lo descoloca todo. «Si el cliente es de OTA debemos enviar un mensaje en formato de texto»; los de
+# las reservas propias y las copias al hotel, en HTML como ahora. `texto` da el MISMO correo (los mismos textos, en el
+# mismo orden: cuerpo y pie) en texto llano, y `solo_texto` deja el correo encolado en una sola parte text/plain.
+
+_ENLACE = "\x00{}\x00"
+_MARCA_ENLACE = re.compile(r"\x00(\d+)\x00")
+_SEPARADOR = " · "
+
+
+class _ATexto(HTMLParser):
+	"""El HTML de un cuerpo de kamra_uy (h1, h2, p, br, a, strong y las tablas de filas «rótulo | valor» o de un botón)
+	en bloques de líneas. Un h2 va pegado a lo que le sigue; el resto, un bloque cada uno."""
+
+	def __init__(self):
+		super().__init__(convert_charrefs=True)
+		self.bloques: list[list[str]] = []
+		self.enlaces: list[tuple[str, str]] = []
+		self._bloque: list[str] | None = None
+		self._linea: list[str] = []
+		self._celdas: list[str] | None = None
+		self._href: str | None = None
+		self._texto_enlace: list[str] = []
+		self._tablas = 0
+		self._pegar = False
+
+	# los bloques y las líneas
+	def _abre_bloque(self):
+		self._cierra_linea()
+		if self._pegar and self._bloque is not None:
+			self._pegar = False
+			return
+		self._cierra_bloque()
+		self._bloque = []
+
+	def _cierra_bloque(self):
+		self._cierra_linea()
+		if self._bloque:
+			self.bloques.append(self._bloque)
+		self._bloque = None
+		self._pegar = False
+
+	def _cierra_linea(self):
+		linea = re.sub(r"\s+", " ", "".join(self._linea)).strip()
+		self._linea = []
+		if linea:
+			if self._bloque is None:
+				self._bloque = []
+			self._bloque.append(linea)
+
+	def handle_starttag(self, tag, attrs):
+		if tag in ("h1", "h2", "p"):
+			self._abre_bloque()
+		elif tag == "table":
+			if not self._tablas:
+				self._abre_bloque()
+			self._tablas += 1
+		elif tag == "tr" and self._tablas:
+			self._cierra_linea()
+			self._celdas = []
+		elif tag in ("td", "th") and self._celdas is not None:
+			self._linea = []
+		elif tag == "br":
+			self._cierra_linea()
+		elif tag == "a":
+			self._href = dict(attrs).get("href") or ""
+			self._texto_enlace = []
+
+	def handle_endtag(self, tag):
+		if tag == "a" and self._href is not None:
+			texto = re.sub(r"\s+", " ", "".join(self._texto_enlace)).strip()
+			if texto:  # el logo es un enlace sin texto: no va
+				self.enlaces.append((texto, self._href))
+				self._linea.append(_ENLACE.format(len(self.enlaces) - 1))
+			self._href = None
+		elif tag in ("td", "th") and self._celdas is not None:
+			celda = re.sub(r"\s+", " ", "".join(self._linea)).strip()
+			self._linea = []
+			if celda:
+				self._celdas.append(celda)
+		elif tag == "tr" and self._celdas is not None:
+			self._linea = [": ".join(self._celdas)]  # «Etiqueta: valor», sin alinear
+			self._celdas = None
+			self._cierra_linea()
+		elif tag == "table" and self._tablas:
+			self._tablas -= 1
+			if not self._tablas:
+				self._cierra_bloque()
+		elif tag == "h2":
+			self._cierra_linea()
+			self._pegar = True
+		elif tag in ("h1", "p"):
+			self._cierra_bloque()
+
+	def handle_data(self, data):
+		(self._texto_enlace if self._href is not None else self._linea).append(data)
+
+	def texto(self) -> str:
+		self._cierra_bloque()
+		return "\n\n".join("\n".join(self._lineas(b)) for b in self.bloques)
+
+	def _lineas(self, bloque: list[str]) -> list[str]:
+		out = []
+		for linea in bloque:
+			# una línea con enlaces y « · » (el contacto, los legales del pie): un dato por línea
+			trozos = linea.split(_SEPARADOR) if _MARCA_ENLACE.search(linea) else [linea]
+			out += [self._con_enlaces(t.strip()) for t in trozos if t.strip()]
+		return out
+
+	def _con_enlaces(self, linea: str) -> str:
+		solo = _MARCA_ENLACE.fullmatch(linea)
+		def pon(m: re.Match) -> str:
+			texto, href = self.enlaces[int(m.group(1))]
+			if href.startswith(("mailto:", "tel:")) or href == texto:
+				return texto  # el correo o el teléfono ya son el dato; una URL escrita, tal cual
+			return f"{texto}: {href}" if solo else f"{texto} ({href})"  # la URL entera
+		return _MARCA_ENLACE.sub(pon, linea)
+
+
+def a_texto(html: str) -> str:
+	"""Un HTML de kamra_uy (un cuerpo, o el pie) en texto llano: sin etiquetas ni entidades."""
+	p = _ATexto()
+	p.feed(html or "")
+	p.close()
+	return p.texto()
+
+
+def texto(cuerpo_html: str, idioma: str | None = None) -> str:
+	"""HR-425: el correo de `envolver(cuerpo_html, idioma)` en texto llano, con los mismos textos en el mismo orden: el
+	cuerpo y, con la marca aplicada, el pie (sin los logos). Un dato por línea («Etiqueta: valor»), una línea en blanco
+	entre bloques y cada enlace con su URL entera."""
+	cuerpo = a_texto(cuerpo_html)
+	m = marca_.guardada()
+	pie = _pie_texto(m, marca_.idioma(idioma), cuerpo) if m else ""
+	return "\n\n".join(p for p in (cuerpo, pie) if p) + "\n"
+
+
+def _digitos(texto_: str) -> str:
+	return re.sub(r"\D", "", texto_ or "")
+
+
+def _pie_texto(m: dict, idioma: str, cuerpo: str) -> str:
+	"""El pie de `_pie` en texto, sin repetir lo que el cuerpo ya dice (el hub, 04-12): fuera el correo, el teléfono y la
+	dirección si ya están en el cuerpo; el WhatsApp como «WhatsApp: <número>», sin la URL de wa.me; y los dos enlaces
+	legales y los derechos, siempre."""
+	datos = m["idiomas"][idioma]
+	lineas = cuerpo.splitlines()
+	minusculas = cuerpo.lower()
+	telefonos = {_digitos(x) for x in lineas if len(_digitos(x)) >= 6}
+
+	def ya_esta(texto_: str) -> bool:
+		d = _digitos(texto_)
+		return texto_.strip().lower() in minusculas or (len(d) >= 6 and any(
+			t.endswith(d) or d.endswith(t) for t in telefonos))
+
+	contacto = []
+	for dato in m["contacto"]:
+		href, rotulo = dato["href"], dato["texto"]
+		if _WHATSAPP.match(href) or href.startswith("https://wa.me/"):
+			contacto.append(f"WhatsApp: {rotulo}")
+		elif href.startswith(("mailto:", "tel:")):
+			if not ya_esta(rotulo):
+				contacto.append(rotulo)
+		else:
+			contacto.append(f"{rotulo}: {href}")
+	# la dirección: fuera si el cuerpo la dice, o si lleva su sección «Dirección» (la de la Property)
+	seccion = texts.TEXTOS.get(idioma, {}).get("direccion")
+	direccion = "" if ya_esta(datos["direccion"]) or (seccion and seccion in lineas) else datos["direccion"]
+	legales = [f'{datos["privacidad"]["texto"]}: {datos["privacidad"]["url"]}']
+	if datos["condiciones"]["aprobado"]:
+		legales.append(f'{datos["condiciones"]["texto"]}: {datos["condiciones"]["url"]}')
+	bloques = ["\n".join(contacto), direccion, "\n".join(legales), datos["derechos"]]
+	return "\n\n".join(b for b in bloques if b)
+
+
+def solo_texto(cola, texto_: str) -> None:
+	"""HR-425: el correo que `frappe.sendmail` acaba de encolar (`cola`, su Email Queue), en UNA sola parte text/plain
+	con `texto_`: sin la parte HTML de Frappe ni nada incrustado, para que la plataforma que lo reenvía (Booking,
+	Expedia…) no convierta nada. Las cabeceras (remitente, asunto, Reply-To, Message-Id…) quedan como las puso Frappe.
+	Es lo que hace la propia cola al tachar un correo enviado (EmailQueue.redact_message); sendmail no tiene opción
+	para mandar solo texto (siempre arma multipart/alternative con la parte HTML)."""
+	from email.parser import Parser
+	from email.policy import SMTP
+
+	if not cola or not getattr(cola, "name", None) or not cola.get("message"):
+		return
+	msg = Parser(policy=SMTP).parsestr(cola.message)
+	msg.clear_content()
+	msg.set_content(texto_, subtype="plain", charset="utf-8", cte="quoted-printable")
+	cola.message = msg.as_string()
+	cola.update_db(message=cola.message)

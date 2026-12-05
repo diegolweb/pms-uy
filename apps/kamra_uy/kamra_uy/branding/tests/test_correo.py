@@ -218,3 +218,36 @@ class TestPorLaColaDeFrappe(CorreoTestCase):
 			for propiedad in ("color", "text-decoration", "font-weight"):
 				self.assertRegex(s, rf"(^|;){propiedad}:[^;]+!important", etiqueta)
 		self.assertIn("color:#FFF", estilo(html, 'href="https://hotel-ut.example.com/privacidad"').replace(" ", ""))
+
+
+class TestEnTexto(CorreoTestCase):
+	"""HR-425: el correo al huésped de una plataforma, en texto: el cuerpo y el pie, sin repetir lo que el cuerpo dice."""
+
+	WA = {"texto": "+598 0000 0001", "href": "https://wa.me/59800000001?text=%C2%A1Hola!"}
+
+	def setUp(self):
+		super().setUp()
+		self.aplicar(contacto=[*MARCA["contacto"], self.WA], **{"idiomas.es.condiciones.aprobado": True})
+
+	def test_el_pie_no_repite_el_contacto_ni_la_direccion_del_cuerpo_y_el_whatsapp_sin_su_url(self):
+		correo_, telefono = (d["texto"] for d in MARCA["contacto"])
+		datos = MARCA["idiomas"]["es"]
+		cuerpo = (f'<h2>Contacto</h2><p>{telefono} · {correo.enlace(correo_, "mailto:" + correo_)}</p>'
+		          f'<h2>Dirección</h2><p>Otra forma de la dirección</p><p>Fin &amp; despedida</p>')
+		texto = correo.texto(cuerpo, "es")
+		self.assertEqual(texto.count(telefono), 1)
+		self.assertEqual(texto.count(correo_), 1)
+		self.assertNotIn(datos["direccion"], texto)  # el cuerpo ya lleva su «Dirección»
+		self.assertIn("WhatsApp: +598 0000 0001", texto.splitlines())
+		self.assertNotIn("wa.me", texto)
+		self.assertIn(f'{datos["privacidad"]["texto"]}: {datos["privacidad"]["url"]}', texto.splitlines())
+		self.assertIn(f'{datos["condiciones"]["texto"]}: {datos["condiciones"]["url"]}', texto.splitlines())
+		self.assertTrue(texto.rstrip().endswith(datos["derechos"]))
+		self.assertIn("Fin & despedida", texto)
+		self.assertNotIn("<", texto)
+
+	def test_sin_esos_datos_en_el_cuerpo_el_pie_los_lleva(self):
+		texto = correo.texto("<p>Solo el cuerpo</p>", "es")
+		for dato in MARCA["contacto"]:
+			self.assertIn(dato["texto"], texto.splitlines())
+		self.assertIn(MARCA["idiomas"]["es"]["direccion"], texto.splitlines())

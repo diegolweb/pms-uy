@@ -18,7 +18,7 @@ import frappe
 from kamra.folio import open_folio
 from kamra.tests.audit_fixtures import d, make_guest, make_reservation
 
-from kamra_uy.notifications import confirmation, texts
+from kamra_uy.notifications import confirmation, formato, texts
 from kamra_uy.payments import mercadopago
 from kamra_uy.payments.tests.fixtures import PROP, CobrosCase
 
@@ -74,8 +74,11 @@ class TestEnlacePorCorreo(CobrosCase):
 		                           pluck="name", order_by="creation asc"):
 			doc = frappe.get_doc("Email Queue", name)
 			msg = email.message_from_string(doc.message, policy=policy.default)
-			html = next(p.get_content() for p in msg.walk() if p.get_content_type() == "text/html")
-			out.append({"to": [r.recipient for r in doc.recipients], "subject": str(msg["Subject"]), "html": html})
+			partes = {p.get_content_type(): p.get_content() for p in msg.walk() if not p.is_multipart()}
+			# HR-425: el de una plataforma no tiene parte HTML («html» None) y su texto es «texto»
+			out.append({"to": [r.recipient for r in doc.recipients], "subject": str(msg["Subject"]),
+			            "html": partes.get("text/html"), "tipos": [p.get_content_type() for p in msg.walk()],
+			            "texto": (partes.get("text/plain") or "").replace("\r\n", "\n")})
 		return out
 
 	# --- con correo ---
@@ -94,6 +97,7 @@ class TestEnlacePorCorreo(CobrosCase):
 		e = texts.ENLACE["pt"]
 		self.assertEqual(mail["subject"], e["asunto"].format(hotel=frappe.db.get_value("Property", PROP,
 		                                                                             "property_name") or PROP))
+		self.assertIn("text/html", mail["tipos"])  # HR-425: la de recepción (no de plataforma), en HTML como antes
 		self.assertIn(url, mail["html"])
 		self.assertIn("US$ 585", mail["html"])
 		self.assertIn(e["boton"], mail["html"])
@@ -103,6 +107,33 @@ class TestEnlacePorCorreo(CobrosCase):
 		self.link_card.assert_called_once()
 		self.assertTrue(frappe.db.exists("Agent Action Log", {"action_type": "email_payment_link",
 		                                                      "reference_doctype": "Folio", "reference_name": folio}))
+
+	def test_al_huesped_de_una_plataforma_le_sale_en_texto_con_la_url_entera(self):
+		"""HR-425: el de una reserva de Booking le llega por la mensajería de la plataforma: una sola parte text/plain."""
+		res = self.reserva(idioma="es")
+		frappe.db.set_value("Reservation", res.name, {"source": "OTA", "channel": "Booking.com",
+		                                              "ota_ref": "UT-425-ENLACE", "status": "Confirmed"},
+		                    update_modified=False)
+		self.assertTrue(confirmation.de_plataforma(frappe.get_doc("Reservation", res.name)))
+		_, url = self.enlace(res, "ut425-link-a", amount=1260)
+		antes = len(self.correos(res.name))
+		self.assertEqual(self.http(link_id="ut425-link-a", reservation=res.name)["sent_to"], GUEST_MAIL)
+		(mail,) = self.correos(res.name)[antes:]
+		self.assertEqual(mail["tipos"], ["text/plain"])
+		self.assertIsNone(mail["html"])
+		texto, t, e = mail["texto"], texts.TEXTOS["es"], texts.ENLACE["es"]
+		self.assertNotIn("<", texto)
+		self.assertNotIn("&amp;", texto)
+		self.assertNotIn(mail["subject"], texto)  # el asunto, solo como asunto
+		lineas = texto.splitlines()
+		for linea in (f"{t['referencia']}: {res.name}", f"{t['llegada']}: {formato.fecha_corta(res.check_in_date, 'es')}",
+		              f"{t['salida']}: {formato.fecha_corta(res.check_out_date, 'es')}", f"{e['a_pagar']}: US$ 1.260",
+		              f"{e['boton']}: {url}"):  # un dato por línea y la página de pago con su URL entera
+			self.assertIn(linea, lineas)
+		# en texto no hay botón: ni «Si el botón no funciona…» ni la URL repetida
+		self.assertNotIn(e["enlace"], texto)
+		self.assertEqual(texto.count(url), 1)
+		self.assertNotIn("\n\n\n", texto)
 
 	# --- sin correo, de otra reserva, ya pagado: nada en la cola ---
 

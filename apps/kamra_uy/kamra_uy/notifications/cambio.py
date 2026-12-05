@@ -15,6 +15,8 @@ que corren TRAS su commit (hooks.py):
 
 El token del enlace nunca va al texto del correo (solo al botón), ni a un log, ni al Error Log: en el registro del
 WhatsApp enviado (lo que leen recepción y la IA en la conversación) el enlace queda como «[enlace de un solo uso]».
+HR-425: al titular de una reserva de plataforma el correo le sale en texto llano (le llega por la mensajería de la
+plataforma), y ahí el botón es su rótulo con la URL: el enlace va una vez, a él y a nadie más.
 
 Nunca rompen la gestión ni la reserva (ya están guardadas): cada envío va en su savepoint; si falla, se deshace solo
 ese envío y su porqué va al Error Log de la reserva, sin datos personales ni traza. Si no salió nada, la campana.
@@ -198,9 +200,12 @@ def _queue(res, prop, to: str, subject: str, html: str, idioma: str, savepoint: 
 	deshace solo él y su porqué (el tipo, sin traza) va al Error Log de la reserva."""
 	frappe.db.savepoint(savepoint)
 	try:
-		frappe.sendmail(recipients=[to], subject=subject, message=correo.envolver(html, idioma),
-		                sender=confirmation.sender(prop), reply_to=(prop.email or "").strip() or None,
-		                reference_doctype="Reservation", reference_name=res.name)
+		cola = frappe.sendmail(recipients=[to], subject=subject, message=correo.envolver(html, idioma),
+		                       sender=confirmation.sender(prop), reply_to=(prop.email or "").strip() or None,
+		                       reference_doctype="Reservation", reference_name=res.name)
+		# HR-425: el titular de una reserva de plataforma (le llega por la mensajería de la plataforma), en texto
+		if texto := confirmation.texto_si_plataforma(res, html, idioma):
+			correo.solo_texto(cola, texto)
 	except Exception as e:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.log_error(title=title, message=type(e).__name__, reference_doctype="Reservation",

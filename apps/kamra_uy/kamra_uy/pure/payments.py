@@ -223,6 +223,12 @@ def _text(value, name: str, maximum: int, required: bool = False) -> str:
     return text
 
 
+def is_payer_email(value) -> bool:
+    """Si `value` vale como correo del pagador de `card_payment_request` (HR-424: el `has_email` de la página de pago)."""
+    email = (value or "").strip() if isinstance(value, str) else ""
+    return bool(email) and len(email) <= EMAIL_MAX and bool(_EMAIL.fullmatch(email))
+
+
 def card_payment_request(
     *,
     card_token: str,

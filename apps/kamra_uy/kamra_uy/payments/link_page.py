@@ -40,6 +40,7 @@ from kamra_uy.pure.payments import (
 	card_payment_request,
 	card_result,
 	core_error_is_logged,
+	is_payer_email,
 	wallet_idempotency_key,
 )
 
@@ -137,11 +138,13 @@ def _payable_link(token: str) -> _Link:
 
 
 def _reservation(link: _Link) -> dict:
-	"""Los datos de la reserva que enseña la página (D-S418-5): nunca el email, el teléfono ni el documento."""
+	"""Los datos de la reserva que enseña la página (D-S418-5): nunca el email, el teléfono ni el documento. HR-424: solo
+	si el huésped tiene un email con que cobrar (`has_email`): con él, la página no lo pide y `pay` usa el de la reserva."""
 	res, folio = link.res, link.folio
 	totals = rules.stay_totals(folio_has_charges=bool(folio.get("charges")), grand_total=folio.grand_total,
 	                           amount_after_tax=res.amount_after_tax, payments_total=folio.payments_total)
-	first_name = frappe.db.get_value("Guest", res.guest, "first_name") if res.guest else None
+	guest = frappe.db.get_value("Guest", res.guest, ["first_name", "email"], as_dict=True) if res.guest else None
+	first_name = guest.first_name if guest else None
 	return {
 		"name": res.name,
 		"property_name": frappe.get_cached_value("Property", res.property, "property_name") or res.property,
@@ -154,6 +157,7 @@ def _reservation(link: _Link) -> dict:
 		"adults": int(res.adults or 0),
 		"children": int(res.children or 0),
 		"first_name": first_name or None,
+		"has_email": is_payer_email(guest.email if guest else None),
 		**totals,
 		"currency": card._currency(res),
 	}
@@ -187,7 +191,7 @@ def view(token: str) -> dict:
 
 	{code: None | cancelled | closed | paid | expired | paid_since | unavailable, language: es | pt | en,
 	reservation: {name, property_name, room_type_name, check_in_date, check_out_date, nights, adults, children,
-	first_name, total, paid, pending, currency}, link: {amount, currency, purpose, expires_at},
+	first_name, has_email, total, paid, pending, currency}, link: {amount, currency, purpose, expires_at},
 	card: bool, public_key, charge: {amount, currency, exchange_rate, rate_as_of} | None, equivalents: [{amount, currency}],
 	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; sin ella y pagable, `mp_url`, la
 	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid` y `replaced`: 403 y {code}. Un fallo inesperado: 503 y

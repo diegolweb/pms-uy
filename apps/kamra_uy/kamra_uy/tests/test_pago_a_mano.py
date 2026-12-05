@@ -24,7 +24,7 @@ from kamra import ledger
 from kamra.folio import open_folio
 from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_property, make_reservation, make_room
 
-from kamra_uy.notifications import confirmation, pago, texts
+from kamra_uy.notifications import confirmation, formato, pago, texts
 from kamra_uy.payments import webhook
 from kamra_uy.payments.tests.fixtures import PROP, CobrosCase, _ensure_currency, event, signed
 
@@ -102,8 +102,11 @@ class TestPagoAMano(CobrosCase):
 		                           pluck="name", order_by="creation asc"):
 			doc = frappe.get_doc("Email Queue", name)
 			msg = email.message_from_string(doc.message, policy=policy.default)
-			html = next(p.get_content() for p in msg.walk() if p.get_content_type() == "text/html")
-			out.append({"to": [r.recipient for r in doc.recipients], "subject": str(msg["Subject"]), "html": html})
+			partes = {p.get_content_type(): p.get_content() for p in msg.walk() if not p.is_multipart()}
+			# HR-425: el de una plataforma no tiene parte HTML («html» None) y su texto es «texto»
+			out.append({"to": [r.recipient for r in doc.recipients], "subject": str(msg["Subject"]),
+			            "html": partes.get("text/html"), "tipos": [p.get_content_type() for p in msg.walk()],
+			            "texto": (partes.get("text/plain") or "").replace("\r\n", "\n")})
 		return out
 
 	def copias(self) -> int:
@@ -274,9 +277,31 @@ class TestPagoAMano(CobrosCase):
 		(mail,) = self.correos(ota.name)
 		self.assertEqual(mail["to"], [GUEST_MAIL])
 		self.assertEqual(mail["subject"], PAGO["asunto_pago"].format(hotel=PROP))
-		self.assertIn(escape(PAGO["intro_pago"].format(importe=self.usd("200"))), mail["html"])
-		self.assertNotIn("data-cancelacion", mail["html"])
-		self.assertIn(self.clave_del_recibo(self.ultima_fila(ota.name)), mail["html"])
+		# HR-425: le llega por la mensajería de la plataforma, que convierte el HTML: UNA sola parte, text/plain
+		self.assertEqual(mail["tipos"], ["text/plain"])
+		self.assertIsNone(mail["html"])
+		texto = mail["texto"]
+		self.assertNotIn("<", texto)  # ni etiquetas ni entidades
+		self.assertNotIn("&amp;", texto)
+		self.assertNotIn("&#", texto)
+		self.assertNotIn(mail["subject"], texto)  # el asunto, solo como asunto
+		self.assertIn(PAGO["intro_pago"].format(importe=self.usd("200")), texto)
+		lineas = texto.splitlines()
+		# sin la política del hotel: la cancelación de una de plataforma la da la plataforma (antes, sin «data-cancelacion» en el HTML)
+		self.assertNotIn(texts.CANCELACION["es"]["titulo"], [linea.strip() for linea in lineas])
+		ota.reload()
+		for rotulo, valor in ((ES["referencia"], ota.name), (ES["llegada"], formato.fecha_corta(ota.check_in_date, "es")),
+		                      (ES["salida"], formato.fecha_corta(ota.check_out_date, "es")),
+		                      (ES["total"], self.usd("1.650")), (ES["pagado"], self.usd("200"))):
+			self.assertIn(f"{rotulo}: {valor}", lineas)  # un dato por línea, «Etiqueta: valor»
+		self.assertNotIn("\n\n\n", texto)  # una línea en blanco entre bloques, no más
+		clave = self.clave_del_recibo(self.ultima_fila(ota.name))
+		(url,) = [w.strip("().") for w in texto.split() if clave in w]
+		self.assertTrue(url.startswith("http") and clave in url, url)  # el recibo, con su URL entera
+		# los mismos textos en el mismo orden: la entrada, los datos y el recibo
+		orden = [texto.index(x) for x in (PAGO["intro_pago"].format(importe=self.usd("200")),
+		                                  f"{ES['referencia']}: {ota.name}", url)]
+		self.assertEqual(orden, sorted(orden))
 		self.assertFalse(frappe.db.get_value("Reservation", ota.name, confirmation.SENT_FIELD))
 		self.assertEqual(self.decisiones, ["pago"])
 
@@ -290,6 +315,7 @@ class TestPagoAMano(CobrosCase):
 		self.assertEqual(webhook.receive(*signed(body))["status"], "Applied")
 		_, mail = self.correos(res.name)
 		self.assertEqual(mail["subject"], PAGO["asunto_pago"].format(hotel=PROP))
+		self.assertIn("text/html", mail["tipos"])  # HR-425: la de recepción (no de plataforma), en HTML como antes
 		self.assertIn(escape(PAGO["intro_pago"].format(importe=self.usd("250"))), mail["html"])
 		fila = frappe.db.get_value("Folio Payment", {"parent": folio, "reference": pago_id}, "name")
 		self.assertIn(self.clave_del_recibo(fila), mail["html"])
