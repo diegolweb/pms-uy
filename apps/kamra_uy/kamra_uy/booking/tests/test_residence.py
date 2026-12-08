@@ -362,6 +362,35 @@ class TestResidenceAtTheDesk(AuditTestCase):
 		self.assertEqual(self.booking("0").get(residence.FIELD), uy_tax.NON_RESIDENT)
 		self.assertFalse(self.booking(None).get(residence.FIELD))
 
+	def group(self, resident, **kw) -> list:
+		"""Un grupo de dos habitaciones hecho por recepción en las mismas fechas que `quote`, con sus dos reservas."""
+		from kamra import api
+
+		out = api.create_group_booking(
+			property=PROP, group_name="UT Grupo Residencia", check_in_date=str(self.high),
+			check_out_date=str(self.high + timedelta(days=6)),
+			rooms=[{"room_type": self.rt, "count": 2, "adults": 2, "children": 0}], guest_name="UT Grupo Residencia",
+			phone=f"+5989963{uuid.uuid4().int % 10000:04d}", tax_resident=resident, **kw)
+		self.assertEqual((len(out["created"]), out["skipped"]), (2, []))
+		return [frappe.get_doc("Reservation", name) for name in out["created"]]
+
+	def test_el_grupo_de_recepcion_nace_con_lo_declarado_y_cobra_lo_cotizado(self):
+		make_room(PROP, self.rt, "R104")  # los dos grupos, en las mismas fechas
+		for resident, declared, total in (("1", uy_tax.RESIDENT, 630.0), ("0", uy_tax.NON_RESIDENT, 600.0)):
+			with self.subTest(resident=resident):
+				self.assertAlmostEqual(float(self.quote(resident)["amount_after_tax"]), total, places=2)
+				for res in self.group(resident):
+					self.assertEqual((res.get(residence.FIELD), float(res.amount_after_tax)), (declared, total))
+
+	def test_la_de_plataforma_tecleada_por_recepcion_suma_el_iva_a_lo_que_vendio(self):
+		# como la que entra por el canal (HR-438): 900 vendidos y el 10 % de 3 de las 6 noches
+		res = self.booking("1", booked_via="Booking.com", ota_ref=f"UT440-{uuid.uuid4().hex[:8]}", ota_total=900)
+		self.assertEqual((float(res.amount_before_tax), float(res.tax_amount), float(res.amount_after_tax)),
+		                 (900.0, 45.0, 945.0))
+		# con varias habitaciones, cada una su parte de lo vendido y su IVA
+		rooms = self.group("1", booked_via="Booking.com", ota_ref=f"UT440-{uuid.uuid4().hex[:8]}", ota_total=1800)
+		self.assertEqual([float(r.amount_after_tax) for r in rooms], [945.0, 945.0])
+
 	# --- una reserva ya hecha (la de una plataforma) ---
 
 	def test_recepcion_declara_la_residencia_de_una_reserva_de_plataforma(self):

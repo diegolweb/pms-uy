@@ -106,7 +106,7 @@ APROBADOS = tuple(FUENTES)  # todos: con D-HR-48 ya no hay lista de los que espe
 
 # La cancelación (HR-291): la arma kamra_uy.notifications.cancelacion con los campos de la Property
 # (`free_cancel_days`, `cancellation_fee`, `no_show_charge`), sin cifras fijas: `{dias}` es «5 días» o «1 día» (`dias` o `dia`, el singular). Los de
-# CANCELACION_DE_LA_WEB, con 5 días y «Full Stay», son literales de la Sección 1 de web/content/{es,pt,en}/condiciones.md
+# CANCELACION_DE_LA_WEB, con 7 días y «Full Stay», son literales de la Sección 1 de web/content/{es,pt,en}/condiciones.md
 # (el titular h2 «Cancelación» y sus dos textos; la guarda es kamra_uy/tests/unit/test_correo_cancelacion.py); los
 # demás son los otros valores de Kamra, nuevos del correo. Todos aprobados con D-HR-48.
 CANCELACION_DE_LA_WEB = ("titulo", "gratis_hasta", "despues_full_stay", "no_show_full_stay")

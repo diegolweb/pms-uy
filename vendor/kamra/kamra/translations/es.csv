@@ -1722,3 +1722,22 @@ No payment link {0}.,No existe el enlace de pago {0}.
 This payment link was already paid.,Este enlace de pago ya está pagado.
 The previous link was already paid: check the folio before sending another.,El enlace anterior ya se pagó: revise el folio antes de enviar otro.
 Pick a booking or a folio.,Elija una reserva o un folio.
+"The total can be changed before check-in only, on a confirmed booking or one waiting for its payment.","El total se puede cambiar solo antes del check-in, en una reserva confirmada o que espera su pago."
+"{0} collects the money of this booking, so its price can only be changed there.","{0} cobra esta reserva, así que su precio solo se puede cambiar allí."
+"{0} pays this booking with a virtual card for its exact amount, so its price can only be changed there.","{0} paga esta reserva con una tarjeta virtual por su importe exacto, así que su precio solo se puede cambiar allí."
+This booking has the group's block rate: change the price on the group.,Esta reserva tiene la tarifa del bloque del grupo: cambie el precio en el grupo.
+"This property adds a levy to the room, so a booking's total cannot be set as a whole.","Esta propiedad suma una tasa a la habitación, así que el total de una reserva no se puede poner a mano."
+"This booking has a voucher and charges besides the room, so its total cannot be set as a whole.","Esta reserva tiene un cupón y cargos aparte de la habitación, así que su total no se puede poner a mano."
+"Some nights of this booking are already on the bill, so its total cannot be changed here.","Algunas noches de esta reserva ya están en la cuenta, así que su total no se puede cambiar aquí."
+The new total does not cover what this booking charges besides the room ({0}).,El nuevo total no cubre lo que esta reserva cobra aparte de la habitación ({0}).
+Only a Revenue Manager or Hotel Admin can change a booking's total.,Solo un gerente de ingresos o un administrador del hotel puede cambiar el total de una reserva.
+"Enter the new total, above zero.","Escriba el nuevo total, mayor que cero."
+The guest has already paid {0}: the new total cannot be lower. Give the difference back first.,El huésped ya pagó {0}: el nuevo total no puede ser menor. Devuelva antes la diferencia.
+"This booking's total is {0} now, not the {1} you were shown. Look at it again and save.","El total de esta reserva es ahora {0}, no los {1} que se le mostraron. Vuelva a mirarlo y guarde."
+Send the total you were shown (seen_total).,Falta el total que se le mostró (seen_total).
+The new total could not be saved as {0}. Nothing was changed.,El nuevo total no se pudo guardar como {0}. No se cambió nada.
+The link of {0} was already paid: the price was not changed. Wait for the payment to show on the booking and look at it again.,El enlace de {0} ya está pagado: el precio no se cambió. Espere a que el pago aparezca en la reserva y vuelva a mirarla.
+Total changed from {0} to {1}.,Total cambiado de {0} a {1}.
+Reason: {0},Motivo: {0}
+Payment link of {0} annulled.,Enlace de pago de {0} anulado.
+{0} changed this booking: the total set by hand ({1}) is no longer valid; it is now {2}.,{0} modificó esta reserva: el total puesto a mano ({1}) ya no vale; ahora es {2}.

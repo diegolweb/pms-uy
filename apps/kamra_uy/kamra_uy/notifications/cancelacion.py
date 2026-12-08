@@ -15,7 +15,7 @@ Dice lo que Kamra cobra (kamra.api._cancellation_terms, la vista previa de la ca
 - Si alguna noche cae en una temporada o un paquete `non_refundable`, Kamra cobra el 100 % al cancelar, con tramos o
   sin ellos: lo dice en vez de la ventana.
 
-Con los de la planilla del hotel (5 días, «Full Stay» y «Full Stay») dice lo mismo que web/content/*/condiciones.md.
+Con los del hotel (7 días, «Full Stay» y «Full Stay») dice lo mismo que web/content/*/condiciones.md.
 Los textos están en texts.CANCELACION; aquí no va ninguna cifra.
 """
 

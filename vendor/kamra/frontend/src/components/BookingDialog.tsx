@@ -728,6 +728,7 @@ export function BookingDialog(props: {
           rate_plan: form.rate_plan || undefined,
           voucher_code: form.voucher_code || undefined,
           pets: form.pets || undefined,
+          tax_resident: form.tax_resident || undefined,
           levy_exempt: form.levy_exempt ? 1 : undefined,
           company: form.company || undefined,
           waitlist: 1,
@@ -778,6 +779,7 @@ export function BookingDialog(props: {
           email: form.email.trim() || undefined,
           company: form.company || undefined,
           rate_plan: form.rate_plan || undefined,
+          tax_resident: form.tax_resident || undefined,
           stay_details: {
             needs_accessible: extra.needs_accessible ? 1 : undefined,
             needs_connecting: extra.needs_connecting ? 1 : undefined,
@@ -813,6 +815,7 @@ export function BookingDialog(props: {
         rate_plan: form.rate_plan || undefined,
         voucher_code: form.voucher_code || undefined,
         pets: form.pets || undefined,
+        tax_resident: form.tax_resident || undefined,
         levy_exempt: form.levy_exempt ? 1 : undefined,
         company: form.company || undefined,
         travel_agent: form.travel_agent || undefined,

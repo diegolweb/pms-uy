@@ -4,6 +4,9 @@ The cancel panel's "Waive the fee (logged - manager's call)" used to be
 ticked by anyone at the desk. cancel_reservation now refuses waive_fee from
 a Front Desk user, who can still cancel with the fee; the hotel admin waives
 it. cancellation_preview says which of the two the user is.
+
+And the fee on a booking priced as a whole is a share of its total: it has no
+amount before tax, and cancelling it late used to cost nothing (HR-438).
 """
 
 from __future__ import annotations
@@ -11,12 +14,16 @@ from __future__ import annotations
 import frappe
 
 from kamra import api
+from kamra import channel_manager as cm
+from kamra.folio import policy_fee
 from kamra.tests.audit_fixtures import (
 	PROP_A,
 	AuditTestCase,
+	charges,
 	d,
 	ensure_user,
 	make_property,
+	make_reservation,
 	make_room,
 	make_room_type,
 )
@@ -62,3 +69,19 @@ class TestFeeWaiver(AuditTestCase):
 		out = api.cancel_reservation(manager_res, waive_fee=1)
 		self.assertEqual(out["fee"], 0)
 		self.assertTrue(out["waived"])
+
+	def test_the_whole_stay_of_a_whole_price_booking_is_its_total(self):
+		make_property(PROP_A, free_cancel_days=3650, cancellation_fee="Full Stay")
+		res = make_reservation(PROP_A, self.rt, d(10), d(14), auto_price=0, amount_after_tax=1810)
+		cm.lock_channel_rates(res, 1810)
+		res.save(ignore_permissions=True)
+		self.assertEqual((res.amount_before_tax or 0, res.amount_after_tax), (0, 1810))
+		self.assertEqual(policy_fee(res, "", pct=50), 905.0)
+		self.assertEqual(api.cancellation_preview(res.name)["estimated_fee"], 1810.0)
+		self.assertEqual(api.cancel_reservation(res.name)["fee"], 1810.0)
+		self.assertEqual([float(c.amount) for c in charges(res.name)
+		                  if c.description == "Cancellation fee (Full Stay)"], [1810.0])
+		# one with its breakdown: the amount before tax, as always
+		priced = frappe.get_doc("Reservation", self.book(3))
+		self.assertGreater(priced.amount_before_tax, 0)
+		self.assertEqual(policy_fee(priced, "Full Stay"), float(priced.amount_before_tax))

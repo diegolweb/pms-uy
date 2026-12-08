@@ -6,6 +6,7 @@ surface serves the React console today and the MCP layer next.
 
 import json
 import math
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import frappe
 from frappe import _
@@ -7091,7 +7092,8 @@ def stay_rates(reservation: str) -> dict:
 	that date today (`rate`), whether the night is already on the bill
 	(`posted`: its price is closed) and whether the desk typed it (`hand_set`).
 	`editable` is false, with `why_not`, when something else sets the
-	booking's price; `can_set` says whether the caller may change it (a
+	booking's price; `total` says the same of its whole total
+	(set_stay_total), with the total it has now; `can_set` says whether the caller may change it (a
 	Revenue Manager or Hotel Admin, as on a new booking). Not an agent tool."""
 	from kamra.crs import assert_property_access
 	from kamra.folio import charged_nights
@@ -7104,7 +7106,8 @@ def stay_rates(reservation: str) -> dict:
 		return {"reservation": res.name, "status": res.status, "can_set": False,
 		        "editable": False, "why_not": None,
 		        "tax_inclusive": rates_include_tax(res.property),
-		        "levy_inclusive": rates_include_levy(res.property), "nights": []}
+		        "levy_inclusive": rates_include_levy(res.property), "nights": [],
+		        "total": {"editable": False, "why_not": None, "current_amount": 0.0}}
 	charged = charged_nights(res.name, room_rate_digits(res.property))
 	card: dict = {}
 	try:  # only a hint beside each night: the booking's own prices show without it
@@ -7122,11 +7125,13 @@ def stay_rates(reservation: str) -> dict:
 		d, price = str(r.stay_date), _night_price(res, r)
 		nights.append({"date": d, "price": price, "rate": card.get(d, price),
 		               "posted": d in charged, "hand_set": flt(r.get("hand_price")) > 0})
-	why = _stay_prices_blocker(res)
+	why, total_why = _stay_prices_blocker(res), _stay_total_blocker(res)
 	return {"reservation": res.name, "status": res.status,
 	        "can_set": _can_set_rate(), "editable": not why, "why_not": why,
 	        "tax_inclusive": rates_include_tax(res.property),
-	        "levy_inclusive": rates_include_levy(res.property), "nights": nights}
+	        "levy_inclusive": rates_include_levy(res.property), "nights": nights,
+	        "total": {"editable": not total_why, "why_not": total_why,
+	                  "current_amount": flt(res.amount_after_tax)}}
 
 
 def _price_stay_nights(res, night_prices) -> tuple[dict, dict]:
@@ -7216,6 +7221,373 @@ def set_stay_prices(reservation: str, night_prices=None, expected_total=None) ->
 		_record_night_prices(res, typed, before)
 	return {"ok": True, "previous_amount": old_amount,
 	        "amount_after_tax": float(res.amount_after_tax or 0)}
+
+
+# --- the whole total of a booking, before check-in (HR-438) -------------------
+
+
+def _require_total_right() -> None:
+	"""Setting a booking's total is for the people who set room rates."""
+	if not _can_set_rate():
+		frappe.throw(_("Only a Revenue Manager or Hotel Admin can change a booking's total."),
+		             frappe.PermissionError)
+
+
+def _stay_total_blocker(res) -> str | None:
+	"""Why the total of a booking cannot be set by hand (None when it can).
+	Whatever set its price until now does not matter (the engine, the desk, a
+	platform): what stops it is who collects the money, the bill, and the
+	charges a total cannot be split around."""
+	from kamra.channel_manager import canonical_channel
+	from kamra.channel_payments import PLATFORM, PLATFORM_ALWAYS, VIRTUAL_CARD
+	from kamra.folio import charged_nights
+	from kamra.group_blocks import group_rate
+	from kamra.pricing import fixed_levy_night, levy_is_percent
+	if res.status not in ("Confirmed", "Pending Payment"):
+		return _("The total can be changed before check-in only, on a confirmed booking or one "
+		         "waiting for its payment.")
+	if str(res.check_in_date) == str(res.check_out_date):
+		return _("A day-use stay is priced by its time slot, not night by night.")
+	rows = res.stay_night_rows()
+	if not rows:
+		return _("This booking has no nightly rates to change.")
+	collect = res.get("ota_collect")
+	if collect == PLATFORM or (res.source == "OTA" and not collect
+	                           and canonical_channel(res.get("channel")) in PLATFORM_ALWAYS):
+		return _("{0} collects the money of this booking, so its price can only be changed "
+		         "there.").format(res.get("channel") or "OTA")
+	if collect == VIRTUAL_CARD:
+		return _("{0} pays this booking with a virtual card for its exact amount, so its price "
+		         "can only be changed there.").format(res.get("channel") or "OTA")
+	if group_rate(res.get("group_booking"), res.room_type) > 0:
+		return _("This booking has the group's block rate: change the price on the group.")
+	prop = frappe.get_cached_doc("Property", res.property)
+	levy = (flt(prop.get("room_levy_percent")) if levy_is_percent(prop)
+	        else flt(fixed_levy_night(prop, res.adults, res.billable_children(), False,
+	                                  res.room_type, res.levy_free_children())))
+	if levy > 0 and not cint(res.get("levy_exempt")):
+		return _("This property adds a levy to the room, so a booking's total cannot be set as "
+		         "a whole.")
+	if flt(res.discount_amount) > 0 and (
+			flt(res.get("over_capacity_charge")) > 0
+			or (res.meal_plan and any(flt(r.meal_amount) for r in rows))):
+		return _("This booking has a voucher and charges besides the room, so its total cannot "
+		         "be set as a whole.")
+	if charged_nights(res.name):
+		return _("Some nights of this booking are already on the bill, so its total cannot be "
+		         "changed here.")
+	return None
+
+
+def _typed_total(total) -> Decimal:
+	"""The total the desk typed, to the cent; refused unless it is above zero."""
+	try:
+		value = Decimal(str(total if total is not None else "").strip())
+		value = value.quantize(Decimal("0.01"), ROUND_HALF_UP) if value.is_finite() else Decimal(0)
+	except InvalidOperation:
+		value = Decimal(0)
+	if value <= 0:
+		frappe.throw(_("Enter the new total, above zero."))
+	return value
+
+
+def _spread_stay_total(room: Decimal, discount: Decimal, weights: list[Decimal],
+                       taxes: list[Decimal], digits: int) -> list[Decimal]:
+	"""Each night's rate before tax, so that the nights, less the voucher's
+	discount and with each night's own tax (`taxes`, in %), add up to `room`.
+
+	Every night keeps its share (`weights`). The rates keep the decimals the
+	folio bills, so what the rounding leaves goes to the last of the nights
+	with the least tax: untaxed, it takes it whole; taxed, under a cent of it
+	may stay out (there are amounts that no net in cents makes)."""
+	unit = Decimal(1).scaleb(-digits)
+	if not sum(weights):
+		weights = [Decimal(1)] * len(weights)
+	whole = sum(weights)
+	mean_tax = sum(w * g for w, g in zip(weights, taxes, strict=True)) / whole / 100
+	net = room / (1 + mean_tax) + discount
+	rates = [(w * net / whole).quantize(unit, ROUND_HALF_UP) for w in weights]
+	subtotal = sum(rates)
+	tax = sum(r * g / 100 for r, g in zip(rates, taxes, strict=True))
+	if discount and subtotal:
+		tax *= 1 - discount / subtotal
+	left = room - (subtotal - discount + tax)
+	k = max(i for i, g in enumerate(taxes) if g == min(taxes))
+	rates[k] += (left / (1 + taxes[k] / 100)).quantize(unit, ROUND_HALF_UP)
+	return rates
+
+
+def _residence_quote(res, resident: str, nights: list[dict]) -> dict:
+	"""The booking's nights ([{date, rate, gst_rate}]) and its amounts as the
+	country pack taxes them for a guest from here ("1") or from abroad ("0")."""
+	from kamra import localization as loc
+	return loc.quote_residence(
+		loc.pack_for(res.property), {
+			"nightly": nights,
+			"room_total": sum(n["rate"] for n in nights),
+			"meal_total": sum(flt(r.meal_amount) for r in res.stay_night_rows())
+			              if res.meal_plan else 0.0,
+			"discount": flt(res.discount_amount),
+			"amount_before_tax": flt(res.amount_before_tax),
+			"tax_amount": flt(res.tax_amount),
+			"amount_after_tax": flt(res.amount_after_tax),
+		}, resident, {
+			"property": res.property, "room_type": res.room_type, "company": res.get("company"),
+			"check_in_date": str(res.check_in_date), "check_out_date": str(res.check_out_date)})
+
+
+def _platform_total(res, rows) -> float:
+	"""The total the platform sold a booking at, put back together from its
+	nights: the inverse of channel_manager.split_held_night. The booking's own
+	total may hold more (the tax of a guest's document declared since)."""
+	from kamra.pricing import room_gst_rate
+	rt = frappe.get_doc("Room Type", res.room_type)
+	total = sum(flt(r.rate) * (1 + float(room_gst_rate(
+		res.property, rt, Decimal(str(flt(r.rate))))) / 100) for r in rows)
+	# nights kept in cents may miss it by their rounding: then it is the booking's
+	if abs(flt(res.amount_after_tax) - total) <= 0.01 * len(rows):
+		total = flt(res.amount_after_tax)
+	return round(total, 2)
+
+
+def _put_stay_total(res, total: Decimal) -> None:
+	"""Set a booking's total (what the guest pays, tax included), in memory:
+	its nights, their tax, what the booking page asks for and, on a platform's
+	booking, the platform's total it replaces. The preview and the save both
+	run it.
+
+	What the folio bills besides the room (meals, an extra guest, the cleaning
+	fee, pets) and the voucher's discount stay as they are, and the nights make
+	the rest, so the bill adds up to the total."""
+	from kamra import localization as loc
+	from kamra.folio import stay_fees
+	from kamra.localization import money_text
+	from kamra.pricing import advance_amount, room_rate_digits
+
+	def dec(value) -> Decimal:
+		return Decimal(str(flt(value)))
+
+	rows = sorted(res.stay_night_rows(), key=lambda r: str(r.stay_date))
+	was, was_tax = dec(res.amount_after_tax), dec(res.tax_amount)
+	taxes = [dec(r.gst_rate) for r in rows]
+	declared = (loc.guest_residence(loc.pack_for(res.property), res.name) or {}).get("declared")
+	if declared:
+		# the rates the save puts on the nights, so it finds nothing to change
+		quoted = _residence_quote(res, "1" if declared == "resident" else "0", [
+			{"date": str(r.stay_date), "rate": flt(r.rate), "gst_rate": flt(r.gst_rate)} for r in rows])
+		taxes = [dec(n.get("gst_rate")) for n in quoted["nightly"]]
+
+	fixed_base = fixed_tax = Decimal(0)
+	for row, gst in zip(rows, taxes, strict=True):
+		base, tax = res._night_money(frappe._dict(
+			rate=0, gst_rate=float(gst), meal_amount=row.meal_amount))
+		fixed_base, fixed_tax = fixed_base + dec(base), fixed_tax + dec(tax)
+	for amount, pct in stay_fees(res):
+		fixed_base, fixed_tax = fixed_base + dec(amount), fixed_tax + dec(amount) * dec(pct) / 100
+	room = total - fixed_base - fixed_tax
+	if room <= 0:
+		frappe.throw(_("The new total does not cover what this booking charges besides the "
+		               "room ({0}).").format(money_text(res.property, float(fixed_base + fixed_tax))))
+
+	discount = dec(res.discount_amount)
+	rates = _spread_stay_total(room, discount, [dec(r.rate) for r in rows], taxes,
+	                           room_rate_digits(res.property))
+	if res.source == "OTA" and res.get("ota_ref") and not flt(res.get("ota_replaced_total")):
+		res.ota_replaced_total = _platform_total(res, rows)
+	res.set("night_rates", [{
+		"stay_date": row.stay_date, "rate": float(rate), "gst_rate": float(gst),
+		"meal_amount": row.meal_amount, "demand_premium_pct": row.demand_premium_pct,
+		"hand_price": 0} for row, rate, gst in zip(rows, rates, taxes, strict=True)])
+	res.auto_price = 0
+	res.rate_lock_key = None
+	res.price_kept_for = None
+	before_tax = (sum(rates) - discount + fixed_base).quantize(Decimal("0.01"), ROUND_HALF_UP)
+	res.amount_after_tax = float(total)
+	res.amount_before_tax = float(before_tax)
+	res.tax_amount = float(total - before_tax)
+	due = dec(res.get("advance_due"))
+	if res.source == "Website" and res.get("payment_policy") and due > 0 and was > 0:
+		# what the booking page asked for follows the total, in the same share; one
+		# that covered the total but for its tax asked for all of it, before the
+		# guest's document added that tax
+		whole = due >= was - was_tax - Decimal("0.005")
+		res.advance_due = advance_amount(
+			res.property, float(total if whole else due * total / was))
+
+
+def _paid_before_arrival(res) -> float:
+	"""What the guest has paid on a booking that has not checked in. Read with
+	the booking locked, advance_paid holds a payment posted while this request
+	waited for the lock; the folio, read from its snapshot, may not."""
+	paid, _balance = _stay_balance_after(res, {"new_amount": 0.0})
+	return round(max(paid, flt(res.get("advance_paid"))), 2)
+
+
+def _check_stay_total(res, total) -> Decimal:
+	"""The total a booking may take, or the reason it may not: what
+	stay_total_preview and set_stay_total both refuse."""
+	from kamra.localization import money_text
+	why = _stay_total_blocker(res)
+	if why:
+		frappe.throw(why, title=_("Prices cannot be changed"))
+	value, paid = _typed_total(total), _paid_before_arrival(res)
+	if float(value) < paid - 0.005:
+		frappe.throw(_("The guest has already paid {0}: the new total cannot be lower. Give the "
+		               "difference back first.").format(money_text(res.property, paid)))
+	return value
+
+
+def _same_total(res, total: Decimal) -> bool:
+	return abs(float(total) - flt(res.amount_after_tax)) < 0.005
+
+
+def _open_stay_links(reservation: str) -> list[dict]:
+	"""The links a guest can still pay for this booking's own bill (its guest
+	folios, never a group's master folio)."""
+	from kamra.payments import RECORD
+	folios = frappe.get_all("Folio", filters={"reservation": reservation, "folio_type": "Guest"},
+	                        pluck="name")
+	if not folios:
+		return []
+	return [{"link_id": r.link_id, "amount": flt(r.amount), "currency": r.currency}
+	        for r in frappe.get_all(RECORD, filters={"folio": ("in", folios), "state": "Open"},
+	                                fields=["link_id", "amount", "currency"],
+	                                order_by="creation asc")]
+
+
+@frappe.whitelist()
+@require_perm("Reservation", "plan_stays")
+def stay_total_preview(reservation: str, total=None) -> dict:
+	"""What a new total (`total`, what the guest pays, tax included) would do to
+	a booking that has not checked in, before anything changes: the current and
+	new totals, what is paid and still to pay, the tax inside the new total, the
+	nights it is split into, the open payment links the save annuls, what the
+	guest declared about their document or residence (null where nobody asks)
+	and, when nothing was declared, the total it would become for a guest from
+	here (`total_if_home`, null when it would not change). Nothing is written
+	and no gateway is asked. set_stay_total wants `current_amount` back as
+	seen_total. A Revenue Manager or Hotel Admin only. Not an agent tool."""
+	from kamra import localization as loc
+	from kamra.crs import assert_property_access
+	_require_total_right()
+	res = frappe.get_doc("Reservation", reservation)
+	assert_property_access(res.property)
+	value = _check_stay_total(res, total)
+	current = flt(res.amount_after_tax)
+	changes = not _same_total(res, value)
+	if changes:
+		_put_stay_total(res, value)
+	new = flt(res.amount_after_tax)
+	paid = _paid_before_arrival(res)
+	nights = [{"date": str(r.stay_date), "rate": flt(r.rate), "gst_rate": flt(r.gst_rate)}
+	          for r in sorted(res.stay_night_rows(), key=lambda r: str(r.stay_date))]
+	said = loc.guest_residence(loc.pack_for(res.property), res.name)
+	if_home = None
+	if said and not said.get("declared") and said.get("country") in (None, "", said.get("home_country")):
+		if_home = flt(_residence_quote(res, "1", nights).get("amount_after_tax"))
+		if if_home - new <= 0.01:
+			if_home = None
+	# a booking that never had its breakdown (a platform's total) has it all in its total
+	before_tax = flt(res.amount_before_tax) or new - flt(res.tax_amount)
+	return {
+		"current_amount": current, "new_amount": new, "difference": round(new - current, 2),
+		"needs_confirmation": changes, "paid": paid, "new_balance": round(new - paid, 2),
+		"amount_before_tax": round(before_tax, 2), "tax_amount": round(flt(res.tax_amount), 2),
+		"nights": [{"date": n["date"], "rate": n["rate"], "tax_rate": n["gst_rate"]} for n in nights],
+		"links": _open_stay_links(res.name),
+		"residence": {k: said.get(k) for k in ("declared", "basis", "home_country")} if said else None,
+		"total_if_home": if_home,
+		"channel": (res.get("channel") or "OTA") if res.source == "OTA" else None,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Reservation", "plan_stays")
+def set_stay_total(reservation: str, total=None, seen_total=None, reason: str | None = None) -> dict:
+	"""Set what the guest pays for a booking that has not checked in (`total`,
+	tax included), whoever priced it: the desk, the booking page or a platform
+	whose guest pays the hotel. The nights, their tax, the deposit asked for and
+	the bill follow it, and an open payment link is annulled. The guest is told
+	nothing, and the platform's own price does not change. Call
+	stay_total_preview first and pass its current_amount as `seen_total`: the
+	save is refused when the booking's total is another by then. The change is
+	logged and commented on the booking, with the reason. A Revenue Manager or
+	Hotel Admin only. Not an agent tool."""
+	from kamra.crs import assert_property_access
+	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
+	from kamra.localization import money_text
+	from kamra.payments import LinkAlreadyPaid, annul_link
+	_require_total_right()
+	property = frappe.db.get_value("Reservation", reservation, "property")
+	assert_property_access(property)
+	# the property before the booking, as a platform's change takes them
+	lock_property_for_inventory(property)
+	res = frappe.get_doc("Reservation", reservation, for_update=True)
+	value = _check_stay_total(res, total)
+	was = flt(res.amount_after_tax)
+	_require_seen_total(property, was, seen_total)
+	if _same_total(res, value):
+		return {"ok": True, "previous_amount": was, "amount_after_tax": was, "annulled": [],
+		        "deposit": _deposit_state(res)}
+	_put_stay_total(res, value)
+	res.save(ignore_permissions=True)  # the role was checked above; a Revenue Manager has no write
+	if abs(flt(res.amount_after_tax) - float(value)) >= 0.005:
+		frappe.throw(_("The new total could not be saved as {0}. Nothing was changed.").format(
+			money_text(property, float(value))))
+	# last, because the gateway cannot be rolled back: a save that is refused must
+	# not leave the guest without a link, and a link that was paid undoes the save
+	annulled = []
+	for link in _open_stay_links(res.name):
+		try:
+			annul_link(link["link_id"])
+		except LinkAlreadyPaid:
+			frappe.clear_last_message()  # the gateway's words: this request has its own
+			frappe.throw(_("The link of {0} was already paid: the price was not changed. Wait for "
+			               "the payment to show on the booking and look at it again.").format(
+				money_text(property, link["amount"])), exc=LinkAlreadyPaid)
+		annulled.append(link["amount"])
+	_record_stay_total(res, was, (reason or "").strip()[:140] or None, annulled)
+	return {"ok": True, "previous_amount": was, "amount_after_tax": flt(res.amount_after_tax),
+	        "annulled": annulled, "deposit": _deposit_state(res)}
+
+
+def _require_seen_total(property: str, current: float, seen_total) -> None:
+	"""A total is replaced only by someone who saw it: refused when the booking
+	has another one by now, or when none was sent."""
+	from kamra.localization import money_text
+	if seen_total in (None, ""):
+		frappe.throw(_("Send the total you were shown (seen_total)."),
+		             exc=PriceConfirmationRequired, title=_("Confirm the new price"))
+	if abs(flt(seen_total) - current) >= 0.01:
+		frappe.throw(
+			_("This booking's total is {0} now, not the {1} you were shown. Look at it again "
+			  "and save.").format(money_text(property, current), money_text(property, flt(seen_total))),
+			exc=PriceConfirmationRequired, title=_("Confirm the new price"))
+
+
+def _record_stay_total(res, was: float, reason: str | None, annulled: list[float]) -> None:
+	"""The trail of a total set by hand: a comment on the booking, the action
+	log and the rate.overridden webhook (scope stay)."""
+	from kamra.localization import money_text
+	from kamra.savings import log_action
+	from kamra.webhooks import emit_rate_overridden
+
+	def shown(amount) -> str:
+		return money_text(res.property, amount)
+
+	total = flt(res.amount_after_tax)
+	res.add_comment("Comment", " ".join([
+		_("Total changed from {0} to {1}.").format(shown(was), shown(total)),
+		*(_("Payment link of {0} annulled.").format(shown(a)) for a in annulled),
+		*([_("Reason: {0}").format(reason)] if reason else [])]))
+	log_action("set_stay_total", "Reservation", res.name, res.property,
+	           rationale=f"Total {shown(was)} → {shown(total)}"
+	                     + "".join(f" · link {shown(a)} annulled" for a in annulled)
+	                     + (f" · {reason}" if reason else ""))
+	emit_rate_overridden(res.property, {
+		"scope": "stay", "reservation": res.name, "room_type": res.room_type, "room": res.room,
+		"start_date": str(res.check_in_date), "end_date": str(res.check_out_date),
+		"previous_amount": round(was, 2), "amount_after_tax": round(total, 2), "reason": reason})
 
 
 def _unchanged_price(res) -> dict:
@@ -8831,11 +9203,13 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
                          master_index: int | None = None,
                          master_pays: str | None = None,
                          stay_details=None,
-                         email: str | None = None):
+                         email: str | None = None,
+                         tax_resident=None):
 	"""Create a Group Booking plus one reservation per requested room.
 	`stay_details` (as in create_booking, e.g. needs_connecting) goes on
 	every room. `email` (as in create_booking) is `guest_name`'s: a room with
-	another guest's name does not take it.
+	another guest's name does not take it. `tax_resident` (as in
+	create_booking) is one answer for every room.
 	`rooms` = [{"room_type": <name>, "count": 2, "room": <optional>,
 	"guest_name": <optional>, "night_prices": <optional>}, ...] (JSON string
 	ok). A row's `night_prices` ([{date, price}], as in create_booking) price
@@ -8933,6 +9307,7 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 				ota_commission_pct=ota_commission_pct,
 				night_prices=spec.get("night_prices"),
 				stay_details=stay_details,
+				tax_resident=tax_resident,
 			)
 			created.append(res["reservation"])
 			if main is None and i >= int(master_index or 0):

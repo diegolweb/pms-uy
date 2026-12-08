@@ -24,7 +24,7 @@ import json
 from datetime import date, datetime, timedelta
 
 import frappe
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
 from kamra.authz import assert_property_access, require_perm
 
@@ -217,9 +217,25 @@ def platform_payment_key(reservation: str) -> str:
 	return f"ota-collect:{reservation}"
 
 
+def _platform_took(res) -> float:
+	"""What the platform collected for a booking: the total it sold. The
+	booking's own total may hold more since (the tax of a guest's document
+	declared at the hotel), and the guest owes that part here. A booking Kamra
+	priced itself (no total came with it, or its nights were typed by hand)
+	has no other total than its own."""
+	if (cint(res.get("auto_price")) or not flt(res.tax_amount)
+			or any(flt(r.get("hand_price")) > 0 for r in res.get("night_rates") or [])):
+		return flt(res.amount_after_tax)
+	rows = res.stay_night_rows()
+	if not rows:
+		return flt(res.amount_after_tax)
+	from kamra.api import _platform_total
+	return _platform_total(res, rows)
+
+
 def post_platform_payment(res) -> str | None:
 	"""R5: at check-in of a booking the platform collected, the room money
-	it took goes on the guest folio as an OTA Prepaid payment (booking total
+	it took goes on the guest folio as an OTA Prepaid payment (_platform_took
 	less any advance), once - a repeated or redone check-in finds it by its
 	idempotency key. Returns the payment line, or None when there is
 	nothing to post.
@@ -233,7 +249,7 @@ def post_platform_payment(res) -> str | None:
 	Not whitelisted: check_in and the kamra_uy patch call it."""
 	if res.get("ota_collect") != PLATFORM:
 		return None
-	amount = round(flt(res.amount_after_tax) - flt(res.advance_paid), 2)
+	amount = round(_platform_took(res) - flt(res.advance_paid), 2)
 	if amount <= _CENT:
 		return None
 	from kamra.folio import _recalculate, open_folio
@@ -389,7 +405,7 @@ def reverse_platform_payment(res, reason: str) -> float:
 
 def adjust_platform_payment(res, revision: str | None) -> float:
 	"""A channel modification with the guest in house brings the platform's
-	payment on the bill up to date: the booking total less any advance (the
+	payment on the bill up to date: what it sold less any advance (the
 	check-in's sum, post_platform_payment) against the OTA Prepaid lines
 	already there. A longer stay gets a new line keyed by the revision; a
 	shorter one takes the difference off the newest lines (a row removed or
@@ -407,7 +423,7 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 	retries it (it is not acked)."""
 	if res.get("ota_collect") != PLATFORM or res.status != "Checked In":
 		return 0.0
-	target = round(flt(res.amount_after_tax) - flt(res.advance_paid), 2)
+	target = round(_platform_took(res) - flt(res.advance_paid), 2)
 	from kamra.folio import _recalculate, open_folio
 	folio = open_folio(res)
 	_lock_folios([folio, *(r.parent for r in platform_payment_lines(res.name))])

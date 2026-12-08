@@ -11,6 +11,7 @@ from decimal import Decimal
 import frappe
 from frappe.utils import add_days, getdate, now_datetime, nowdate
 
+CENT = Decimal("0.01")  # the least a folio can owe or hold
 FNB_GST = 5.0  # F&B / meal-plan GST rate (India default; kept for imports)
 
 # how the folio line for a voucher's share of the room levy starts
@@ -55,7 +56,10 @@ def _recalculate(folio):
 	folio.tax_total = float(tax)
 	folio.grand_total = float(charges + tax)
 	folio.payments_total = float(paid)
-	folio.balance = float(charges + tax - paid)
+	# under a cent nobody can pay it or give it back: it is the tax's rounding
+	# (no net in cents plus 10% makes 1700), not a debt or a credit
+	balance = charges + tax - paid
+	folio.balance = float(balance) if abs(balance) >= CENT else 0.0
 
 
 def open_folio(reservation) -> str:
@@ -217,18 +221,29 @@ def sync_voucher_levy_discount(reservation):
 
 def _post_cleaning_fee(reservation, folio_name: str):
 	"""Post one-time cleaning fee from quote snapshot / property (ADR-008)."""
+	_post_stay_fee(reservation, folio_name, "Cleaning Fee", "Cleaning fee",
+	               _cleaning_fee(reservation))
+
+
+def _cleaning_fee(reservation) -> tuple[float, float]:
+	"""(amount before tax, tax %) of the stay's cleaning fee; 0 when it has none."""
 	fallback = float(
 		frappe.db.get_value("Property", reservation.property, "cleaning_fee") or 0
 	)
-	_post_stay_fee(reservation, folio_name, "cleaning_fee", "Cleaning Fee",
-	               "Cleaning fee", fallback)
+	return _stay_fee(reservation, "cleaning_fee", fallback)
 
 
 def _post_pet_charge(reservation, folio_name: str):
 	"""Post the pet charge once per stay, at what the guest was quoted."""
+	_post_stay_fee(reservation, folio_name, "Pet Charge",
+	               f"Pets × {int(reservation.get('pets') or 0)}", _pet_charge(reservation))
+
+
+def _pet_charge(reservation) -> tuple[float, float]:
+	"""(amount before tax, tax %) of the stay's pet charge; 0 without pets."""
 	pets = int(reservation.get("pets") or 0)
 	if pets <= 0:
-		return
+		return 0.0, 0.0
 	from frappe.utils import date_diff
 
 	from kamra.pricing import pet_charge_amount
@@ -239,15 +254,19 @@ def _post_pet_charge(reservation, folio_name: str):
 		prop, pets,
 		date_diff(reservation.check_out_date, reservation.check_in_date),
 	)) if prop.get("pets_allowed") else 0.0
-	_post_stay_fee(reservation, folio_name, "pet_charge", "Pet Charge",
-	               f"Pets × {pets}", fallback)
+	return _stay_fee(reservation, "pet_charge", fallback)
 
 
-def _post_stay_fee(reservation, folio_name: str, component: str,
-                   charge_type: str, description: str, fallback: float):
-	"""Post a one-time stay fee at the amount and tax in the booking's quote
+def stay_fees(reservation) -> list[tuple[float, float]]:
+	"""The one-time fees the stay's folio bills besides its nights, as
+	(amount before tax, tax %): the cleaning fee and the pet charge."""
+	return [fee for fee in (_cleaning_fee(reservation), _pet_charge(reservation)) if fee[0] > 0]
+
+
+def _stay_fee(reservation, component: str, fallback: float) -> tuple[float, float]:
+	"""(amount, tax %) of a one-time stay fee, as in the booking's quote
 	snapshot, so a later price change never re-bills the guest. Without a
-	snapshot line it posts `fallback` untaxed. Idempotent per folio."""
+	snapshot line it is `fallback`, untaxed."""
 	amount = 0.0
 	tax_rate = 0.0
 	snap = getattr(reservation, "quote_snapshot", None)
@@ -264,6 +283,13 @@ def _post_stay_fee(reservation, folio_name: str, component: str,
 			pass  # snapshot unreadable; fall back to the property's current fee
 	if amount <= 0:
 		amount = fallback
+	return amount, tax_rate
+
+
+def _post_stay_fee(reservation, folio_name: str, charge_type: str,
+                   description: str, fee: tuple[float, float]):
+	"""Post a one-time stay fee (_stay_fee). Idempotent per folio."""
+	amount, tax_rate = fee
 	if amount <= 0:
 		return
 	if frappe.db.exists(
@@ -1203,6 +1229,16 @@ def share_charges(from_folio: str, charge_rows: list, to_folios: list,
 	return {"lines": len(charge_rows), "moved": float(moved)}
 
 
+def _stay_base(reservation) -> float:
+	"""The stay's money before tax, what a fee on the whole stay is a share of.
+	A booking priced as a whole (an OTA's total, an amount the desk typed) has
+	no breakdown: its total less the tax it holds. 6 decimals, what a night
+	keeps at most, take the float noise off."""
+	from kamra.indicator_math import base_of
+	return round(base_of(reservation.amount_before_tax, reservation.amount_after_tax,
+	                     reservation.tax_amount), 6)
+
+
 def percent_fee(reservation, pct: float) -> float:
 	"""₹ for a cancellation band expressed as a percentage of the stay.
 
@@ -1210,8 +1246,7 @@ def percent_fee(reservation, pct: float) -> float:
 	neither one night nor the whole stay, so it cannot be said with a fee
 	basis. Pre-tax; GST rides on the folio line.
 	"""
-	return round(float(reservation.amount_before_tax or 0)
-	             * float(pct) / 100.0, 2)
+	return round(_stay_base(reservation) * float(pct) / 100.0, 2)
 
 
 def policy_fee(reservation, basis: str, pct: float | None = None) -> float:
@@ -1227,7 +1262,7 @@ def policy_fee(reservation, basis: str, pct: float | None = None) -> float:
 		return float(_nightly_room_rate(reservation,
 		                                reservation.check_in_date))
 	if basis == "Full Stay":
-		return float(reservation.amount_before_tax or 0)
+		return _stay_base(reservation)
 	return 0.0
 
 

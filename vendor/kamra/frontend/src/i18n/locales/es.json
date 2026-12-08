@@ -7735,5 +7735,13 @@
   "Annul this link of {amt}? Whoever opens it will see it is no longer valid.": "¿Anular este enlace de {amt}? Quien lo abra verá que ya no es válido.",
   "The previous link of {amt} will be annulled.": "El enlace anterior de {amt} quedará anulado.",
   "Enter a valid email address.": "Ingrese un correo electrónico válido.",
-  "The payment link and the confirmation go there.": "Ahí le llegan el enlace de pago y la confirmación."
+  "The payment link and the confirmation go there.": "Ahí le llegan el enlace de pago y la confirmación.",
+  "Change the total price": "Cambiar el precio total",
+  "Total now: {amount}": "Total de hoy: {amount}",
+  "New total, tax included": "Nuevo total, IVA incluido",
+  "The total includes {amount} of tax.": "El total incluye {amount} de IVA.",
+  "No tax on this total.": "Este total no lleva IVA.",
+  "ID document not indicated: if it is from {country}, tax is added and the total becomes {amount}. Indicate it first to set the final price.": "Documento sin indicar: si es de {country}, se suma el IVA y el total pasa a {amount}. Indíquelo antes para poner el precio final.",
+  "The link of {amount} will be annulled.": "El enlace de {amount} quedará anulado.",
+  "The price on {channel} does not change, only the one here.": "El precio en {channel} no cambia, solo el de aquí."
 }

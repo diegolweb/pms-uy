@@ -1,7 +1,7 @@
 """La cancelación del correo de confirmación (HR-291, y sus tramos: HR-301), sin frappe.
 
 El correo dice la cancelación con los campos de la Property (`free_cancel_days`, `cancellation_fee`, `no_show_charge`),
-sin cifras fijas. Con los de la planilla del 22-11 (5 días, «Full Stay» y «Full Stay», HR-290) dice lo mismo que la
+sin cifras fijas. Con los del hotel (7 días, «Full Stay» y «Full Stay», HR-439) dice lo mismo que la
 página de condiciones de la web: la guarda lee web/content/{es,pt,en}/condiciones.md, que aquí (fuera del contenedor de
 Kamra) sí está.
 """
@@ -32,13 +32,13 @@ def _condiciones(idioma: str) -> tuple[str, list[str]]:
 
 
 @pytest.mark.parametrize("idioma", IDIOMAS)
-def test_con_la_planilla_del_hotel_dice_lo_mismo_que_condiciones_md(idioma):
+def test_con_la_politica_del_hotel_dice_lo_mismo_que_condiciones_md(idioma):
 	# los dos primeros textos del bloque: el de cancelar y el de no llegar. Los otros dos (el medio de la devolución y
 	# el correo y el WhatsApp del hotel para cancelar) son datos del hotel que kamra_uy (AGPL) no lleva: el contacto
 	# del correo sale de la Property, en su apartado «Contacto»
 	titulo, textos = _condiciones(idioma)
 	assert len(textos) == 4
-	assert cancelacion.parrafos(idioma, 5, "Full Stay", "Full Stay") == (titulo, textos[:2])
+	assert cancelacion.parrafos(idioma, 7, "Full Stay", "Full Stay") == (titulo, textos[:2])
 
 
 def test_los_dias_salen_de_la_property():

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "./ui/button"
+import StayTotal, { type StayTotalState } from "./StayTotal"
 import { call } from "../lib/api"
 import { cur, fmtAmount, moneyDigits, moneyLocale } from "../lib/money"
 import {
@@ -36,6 +37,8 @@ interface StayRatesData {
   tax_inclusive: boolean
   levy_inclusive: boolean
   nights: Night[]
+  /** the whole total of the booking (StayTotal), before check-in */
+  total: StayTotalState
 }
 
 interface Preview {
@@ -64,11 +67,23 @@ const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${cur()}${fmtA
  *  exists. Typing shows one live total (the server prices it, so the figure is
  *  what the save will bill) and the Save button carries that total. Nights
  *  already on the bill are closed; every night the desk does not change keeps
- *  the price it was booked at. Shown only to a Revenue Manager or Hotel Admin. */
-export default function StayRates({ reservation, onSaved }: { reservation: string; onSaved?: () => void }) {
+ *  the price it was booked at. Beside it, before check-in, "Change the total
+ *  price" sets the whole stay at once (StayTotal). Shown only to a Revenue
+ *  Manager or Hotel Admin. */
+export default function StayRates({
+  reservation,
+  onSaved,
+  onTotalSaved,
+}: {
+  reservation: string
+  onSaved?: () => void
+  /** the total was set by hand: the open payment link went with it */
+  onTotalSaved?: () => void
+}) {
   const { t } = useT()
   const [data, setData] = useState<StayRatesData | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const [totalOpen, setTotalOpen] = useState(false)
   const [typed, setTyped] = useState<Record<string, number>>({})
   // what is being typed, before it is a valid price (a night's text, the room total or the same price)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -138,17 +153,51 @@ export default function StayRates({ reservation, onSaved }: { reservation: strin
   }, [expanded, firstOpen])
 
   if (!data) return loadError ? <p role="alert" className="text-sm text-rose-700">{translate(loadError)}</p> : null
-  if (!data.can_set || !["Confirmed", "Checked In"].includes(data.status)) return null
-  // locked (another rule sets this booking's price): just say why
-  if (!data.editable) {
-    return data.why_not ? <p className="mt-3 text-xs text-zinc-500">{translate(data.why_not)}</p> : null
-  }
-  if (!expanded) {
+  const beforeCheckIn = ["Confirmed", "Pending Payment"].includes(data.status)
+  if (!data.can_set || (!beforeCheckIn && data.status !== "Checked In")) return null
+  // night by night needs a confirmed booking: one waiting for its payment has its total only
+  const byNight = data.editable && data.status !== "Pending Payment"
+  if (totalOpen && data.total.editable) {
     return (
-      <div className="mt-3">
-        <Button variant="outline" onClick={() => setExpanded(true)} data-stay-rates-open>
-          {t("Change nightly prices")}
-        </Button>
+      <StayTotal
+        reservation={reservation}
+        total={data.total}
+        onClose={() => setTotalOpen(false)}
+        onSaved={async () => {
+          await load()
+          setTotalOpen(false)
+          onTotalSaved?.()
+        }}
+      />
+    )
+  }
+  if (!expanded || !byNight) {
+    // what cannot be changed says why: the total before check-in, then the nights
+    const why = beforeCheckIn ? data.total.why_not : data.why_not
+    return (
+      <div className="mt-3 space-y-2 empty:hidden">
+        {(byNight || data.total.editable) && (
+          <div className="flex flex-wrap gap-2">
+            {byNight && (
+              <Button variant="outline" onClick={() => setExpanded(true)} data-stay-rates-open>
+                {t("Change nightly prices")}
+              </Button>
+            )}
+            {data.total.editable && (
+              <Button
+                variant="outline"
+                data-stay-total-open
+                onClick={() => {
+                  setTotalOpen(true)
+                  void load() // the document may have been indicated since the page opened
+                }}
+              >
+                {t("Change the total price")}
+              </Button>
+            )}
+          </div>
+        )}
+        {why && <p className="text-xs text-zinc-500">{translate(why)}</p>}
       </div>
     )
   }

@@ -35,8 +35,8 @@ sin ese, español.
   tramos (`cancellation_tiers`), Kamra cobra por ellos y no por la ventana: el correo dice cada banda (HR-301), de
   lejos a cerca de la llegada («7 días o más antes: no se cobra nada…», «De 3 a 6 días antes: se cobra el 50% de la
   estadía.», «Menos de 3 días antes: …»), con lo que cobra `kamra.api.cancellation_tier_for` cada día; si una
-  noche cae en una temporada o un paquete `non_refundable`, dice que la reserva no es reembolsable. Con los de la
-  planilla del hotel (5 días, «Full Stay» y «Full Stay») dice lo mismo que web/content/*/condiciones.md: la guarda es
+  noche cae en una temporada o un paquete `non_refundable`, dice que la reserva no es reembolsable. Con los
+  del hotel (7 días, «Full Stay» y «Full Stay») dice lo mismo que web/content/*/condiciones.md: la guarda es
   `apps/kamra_uy/tests/unit/test_correo_cancelacion.py`, que lee el fichero de la web.
 - El horario de check-in y check-out, la dirección y el contacto de la Property. Responder va al correo de la Property
   (Reply-To).

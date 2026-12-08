@@ -22,14 +22,14 @@ en core, `key_secret` = su clave con `fiscal:write`, `webhook_secret` = el secre
 from __future__ import annotations
 
 import json
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe.utils import add_days, getdate
 
 from kamra_uy.core.client import CoreClient, CoreError, core_base_url
 from kamra_uy.fiscal import agency, forfeit, model, texts
-from kamra_uy.pure.uy_tax import discount_factor
+from kamra_uy.pure.uy_tax import CENT, discount_factor
 
 DOCTYPE = "UY CFE"
 COUNTRY = "Uruguay"
@@ -377,23 +377,34 @@ def determine(client: CoreClient, core_property: str, res, lines: list[dict], in
 # ── ajuste de IVA de la estancia (validate) ─────────────────────────────────────────────────────────────────────
 def apply_room_rates(res, rates: dict[str, Decimal]) -> bool:
 	"""Deja en `night_rates` el IVA que decidió el motor (lo que Kamra cobra cada noche) y corrige el total de
-	impuestos de la reserva. True si cambió algo."""
-	delta, changed = Decimal(0), False
-	for row in res.get("night_rates") or []:
+	impuestos de la reserva. True si cambió algo. Una reserva de precio total (la de una plataforma o un importe escrito
+	por recepción) no trae desglose: lo que cuesta sin IVA es su total menos el IVA que ya lleve (HR-438)."""
+	base = Decimal(str(res.amount_before_tax or 0)) or (
+		Decimal(str(res.amount_after_tax or 0)) - Decimal(str(res.tax_amount or 0)))
+	nights = res.get("night_rates") or []
+	# con un vale, la base de las noches es la tarifa menos su parte del descuento: el IVA, igual (HR-377)
+	subtotal = sum((Decimal(str(r.rate or 0)) + Decimal(str(r.meal_amount or 0)) for r in nights), Decimal(0))
+	factor = discount_factor(subtotal, res.discount_amount)
+
+	def nights_iva() -> Decimal:
+		iva = sum((Decimal(str(r.rate or 0)) * Decimal(str(r.gst_rate or 0)) / 100 for r in nights), Decimal(0))
+		return (iva * factor).quantize(CENT, rounding=ROUND_HALF_UP)
+
+	before, changed = nights_iva(), False
+	for row in nights:
 		rate = rates.get(str(getdate(row.stay_date)))
-		old = Decimal(str(row.gst_rate or 0))
-		if rate is None or rate == old:
+		if rate is None or rate == Decimal(str(row.gst_rate or 0)):
 			continue
-		delta += Decimal(str(row.rate or 0)) * (rate - old) / 100
 		row.gst_rate = float(rate)
 		changed = True
 	if changed:
-		# con un vale, la base de las noches es la tarifa menos su parte del descuento: el IVA, igual (HR-377)
-		subtotal = sum((Decimal(str(r.rate or 0)) + Decimal(str(r.meal_amount or 0))
-		                for r in res.get("night_rates") or []), Decimal(0))
-		delta *= discount_factor(subtotal, res.discount_amount)
-		res.tax_amount = float(Decimal(str(res.tax_amount or 0)) + delta)
-		res.amount_after_tax = float(Decimal(str(res.amount_before_tax or 0)) + Decimal(str(res.tax_amount)))
+		# al céntimo, como uy_tax.quote_with_rates: la reserva dice lo mismo que su cotización. El IVA de las noches se
+		# redondea antes y después del cambio: la ida y vuelta del documento deja el total de partida (HR-438)
+		tax = (Decimal(str(res.tax_amount or 0)) + nights_iva() - before).quantize(CENT, rounding=ROUND_HALF_UP) + 0
+		if abs(tax) <= CENT and not any(r.gst_rate for r in nights):
+			# el céntimo que el reparto de un total puesto a mano dejó en el IVA: sin IVA en ninguna noche, es del precio
+			base, tax = base + tax, Decimal(0)
+		res.amount_before_tax, res.tax_amount, res.amount_after_tax = float(base), float(tax), float(base + tax)
 	return changed
 
 
@@ -411,7 +422,8 @@ def _save_room_rates(res) -> None:
 	"""Guarda lo que `apply_room_rates` dejó en la reserva en memoria (sin su validate ni otra versión)."""
 	for row in res.get("night_rates") or []:
 		frappe.db.set_value("Reservation Night Rate", row.name, "gst_rate", row.gst_rate, update_modified=False)
-	frappe.db.set_value("Reservation", res.name, {"tax_amount": res.tax_amount,
+	frappe.db.set_value("Reservation", res.name, {"amount_before_tax": res.amount_before_tax,
+	                                              "tax_amount": res.tax_amount,
 	                                              "amount_after_tax": res.amount_after_tax}, update_modified=False)
 
 

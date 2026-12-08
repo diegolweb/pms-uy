@@ -656,6 +656,19 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 		# A modify payload is the full new state - overwrite the record, never
 		# merge. Room type can change too (guest moved to a different category).
 		doc = frappe.get_doc("Reservation", existing.name)
+		from kamra.channel_payments import HOTEL, collector_of
+		# the hotel set this booking's total by hand (api.set_stay_total). The
+		# platform sends the whole booking on any change, so its own price stands
+		# again only when it is another one, or for other dates, or it collects
+		# the money itself now
+		replaced, hand_total = float(doc.get("ota_replaced_total") or 0), float(doc.amount_after_tax or 0)
+		keeps_hand_total = bool(
+			replaced and not requested_reason
+			and getdate(doc.check_in_date) == getdate(e["check_in"])
+			and getdate(doc.check_out_date) == getdate(e["check_out"])
+			and (not e.get("total") or abs(float(e["total"]) - replaced) < 0.01)
+			and collector_of(e.get("payment_collect"), e.get("payment_type"),
+			                 e.get("channel") or doc.get("channel")) == HOTEL)
 		doc.room_type = room_type
 		doc.check_in_date = e["check_in"]
 		doc.check_out_date = e["check_out"]
@@ -671,11 +684,15 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 		contact = (_contact_line(e.get("channel"), unstorable) if unstorable
 		           else _kept_contact_line(doc.special_requests))
 		doc.special_requests = "\n".join(s for s in (e.get("notes"), contact) if s) or None
-		doc.auto_price = 0 if requested_reason or e.get("total") else 1
-		if e.get("total") or requested_reason:
-			doc.amount_after_tax = e.get("total") or 0
-		if not doc.auto_price:
-			lock_channel_rates(doc, e.get("total"), e.get("nightly"))
+		if not keeps_hand_total:
+			doc.ota_replaced_total = 0
+			doc.auto_price = 0 if requested_reason or e.get("total") else 1
+			if not doc.auto_price:
+				doc.amount_after_tax = e.get("total") or 0
+				# the new price has no breakdown yet: the one of the old price would
+				# add its tax again when the save taxes the new nights
+				doc.amount_before_tax = doc.tax_amount = 0
+				lock_channel_rates(doc, e.get("total"), e.get("nightly"))
 		# who collects and from when (HR-380): recomputed, money kept
 		from kamra.channel_payments import apply_to as apply_collection
 		apply_collection(doc, e)
@@ -687,6 +704,8 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 			doc.save(ignore_permissions=True)
 		finally:
 			frappe.flags.kamra_status_transition = old_transition
+		if replaced and not keeps_hand_total:
+			_tell_hand_total_lost(doc, hand_total)
 		if doc.status == "Checked In":
 			# the platform's payment on the bill follows the new total (HR-380)
 			from kamra.channel_payments import adjust_platform_payment
@@ -756,6 +775,23 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 	# on_reservation_change doc_event this insert fires - no ad-hoc enqueue.
 	return {"ota_ref": e.get("ota_ref"), "result": "booked",
 	        "reservation": doc.name}
+
+
+def _tell_hand_total_lost(doc, hand_total: float) -> None:
+	"""The platform's change put its own price back over the total the hotel
+	had set by hand: a comment on the booking and the front desk's bell.
+	Nothing when both are the same (the hotel lowered it there too)."""
+	total = float(doc.amount_after_tax or 0)
+	if abs(total - hand_total) <= 0.01:
+		return
+	from kamra.localization import money_text
+	from kamra.notifications import record
+	text = _("{0} changed this booking: the total set by hand ({1}) is no longer valid; it is now "
+	         "{2}.").format(doc.get("channel") or "OTA", money_text(doc.property, hand_total),
+	                        money_text(doc.property, total))
+	doc.add_comment("Comment", text)
+	record(doc.property, "front-desk", f"{doc.name}: {text}", doctype="Reservation",
+	       name=doc.name, route=f"/reservations?open={doc.name}")
 
 
 def split_held_night(property: str, room_type_doc, gross, exempt) -> tuple:

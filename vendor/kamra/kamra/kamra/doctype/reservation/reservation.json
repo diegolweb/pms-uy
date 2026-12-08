@@ -83,6 +83,7 @@
   "auto_price",
   "agreed_rate",
   "price_kept_for",
+  "ota_replaced_total",
   "sb_notes",
   "special_requests",
   "sb_precheckin",
@@ -581,6 +582,15 @@
    "read_only": 1
   },
   {
+   "description": "The platform's own total that the hotel replaced by hand. While the platform keeps sending this total for the same dates, the booking keeps the hotel's.",
+   "fieldname": "ota_replaced_total",
+   "fieldtype": "Currency",
+   "label": "Platform Total Replaced by Hand",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
    "default": "0",
    "description": "Same-day stay: check-out date equals check-in date.",
    "fieldname": "is_day_use",
@@ -1013,7 +1023,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-04 09:00:00.000000",
+ "modified": "2026-12-08 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

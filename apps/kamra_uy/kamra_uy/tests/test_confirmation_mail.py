@@ -832,12 +832,12 @@ class TestConfirmationMail(CobrosCase):
 		return mail["html"]
 
 	def test_the_mail_tells_the_cancellation_of_the_hotel_like_its_conditions_page(self):
-		# la planilla del 22-11 (HR-290): 5 días, y el 100 % al cancelar tarde o al no llegar. Literales de la Sección 1
+		# la política del hotel (HR-439): 7 días, y el 100 % al cancelar tarde o al no llegar. Literales de la Sección 1
 		# de web/content/es/condiciones.md (la guarda contra el fichero vive en tests/unit/test_correo_cancelacion.py:
 		# el contenedor de Kamra no tiene web/)
-		html = self.cancellation_mail("es", free_cancel_days=5, cancellation_fee="Full Stay", no_show_charge="Full Stay")
+		html = self.cancellation_mail("es", free_cancel_days=7, cancellation_fee="Full Stay", no_show_charge="Full Stay")
 		for literal in (">Cancelación<",
-		                "Puedes cancelar sin costo hasta 5 días antes de la llegada: te devolvemos el total. Si cancelas "
+		                "Puedes cancelar sin costo hasta 7 días antes de la llegada: te devolvemos el total. Si cancelas "
 		                "después, se cobra el 100% de la estadía y no hay devolución.",
 		                "Si no llegas y no nos avisas, se cobra el 100% de la estadía y no hay devolución."):
 			with self.subTest(literal=literal):

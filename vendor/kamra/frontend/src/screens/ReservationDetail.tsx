@@ -262,6 +262,9 @@ export default function ReservationDetail({
   const [reverseKeys, setReverseKeys] = useState<string | null>(null)
   const [changingRoom, setChangingRoom] = useState(false)
   const [changingGuest, setChangingGuest] = useState(false)
+  // each total set by hand starts the deposit panel again: the amount it was
+  // about to ask for and the link it had sent are no longer valid
+  const [totalSaves, setTotalSaves] = useState(0)
   const { allowed } = useAuth()
   const [declineReason, setDeclineReason] = useState("")
 
@@ -464,6 +467,7 @@ export default function ReservationDetail({
 
       {d.deposit && (d.deposit.can_take || d.deposit.paid > 0) && d.collection?.state !== "ota_paid" && (
         <DepositPanel
+          key={totalSaves}
           reservation={d.name}
           deposit={d.deposit}
           guestPhone={d.guest?.phone}
@@ -572,7 +576,11 @@ export default function ReservationDetail({
               <Field label={translate("Pre-check-in")} value={d.precheckin_status} />
             )}
           </dl>
-          <StayRates reservation={name} onSaved={() => { refresh(); reload() }} />
+          <StayRates
+            reservation={name}
+            onSaved={() => { refresh(); reload() }}
+            onTotalSaved={() => { setTotalSaves((n) => n + 1); refresh(); reload() }}
+          />
           {d.booked_check_out_date && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
               {translate("Left early: booked to {date}.", { date: d.booked_check_out_date })}

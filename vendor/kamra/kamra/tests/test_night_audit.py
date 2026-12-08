@@ -355,6 +355,18 @@ class NightAuditTestCase(AuditTestCase):
 		self.assertAlmostEqual(float(fee[0].amount), 4000, places=2)
 		self.assertAlmostEqual(out["amount_posted"], 4000, places=2)
 
+	def test_no_show_full_stay_fee_of_a_whole_price_booking_is_its_total(self):
+		"""It has no amount before tax, and the fee used to be 0 (HR-438)."""
+		from kamra.channel_manager import lock_channel_rates
+		self.set_policy("Full Stay")
+		res = self.arrival(check_in=d(-3), check_out=d(1), auto_price=0, amount_after_tax=1810)
+		lock_channel_rates(res, 1810)
+		res.save(ignore_permissions=True)
+		out = folio_mod.run_night_audit(PROP_A)
+		self.assertEqual([float(c.amount) for c in charges(res.name)
+		                  if c.description == "No-show charge (Full Stay)"], [1810.0])
+		self.assertAlmostEqual(out["amount_posted"], 1810, places=2)
+
 	def test_policy_fee_basis_none_is_zero(self):
 		res = self.arrival()
 		self.assertEqual(folio_mod.policy_fee(res, "None"), 0.0)
