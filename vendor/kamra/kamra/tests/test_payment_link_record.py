@@ -63,6 +63,22 @@ class TestNewLinkReplacesTheOpenOne(WebDepositCase):
 		self.assertEqual(frappe.db.get_value("Folio", self.folio_name, "payment_link_id"), self.first)
 		self.assertEqual(frappe.db.get_value("Folio", self.folio_name, "payment_link_amount"), 10)
 
+	def test_a_paid_link_whose_payment_is_on_the_folio_does_not_stop_the_new_one(self):
+		# paid and posted before its record existed, and left Open by the v48 patch
+		payments.settle_payment_link(self.folio_name, self.first, 10, reference="pay_1")
+		frappe.db.set_value(payments.RECORD, {"link_id": self.first}, "state", "Open")
+		with patch.object(frappe.local.db, "after_rollback", CallbackManager()), \
+				patch.object(localization, "cancel_gateway_link",
+				             side_effect=payments.LinkAlreadyPaid("paid")), \
+				patch.object(localization, "gateway_link_status",
+				             return_value={"status": "paid", "reference": "pay_1"}), \
+				patch.object(localization, "create_gateway_link",
+				             return_value=("plr_new", "https://pay.example.test/plr_new")):
+			payments.create_payment_link(self.folio_name, amount=25)
+		self.assertEqual(self.state(self.first), "Paid")
+		self.assertEqual(frappe.get_all(payments.RECORD, {"folio": self.folio_name, "state": "Open"},
+		                                pluck="link_id"), ["plr_new"])
+
 	def test_a_link_the_gateway_says_was_paid_is_paid_and_the_next_try_creates(self):
 		# a record left Open by the v48 patch for a link core already reports paid
 		# (core was restarting): the refusal marks it Paid, and that survives the

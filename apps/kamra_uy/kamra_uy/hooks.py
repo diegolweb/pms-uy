@@ -12,14 +12,15 @@ required_apps = ["kamra"]
 # después de kamra, así que este reclama «Uruguay» (vendor/kamra/kamra/hooks.py, kamra_localization).
 kamra_localization = {"Uruguay": "kamra_uy.localization.uruguay"}
 
-# HR-332 (D-HR-65, H3: «se espera 120 minutos, al igual que una reserva online»): la reserva que toma recepción sin
-# pagar queda en «Pago pendiente» con la retención de la propiedad (hold_minutes, 120) y vence sola como la de la web
-# (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). Es el valor por defecto de las
-# propiedades del sitio; la que lo apague en Ajustes manda (vendor/kamra/kamra/settings.py, kamra_setting_defaults).
+# HR-332: la reserva que toma recepción sin pagar queda en «Pago pendiente» y vence sola como la de la web
+# (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). HR-437 (el fundador, 07-12, en vez de
+# los 120 minutos de H3 de D-HR-65): la hecha a mano espera el pago 24 horas (desk_hold_minutes, 1440); la de la web sigue
+# con la retención de la propiedad (hold_minutes, 120). Son los valores por defecto de las propiedades del sitio; lo que
+# una guarde en Ajustes manda (vendor/kamra/kamra/settings.py, kamra_setting_defaults).
 # HR-426 (D-426-3): Kamra 2.8.6 aplica por primera vez el tope de devolución en efectivo por cajero (max_cash_refund,
 # 5000 por defecto; 0 = sin tope) y recepción no es supervisora: el hotel sigue sin tope, como hasta la 2.8.2. Los
 # Cashier y Property Setting que ya guardaban el 5000 de antes (sin efecto) los pone a 0 el parche sin_tope_efectivo.
-kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1, "max_cash_refund": 0}
+kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1, "desk_hold_minutes": 1440, "max_cash_refund": 0}
 
 # Campos propios (tasas de IVA de la propiedad, país de residencia del huésped) y las opciones de modo de pago que
 # añaden «Tarjeta local» y «Tarjeta extranjera». Solo lo del módulo Kamra UY: nunca lo de otra app.

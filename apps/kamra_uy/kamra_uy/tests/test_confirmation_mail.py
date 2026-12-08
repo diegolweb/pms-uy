@@ -483,6 +483,35 @@ class TestConfirmationMail(CobrosCase):
 		for secret in (GUEST_MAIL, PAY_1, "UT Ana"):
 			self.assertNotIn(secret, logs[0].error or "")
 
+	def test_a_desk_booking_made_with_the_guest_email_is_confirmed_to_that_email(self):
+		"""HR-435: el correo escrito en la reserva nueva del panel (kamra.api.create_booking) está en el huésped antes de
+		guardarla. Sin retención, la confirmación sale al crearla; con `hold_unpaid_desk_bookings` (lo del hotel), nace sin
+		correo y sale al confirmarla."""
+		from kamra import api, settings
+
+		frappe.db.set_value("Property", PROP, "deposit_pct", 100)
+		frappe.clear_document_cache("Property", PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+
+		def desk(hold: int, check_in: int, mail: str) -> dict:
+			settings.write_kv(PROP, "hold_unpaid_desk_bookings", hold)
+			settings.clear_cache(PROP)
+			return api.create_booking(property=PROP, room_type=self.rt, check_in_date=d(check_in),
+			                          check_out_date=d(check_in + 2), guest_name=f"UT Recepción {check_in}", adults=2,
+			                          tax_resident="0", email=mail)
+
+		out = desk(0, 20, "panel-ut@example.com")
+		self.assertEqual(out["status"], "Confirmed")
+		(mail,) = self.mails(out["reservation"])
+		self.assertEqual(mail["to"], ["panel-ut@example.com"])
+
+		out = desk(1, 30, "panel-retenida-ut@example.com")
+		self.assertEqual(out["status"], "Pending Payment")
+		self.assertEqual(self.mails(out["reservation"]), [])
+		api._confirm_status(frappe.get_doc("Reservation", out["reservation"]))
+		(mail,) = self.mails(out["reservation"])
+		self.assertEqual(mail["to"], ["panel-retenida-ut@example.com"])
+
 	# --- la copia del hotel (HR-408) ---
 
 	def hotel_mails(self) -> list[dict]:

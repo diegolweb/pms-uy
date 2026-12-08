@@ -5302,7 +5302,8 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
             over_capacity_guests: int = 0,
             over_capacity_charge: float = 0,
             pets: int = 0,
-            levy_exempt: int = 0):
+            levy_exempt: int = 0,
+            email: str | None = None):
 	"""Walk-in in one step: book, register the ID, check into the chosen
 	room and take the money - the counter flow that used to be four screens.
 
@@ -5324,7 +5325,8 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 	work as in create_booking (the stay's source is then OTA). night_prices
 	books nights at the desk's own prices, as in create_booking, and so do
 	the extra guests by arrangement (over_capacity_*), pets and an exempt
-	stay (levy_exempt): the stay saved is the one the desk was quoted."""
+	stay (levy_exempt): the stay saved is the one the desk was quoted. email
+	goes on the guest's profile, as in create_booking."""
 	from kamra.crs import assert_property_access
 	from kamra.localization import pack_for, payment_modes, validate_id_type
 	assert_property_access(property)
@@ -5375,7 +5377,7 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 		over_capacity_reason=over_capacity_reason,
 		over_capacity_guests=over_capacity_guests,
 		over_capacity_charge=over_capacity_charge, pets=pets,
-		levy_exempt=levy_exempt)
+		levy_exempt=levy_exempt, email=email)
 	reservation = booked["reservation"]
 	folio_filter = {"reservation": reservation, "folio_type": "Guest"}
 
@@ -7929,8 +7931,41 @@ def _phone_for(raw: str | None, property: str | None) -> str:
 	return phone_mod.for_property(raw, property)[0]
 
 
+def _typed_email(email: str | None) -> str | None:
+	"""The one email address the desk typed for the guest, or None when blank.
+	A mistyped one is refused: the payment link and the confirmation go there."""
+	from frappe.utils import validate_email_address
+	email = (email or "").strip()
+	if not email:
+		return None
+	if "," in email or (validate_email_address(email) or "").casefold() != email.casefold():
+		frappe.throw(_("Enter a valid email address."))
+	return email
+
+
+def _keep_guest_email(guest: str, email: str | None, only_if_empty: bool = False) -> None:
+	"""The email typed on a booking, on the profile it books under (HR-435). The
+	desk's replaces another one (it had it in front); only_if_empty (an agent)
+	never does. Blank leaves the profile alone, and so does a blacklisted
+	profile nobody overrode: that booking is refused. The desk may write here
+	what it may open (authz.assert_guest_access), as at check-in."""
+	if not email:
+		return
+	stored, listed = frappe.db.get_value("Guest", guest, ["email", "blacklisted"])
+	if stored == email or (stored and only_if_empty):
+		return
+	if listed and frappe.flags.kamra_blacklist_override != guest:
+		return
+	from kamra.authz import assert_guest_access
+	assert_guest_access(guest)
+	doc = frappe.get_doc("Guest", guest)
+	doc.email = email
+	doc.save(ignore_permissions=True)
+
+
 def _find_or_create_guest(guest_name: str, phone: str | None,
-                          property: str | None = None, where: str = "a booking"):
+                          property: str | None = None, where: str = "a booking",
+                          email: str | None = None):
 	# read with the property's country (#468). A local number is stored as
 	# E.164; one already written with + is kept as written. A number that
 	# can't be read is kept as typed and flagged - never refused.
@@ -7953,16 +7988,19 @@ def _find_or_create_guest(guest_name: str, phone: str | None,
 		"first_name": parts[0],
 		"last_name": parts[1] if len(parts) > 1 else "",
 		"phone": phone or None,
+		"email": email or None,
 		"nationality": nationality or None,
 	}).insert(ignore_permissions=True)
 	phone_mod.flag(problem, "Guest", guest.name, property, where)
 	return guest.name
 
 
-def _guest_for_row(guest_name: str, phone: str | None, property: str | None = None) -> str:
+def _guest_for_row(guest_name: str, phone: str | None, property: str | None = None,
+                   email: str | None = None) -> str:
 	"""The guest for one name typed on a rooming list. A shared phone (one
 	number for a family or an office) never replaces the typed name: the
-	existing guest is used only when the name matches too."""
+	existing guest is used only when the name matches too. `email` is for a
+	profile made here; an existing one keeps its own (_keep_guest_email)."""
 	from kamra import phone as phone_mod
 	typed = (phone or "").strip()
 	phone = phone_mod.for_property(typed, property)[0]
@@ -7980,9 +8018,10 @@ def _guest_for_row(guest_name: str, phone: str | None, property: str | None = No
 			return frappe.get_doc({
 				"doctype": "Guest", "first_name": parts[0],
 				"last_name": parts[1] if len(parts) > 1 else "",
-				"phone": phone, "nationality": nationality or None,
+				"phone": phone, "email": email or None,
+				"nationality": nationality or None,
 			}).insert(ignore_permissions=True).name
-	return _find_or_create_guest(guest_name, phone, property)
+	return _find_or_create_guest(guest_name, phone, property, email=email)
 
 
 def _blacklisted_by_phone(phone: str | None, property: str | None = None) -> list:
@@ -7996,7 +8035,8 @@ def _blacklisted_by_phone(phone: str | None, property: str | None = None) -> lis
 
 
 def _guest_for_booking(guest_name: str, phone: str | None, property: str,
-                       override_reason: str | None = None) -> str:
+                       override_reason: str | None = None,
+                       email: str | None = None) -> str:
 	"""The profile a typed name and number book under. A blacklisted number
 	still meets its blacklist: without an override the listed profile comes
 	back and the caller refuses it. With a Hotel Admin's reason the person is
@@ -8004,7 +8044,7 @@ def _guest_for_booking(guest_name: str, phone: str | None, property: str,
 	is theirs."""
 	listed = _blacklisted_by_phone(phone, property)
 	if not listed:
-		return _guest_for_row(guest_name, phone, property)
+		return _guest_for_row(guest_name, phone, property, email)
 	typed = (guest_name or "").strip().casefold()
 	theirs = next((g.name for g in listed if (g.full_name or "").strip().casefold() == typed), None)
 	if theirs:
@@ -8012,7 +8052,7 @@ def _guest_for_booking(guest_name: str, phone: str | None, property: str,
 	if not (override_reason or "").strip():
 		return listed[0].name
 	_blacklist_gate(listed[0].name, property, override_reason)  # Hotel Admin only; logged
-	return _guest_for_row(guest_name, phone, property)
+	return _guest_for_row(guest_name, phone, property, email)
 
 
 def _blacklist_gate(guest: str, property: str, override_reason: str | None):
@@ -8222,9 +8262,8 @@ DESK_HOLD_SOURCES = ("Manual", "Phone", "AI Agent")
 
 def _desk_booking_waits_for_payment(property: str, *, status, waitlist, source,
                                     via, company, group_booking) -> bool:
-	"""Whether this desk booking starts in Pending Payment with the
-	property's hold window (Property.hold_minutes), the way an online one
-	does: on a property with hold_unpaid_desk_bookings on, for a booking
+	"""Whether this desk booking starts in Pending Payment with a hold
+	window (_desk_hold_minutes), the way an online one does: on a property with hold_unpaid_desk_bookings on, for a booking
 	the desk takes for the guest to pay later. reservation_state.expire_holds
 	releases it if no payment and no one confirms it in time."""
 	if status or int(waitlist or 0) or via or company or group_booking:
@@ -8233,6 +8272,15 @@ def _desk_booking_waits_for_payment(property: str, *, status, waitlist, source,
 		return False
 	from kamra.settings import get_setting
 	return bool(get_setting(property, "hold_unpaid_desk_bookings"))
+
+
+def _desk_hold_minutes(property: str) -> int | None:
+	"""How long a desk booking waits for its payment: the property's
+	desk_hold_minutes, or what an online one waits (Property.hold_minutes)
+	when that is 0."""
+	from kamra.settings import get_setting
+	return cint(get_setting(property, "desk_hold_minutes")) or \
+		frappe.get_cached_value("Property", property, "hold_minutes")
 
 
 def _desk_terms_ask_now(property: str, room_type: str, check_in_date,
@@ -8305,7 +8353,8 @@ def create_booking(property: str, room_type: str, check_in_date: str,
                    ota_commission_pct: float | None = None,
                    marketing_consent: int = 0,
                    market_segment: str | None = None,
-                   night_prices=None, tax_resident=None):
+                   night_prices=None, tax_resident=None,
+                   email: str | None = None):
 	"""One-call booking: attach to an existing guest profile when given,
 	else reuse a profile whose phone and full name both match (a
 	blacklisted phone always resolves to its profile) / create one.
@@ -8340,11 +8389,16 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 
 	tax_resident ("1" / "0"): where the guest lives, asked on the phone
 	where the country taxes by it; the booking is priced with it
-	(kamra.localization.residence_on_new_booking)."""
+	(kamra.localization.residence_on_new_booking).
+
+	email: the guest's, kept on their profile before the stay is saved (a
+	confirmation goes out with it). One the desk typed replaces the profile's;
+	an agent's only fills an empty one; blank changes nothing."""
 	from kamra.crs import assert_property_access
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	from kamra.reservation_state import find_by_idempotency, lock_sius_for_booking
 	assert_property_access(property)
+	email = _typed_email(email)
 	# Before the free-room read and the stay insert, so a second booking
 	# waits and then sees this one.
 	lock_property_for_inventory(property)
@@ -8369,6 +8423,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 	channel = agent_channel()
 	if channel and source == "Manual":
 		source = "AI Agent"
+	by_agent = bool(channel) or source == "AI Agent"
 
 	# Booked via an OTA and keyed in from its email: tag the site and its
 	# reference, and keep the price the OTA charged (as a channel manager
@@ -8432,8 +8487,9 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 	else:
 		# a phone already on another profile never replaces the typed name,
 		# but a blacklisted profile's number still meets its blacklist
-		guest = _guest_for_booking(guest_name, phone, property, blacklist_override_reason)
+		guest = _guest_for_booking(guest_name, phone, property, blacklist_override_reason, email)
 	_blacklist_gate(guest, property, blacklist_override_reason)
+	_keep_guest_email(guest, email, only_if_empty=by_agent)
 	if guest_category:
 		frappe.db.set_value("Guest", guest, "guest_category", guest_category)
 		if guest_category == "VIP":
@@ -8482,8 +8538,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 		                    rate_plan)
 	if desk_hold:
 		from kamra.reservation_state import hold_expiry
-		hold_expires_on = hold_expiry(
-			frappe.get_cached_value("Property", property, "hold_minutes"))
+		hold_expires_on = hold_expiry(_desk_hold_minutes(property))
 
 	doc = frappe.get_doc({
 		"doctype": "Reservation",
@@ -8662,7 +8717,8 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 				raise
 			# Guest may have been created in the rolled-back transaction
 			if not frappe.db.exists("Guest", guest):
-				guest = _guest_for_row(guest_name, phone, property)
+				guest = _guest_for_row(guest_name, phone, property, email)
+			_keep_guest_email(guest, email, only_if_empty=by_agent)  # rolled back too
 			payload = doc.as_dict()
 			payload.pop("name", None)
 			payload["guest"] = guest
@@ -8774,10 +8830,12 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
                          group_type: str | None = None,
                          master_index: int | None = None,
                          master_pays: str | None = None,
-                         stay_details=None):
+                         stay_details=None,
+                         email: str | None = None):
 	"""Create a Group Booking plus one reservation per requested room.
 	`stay_details` (as in create_booking, e.g. needs_connecting) goes on
-	every room.
+	every room. `email` (as in create_booking) is `guest_name`'s: a room with
+	another guest's name does not take it.
 	`rooms` = [{"room_type": <name>, "count": 2, "room": <optional>,
 	"guest_name": <optional>, "night_prices": <optional>}, ...] (JSON string
 	ok). A row's `night_prices` ([{date, price}], as in create_booking) price
@@ -8793,6 +8851,7 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 	the one OTA reference, and the sold total (`ota_total`, tax included) is
 	split across the rooms in proportion to their rate-card prices, each
 	room locked to its share."""
+	email = _typed_email(email)  # before the group is made
 	if isinstance(rooms, str):
 		rooms = json.loads(rooms)
 	lines = [spec for spec in rooms for _n in range(int(spec.get("count", 1)))]
@@ -8859,6 +8918,8 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 				check_out_date=check_out_date,
 				guest_name=spec.get("guest_name") or guest_name,
 				phone=spec.get("phone") or phone,
+				email=email if _collapse(spec.get("guest_name") or guest_name).casefold()
+				== _collapse(guest_name).casefold() else None,
 				adults=int(spec.get("adults", 2)),
 				children=int(spec.get("children", 0)),
 				meal_plan=spec.get("meal_plan") or meal_plan,

@@ -61,11 +61,15 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 
 	# one live link per folio: the open one goes before a new one is asked
 	# for; if the gateway says it was paid meanwhile, nothing new is sent
+	# unless that payment is already on the folio (the balance counts it)
 	for prev in frappe.get_all(RECORD, filters={"folio": folio.name, "state": "Open"},
 	                           pluck="link_id"):
 		try:
 			annul_link(prev, state="Replaced")
 		except LinkAlreadyPaid:
+			if _payment_on_folio(folio, pack, settings, prev):
+				frappe.clear_last_message()  # the refusal of the annul: not this request's answer
+				continue
 			frappe.throw(frappe._("The previous link was already paid: check the folio "
 			                      "before sending another."), exc=LinkAlreadyPaid)
 
@@ -100,6 +104,21 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	           channel="API")
 	return {"url": url, "link_id": link_id, "amount": amount,
 	        "currency": currency, "test_mode": bool(settings.test_mode)}
+
+
+def _payment_on_folio(folio, pack, settings, link_id: str) -> bool:
+	"""Whether the payment a paid link was paid with is already posted on its
+	folio. The gateway names it as its own event did (settle_payment_link
+	keeps that reference). A gateway that cannot say or does not answer is a
+	no: the money may still be on its way."""
+	from kamra import localization as loc
+
+	try:
+		reference = (loc.gateway_link_status(pack, settings, link_id) or {}).get("reference")
+	except Exception:
+		frappe.clear_last_message()
+		return False
+	return bool(reference) and any(p.reference == reference for p in folio.payments)
 
 
 def _record_open(folio, link_id: str, url: str, amount: float, currency: str,

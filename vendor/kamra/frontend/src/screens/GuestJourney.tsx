@@ -486,6 +486,7 @@ export default function GuestJourney() {
                         guest: guest.name,
                         guest_name: guest.full_name,
                         phone: guest.phone ?? undefined,
+                        email: guest.email ?? undefined,
                         stays: stats.stays,
                       })
                     }

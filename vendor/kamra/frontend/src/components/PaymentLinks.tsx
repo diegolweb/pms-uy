@@ -46,8 +46,9 @@ export function isLive(row: PaymentLinkRow): boolean {
   return !(row.expires_at && new Date(row.expires_at).getTime() < Date.now())
 }
 
-/** The open link a new one would replace (kamra.payments.create_payment_link), if any. */
-export const openLink = (rows: PaymentLinkRow[]) => rows.find((r) => r.state === "Open") ?? null
+/** The link that still takes money and a new one would annul (kamra.payments.create_payment_link),
+    if any: one already paid or expired is not announced. */
+export const openLink = (rows: PaymentLinkRow[]) => rows.find(isLive) ?? null
 
 export default function PaymentLinks(props: {
   reservation?: string
@@ -56,6 +57,8 @@ export default function PaymentLinks(props: {
   refreshKey?: unknown
   onRows?: (rows: PaymentLinkRow[]) => void
   onDeposit?: (d: DepositState) => void
+  /** the server annulled this link (a box still offering it should go) */
+  onAnnulled?: (linkId: string) => void
   /** the wrapper's spacing (default: below the deposit amounts) */
   className?: string
 }) {
@@ -85,6 +88,7 @@ export default function PaymentLinks(props: {
     setError(null)
     try {
       const r = await call<{ deposit?: DepositState }>("kamra.api.annul_payment_link", { link_id: row.link_id })
+      props.onAnnulled?.(row.link_id)
       if (r.deposit) props.onDeposit?.(r.deposit)
       await load()
     } catch (e) {

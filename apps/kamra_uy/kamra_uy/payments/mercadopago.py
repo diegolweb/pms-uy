@@ -153,15 +153,16 @@ def cancel_link(settings, link_id: str) -> dict:
 
 
 def link_status(settings, link_id: str) -> dict | None:
-	"""Lo que dice core del enlace ahora (`GET …`): {status, expires_at}; None si core no contesta (la lista de enlaces
-	de recepción no se rompe por eso)."""
+	"""Lo que dice core del enlace ahora (`GET …`): {status, expires_at, reference}; None si core no contesta (la lista de
+	enlaces de recepción no se rompe por eso). `reference` es el pago con el que se pagó, el mismo `payment_id` del aviso
+	`payment.approved` (`verify_webhook`): con él sabe Kamra si ya está en el folio (HR-429)."""
 	try:
 		got = link_card(settings, link_id)
 	except CoreError:
 		return None
 	if not isinstance(got, dict):
 		return None
-	return {"status": got.get("status"), "expires_at": got.get("expires_at")}
+	return {"status": got.get("status"), "expires_at": got.get("expires_at"), "reference": got.get("payment_id")}
 
 
 def card_payment(settings, link_id: str, body: dict, idempotency_key: str) -> dict:

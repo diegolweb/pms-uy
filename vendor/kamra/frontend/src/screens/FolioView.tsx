@@ -845,6 +845,7 @@ export default function FolioView() {
         refreshKey={linksKey}
         onRows={setFolioLinks}
         onDeposit={() => load()}
+        onAnnulled={(id) => setPayLink((p) => (p?.link_id === id ? null : p))}
       />
 
       {payLink && payLink.folio === folio.name && (

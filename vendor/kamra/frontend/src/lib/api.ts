@@ -666,6 +666,8 @@ export const createBooking = (
   params: QuoteParams & {
     guest_name: string
     phone?: string
+    /** kept on the guest's profile; blank leaves the profile's own */
+    email?: string
     guest?: string
     room?: string
     company?: string

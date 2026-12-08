@@ -12,6 +12,7 @@ import { useLocale } from "../lib/money"
 import { amt, deskFirst, mixedCurrency, moneyOf, tripMoney } from "../lib/tripMoney"
 import { useT, t as translate } from "../lib/i18n"
 import { useCashierAuth } from "../lib/cashierAuth"
+import { isEmailComplete } from "../lib/email"
 import { shiftDate } from "../lib/stay"
 
 
@@ -151,7 +152,7 @@ export default function CRS() {
     rt: RoomTypeAvail
     money: ReturnType<typeof moneyOf>
   } | null>(null)
-  const [guest, setGuest] = useState({ name: "", phone: "" })
+  const [guest, setGuest] = useState({ name: "", phone: "", email: "" })
   const [done, setDone] = useState<string | null>(null)
   const [trip, setTrip] = useState<TripLeg[]>([])
   const [tripQuote, setTripQuote] = useState<{ legs: QuotedLeg[]; total: number | null; advance_due: number | null } | null>(null)
@@ -241,6 +242,7 @@ export default function CRS() {
         check_out_date: checkOut,
         guest_name: guest.name,
         phone: guest.phone || null,
+        email: guest.email.trim() || null,
         adults,
         children,
         source: "Manual",
@@ -410,7 +412,7 @@ export default function CRS() {
                         <div className="text-[11px] text-zinc-400">{t("total, taxes in")}</div>
                       </div>
                       <Button variant="outline"
-                        onClick={() => { setBooking({ property: p.property, property_name: p.property_name, rt, money: moneyOf(p) }); setGuest({ name: "", phone: "" }) }}>
+                        onClick={() => { setBooking({ property: p.property, property_name: p.property_name, rt, money: moneyOf(p) }); setGuest({ name: "", phone: "", email: "" }) }}>
                         {t("Book")}
                       </Button>
                       <Button variant="ghost" title={t("Add this stay to a trip across properties")}
@@ -468,7 +470,7 @@ export default function CRS() {
           footer={
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setBooking(null)}>{t("Cancel")}</Button>
-              <Button disabled={busy || !guest.name.trim()} onClick={() => book().then(() => setBooking(null))}>
+              <Button disabled={busy || !guest.name.trim() || !isEmailComplete(guest.email)} onClick={() => book().then(() => setBooking(null))}>
                 {t("Confirm booking")}
               </Button>
             </div>
@@ -484,6 +486,17 @@ export default function CRS() {
               <span className="mb-1 block text-sm font-medium text-zinc-600">{t("Phone")}</span>
               <input className={inputCls} value={guest.phone} placeholder="+…"
                 onChange={(e) => setGuest({ ...guest, phone: e.target.value })} />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-sm font-medium text-zinc-600">{t("Email (optional)")}</span>
+              <input className={inputCls} type="email" autoComplete="off" value={guest.email}
+                aria-invalid={!isEmailComplete(guest.email)}
+                onChange={(e) => setGuest({ ...guest, email: e.target.value })} />
+              {isEmailComplete(guest.email) ? (
+                <p className="mt-1.5 text-xs text-zinc-500">{t("The payment link and the confirmation go there.")}</p>
+              ) : (
+                <p className="mt-1.5 text-xs text-rose-600">{t("Enter a valid email address.")}</p>
+              )}
             </label>
           </div>
         </Sheet>

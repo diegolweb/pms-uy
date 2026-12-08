@@ -4,7 +4,7 @@
     the reservation drawer and on the booking-confirmed screen. */
 
 import { useEffect, useRef, useState } from "react"
-import { Check, Copy, Link2, Mail, MessageCircle } from "lucide-react"
+import { Check, Copy, Link2, Mail, MessageCircle, X } from "lucide-react"
 import { call, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -192,7 +192,13 @@ export default function DepositPanel(props: {
         {t("Carried to the guest folio - at check-in it counts against the bill.")}
       </p>
 
-      <PaymentLinks reservation={props.reservation} refreshKey={linksKey} onRows={setLinks} onDeposit={props.onChanged} />
+      <PaymentLinks
+        reservation={props.reservation}
+        refreshKey={linksKey}
+        onRows={setLinks}
+        onDeposit={props.onChanged}
+        onAnnulled={(id) => setLink((l) => (l?.link_id === id ? null : l))}
+      />
 
       {deposit.can_take && !mode && (
         <div className="mt-3 flex flex-wrap gap-2">
@@ -313,6 +319,17 @@ export default function DepositPanel(props: {
                     {t("Simulate payment (test mode)")}
                   </Button>
                 )}
+                <Button
+                  variant="ghost"
+                  aria-label={t("Close")}
+                  title={t("Close")}
+                  onClick={() => {
+                    setLink(null)
+                    setMode(null)
+                  }}
+                >
+                  <X className="size-4" aria-hidden />
+                </Button>
               </div>
               <p className="text-xs text-zinc-400">
                 {t("When the guest pays, the deposit posts here automatically.")}

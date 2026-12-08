@@ -233,6 +233,27 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 				cmsg.reply(property=self.property, thread=self.th("otro"), text="Hola")
 		self.assertEqual(len([c for c in self.fake.calls if c[0] == "POST"]), 1)
 
+	def test_no_reply_needed_outside_booking_is_kamras_mark_only(self):  # HR-436
+		"""An Expedia or Airbnb "thanks" leaves the unanswered ones with nothing
+		sent to Channex. (The guest writing again clears it on any platform: the
+		HR-428 test above.)"""
+		self.fake.thread(self.th("exp"), count=2, provider="Expedia")
+		self.pull()
+
+		def unanswered() -> bool:
+			with patch.object(channex, "_request", side_effect=self.fake):
+				rows = cmsg.threads(property=self.property)["threads"]
+			return next(r["unanswered"] for r in rows if r["thread"] == self.th("exp"))
+
+		self.assertTrue(unanswered())
+		calls = len(self.fake.calls)
+		with patch.object(channex, "_request", side_effect=self.fake):
+			self.assertEqual(cmsg.no_reply_needed(property=self.property, thread=self.th("exp")), {"ok": True})
+		self.assertEqual(len(self.fake.calls), calls)
+		self.assertFalse(unanswered())
+		self.pull()  # the next sync, with the same last message, keeps the mark
+		self.assertFalse(unanswered())
+
 	# ── HR-382: an Airbnb thread enters the index only as a hotel stay ──
 
 	def ch(self) -> str:

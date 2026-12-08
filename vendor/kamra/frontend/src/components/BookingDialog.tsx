@@ -21,6 +21,7 @@ import { freeCounts, saleState, sellableRooms, type RoomSales } from "../lib/roo
 import { Button } from "./ui/button"
 import { TimeSelect } from "./TimeSelect"
 import { cur, useLocale, fmtAmount } from "../lib/money"
+import { isEmailComplete } from "../lib/email"
 import { isPhoneComplete } from "../lib/phone"
 import { nightsBetween, parseDate, shiftDate } from "../lib/stay"
 import { typedNights, type NightPrice } from "../lib/nightPrices"
@@ -67,6 +68,9 @@ interface ExtraRoom {
 const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-base " +
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+const badInputCls = inputCls
+  .replace("border-zinc-300", "border-rose-300")
+  .replace("focus:outline-brand-600", "focus:outline-rose-500")
 
 
 function Field(props: { label: string; children: React.ReactNode }) {
@@ -118,6 +122,7 @@ export function BookingDialog(props: {
     guest?: string
     guest_name?: string
     phone?: string
+    email?: string
     stays?: number
     adults?: number
     children?: number
@@ -159,6 +164,7 @@ export function BookingDialog(props: {
   const [form, setForm] = useState({
     guest_name: props.initial.guest_name ?? "",
     phone: props.initial.phone ?? "",
+    email: props.initial.email ?? "",
     // where the guest lives, where the country taxes by it: "" not asked yet
     tax_resident: "" as "" | "1" | "0",
     room_type: props.initial.room_type ?? "",
@@ -242,7 +248,7 @@ export function BookingDialog(props: {
           name: props.initial.guest,
           full_name: props.initial.guest_name ?? "",
           phone: props.initial.phone ?? null,
-          email: null,
+          email: props.initial.email ?? null,
           vip: 0,
           blacklisted: 0,
           stays: props.initial.stays ?? 0,
@@ -250,6 +256,14 @@ export function BookingDialog(props: {
         }
       : null,
   )
+  // the email in the form came from the profile, nobody typed it: it leaves
+  // with the profile, or another person's booking would be mailed there
+  const [profileEmail, setProfileEmail] = useState(!!props.initial.guest && !!props.initial.email)
+  const detachProfile = () => {
+    setProfile(null)
+    if (profileEmail) setForm((f) => ({ ...f, email: "" }))
+    setProfileEmail(false)
+  }
   const [hits, setHits] = useState<GuestHit[]>([])
   // blacklist check for the profile this booking will attach to - asked of
   // the server (picked profile, else the phone match create_booking uses)
@@ -352,11 +366,19 @@ export function BookingDialog(props: {
       setHits([])
       return
     }
+    // a search still on its way must not reopen the list once a profile is picked
+    let live = true
     const t = setTimeout(
-      () => guestSearch(form.guest_name).then(setHits).catch(() => setHits([])),
+      () =>
+        guestSearch(form.guest_name)
+          .then((found) => live && setHits(found))
+          .catch(() => live && setHits([])),
       250,
     )
-    return () => clearTimeout(t)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
   }, [form.guest_name, profile])
 
   useEffect(() => {
@@ -505,6 +527,8 @@ export function BookingDialog(props: {
   const badPhone =
     !isPhoneComplete(form.phone, country) ||
     (onBehalf && !isPhoneComplete(form.booked_by_phone, country))
+  // the same for the email: the payment link and the confirmation go there
+  const badEmail = !isEmailComplete(form.email)
 
   useEffect(() => {
     if (!form.room_type) return
@@ -693,6 +717,7 @@ export function BookingDialog(props: {
           over_capacity_charge: extraCharge || undefined,
           guest_name: form.guest_name,
           phone: form.phone || undefined,
+          email: form.email.trim() || undefined,
           guest: profile?.name,
           room_type: form.room_type,
           check_in_date: form.check_in_date,
@@ -750,6 +775,7 @@ export function BookingDialog(props: {
           rooms,
           guest_name: form.guest_name,
           phone: form.phone || undefined,
+          email: form.email.trim() || undefined,
           company: form.company || undefined,
           rate_plan: form.rate_plan || undefined,
           stay_details: {
@@ -775,6 +801,7 @@ export function BookingDialog(props: {
           over_capacity_charge: extraCharge || undefined,
         guest_name: form.guest_name,
         phone: form.phone || undefined,
+        email: form.email.trim() || undefined,
         guest: profile?.name,
         room_type: form.room_type,
         room: pinnedRoom ? props.initial.room : undefined,
@@ -868,6 +895,7 @@ export function BookingDialog(props: {
         check_out_date: checkOut,
         guest_name: form.guest_name,
         phone: form.phone || undefined,
+        email: form.email.trim() || undefined,
         guest: profile?.name,
         adults: form.adults,
         children: form.children,
@@ -985,6 +1013,7 @@ export function BookingDialog(props: {
     !quote ||
     badDate ||
     badPhone ||
+    badEmail ||
     badSlot ||
     !walk.room ||
     extraNeedsReason || // as on a new booking
@@ -1138,6 +1167,10 @@ export function BookingDialog(props: {
                 <span className="font-medium">{form.phone || "-"}</span>
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-zinc-500">{t("Email")}</span>
+                <span className="min-w-0 break-all font-medium">{form.email.trim() || "-"}</span>
+              </div>
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="text-zinc-500">{t("Room")}</span>
                 <span className="text-right font-medium">
                   {done.room
@@ -1245,13 +1278,13 @@ export function BookingDialog(props: {
                         className={inputCls}
                         value={form.guest_name}
                         onChange={(e) => {
-                          setProfile(null)
+                          detachProfile()
                           set("guest_name", e.target.value)
                         }}
                         placeholder={t("Type to find or create")}
                         autoFocus
                       />
-                      {hits.length > 0 && (
+                      {!profile && hits.length > 0 && (
                         <ul className="absolute z-10 mt-1 w-full overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-lg">
                           {hits.map((h) => (
                             <li key={h.name}>
@@ -1265,7 +1298,10 @@ export function BookingDialog(props: {
                                     ...f,
                                     guest_name: h.full_name,
                                     phone: h.phone ?? f.phone,
+                                    // never the email of a profile picked before
+                                    email: h.email || (profileEmail ? "" : f.email),
                                   }))
+                                  setProfileEmail(!!h.email)
                                 }}
                               >
                                 <span className="font-medium">{h.full_name}</span>
@@ -1296,7 +1332,7 @@ export function BookingDialog(props: {
                         <button
                           type="button"
                           aria-label={t("Detach profile")}
-                          onClick={() => setProfile(null)}
+                          onClick={detachProfile}
                           className="text-brand-700/60 hover:text-brand-700"
                         >
                           <X className="size-3" aria-hidden />
@@ -1311,6 +1347,28 @@ export function BookingDialog(props: {
                       onChange={(v) => set("phone", v)}
                     />
                   </Field>
+                  <div className="sm:col-span-2">
+                    <Field label={t("Email (optional)")}>
+                      <input
+                        type="email"
+                        autoComplete="off"
+                        aria-invalid={badEmail}
+                        className={badEmail ? badInputCls : inputCls}
+                        value={form.email}
+                        onChange={(e) => {
+                          setProfileEmail(false)
+                          set("email", e.target.value)
+                        }}
+                      />
+                      {badEmail ? (
+                        <p className="mt-1.5 text-xs text-rose-600">{t("Enter a valid email address.")}</p>
+                      ) : (
+                        <p className="mt-1.5 text-xs text-zinc-500">
+                          {t("The payment link and the confirmation go there.")}
+                        </p>
+                      )}
+                    </Field>
+                  </div>
                 </div>
                 {loc.asks_residence && !walkIn && (
                   <Field
@@ -2770,7 +2828,7 @@ export function BookingDialog(props: {
                 <>
                 <Button
                   className="w-full justify-center py-2.5 text-base"
-                  disabled={busy || !form.guest_name || !quote || badDate || pastCheckIn || badPhone || badSlot || outDraft !== null || blacklistBlocked || creditBlocked || extraNeedsReason}
+                  disabled={busy || !form.guest_name || !quote || badDate || pastCheckIn || badPhone || badEmail || badSlot || outDraft !== null || blacklistBlocked || creditBlocked || extraNeedsReason}
                   onClick={() => submit()}
                 >
                   {busy ? t("Booking…") : t("Confirm booking")}
@@ -2786,7 +2844,7 @@ export function BookingDialog(props: {
                   <Button
                     variant="outline"
                     className="justify-center"
-                    disabled={busy || !form.guest_name || badDate || pastCheckIn || badPhone || badSlot || outDraft !== null || blacklistBlocked || extraNeedsReason}
+                    disabled={busy || !form.guest_name || badDate || pastCheckIn || badPhone || badEmail || badSlot || outDraft !== null || blacklistBlocked || extraNeedsReason}
                     onClick={() => submit(true)}
                     title={t("Park this stay with no room; promote when inventory frees")}
                   >

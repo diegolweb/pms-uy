@@ -7148,8 +7148,10 @@
   "If it is not paid or confirmed in time, it is cancelled on its own and the room goes back on sale.": "Se não for paga nem confirmada a tempo, é cancelada sozinha e o quarto volta à venda.",
   "If it is not paid or confirmed by {time}, it is cancelled on its own and the room goes back on sale.": "Se não for paga nem confirmada até {time}, é cancelada sozinha e o quarto volta à venda.",
   "Waiting for payment": "Aguardando o pagamento",
-  "On: a reservation taken at the desk (phone, e-mail) that the payment policy asks to pay now waits in Pending Payment for the hold time above, like an online booking, and is released on its own if it is neither paid nor confirmed by hand. Walk-ins, platform and company bookings are never held.": "Ativado: uma reserva feita na recepção (por telefone ou e-mail) que a política de pagamento manda pagar ao reservar fica em «Pagamento pendente» durante o tempo de retenção acima, como uma reserva do site, e é cancelada sozinha se ninguém a pagar nem a confirmar manualmente. As reservas sem reserva prévia, as de plataformas e as de empresas nunca ficam pendentes.",
+  "On: a reservation taken at the desk (phone, e-mail) that the payment policy asks to pay now waits in Pending Payment for the time below, like an online booking, and is released on its own if it is neither paid nor confirmed by hand. Walk-ins, platform and company bookings are never held.": "Ativado: uma reserva feita na recepção (por telefone ou e-mail) que a política de pagamento manda pagar ao reservar fica em «Pagamento pendente» durante o tempo abaixo, como uma reserva do site, e é cancelada sozinha se ninguém a pagar nem a confirmar manualmente. As reservas sem reserva prévia, as de plataformas e as de empresas nunca ficam pendentes.",
   "Desk bookings wait for payment too": "As reservas da recepção também aguardam o pagamento",
+  "Desk bookings wait for payment for": "As reservas da recepção aguardam o pagamento durante",
+  "How long a reservation taken at the desk waits for its payment before it is released. 0: the same as an online booking.": "Quanto tempo uma reserva feita na recepção aguarda o pagamento antes de ser cancelada sozinha. 0: o mesmo que uma reserva do site.",
   "Invoice currency": "Moeda da fatura",
   "Open the PDF": "Abrir o PDF",
   "Issued": "Emitido",
@@ -7432,7 +7434,7 @@
   "{q} is arriving late. Flag it so it is not marked a no-show, and ask me the arrival time.": "{q} vai chegar tarde. Sinalize para que não seja marcado como não comparecimento e pergunte-me o horário de chegada.",
   "{q} paid {amount} by {mode}. Record it on their bill.": "{q} pagou {amount} via {mode}. Registre na fatura.",
   "OTA Messages": "Mensagens das plataformas",
-  "What guests write on Booking.com and Expedia. What you answer here reaches the guest on their platform.": "O que os hóspedes escrevem pelo Booking.com e pela Expedia. O que você responder aqui chega ao hóspede pela plataforma dele.",
+  "What guests write on Booking.com, Expedia and Airbnb. What you answer here reaches the guest on their platform.": "O que os hóspedes escrevem pelo Booking.com, pela Expedia e pelo Airbnb. O que você responder aqui chega ao hóspede pela plataforma dele.",
   "Unanswered ({n})": "Sem resposta ({n})",
   "All conversations": "Todas",
   "Arrives {date}": "Chega em {date}",
@@ -7726,5 +7728,7 @@
   "Annul": "Anular",
   "Annulling…": "Anulando…",
   "Annul this link of {amt}? Whoever opens it will see it is no longer valid.": "Anular este link de {amt}? Quem o abrir verá que ele não é mais válido.",
-  "The previous link of {amt} will be annulled.": "O link anterior de {amt} será anulado."
+  "The previous link of {amt} will be annulled.": "O link anterior de {amt} será anulado.",
+  "Enter a valid email address.": "Digite um e-mail válido.",
+  "The payment link and the confirmation go there.": "É para lá que vão o link de pagamento e a confirmação."
 }

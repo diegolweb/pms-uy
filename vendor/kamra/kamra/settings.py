@@ -219,9 +219,12 @@ MODULES: tuple[Module, ...] = (
 				S("hold_minutes", "Hold unconfirmed bookings for", "number", 120, P, min=5, max=10080, unit="min"),
 				S("hold_unpaid_desk_bookings", "Desk bookings wait for payment too", "check", 0,
 				  hint="On: a reservation taken at the desk (phone, e-mail) that the payment policy asks to pay "
-				       "now waits in Pending Payment for the hold time above, like an online booking, and is "
+				       "now waits in Pending Payment for the time below, like an online booking, and is "
 				       "released on its own if it is neither paid nor confirmed by hand. Walk-ins, platform "
 				       "and company bookings are never held."),
+				S("desk_hold_minutes", "Desk bookings wait for payment for", "number", 0, min=0, max=10080, unit="min",
+				  hint="How long a reservation taken at the desk waits for its payment before it is released. "
+				       "0: the same as an online booking."),
 				S("sell_message", "Sell message", "textarea", store=P,
 				  hint="Shown in the booking dialog and used by the AI agent as its upsell prompt."),
 			)),

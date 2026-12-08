@@ -565,17 +565,18 @@ def reply(property: str, thread: str, text: str):
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "reply_messages", scope=_SCOPE)
 def no_reply_needed(property: str, thread: str):
-	"""Booking.com only: the guest's last message needs no answer (a
-	"thanks"), so Booking does not count it as unanswered."""
+	"""The guest's last message needs no answer (a "thanks"): the thread leaves
+	the unanswered ones until the guest writes again (_sync_thread). Booking.com
+	is told too, so it does not count it as unanswered; the other platforms have
+	no such mark, so there it is Kamra's only (HR-436)."""
 	from kamra.channels import channex
 	row = _thread_row(property, thread)
-	if row.provider != "BookingCom":
-		frappe.throw(_("Only Booking.com conversations can be marked as not needing a reply."))
-	conn = _connection(property, required=True)
-	try:
-		channex.mark_no_reply_needed(conn, row.name)
-	except channex.ChannexError as exc:
-		_channex_failure(exc, row.provider, sending=True)
+	if row.provider == "BookingCom":
+		conn = _connection(property, required=True)
+		try:
+			channex.mark_no_reply_needed(conn, row.name)
+		except channex.ChannexError as exc:
+			_channex_failure(exc, row.provider, sending=True)
 	frappe.db.set_value(DT, row.name, "no_reply_needed", 1)
 	return {"ok": True}
 

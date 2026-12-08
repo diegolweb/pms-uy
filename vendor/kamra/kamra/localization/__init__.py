@@ -22,7 +22,7 @@ Optional country integrations - absent means "not offered in this country",
 and the accessors refuse rather than fall back to another country's:
   PAYMENT_GATEWAYS = [...]; payment_provider(gateway) -> module
     (the module may offer cancel_link(settings, link_id) and
-     link_status(settings, link_id) -> {status, expires_at} | None)
+     link_status(settings, link_id) -> {status, expires_at, reference} | None)
   tax_return_rows(property, from_date, to_date) -> list[dict]
   verify_tax_id(property, tax_id, business_name) -> dict
   verify_guest_id(property, guest, id_type, consent) -> dict
@@ -569,8 +569,10 @@ def gateway_cancels_links(pack, gateway: str | None) -> bool:
 
 
 def gateway_link_status(pack, settings, link_id: str) -> dict | None:
-	"""What the gateway says of a live link now ({status, expires_at}), or
-	None when its provider cannot say."""
+	"""What the gateway says of a link now ({status, expires_at, reference}),
+	or None when its provider cannot say. `reference` is the payment it was
+	paid with, named as verify_webhook names it; empty when there is none or
+	the provider does not know."""
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "link_status", None):
 		return None

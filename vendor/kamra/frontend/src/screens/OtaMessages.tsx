@@ -161,7 +161,7 @@ export default function OtaMessages() {
       <header>
         <h1 className="text-xl font-semibold tracking-tight">{t("OTA Messages")}</h1>
         <p className="mt-1 text-sm text-zinc-500">
-          {t("What guests write on Booking.com and Expedia. What you answer here reaches the guest on their platform.")}
+          {t("What guests write on Booking.com, Expedia and Airbnb. What you answer here reaches the guest on their platform.")}
         </p>
       </header>
 
@@ -346,11 +346,9 @@ export default function OtaMessages() {
                       <Send className="size-4" aria-hidden />
                       {t("Send")}
                     </Button>
-                    {activeThread.provider === "BookingCom" && (
-                      <Button variant="outline" disabled={busy || !activeThread.unanswered} onClick={markNoReply}>
-                        {t("No reply needed")}
-                      </Button>
-                    )}
+                    <Button variant="outline" disabled={busy || !activeThread.unanswered} onClick={markNoReply}>
+                      {t("No reply needed")}
+                    </Button>
                     <span className="ml-auto text-[11px] text-zinc-500">
                       {t("Reaches the guest on {platform}", { platform: activeThread.platform })}
                     </span>

@@ -447,6 +447,7 @@ lock on the tape chart. Set **Status** to Released to put it back on sale.
 | No-show charge | Settings → Stay policies | First Night | Posted by the night audit when a guest doesn't come. |
 | Deposit expected at booking | Settings → Stay policies | 0% | Quoted in the booking window and shown in the Deposit box. |
 | Hold unconfirmed bookings for | Settings → Front Desk → Holds & selling | 120 min | How long a Held or Pending Payment booking keeps its room before it is released. |
+| Desk bookings wait for payment for | Settings → Front Desk → Holds & selling | 0 (as above) | With "Desk bookings wait for payment too" on: how long a booking taken at the desk waits for its payment. |
 | Sell message | Settings → Front Desk → Holds & selling | - | Shown at the top of the booking window as a reminder of what to offer. |
 | Release non-guaranteed arrivals at | Settings → Front Desk → Night audit & no-shows | Blank (never) | At this time, today's arrivals with no payment or deposit (not OTA or company bookings, not flagged late) are cancelled with no fee. |
 

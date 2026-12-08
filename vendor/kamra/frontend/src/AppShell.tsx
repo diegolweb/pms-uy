@@ -76,6 +76,7 @@ export interface BookingInitial {
   guest?: string
   guest_name?: string
   phone?: string
+  email?: string
   stays?: number
   adults?: number
   children?: number
