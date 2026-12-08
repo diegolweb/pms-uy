@@ -21,6 +21,8 @@ existing pack keeps working untouched:
 Optional country integrations - absent means "not offered in this country",
 and the accessors refuse rather than fall back to another country's:
   PAYMENT_GATEWAYS = [...]; payment_provider(gateway) -> module
+    (the module may offer cancel_link(settings, link_id) and
+     link_status(settings, link_id) -> {status, expires_at} | None)
   tax_return_rows(property, from_date, to_date) -> list[dict]
   verify_tax_id(property, tax_id, business_name) -> dict
   verify_guest_id(property, guest, id_type, consent) -> dict
@@ -549,6 +551,30 @@ def _takes(fn, name: str) -> bool:
 		return False
 	return name in params or any(
 		p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def cancel_gateway_link(pack, settings, link_id: str) -> dict:
+	"""Annul a live link on the property's gateway, so it no longer charges.
+	Providers that cannot annul a link refuse; the provider's own refusal
+	(an unreachable gateway, a link already paid) raises as well."""
+	provider = _provider(pack, settings.gateway)
+	if not getattr(provider, "cancel_link", None):
+		frappe.throw(frappe._("This gateway cannot annul payment links."))
+	return provider.cancel_link(settings, link_id)
+
+
+def gateway_cancels_links(pack, gateway: str | None) -> bool:
+	"""Whether the gateway's provider can annul a live link (cancel_link)."""
+	return bool(getattr(_provider(pack, gateway), "cancel_link", None))
+
+
+def gateway_link_status(pack, settings, link_id: str) -> dict | None:
+	"""What the gateway says of a live link now ({status, expires_at}), or
+	None when its provider cannot say."""
+	provider = _provider(pack, settings.gateway)
+	if not getattr(provider, "link_status", None):
+		return None
+	return provider.link_status(settings, link_id)
 
 
 def test_gateway_link(pack, gateway: str | None, link_id: str) -> str:

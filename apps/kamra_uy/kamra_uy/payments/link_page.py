@@ -147,7 +147,7 @@ def _log(link: _Link | None, what: str, secrets: tuple[str, ...] = ()) -> None:
 
 
 def _forbidden(reply: dict) -> dict:
-	"""`invalid` y `replaced`: 403, sin nada de la reserva."""
+	"""`invalid`, `replaced` y `annulled`: 403, sin nada de la reserva."""
 	frappe.local.response.http_status_code = 403
 	return reply
 
@@ -155,8 +155,9 @@ def _forbidden(reply: dict) -> dict:
 def _inspect(token: str) -> _Link:
 	"""El enlace del token con el primer rechazo de D-S418-3 que le aplique (`code`, None si se puede pagar).
 
-	_Refused solo con `invalid` (forma o firma; o un folio sin reserva, que nunca tiene página) y `replaced` (ningún
-	folio tiene ese enlace: recepción mandó otro). Después, en su orden: `cancelled`, `closed` (sin preguntar a core),
+	_Refused solo con `invalid` (forma o firma; o un folio sin reserva, que nunca tiene página), `annulled` (ningún folio
+	tiene ese enlace y su Payment Link Record está anulado: recepción lo anuló, HR-429) y `replaced` (ningún folio lo
+	tiene: recepción mandó otro). Después, en su orden: `cancelled`, `closed` (sin preguntar a core),
 	`paid`, `expired`, `paid_since` y `unavailable` (core no contesta, o la propiedad ya no cobra con Mercado Pago)."""
 	parsed = rules.parse_token(_key(), token)
 	if not parsed:
@@ -164,7 +165,8 @@ def _inspect(token: str) -> _Link:
 	link_id, cents = parsed
 	folio_name = frappe.db.get_value("Folio", {"payment_link_id": link_id}, "name")
 	if not folio_name:
-		raise card._Refused("replaced")
+		state = frappe.db.get_value("Payment Link Record", {"link_id": link_id}, "state")
+		raise card._Refused("annulled" if state == "Annulled" else "replaced")
 	folio = frappe.get_doc("Folio", folio_name)
 	if not folio.reservation:
 		raise card._Refused("invalid")
@@ -254,8 +256,9 @@ def view(token: str) -> dict:
 	first_name, has_email, total, paid, pending, currency}, link: {amount, currency, purpose, expires_at},
 	card: bool, public_key, charge: {amount, currency, exchange_rate, rate_as_of} | None, equivalents: [{amount, currency}],
 	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; sin ella y pagable, `mp_url`, la
-	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid` y `replaced`: 403 y {code}. Un fallo inesperado: 503 y
-	{code: unavailable}, con su Error Log sin el token (la página lo trata como el fallo del servidor de hoy)."""
+	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid`, `replaced` y `annulled` (HR-429): 403 y {code}. Un
+	fallo inesperado: 503 y {code: unavailable}, con su Error Log sin el token (la página lo trata como el fallo del
+	servidor de hoy)."""
 	link = None
 	try:
 		link = _inspect(token)
@@ -296,7 +299,7 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 
 	Sin importe: core cobra el del enlace. `charge_amount`/`charge_currency` son los pesos que enseñó `view`, solo para
 	que core compare (`charge_changed` si cambiaron, sin cobrar). Si el enlace no se puede pagar, su código de D-S418-3
-	sin llamar al cobro; `invalid` y `replaced`, con 403."""
+	sin llamar al cobro; `invalid`, `replaced` y `annulled`, con 403."""
 	secrets = (token, card_token, identification_number, payer_email)
 	link = None
 	try:
@@ -341,8 +344,8 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 @rate_limit(limit=10, seconds=3600)
 def wallet(token: str) -> dict:
 	"""La dirección de Mercado Pago para pagar este enlace con el saldo de la cuenta: {url, code}. Vuelve a la vuelta del
-	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid` y `replaced`,
-	con 403."""
+	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid`, `replaced` y
+	`annulled`, con 403."""
 	link = None
 	try:
 		link = _payable_link(token)

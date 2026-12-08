@@ -35,6 +35,7 @@
   "tpl_payment_request",
   "tpl_room_charge",
   "tpl_followup",
+  "tpl_contact",
   "token_expires_at",
   "coexistence_synced_at"
  ],
@@ -208,6 +209,12 @@
    "description": "Utility template to reply after the 24-hour window: body {{1}} guest name, {{2}} reply"
   },
   {
+   "fieldname": "tpl_contact",
+   "fieldtype": "Data",
+   "label": "Conversation-start template",
+   "description": "Utility template to start a conversation about a booking: {{1}} guest name, {{2}} stay dates, {{3}} message. Approved in es, pt_BR and en"
+  },
+  {
    "fieldname": "token_expires_at",
    "fieldtype": "Datetime",
    "label": "Access token expires",
@@ -225,7 +232,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-01 12:00:00.000000",
+ "modified": "2026-12-07 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Channel Provider Connection",

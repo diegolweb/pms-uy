@@ -14,8 +14,9 @@ El token viaja solo en el fragmento de la dirección (`#t=`, el navegador no lo 
 POST; nunca en una consulta ni en un log.
 
 Los rechazos van en el orden de D-S418-3, el primero que aplique: `invalid` (forma o firma) · `replaced` (ningún folio
-tiene ese enlace: recepción mandó otro) · `cancelled` · `closed` · `paid` · `expired` · `paid_since` · `unavailable`
-(core no contesta). `invalid` y `replaced` no dan datos (HTTP 403); los demás, sí.
+tiene ese enlace: recepción mandó otro) · `annulled` (recepción lo anuló, HR-429) · `cancelled` · `closed` · `paid` ·
+`expired` · `paid_since` · `unavailable` (core no contesta). `invalid`, `replaced` y `annulled` no dan datos (HTTP 403);
+los demás, sí.
 """
 
 from __future__ import annotations
@@ -33,11 +34,11 @@ LANGUAGES = ("es", "pt", "en")
 DEFAULT_LANGUAGE = "es"
 # la forma que también exige la web (booking/pagar.ts): el UUID de core, hasta 12 cifras de céntimos y 32 hex
 TOKEN = re.compile(r"([0-9a-f-]{36})\.(\d{1,12})\.([0-9a-f]{32})")
-# los rechazos, en su orden; los dos primeros no enseñan nada de la reserva
-REFUSALS = ("invalid", "replaced", "cancelled", "closed", "paid", "expired", "paid_since", "unavailable")
-FORBIDDEN = ("invalid", "replaced")
+# los rechazos, en su orden; los tres primeros no enseñan nada de la reserva
+REFUSALS = ("invalid", "replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since", "unavailable")
+FORBIDDEN = ("invalid", "replaced", "annulled")
 # los códigos que da la página, además de los del cobro con tarjeta (`payments.CARD_CODES`)
-PAGE_CODES = ("replaced", "cancelled", "closed", "paid", "expired", "paid_since")
+PAGE_CODES = ("replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since")
 CANCELLED_STATUSES = ("Cancelled", "No Show")
 # un pago posterior se nota a partir de medio céntimo (lo que redondea un float de Frappe no cuenta)
 TOLERANCE = Decimal("0.005")

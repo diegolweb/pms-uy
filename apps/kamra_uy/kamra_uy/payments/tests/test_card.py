@@ -70,6 +70,8 @@ class Core:
 			return self.card_reply
 		if kind == "wallet":
 			return {"url": WALLET_URL}
+		if kind == "cancel":  # HR-429: un enlace nuevo en el folio anula el anterior en core
+			return {"link_id": path.rsplit("/", 2)[-2], "status": "cancelled"}
 		raise AssertionError(f"ruta inesperada {path}")
 
 	def get(self, path):
@@ -302,7 +304,8 @@ class TestCard(CobrosCase):
 		frappe.db.set_value("Folio", folio, "payment_link_amount", 1)
 		n = len(self.core.calls)
 		self.pay(out["status_token"])
-		(made, charged) = self.core.after(n)
+		(cancelled, made, charged) = self.core.after(n)  # HR-429: el anterior se anula antes de pedir el nuevo
+		self.assertEqual(cancelled[1], f"/v1/payments/links/{old}/cancel")
 		self.assertEqual((made[1], made[2]["amount"]), ("/v1/payments/links", f"{out['advance_due']:.2f}"))
 		new = self.folio_link(out["reservation"])
 		self.assertNotEqual(new, old)
@@ -461,11 +464,13 @@ class TestCard(CobrosCase):
 
 	def test_a_new_link_for_the_wallet_goes_back_to_the_page_it_names(self):
 		out = self.held()
+		old = self.folio_link(out["reservation"])
 		folio = frappe.db.get_value("Folio", {"reservation": out["reservation"], "folio_type": "Guest"})
 		frappe.db.set_value("Folio", folio, "payment_link_amount", 1)
 		n = len(self.core.calls)
 		card.wallet(out["status_token"], f"{ORIGIN}/reservar/gracias")
-		made = self.core.after(n)[0]
+		(cancelled, made) = self.core.after(n)[:2]  # HR-429: el anterior se anula antes de pedir el nuevo
+		self.assertEqual(cancelled[1], f"/v1/payments/links/{old}/cancel")
 		self.assertEqual(made[1], "/v1/payments/links")
 		self.assertTrue(made[2]["return_url"].startswith(f"{ORIGIN}/reservar/gracias?booking="), made[2]["return_url"])
 

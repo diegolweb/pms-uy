@@ -551,3 +551,26 @@ Reason,Motivo
 "This phone number belongs to a blacklisted guest. Only a Hotel Admin can book them, with a reason.","Este número de telefone pertence a um hóspede na lista de bloqueio. Só um administrador do hotel pode reservar para ele, com um motivo."
 This guest also stayed at a property you don't manage. Ask an admin with access to every property to erase them.,Este hóspede também se hospedou em uma acomodação que você não administra. Peça a um administrador com acesso a todas as acomodações para apagá-lo.
 Property name can't be empty.,O nome da acomodação não pode ficar vazio.
+Channex's messages app is not installed,O aplicativo de mensagens do Channex não está instalado
+Despegar has no guest messages,A Despegar não tem mensagens com o hóspede
+Message from {0},Mensagem de {0}
+Name the booking or the guest.,Indique a reserva ou o hóspede.
+No approved template to write after 24 hours,Não há modelo aprovado para escrever depois de 24 horas
+No booking: only within 24 hours of the guest's last message,Sem reserva: só dentro de 24 horas da última mensagem do hóspede
+No email address,Sem e-mail
+No phone number,Sem número de telefone
+Not permitted - needs permission to answer guest messages.,Não permitido: é preciso permissão para responder mensagens de hóspedes.
+The email could not be sent: try again in a moment.,Não foi possível enviar o e-mail: tente de novo em instantes.
+"This booking did not come from Booking.com, Expedia or Airbnb","Esta reserva não veio do Booking.com, da Expedia nem do Airbnb"
+This booking is not this property's.,Esta reserva não é desta propriedade.
+This guest has no stay at this property.,Este hóspede não tem estadias nesta propriedade.
+This guest is not this booking's.,Este hóspede não é o desta reserva.
+This platform does not let the hotel write on this booking. Use WhatsApp or email.,Esta plataforma não deixa o hotel escrever nesta reserva. Use o WhatsApp ou o e-mail.
+This stay is linked to more than one platform booking,Esta estadia está vinculada a mais de uma reserva de plataforma
+Too long for the template (max {0} characters).,Longo demais para o modelo (máximo de {0} caracteres).
+WhatsApp is not connected,O WhatsApp não está conectado
+This gateway cannot annul payment links.,Este gateway não pode anular links de pagamento.
+No payment link {0}.,Não existe o link de pagamento {0}.
+This payment link was already paid.,Este link de pagamento já foi pago.
+The previous link was already paid: check the folio before sending another.,O link anterior já foi pago: confira o fólio antes de enviar outro.
+Pick a booking or a folio.,Escolha uma reserva ou um fólio.

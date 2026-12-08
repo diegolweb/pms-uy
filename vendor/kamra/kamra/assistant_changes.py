@@ -916,6 +916,20 @@ def on_link_paid(folio: str, link_id: str, amount: float) -> None:
 			_fail(doc, "error", "an error applying it once paid", refund=flt(amount))
 
 
+def on_link_annulled(link_id: str, state: str = "Annulled") -> None:
+	"""A request's payment link the desk annulled (or a newer link replaced,
+	kamra.payments.annul_link): the request waiting for it expires, as if its
+	time had run out. The booking is never touched."""
+	name = frappe.db.get_value(DT, {"payment_link_id": str(link_id or ""), "state": "awaiting_payment"}, "name")
+	if not name:
+		return
+	doc = frappe.get_doc(DT, name)
+	doc.state = "expired"
+	_event(doc, "payment link annulled by the desk" if state == "Annulled"
+	       else "payment link replaced by a newer link", "system")
+	doc.save(ignore_permissions=True)
+
+
 def expire_changes() -> None:
 	"""Every minute: links and payments past their time, and proposals no
 	reply carried in 24 hours, expire. The booking is never touched."""

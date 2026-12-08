@@ -471,3 +471,30 @@ def habitacion(nombre_kamra: str, codigo: str | None, idioma: str) -> str:
 		if codigo in codigos:
 			return HABITACIONES_DE_LA_WEB.get(idioma, {}).get(clave) or nombre_kamra
 	return nombre_kamra
+
+
+# HR-430 (el fundador, 07-12: «Poder iniciar conversaciones desde el panel de Kamra»), los textos NUEVOS del correo con
+# que recepción inicia una conversación con el huésped (kamra_uy.notifications.contacto). Fuente «HR-430», D-HR-48 (no
+# esperan su OK; se listan para su tanda de textos). «{hotel}», el nombre de la Property; «{ref}», la referencia de la
+# reserva; «{nombre}», el nombre del huésped. El resto del correo es el texto de recepción y el pie de la marca.
+CONTACTO_FUENTE = "HR-430"
+CONTACTO = {
+	"es": {
+		"asunto": "{hotel} · tu reserva {ref}",
+		"asunto_sin_reserva": "Mensaje de {hotel}",
+		"saludo": "Hola {nombre},",
+		"saludo_sin_nombre": "Hola,",
+	},
+	"pt": {
+		"asunto": "{hotel} · a sua reserva {ref}",
+		"asunto_sin_reserva": "Mensagem de {hotel}",
+		"saludo": "Olá {nombre},",
+		"saludo_sin_nombre": "Olá,",
+	},
+	"en": {
+		"asunto": "{hotel} · your booking {ref}",
+		"asunto_sin_reserva": "Message from {hotel}",
+		"saludo": "Hi {nombre},",
+		"saludo_sin_nombre": "Hi,",
+	},
+}

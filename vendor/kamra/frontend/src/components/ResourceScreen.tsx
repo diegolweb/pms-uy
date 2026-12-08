@@ -34,6 +34,7 @@ import { formPayload, isLocked } from "../lib/formPayload"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
 import { downloadCsv } from "../lib/csv"
+import { todayPlus } from "../lib/stay"
 
 const BACKDATE_ROLES = ["Finance", "Hotel Admin", "System Manager", "Administrator"]
 
@@ -172,6 +173,12 @@ export interface ScreenConfig {
   pageSize?: number
   /** Date-range filter on this date field (adds From/To pickers). */
   dateFilter?: { field: string; label: string }
+  /** Stays list (HR-431): by default only the rows whose `endField` is today
+   *  or later, ordered by `startField` nearest first (ties by name). Adds an
+   *  order toggle (nearest / farthest first) and a "show past ones too" box;
+   *  a search or a date range always looks at the past ones as well.
+   *  Overrides `orderBy`. */
+  upcoming?: { startField: string; endField: string }
   /** Custom section rendered in the drawer below the form (existing rows only). */
   extra?: ComponentType<{ row: Row; reload: () => void }>
   /** Replace the generic edit form with a bespoke detail panel (existing rows).
@@ -540,8 +547,41 @@ export function ResourceScreen({
   const [dateFrom, setDateFrom] = useState("")
   const [dateTo, setDateTo] = useState("")
   const [page, setPage] = useState(0)
+  // HR-431: stays lists open on what has not ended yet, nearest arrival first
+  const [nearestFirst, setNearestFirst] = useState(true)
+  const [showPast, setShowPast] = useState(false)
+  // a search or a date range finds past stays too, as it always did
+  const pastByQuery = !!(debounced || dateFrom || dateTo)
 
   const pageSize = config.pageSize ?? 0
+
+  /** Filters and order of the current view (list and CSV export alike). */
+  function viewQuery() {
+    const filters: (string | number)[][] = []
+    if (config.propertyScoped)
+      filters.push(["property", "=", getCurrentProperty()])
+    for (const [field, val] of Object.entries(filterVals))
+      if (val) filters.push([field, "=", val])
+    if (config.dateFilter?.field) {
+      if (dateFrom) filters.push([config.dateFilter.field, ">=", dateFrom])
+      if (dateTo) filters.push([config.dateFilter.field, "<=", dateTo])
+    }
+    const up = config.upcoming
+    if (up && !showPast && !pastByQuery)
+      filters.push([up.endField, ">=", todayPlus(0)])
+    const orFilters =
+      debounced && config.searchFields?.length
+        ? config.searchFields.map((f) => [f, "like", `%${debounced}%`])
+        : undefined
+    const orderBy = up
+      ? `${up.startField} ${nearestFirst ? "asc" : "desc"}, name asc`
+      : config.orderBy
+    return {
+      filters: filters.length ? filters : undefined,
+      orFilters,
+      orderBy,
+    }
+  }
 
   const fields = Array.from(
     new Set(["name", ...config.columns.map((c) => c.field)]),
@@ -554,27 +594,15 @@ export function ResourceScreen({
   }, [search])
 
   // any search/filter change resets to the first page
-  useEffect(() => setPage(0), [debounced, filterVals, dateFrom, dateTo])
+  useEffect(
+    () => setPage(0),
+    [debounced, filterVals, dateFrom, dateTo, nearestFirst, showPast],
+  )
 
   const load = useCallback(() => {
-    const filters: (string | number)[][] = []
-    if (config.propertyScoped)
-      filters.push(["property", "=", getCurrentProperty()])
-    for (const [field, val] of Object.entries(filterVals))
-      if (val) filters.push([field, "=", val])
-    if (config.dateFilter?.field) {
-      if (dateFrom) filters.push([config.dateFilter.field, ">=", dateFrom])
-      if (dateTo) filters.push([config.dateFilter.field, "<=", dateTo])
-    }
-    const orFilters =
-      debounced && config.searchFields?.length
-        ? config.searchFields.map((f) => [f, "like", `%${debounced}%`])
-        : undefined
     listResource(config.doctype, {
       fields,
-      filters: filters.length ? filters : undefined,
-      orFilters,
-      orderBy: config.orderBy,
+      ...viewQuery(),
       limit: pageSize || 100,
       start: pageSize ? page * pageSize : 0,
     })
@@ -584,7 +612,16 @@ export function ResourceScreen({
       })
       .catch((e) => setError(serverError(e)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.doctype, debounced, filterVals, page, dateFrom, dateTo])
+  }, [
+    config.doctype,
+    debounced,
+    filterVals,
+    page,
+    dateFrom,
+    dateTo,
+    nearestFirst,
+    showPast,
+  ])
 
   useEffect(load, [load])
 
@@ -605,24 +642,9 @@ export function ResourceScreen({
   }, [openParam])
 
   async function exportCsv() {
-    const filters: (string | number)[][] = []
-    if (config.propertyScoped)
-      filters.push(["property", "=", getCurrentProperty()])
-    for (const [field, val] of Object.entries(filterVals))
-      if (val) filters.push([field, "=", val])
-    if (config.dateFilter?.field) {
-      if (dateFrom) filters.push([config.dateFilter.field, ">=", dateFrom])
-      if (dateTo) filters.push([config.dateFilter.field, "<=", dateTo])
-    }
-    const orFilters =
-      debounced && config.searchFields?.length
-        ? config.searchFields.map((f) => [f, "like", `%${debounced}%`])
-        : undefined
     const all = await listResource(config.doctype, {
       fields,
-      filters: filters.length ? filters : undefined,
-      orFilters,
-      orderBy: config.orderBy,
+      ...viewQuery(),
       limit: 2000,
     })
     const cols = visibleCols
@@ -822,6 +844,36 @@ export function ResourceScreen({
                   </button>
                 )}
               </div>
+            )}
+            {config.upcoming && (
+              <>
+                <select
+                  value={nearestFirst ? "nearest" : "farthest"}
+                  onChange={(e) => setNearestFirst(e.target.value === "nearest")}
+                  aria-label={t("Arrival order")}
+                  className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+                >
+                  <option value="nearest">{t("Nearest arrival first")}</option>
+                  <option value="farthest">{t("Farthest arrival first")}</option>
+                </select>
+                <label
+                  className="flex items-center gap-1.5 text-sm text-zinc-600"
+                  title={
+                    pastByQuery
+                      ? t("A search or a date range always shows the past ones too.")
+                      : undefined
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-brand-600"
+                    checked={showPast || pastByQuery}
+                    disabled={pastByQuery}
+                    onChange={(e) => setShowPast(e.target.checked)}
+                  />
+                  {t("Show past ones too")}
+                </label>
+              </>
             )}
             <div className="relative ml-auto flex items-center gap-2">
               <button

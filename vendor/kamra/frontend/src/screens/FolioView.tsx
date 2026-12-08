@@ -12,6 +12,7 @@ import { pickedRate } from "../lib/pickedRate"
 import ChangeCompany from "../components/ChangeCompany"
 import FiscalDocuments, { type FiscalDocumentsData } from "../components/FiscalDocuments"
 import { EmailPaymentLink } from "../components/DepositPanel"
+import PaymentLinks, { openLink, type PaymentLinkRow } from "../components/PaymentLinks"
 import { loadLocale, sellsAlcohol, taxRates, fmtAmount } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -381,6 +382,10 @@ export default function FolioView() {
   // HR-419: the payment link just created here, with "Send by email" next to it
   const [payLink, setPayLink] = useState<{ folio: string; url: string; link_id: string } | null>(null)
   const [linkCopied, setLinkCopied] = useState(false)
+  // HR-429: the amount for a new link (the balance by default) and the folio's links
+  const [linkForm, setLinkForm] = useState<{ folio: string; amount: string } | null>(null)
+  const [folioLinks, setFolioLinks] = useState<PaymentLinkRow[]>([])
+  const [linksKey, setLinksKey] = useState(0)
   const gwAskingNow = useRef(false)  // two presses before a re-render ask once
   // refunds asked and not on the folio yet: payment reference -> how many
   // refund rows of it the folio will have once the gateway reports them
@@ -639,18 +644,7 @@ export default function FolioView() {
             <Button
               variant="outline"
               disabled={busy}
-              onClick={() =>
-                act(async () => {
-                  const r = await call<{ url: string; link_id: string }>(
-                    "kamra.api.folio_payment_link",
-                    { folio: folio.name },
-                  )
-                  setPayLink({ folio: folio.name, url: r.url, link_id: r.link_id })
-                  navigator.clipboard.writeText(r.url).catch(() => {
-                    /* clipboard blocked - the link is in view below */
-                  })
-                })
-              }
+              onClick={() => setLinkForm({ folio: folio.name, amount: String(folio.balance || "") })}
               title={translate("Creates a payment link for the balance and copies it - send to the {v0}", { v0: String(data.stay.contact_preference === "Booker" &&
                 data.stay.booked_by_name
                   ? `booker, ${data.stay.booked_by_name}${data.stay.booked_by_phone ? ` (${data.stay.booked_by_phone})` : ""}`
@@ -803,6 +797,55 @@ export default function FolioView() {
           )}
         </div>
       </div>
+
+      {linkForm && linkForm.folio === folio.name && open && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-sm print:hidden">
+          <label className="flex items-center gap-2">
+            <span className="text-xs font-medium text-zinc-600">{t("Amount")}</span>
+            <input
+              className={`${inputCls} w-32`}
+              type="number"
+              min={0}
+              step="0.01"
+              inputMode="decimal"
+              value={linkForm.amount}
+              onChange={(e) => setLinkForm({ ...linkForm, amount: e.target.value })}
+            />
+          </label>
+          <Button
+            disabled={busy || !(Number(linkForm.amount) > 0)}
+            onClick={() => {
+              const prev = openLink(folioLinks)
+              if (prev && !window.confirm(t("The previous link of {amt} will be annulled.", { amt: `${cur()}${fmtAmount(prev.amount)}` }))) return
+              act(async () => {
+                const r = await call<{ url: string; link_id: string }>("kamra.api.folio_payment_link", {
+                  folio: folio.name,
+                  amount: Number(linkForm.amount),
+                })
+                setPayLink({ folio: folio.name, url: r.url, link_id: r.link_id })
+                setLinkForm(null)
+                setLinksKey((k) => k + 1)
+                navigator.clipboard.writeText(r.url).catch(() => {
+                  /* clipboard blocked - the link is in view below */
+                })
+              })
+            }}
+          >
+            {busy ? t("Creating…") : t("Create link for {amt}", { amt: `${cur()}${fmtAmount(Number(linkForm.amount) || 0)}` })}
+          </Button>
+          <Button variant="ghost" onClick={() => setLinkForm(null)}>
+            {t("Cancel")}
+          </Button>
+        </div>
+      )}
+
+      <PaymentLinks
+        className="mb-4 print:hidden"
+        folio={folio.name}
+        refreshKey={linksKey}
+        onRows={setFolioLinks}
+        onDeposit={() => load()}
+      />
 
       {payLink && payLink.folio === folio.name && (
         <div

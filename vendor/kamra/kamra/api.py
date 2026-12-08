@@ -1150,9 +1150,77 @@ def confirm_pending_reservation(reservation: str):
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
-def folio_payment_link(folio: str):
+def folio_payment_link(folio: str, amount: float | None = None):
+	"""A payment link for the folio: its balance by default, or the amount
+	the desk enters. A link still open on the folio is replaced by it."""
 	from kamra.payments import create_payment_link
-	return create_payment_link(folio, guest_page=True)
+	return create_payment_link(folio, amount=flt(amount) or None, guest_page=True)
+
+
+@frappe.whitelist()
+@require_perm("Folio", "view_folio")
+def payment_links(reservation: str | None = None, folio: str | None = None) -> list[dict]:
+	"""Every payment link sent for a booking (or one folio), newest first,
+	with what became of it. An open link also says what its gateway reports
+	now (status, expires_at); a gateway that cannot answer leaves them
+	empty and never breaks the list."""
+	if not reservation and not folio:
+		frappe.throw(_("Pick a booking or a folio."))
+	from kamra.payments import RECORD
+	filters = {"folio": folio} if folio else {"reservation": reservation}
+	rows = frappe.get_all(RECORD, filters=filters, order_by="creation desc", limit=100, fields=[
+		"link_id", "amount", "currency", "url", "state", "creation", "owner", "property",
+		"annulled_by", "annulled_at", "late_payment"])
+	from frappe.utils import get_fullname
+	status_of = _link_status_reader()
+	out = []
+	for row in rows:
+		live = status_of(row.property, row.link_id) if row.state == "Open" else None
+		out.append({
+			"link_id": row.link_id, "amount": flt(row.amount), "currency": row.currency, "url": row.url,
+			"state": row.state, "creation": str(row.creation), "owner": get_fullname(row.owner),
+			"annulled_by": get_fullname(row.annulled_by) if row.annulled_by else None,
+			"annulled_at": str(row.annulled_at) if row.annulled_at else None,
+			"late_payment": bool(row.late_payment),
+			"status": (live or {}).get("status"), "expires_at": (live or {}).get("expires_at"),
+		})
+	return out
+
+
+def _link_status_reader():
+	"""(property, link_id) -> {status, expires_at} | None, from the gateway;
+	any failure (no gateway, test mode, unreachable) is None."""
+	from kamra import localization as loc
+	from kamra.payments import _settings
+
+	def read(property: str, link_id: str) -> dict | None:
+		try:
+			settings = _settings(property)
+			if settings.test_mode:
+				return None
+			return loc.gateway_link_status(loc.pack_for(property), settings, link_id)
+		except Exception:
+			frappe.clear_last_message()
+			return None
+	return read
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Folio", "bill")
+def annul_payment_link(link_id: str) -> dict:
+	"""Annul a payment link the guest has not paid: the gateway stops taking
+	money on it and whoever opens it is told it is no longer valid."""
+	from kamra.payments import RECORD, annul_link
+	row = frappe.db.get_value(RECORD, {"link_id": link_id}, ["folio", "reservation", "property"], as_dict=True)
+	if not row:
+		frappe.throw(_("No payment link {0}.").format(link_id), frappe.DoesNotExistError)
+	assert_property_access(frappe.db.get_value("Folio", row.folio, "property") or row.property)
+	link = annul_link(link_id)
+	out = {"link": {k: link.get(k) for k in (
+		"link_id", "amount", "currency", "state", "annulled_by", "annulled_at", "late_payment")}}
+	if row.reservation:
+		out["deposit"] = _deposit_state(frappe.get_doc("Reservation", row.reservation))
+	return out
 
 
 @frappe.whitelist()

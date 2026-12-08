@@ -166,6 +166,8 @@ class Server {
           guest: null, guest_name: null, reservations: [], folios: [], company: null,
           group_booking: null, group_name: null, event: null, event_type: null,
         })
+      case "kamra.api.payment_links":  // HR-429: the links sent for this folio
+        return reply([])
       case "kamra.payments.gateway_refunds":
         this.refundableAsks++
         return reply(this.refundable)

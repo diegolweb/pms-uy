@@ -41,6 +41,11 @@ servicio de cobros aparte y recibe de él avisos firmados. Este módulo es la mi
   activos con el rol «Finance»: folio cerrado (va con una nota de crédito en un folio nuevo), moneda distinta de la de
   la propiedad, folio que no existe y todo contracargo. Si el correo no puede salir (sin cuenta de correo saliente,
   como en hr-gate), el aviso se guarda igual y el motivo queda en el Error Log del aviso (HR-224).
+- **Anular un enlace (HR-429).** `mercadopago.cancel_link` hace `POST /v1/payments/links/{id}/cancel` (un `409
+  link_paid` de core es `LinkAlreadyPaid` de Kamra) y `link_status` lee su estado para la lista de recepción; la página
+  «Pagar tu reserva» de un enlace anulado responde `403 annulled`, sin datos de la reserva y sin llamar al cobro.
+- **El cobro de un enlace anulado (C1 = A):** se asienta por el camino de siempre (anticipo, confirmación, correo y
+  recibo) y queda `Needs attention` con `ACTION_ANNULLED_LINK` y el correo a Finanzas; no se devuelve solo.
 
 ## Devoluciones desde Kamra
 

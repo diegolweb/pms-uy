@@ -12,6 +12,8 @@ LINK_FAILED = "No se pudo crear el enlace: {reason}."
 CURRENCY = "Solo se puede cobrar en pesos o en dólares."
 REFUND_REJECTED = "Mercado Pago rechazó la devolución: {reason}."
 REFUND_REQUESTED = "Devolución pedida a Mercado Pago. Aparecerá en el folio cuando la confirme."
+# HR-429: anular un enlace que el huésped ya pagó (o crear otro encima)
+LINK_ALREADY_PAID = "Este enlace ya se pagó: el pago aparecerá en el folio en unos segundos."
 
 REFUND_REASON = "Devolución por Mercado Pago"
 CHARGEBACK_REASON = "Contracargo de Mercado Pago"
@@ -30,6 +32,11 @@ ACTION_FOLIO_CLOSED = "el folio está cerrado: regístralo con una nota de créd
 ACTION_CHARGEBACK = "revisa el contracargo en el panel de Mercado Pago."
 ACTION_CURRENCY = "la moneda del movimiento no es la de la propiedad: asiéntalo a mano con su tipo de cambio."
 ACTION_NO_FOLIO = "el folio no existe en Kamra: búscalo por la referencia del pago en el panel de Mercado Pago."
+# HR-429 (C1 = A): el cobro de un enlace anulado se asienta igual y lo revisa Finanzas
+ACTION_ANNULLED_LINK = (
+    "el cobro llegó por un enlace que recepción había anulado: está asentado en el folio. Si el huésped pagó también "
+    "el enlace nuevo, devuelve uno de los dos desde el folio."
+)
 ACTION_LATE_PAYMENT = (
     "la reserva ya estaba cancelada cuando llegó el pago (por ejemplo, venció la retención): si hay disponibilidad, "
     "reactívala a mano; si no, devuelve el pago desde el folio."

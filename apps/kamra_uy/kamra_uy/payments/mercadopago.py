@@ -2,9 +2,9 @@
 
 Kamra no habla con Mercado Pago: pide el enlace y las devoluciones al servicio de cobros (`kamra_uy.core.client`) y
 recibe de él avisos firmados (`kamra_uy.payments.webhook`). Implementa lo que piden `kamra.localization`
-(`create_link`, `test_link`, `info`, `webhook_folio`, `verify_webhook`) y `kamra.payments.refund_via_gateway`
-(`refund`); y lo que `kamra_uy.payments.card` pide para la web: el enlace con su `public_key`, el cobro con tarjeta y la
-preferencia del saldo (HR-222). Las credenciales son las del Payment Gateway Settings de la propiedad: `key_id` = el
+(`create_link`, `test_link`, `info`, `webhook_folio`, `verify_webhook`; desde HR-429, `cancel_link` y `link_status`) y
+`kamra.payments.refund_via_gateway` (`refund`); y lo que `kamra_uy.payments.card` pide para la web: el enlace con su
+`public_key`, el cobro con tarjeta y la preferencia del saldo (HR-222). Las credenciales son las del Payment Gateway Settings de la propiedad: `key_id` = el
 código de la propiedad en el servicio, `key_secret` = su clave, `webhook_secret` = el secreto de sus avisos.
 """
 
@@ -136,6 +136,32 @@ def _link_path(link_id: str, tail: str = "") -> str:
 def link_card(settings, link_id: str) -> dict:
 	"""El enlace tal como lo tiene core (`GET /v1/payments/links/{id}`), con `card: {public_key} | null` (HR-221)."""
 	return _client(settings).get(_link_path(link_id))
+
+
+def cancel_link(settings, link_id: str) -> dict:
+	"""Anula el enlace en core (`POST …/cancel`, HR-429): ya no se cobra y core vence lo que quede en Mercado Pago. Si
+	core dice que ya está pagado, `LinkAlreadyPaid` de Kamra (con LINK_ALREADY_PAID), para que no se mande otro encima;
+	sin respuesta, UNAVAILABLE. Kamra no toca nada si falla."""
+	from kamra.payments import LinkAlreadyPaid
+
+	try:
+		return _client(settings).post(_link_path(link_id, "/cancel"), {}, str(uuid.uuid4()))
+	except CoreError as e:
+		if e.status == 409 and e.code == "link_paid":
+			frappe.throw(texts.LINK_ALREADY_PAID, exc=LinkAlreadyPaid)
+		_throw(e, texts.UNAVAILABLE)
+
+
+def link_status(settings, link_id: str) -> dict | None:
+	"""Lo que dice core del enlace ahora (`GET …`): {status, expires_at}; None si core no contesta (la lista de enlaces
+	de recepción no se rompe por eso)."""
+	try:
+		got = link_card(settings, link_id)
+	except CoreError:
+		return None
+	if not isinstance(got, dict):
+		return None
+	return {"status": got.get("status"), "expires_at": got.get("expires_at")}
 
 
 def card_payment(settings, link_id: str, body: dict, idempotency_key: str) -> dict:

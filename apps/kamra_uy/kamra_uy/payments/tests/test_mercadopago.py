@@ -112,8 +112,9 @@ class TestMercadoPago(CobrosCase):
 		core = self.core(reply={"link_id": "l", "url": "http://mp/1"})
 		kamra_payments.create_payment_link(folio, amount=10)
 		kamra_payments.create_payment_link(folio, amount=10)
-		self.assertNotEqual(core.calls[0][2], core.calls[1][2])
-		self.assertNotIn("expires_at", core.calls[0][1])
+		made = [c for c in core.calls if c[0] == "/v1/payments/links"]  # HR-429: entre los dos, anular el primero
+		self.assertNotEqual(made[0][2], made[1][2])
+		self.assertNotIn("expires_at", made[0][1])
 
 	def test_the_expiry_kamra_asks_for_goes_to_core(self):
 		# HR-398b: la diferencia de un cambio de fechas de una reserva confirmada deja de cobrar a las 2 h
@@ -136,7 +137,7 @@ class TestMercadoPago(CobrosCase):
 		kamra_payments.create_payment_link(folio, amount=10, return_url="https://x.example/r?booking=R.1")
 		self.assertEqual(core.calls[0][1]["return_url"], "https://x.example/r?booking=R.1")
 		kamra_payments.create_payment_link(folio, amount=10)
-		self.assertEqual(core.calls[1][1]["return_url"], RETURN)
+		self.assertEqual(core.calls[-1][1]["return_url"], RETURN)  # HR-429: antes, anular el primero (…/cancel)
 
 	def test_what_reception_reads_when_core_fails(self):
 		_, folio = self.booking("Confirmed")

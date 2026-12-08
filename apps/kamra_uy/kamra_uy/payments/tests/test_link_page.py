@@ -63,6 +63,12 @@ class Core:
 			return self.card_reply
 		if kind == "wallet":
 			return {"url": WALLET_URL}
+		if kind == "cancel":  # HR-429: anular (también al crear otro enlace en el mismo folio)
+			link = self.links[path.rsplit("/", 2)[-2]]
+			if link["status"] == "paid":
+				raise CoreError(409, "link_paid", "el enlace ya está pagado")
+			link["status"] = "cancelled"
+			return {**link, "link_id": path.rsplit("/", 2)[-2]}
 		raise AssertionError(f"ruta inesperada {path}")
 
 	def get(self, path):
@@ -145,6 +151,22 @@ class TestLinkPage(CobrosCase):
 		self.assertEqual(link_page.wallet(old)["code"], "replaced")
 		self.assertEqual(self.core.calls[n:], [])
 		self.assertIsNone(link_page.view(new)["code"])
+
+	def test_an_annulled_link_is_403_annulled_and_never_charged(self):
+		# HR-429 (handoff §4.7): recepción lo anula; core lo deja cancelled; la página no da datos ni llama al cobro
+		_, folio, out, token = self.desk_link()
+		kamra_api.annul_payment_link(out["link_id"])
+		self.assertIn(("POST", f"/v1/payments/links/{out['link_id']}/cancel"), [c[:2] for c in self.core.calls])
+		self.assertEqual(frappe.db.get_value("Payment Link Record", {"link_id": out["link_id"]}, "state"), "Annulled")
+		self.assertFalse(frappe.db.get_value("Folio", folio, "payment_link_id"))
+		n = len(self.core.calls)
+		self.assertEqual(link_page.view(token), {"code": "annulled"})
+		self.assertEqual(self.status_code(), 403)
+		self.assertEqual(self.pay(token)["code"], "annulled")
+		self.assertEqual(self.status_code(), 403)
+		self.assertEqual(link_page.wallet(token), {"url": None, "code": "annulled"})
+		self.assertEqual(self.status_code(), 403)
+		self.assertEqual(self.core.charges(n), [])
 
 	# --- 2. la URL: solo los dos botones de recepción y solo con la configuración ------------------------------
 

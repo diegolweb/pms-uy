@@ -1699,3 +1699,26 @@ You don't have units at any property.,No tiene unidades en ninguna propiedad.
 This guest also stayed at a property you don't manage. Ask an admin with access to every property to erase them.,Este huésped también se alojó en una propiedad que usted no administra. Pida a un administrador con acceso a todas las propiedades que lo elimine.
 The number of children cannot be negative.,La cantidad de niños no puede ser negativa.
 Property name can't be empty.,El nombre de la propiedad no puede quedar vacío.
+Channex's messages app is not installed,La aplicación de mensajes de Channex no está instalada
+Despegar has no guest messages,Despegar no tiene mensajes con el huésped
+Message from {0},Mensaje de {0}
+Name the booking or the guest.,Indique la reserva o el huésped.
+No approved template to write after 24 hours,No hay plantilla aprobada para escribir pasadas 24 horas
+No booking: only within 24 hours of the guest's last message,Sin reserva: solo dentro de las 24 horas del último mensaje del huésped
+No email address,Sin correo electrónico
+No phone number,Sin número de teléfono
+Not permitted - needs permission to answer guest messages.,No permitido: hace falta permiso para responder mensajes de huéspedes.
+The email could not be sent: try again in a moment.,No se pudo enviar el correo: pruebe de nuevo en un momento.
+"This booking did not come from Booking.com, Expedia or Airbnb","Esta reserva no vino de Booking.com, Expedia ni Airbnb"
+This booking is not this property's.,Esta reserva no es de esta propiedad.
+This guest has no stay at this property.,Este huésped no tiene estadías en esta propiedad.
+This guest is not this booking's.,Este huésped no es el de esta reserva.
+This platform does not let the hotel write on this booking. Use WhatsApp or email.,Esta plataforma no deja al hotel escribir en esta reserva. Use WhatsApp o el correo.
+This stay is linked to more than one platform booking,Esta estadía está vinculada a más de una reserva de plataforma
+Too long for the template (max {0} characters).,Demasiado largo para la plantilla (máximo {0} caracteres).
+WhatsApp is not connected,WhatsApp no está conectado
+This gateway cannot annul payment links.,Esta pasarela no puede anular enlaces de pago.
+No payment link {0}.,No existe el enlace de pago {0}.
+This payment link was already paid.,Este enlace de pago ya está pagado.
+The previous link was already paid: check the folio before sending another.,El enlace anterior ya se pagó: revise el folio antes de enviar otro.
+Pick a booking or a folio.,Elija una reserva o un folio.

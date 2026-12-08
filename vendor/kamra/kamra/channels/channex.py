@@ -230,6 +230,19 @@ def send_thread_message(conn, thread_id: str, text: str) -> dict:
 	return _attributes(body.get("data") or {})
 
 
+def send_booking_message(conn, booking_id: str, text: str) -> dict:
+	"""POST bookings/<id>/messages: the hotel's first message on a booking with no thread yet (Channex opens it).
+	The created message's attributes, with its id and the thread_id Channex filed it under. 403: the messages
+	application is missing (ChannexMessagingOff); 422: the OTA takes no message on this booking."""
+	bid = str(booking_id or "")
+	if not bid or not all(c.isalnum() or c == "-" for c in bid):
+		raise ValueError("Not a Channex booking id.")
+	body = _messages_request(conn, "POST", f"bookings/{bid}/messages",
+	                         payload={"message": {"message": text}})
+	data = body.get("data") or {}
+	return {**_attributes(data), "thread_id": _related_id(data, "message_thread")}
+
+
 def mark_no_reply_needed(conn, thread_id: str) -> None:
 	"""Booking.com only: the guest's last message needs no answer."""
 	_messages_request(conn, "POST", f"{_thread_path(thread_id)}/no_reply_needed")

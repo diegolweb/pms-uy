@@ -2,11 +2,16 @@
 de lo facturado con los CFE ya emitidos, bloque impreso y aviso `cfe.updated`."""
 
 import json
+import re
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from kamra_uy.fiscal import model, texts
+from kamra_uy.fiscal.nationalities import DEMONYMS
+
+APP_ROOT = Path(__file__).resolve().parents[3]
 
 
 # ── el documento (D-HR-74: manda el país del documento; HR-346) ──────────────────────────────────────────────────
@@ -640,6 +645,32 @@ def test_the_annex_goes_only_on_a_company_invoice_with_export_nights() -> None:
 ])
 def test_the_nationality_kamra_keeps_becomes_a_country(value, expected) -> None:
     assert model.nationality_code(value, "Uruguayan", {"BR"}, {"argentina": "AR"}) == expected
+
+
+# HR-433: Kamra 2.8.6 guarda el gentilicio de su lista; los que Frappe nombra de otro modo, también
+@pytest.mark.parametrize(("value", "expected"), [
+    ("Argentine", "AR"), ("Brazilian", "BR"), ("argentine", "AR"), ("Venezuelan", "VE"), ("Bolivian", "BO"),
+    ("American", "US"), ("British", "GB"), ("Lao", "LA"), ("Congolese (DRC)", "CD"),
+])
+def test_the_demonym_of_the_kamra_list_becomes_its_country(value, expected) -> None:
+    assert model.nationality_code(value, "Uruguayan", set(), {}) == expected
+
+
+def test_every_nationality_of_the_kamra_list_has_its_country() -> None:
+    # la lista vive en el frontend de Kamra: si una subida la cambia, el mapa se queda corto y aquí se ve
+    source = APP_ROOT.parents[1] / "vendor" / "kamra" / "frontend" / "src" / "lib" / "nationalities.ts"
+    listed = re.findall(r'^\s*\["([^"]+)", "[^"]+"\],?$', source.read_text(), re.M)
+    assert len(listed) > 150
+    assert set(listed) - set(DEMONYMS) == set()
+    assert all(len(code) == 2 and code.isupper() for code in DEMONYMS.values())
+
+
+def test_a_companion_with_a_passport_and_a_demonym_goes_in_the_annex_with_his_country() -> None:
+    # guests_annex: el país del pasaporte de un acompañante es el de su nacionalidad
+    nationality = model.nationality_code("Argentine", "Uruguayan", set(), {})
+    entry = model.annex_entry("Ana", nationality, model.document("Passport", "AR777", nationality))
+    assert entry == {"name": "Ana", "nationality": "AR", "country": "AR", "doc_type": "passport",
+                     "doc_number": "AR777"}
 
 
 # ── el CFE que core pide partir (HR-345: 422 split_required; HR-346 manda las partes) ──────────────────────────────

@@ -701,6 +701,8 @@ export const reservationsConfig: ScreenConfig = {
   propertyScoped: true,
   allowCreate: false,
   orderBy: "check_in_date desc",
+  // HR-431: open on the stays not ended yet, nearest arrival first
+  upcoming: { startField: "check_in_date", endField: "check_out_date" },
   searchFields: ["name", "guest_name", "room"],
   filters: [
     {

@@ -7,9 +7,17 @@ speaks a gateway's API itself.
 """
 
 import frappe
-from frappe.utils import nowdate
+from frappe.utils import now_datetime, nowdate
 
 from kamra.authz import require_perm, require_roles
+
+RECORD = "Payment Link Record"
+
+
+class LinkAlreadyPaid(frappe.ValidationError):
+	"""The gateway says a link the desk wants to annul was already paid. A
+	country provider raises it from cancel_link (with its own words) so a new
+	link is never sent over a paid one."""
 
 
 def _settings(property: str):
@@ -51,6 +59,16 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	currency = frappe.get_cached_value("Property", folio.property,
 	                                   "currency") or loc.default_currency(pack)
 
+	# one live link per folio: the open one goes before a new one is asked
+	# for; if the gateway says it was paid meanwhile, nothing new is sent
+	for prev in frappe.get_all(RECORD, filters={"folio": folio.name, "state": "Open"},
+	                           pluck="link_id"):
+		try:
+			annul_link(prev, state="Replaced")
+		except LinkAlreadyPaid:
+			frappe.throw(frappe._("The previous link was already paid: check the folio "
+			                      "before sending another."), exc=LinkAlreadyPaid)
+
 	if settings.test_mode:
 		# local demo: fake link, settle via the webhook simulator
 		link_id = f"plink_TEST{frappe.generate_hash(length=10)}"
@@ -73,6 +91,7 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	folio.db_set("payment_link_id", link_id, update_modified=False)
 	folio.db_set("payment_link_url", url, update_modified=False)
 	folio.db_set("payment_link_amount", amount, update_modified=False)
+	_record_open(folio, link_id, url, amount, currency, purpose)
 
 	from kamra.savings import log_action
 	log_action("send_payment_link", "Folio", folio.name, folio.property,
@@ -81,6 +100,79 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	           channel="API")
 	return {"url": url, "link_id": link_id, "amount": amount,
 	        "currency": currency, "test_mode": bool(settings.test_mode)}
+
+
+def _record_open(folio, link_id: str, url: str, amount: float, currency: str,
+                 purpose: str) -> None:
+	"""The record of a link just sent: Open. A gateway never gives the same id
+	twice; if one did, its record is reopened rather than duplicated."""
+	values = {"folio": folio.name, "reservation": folio.reservation,
+	          "property": folio.property, "amount": amount, "currency": currency,
+	          "purpose": purpose, "url": url, "state": "Open", "annulled_by": None,
+	          "annulled_at": None, "late_payment": 0}
+	name = frappe.db.get_value(RECORD, {"link_id": link_id}, "name")
+	if name:
+		frappe.db.set_value(RECORD, name, values, update_modified=False)
+	else:
+		frappe.get_doc({"doctype": RECORD, "link_id": link_id, **values}).insert(
+			ignore_permissions=True)
+
+
+def _paid_per_gateway(name: str) -> None:
+	"""The gateway says an Open link was paid: the record is Paid, and stays
+	so after the refusal that follows rolls the request back - otherwise a
+	link paid before its record existed (the v48 patch could not ask the
+	gateway) would refuse every new link on the folio, forever. The money
+	itself still comes in by the gateway's own event."""
+	def mark():
+		if frappe.db.get_value(RECORD, name, "state") == "Open":
+			frappe.db.set_value(RECORD, name, "state", "Paid", update_modified=False)
+
+	def mark_and_keep():
+		mark()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- after the request's rollback
+
+	mark()  # a caller that catches the refusal and goes on keeps it too
+	frappe.db.after_rollback.add(mark_and_keep)
+
+
+def annul_link(link_id: str, state: str = "Annulled") -> dict:
+	"""Take a link out of use: the gateway stops charging it and whoever
+	opens it is told it is no longer valid. `state` is Annulled (the desk did
+	it) or Replaced (a newer link for the same folio). Already annulled or
+	replaced: returned as it is. Paid: refused (LinkAlreadyPaid). A gateway
+	that refuses leaves everything as it was. A gateway that cannot annul
+	links refuses the desk's annul; a newer link still replaces the old one
+	here (the gateway keeps it until it expires, as before). A payment that
+	still lands is posted as any other and flagged (settle_payment_link)."""
+	from kamra import localization as loc
+
+	name = frappe.db.get_value(RECORD, {"link_id": link_id}, "name")
+	if not name:
+		frappe.throw(frappe._("No payment link {0}.").format(link_id))
+	row = frappe.get_doc(RECORD, name)
+	if row.state in ("Annulled", "Replaced"):
+		return row.as_dict()
+	if row.state == "Paid":
+		frappe.throw(frappe._("This payment link was already paid."), exc=LinkAlreadyPaid)
+	settings = _settings(row.property)
+	if not settings.test_mode:
+		pack = loc.pack_for(row.property)
+		if state != "Replaced" or loc.gateway_cancels_links(pack, settings.gateway):
+			try:
+				loc.cancel_gateway_link(pack, settings, link_id)
+			except LinkAlreadyPaid:
+				_paid_per_gateway(row.name)
+				raise
+	row.db_set({"state": state, "annulled_by": frappe.session.user,
+	            "annulled_at": now_datetime()}, update_modified=False)
+	if frappe.db.get_value("Folio", row.folio, "payment_link_id") == link_id:
+		frappe.db.set_value("Folio", row.folio, {
+			"payment_link_id": None, "payment_link_url": None, "payment_link_amount": 0,
+		}, update_modified=False)
+	from kamra.assistant_changes import on_link_annulled
+	on_link_annulled(link_id, state)
+	return row.as_dict()
 
 
 def booking_deposit_link(reservation: str, amount: float,
@@ -156,11 +248,25 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 	           rationale=f"{amount:,.0f} {'deposit ' if pre_arrival else ''}"
 	                     f"auto-posted from payment link",
 	           agent_name="Payments", channel="API")
+	_record_paid(link_id)
 	# a guest's change of dates waiting for this payment is applied now, once
 	# (kamra.assistant_changes); it never fails the payment itself
 	from kamra.assistant_changes import on_link_paid
 	on_link_paid(folio.name, link_id, amount)
 	return True
+
+
+def _record_paid(link_id: str) -> None:
+	"""The link's record once its money is posted: an open link is Paid; one
+	the desk had annulled or replaced keeps its state and is flagged as paid
+	late, for Finance. Links sent before the record existed have none."""
+	row = frappe.db.get_value(RECORD, {"link_id": link_id}, ["name", "state"], as_dict=True)
+	if not row:
+		return
+	if row.state == "Open":
+		frappe.db.set_value(RECORD, row.name, "state", "Paid", update_modified=False)
+	elif row.state in ("Annulled", "Replaced"):
+		frappe.db.set_value(RECORD, row.name, "late_payment", 1, update_modified=False)
 
 
 def _fx_fields(fx: dict | None) -> dict:

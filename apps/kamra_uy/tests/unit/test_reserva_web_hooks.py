@@ -50,6 +50,8 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         "kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
         # HR-419: «Enviar por correo» del enlace de pago, con la marca.
         "kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",
+        # HR-430: el correo con que recepción inicia una conversación, con la marca.
+        "kamra.guest_contact.start_email": "kamra_uy.notifications.contacto.start_email",
     }
 
 

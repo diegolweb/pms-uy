@@ -412,6 +412,22 @@ class TestTheDocumentDecides(FiscalCase):
 		[cfe] = self.documents(res)
 		self.assertEqual(cfe.document_copy, "/private/files/ut-pasaporte.png")
 
+	def test_the_annex_reads_the_demonym_kamra_keeps_as_the_country_of_the_passport(self):
+		# HR-433: Kamra 2.8.6 guarda «Argentine»; el acompañante con pasaporte entra con AR, no se pierde
+		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": "UT Empresa Gentilicio",
+		                          "gstin": "21-999999-0016"}).insert(ignore_permissions=True).name
+		res = self.checked_in(company=company, uy_document_country="Argentina", nationality="Argentine")
+		frappe.get_doc({"doctype": "Stay Occupant", "parent": res.name, "parenttype": "Reservation",
+		                "parentfield": "occupants", "full_name": "UT Acompañante AR", "age": 40, "id_type": "Passport",
+		                "id_number": "AR777", "nationality": "Argentine"}).db_insert()
+		connector.process_reservation(res.name)
+		[sent] = self.core.bodies("/v1/fiscal/cfe")
+		titular = frappe.db.get_value("Guest", res.guest, "full_name")
+		self.assertEqual(sent["guests_annex"], [
+			{"name": titular, "nationality": "AR", "country": "AR", "doc_type": "passport", "doc_number": "P123"},
+			{"name": "UT Acompañante AR", "nationality": "AR", "country": "AR", "doc_type": "passport",
+			 "doc_number": "AR777"}])
+
 	def test_what_core_will_not_issue_together_goes_out_in_one_cfe_per_part(self):
 		self.core.split = True
 		self.core.season = {d(1)}

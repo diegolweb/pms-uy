@@ -12,6 +12,7 @@ import { cur, useLocale, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
+import PaymentLinks, { openLink, type PaymentLinkRow } from "./PaymentLinks"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 
 
@@ -58,6 +59,8 @@ export default function DepositPanel(props: {
     test_mode: boolean
   } | null>(null)
   const [copied, setCopied] = useState(false)
+  const [links, setLinks] = useState<PaymentLinkRow[]>([])
+  const [linksKey, setLinksKey] = useState(0)
 
   if (!deposit.can_take && !deposit.paid) return null
 
@@ -93,6 +96,8 @@ export default function DepositPanel(props: {
   }
 
   async function sendLink() {
+    const prev = openLink(links)
+    if (prev && !window.confirm(t("The previous link of {amt} will be annulled.", { amt: fmt(prev.amount) }))) return
     setBusy(true)
     setError(null)
     try {
@@ -108,6 +113,7 @@ export default function DepositPanel(props: {
       })
       setLink(r)
       props.onChanged(r.deposit)
+      setLinksKey((k) => k + 1)
     } catch (e) {
       setError(serverError(e))
     } finally {
@@ -125,6 +131,7 @@ export default function DepositPanel(props: {
       props.onChanged(r.deposit)
       setLink(null)
       setMode(null)
+      setLinksKey((k) => k + 1)
     } catch (e) {
       setError(serverError(e))
     } finally {
@@ -185,16 +192,7 @@ export default function DepositPanel(props: {
         {t("Carried to the guest folio - at check-in it counts against the bill.")}
       </p>
 
-      {deposit.link_url && !link && (
-        <p className="mt-2 flex items-center gap-1.5 truncate text-xs text-zinc-500">
-          <Link2 className="size-3.5 shrink-0" aria-hidden />
-          {t("Link sent")}
-          {deposit.link_amount ? ` · ${fmt(deposit.link_amount)}` : ""} ·{" "}
-          <a href={deposit.link_url} target="_blank" rel="noreferrer" className="truncate text-brand-700 hover:underline">
-            {deposit.link_url}
-          </a>
-        </p>
-      )}
+      <PaymentLinks reservation={props.reservation} refreshKey={linksKey} onRows={setLinks} onDeposit={props.onChanged} />
 
       {deposit.can_take && !mode && (
         <div className="mt-3 flex flex-wrap gap-2">

@@ -194,6 +194,28 @@ class TestCoreEvent(CobrosCase):
 		self.assertEqual(len(self.rows(folio)), 1)
 		self.assertEqual(self.mails(), 1)
 
+	def test_a_payment_on_an_annulled_link_is_posted_and_needs_attention(self):
+		# HR-429 (C1 = A, handoff §4.8): el cobro se asienta como cualquiera, el aviso queda para Finanzas
+		self.outbox()
+		res, folio = self.booking("Held")
+		body = event("payment.approved", folio)
+		frappe.get_doc({"doctype": "Payment Link Record", "link_id": body["link_id"], "folio": folio,
+		                "reservation": res, "property": PROP, "amount": 1250.5, "currency": "USD",
+		                "state": "Annulled"}).insert(ignore_permissions=True)
+		self.assertEqual(self.receive(body)["status"], "Needs attention")
+		(row,) = self.rows(folio)
+		self.assertEqual((row.reference, row.amount, row.payment_kind), (PAY_1, 1250.5, "Advance"))
+		self.assertEqual(frappe.db.get_value("Reservation", res, "status"), "Confirmed")
+		self.assertTrue(self.stored(body).detail.startswith("paid on an annulled link: posted"))
+		self.assertEqual(frappe.db.get_value("Payment Link Record", {"link_id": body["link_id"]},
+		                                     ["state", "late_payment"]), ("Annulled", 1))
+		mail = frappe.get_all("Email Queue", {"reference_doctype": "UY Core Event",
+		                                      "reference_name": body["event_id"]}, pluck="name")
+		self.assertEqual(len(mail), 1)
+		raw = frappe.db.get_value("Email Queue", mail[0], "message")  # MIME en quoted-printable
+		self.assertIn(texts.ACTION_ANNULLED_LINK, quopri.decodestring(raw.encode()).decode("utf-8", "replace"))
+		self.assertEqual(self.receive(event("payment.approved", folio))["status"], "Duplicate")
+
 	def test_a_late_payment_on_a_closed_folio_is_flagged_and_not_posted(self):
 		self.outbox()
 		res, folio = self.expired()

@@ -9,6 +9,7 @@ import { Download,
   Mail,
   MapPin,
   Merge,
+  MessageSquarePlus,
   Ban,
   Phone,
   ShieldCheck,
@@ -22,6 +23,7 @@ import { useAuth } from "../lib/auth"
 import { serverError, updateResource } from "../lib/resource"
 import type { ShellContext } from "../AppShell"
 import EditableNationality from "../components/EditableNationality"
+import StartConversationDialog from "../components/StartConversationDialog"
 import GuestDocuments, { GuestAvatar, type GuestDocs } from "../components/GuestDocuments"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
@@ -361,6 +363,9 @@ export default function GuestJourney() {
   const { canBook, openBooking } = useOutletContext<ShellContext>()
   const { allowed } = useAuth()
   const canBlacklist = allowed("Guest", "configure", BLACKLIST_ROLES)
+  // HR-430: start a conversation, for whoever may answer the platform's messages or WhatsApp's
+  const canStart = allowed("Channel Message Thread", "reply_messages") || allowed("WhatsApp Message", "reply_messages")
+  const [starting, setStarting] = useState(false)
   const [data, setData] = useState<Journey | null>(null)
   const [merging, setMerging] = useState(false)
   const [confirmAnon, setConfirmAnon] = useState(false)
@@ -404,6 +409,9 @@ export default function GuestJourney() {
 
   return (
     <div>
+      {canStart && (
+        <StartConversationDialog guest={guest.name} open={starting} onClose={() => setStarting(false)} />
+      )}
       <Link
         to="/guests"
         className="mb-4 inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-800"
@@ -440,6 +448,17 @@ export default function GuestJourney() {
                     <Mail className="size-3.5" aria-hidden />
                     {guest.email}
                   </span>
+                )}
+                {canStart && (
+                  <button
+                    type="button"
+                    onClick={() => setStarting(true)}
+                    className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline"
+                    data-testid="start-conversation-open"
+                  >
+                    <MessageSquarePlus className="size-3.5" aria-hidden />
+                    {translate("Start a conversation")}
+                  </button>
                 )}
                 {guest.address && (
                   <span className="inline-flex items-center gap-1">

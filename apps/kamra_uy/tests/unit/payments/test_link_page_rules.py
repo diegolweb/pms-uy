@@ -120,5 +120,6 @@ def test_the_stay_totals_use_the_folio_once_it_has_charges() -> None:
 
 
 def test_the_codes_of_the_page_and_their_order() -> None:
-    assert rules.REFUSALS == ("invalid", "replaced", "cancelled", "closed", "paid", "expired", "paid_since", "unavailable")
+    assert rules.REFUSALS == ("invalid", "replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since",
+                              "unavailable")
     assert set(rules.FORBIDDEN) | set(rules.PAGE_CODES) | {"unavailable"} == set(rules.REFUSALS)

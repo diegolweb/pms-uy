@@ -95,7 +95,7 @@ def _nationality(value: str | None) -> str | None:
 	codes, names = set(), {}
 	if len(value) == 2 and frappe.db.exists("Country", {"code": value.lower()}):
 		codes = {value.upper()}
-	elif len(value) > 3:
+	elif len(value) > 3 and value.casefold() not in model.DEMONYM_CODES:
 		code = frappe.db.get_value("Country", value, "code")
 		names = {value.lower(): code.upper()} if code else {}
 	return model.nationality_code(value, uruguay.DEFAULT_NATIONALITY, codes, names)

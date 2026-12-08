@@ -620,14 +620,10 @@ def attachment(property: str, thread: str, message: str, index: int = 0):
 	})
 
 
-@frappe.whitelist()
-@require_perm(DT, "reply_messages", scope=_SCOPE)
-def for_reservation(property: str, reservation: str):
-	"""The OTA conversations of one reservation, latest first: the threads
-	linked to it, and those of any Channex booking whose revision made it (a
-	multi-room booking has one thread and several reservations)."""
-	if frappe.db.get_value("Reservation", reservation, "property") != property:
-		return []
+def _bookings_of(property: str, reservation: str) -> set[str]:
+	"""The Channex booking ids whose applied revisions made `reservation`, on
+	the property's Channex connections (a multi-room booking makes several
+	reservations; one reservation normally has one booking)."""
 	connections = frappe.get_all("Channel Manager Connection",
 	                             filters={"property": property, "provider": "Channex"}, pluck="name")
 	bookings = set()
@@ -637,6 +633,18 @@ def for_reservation(property: str, reservation: str):
 				"results": ("like", f"%{reservation}%")}, fields=["booking_id", "results"]):
 			if rev.booking_id and reservation in _reservations_in(rev.results):
 				bookings.add(rev.booking_id)
+	return bookings
+
+
+@frappe.whitelist()
+@require_perm(DT, "reply_messages", scope=_SCOPE)
+def for_reservation(property: str, reservation: str):
+	"""The OTA conversations of one reservation, latest first: the threads
+	linked to it, and those of any Channex booking whose revision made it (a
+	multi-room booking has one thread and several reservations)."""
+	if frappe.db.get_value("Reservation", reservation, "property") != property:
+		return []
+	bookings = _bookings_of(property, reservation)
 	rows = frappe.get_all(DT, filters={"property": property, "reservation": reservation},
 	                      fields=_FIELDS, order_by="last_message_at desc")
 	if bookings:

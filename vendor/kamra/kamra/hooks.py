@@ -305,7 +305,7 @@ _PROPERTY_SCOPED = (
 	"Laundry Order", "Laundry Rate", "Lost And Found Item", "MCP OAuth Grant",
 	"Meal Plan", "Menu Item", "Menu Modifier Group", "Menu Modifier Option", "Messaging Assistant Settings",
 	"Night Audit Log", "Night Audit Run", "Outbound Webhook",
-	"Outbound Webhook Delivery", "Payment Gateway Settings",
+	"Outbound Webhook Delivery", "Payment Gateway Settings", "Payment Link Record",
 	"Petty Cash Voucher", "POS Order", "POS Outlet", "POS Refund", "POS Table Reservation",
 	"Print Job",
 	"Proforma Folio", "Property Setting", "Rate Guardrail", "Rate Plan", "Rate Restriction",

@@ -18,6 +18,7 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from kamra_uy.fiscal import texts
+from kamra_uy.fiscal.nationalities import DEMONYMS
 from kamra_uy.pure import turismo
 
 CENT = Decimal("0.01")
@@ -168,9 +169,9 @@ def annex_entry(name: str | None, nationality: str | None, doc: dict | None) -> 
 	        "country": doc["country"], "doc_type": doc["doc_type"], "doc_number": doc["doc_number"]}
 
 
-# la nacionalidad que guarda Kamra es un texto: la del país (el gentilicio del paquete, «Uruguayan»), el nombre de un
-# país o el código de 3 letras que lee el escaneo del pasaporte (kamra.id_scan, ICAO 9303). Los de 3 letras del mercado
-# del hotel; uno que no está aquí toma el país del documento (annex_entry)
+# la nacionalidad que guarda Kamra es un texto: el gentilicio de su lista («Argentine», «Uruguayan»: nationalities.py,
+# HR-433), el nombre de un país o el código de 3 letras que lee el escaneo del pasaporte (kamra.id_scan, ICAO 9303).
+# Los de 3 letras del mercado del hotel; uno que no está aquí toma el país del documento (annex_entry)
 ISO3 = {"URY": "UY", "ARG": "AR", "BRA": "BR", "CHL": "CL", "PRY": "PY", "BOL": "BO", "PER": "PE", "COL": "CO",
         "VEN": "VE", "ECU": "EC", "MEX": "MX", "CRI": "CR", "PAN": "PA", "CUB": "CU", "DOM": "DO", "USA": "US",
         "CAN": "CA", "ESP": "ES", "PRT": "PT", "ITA": "IT", "FRA": "FR", "D": "DE", "DEU": "DE", "GBR": "GB",
@@ -180,8 +181,13 @@ ISO3 = {"URY": "UY", "ARG": "AR", "BRA": "BR", "CHL": "CL", "PRY": "PY", "BOL": 
         "ZAF": "ZA"}
 
 
+# el gentilicio, sin mirar mayúsculas: lo tecleado fuera de la lista lo guarda Kamra tal cual
+DEMONYM_CODES = {demonym.casefold(): code for demonym, code in DEMONYMS.items()}
+
+
 def nationality_code(value: str | None, home_demonym: str, codes: set[str], names: dict[str, str]) -> str | None:
-	"""El país (ISO) de una nacionalidad de Kamra, o None. `codes`: los ISO de 2 letras que existen; `names`: {nombre
+	"""El país (ISO) de una nacionalidad de Kamra, o None: el gentilicio de casa, un ISO de 2 o de 3 letras, un
+	gentilicio de la lista de Kamra o el nombre de un país. `codes`: los ISO de 2 letras que existen; `names`: {nombre
 	del país en minúsculas: ISO}."""
 	value = (value or "").strip()
 	if not value:
@@ -190,7 +196,7 @@ def nationality_code(value: str | None, home_demonym: str, codes: set[str], name
 		return HOME_COUNTRY
 	if len(value) == 2 and value.upper() in codes:
 		return value.upper()
-	return ISO3.get(value.upper()) or names.get(value.lower())
+	return ISO3.get(value.upper()) or DEMONYM_CODES.get(value.casefold()) or names.get(value.lower())
 
 
 def needs_annex(buyer_block: dict, lines: list[dict]) -> bool:

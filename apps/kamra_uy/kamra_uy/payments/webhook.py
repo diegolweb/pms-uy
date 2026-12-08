@@ -3,8 +3,8 @@
 `POST /api/method/kamra_uy.payments.webhook.core_event`, con `X-HR-Signature`, `X-HR-Event-Id` y `X-HR-Event-Type`.
 Respuestas: cuerpo que no es un aviso → 400; firma mala, propiedad desconocida, `X-HR-Event-Id` cambiado o folio de
 otra propiedad → 403; aviso ya recibido → 200 {"duplicate": true}; lo que no se arregla reintentando (folio cerrado,
-otra moneda, folio que no existe, todo contracargo, el pago que llega con la reserva ya cancelada) → 200, «Needs
-attention» y un correo a Finanzas. Un error inesperado no guarda nada y da 500: el servicio reintenta todo lo que no
+otra moneda, folio que no existe, todo contracargo, el pago que llega con la reserva ya cancelada, el cobro de un
+enlace que recepción anuló —que se asienta igual, HR-429—) → 200, «Needs attention» y un correo a Finanzas. Un error inesperado no guarda nada y da 500: el servicio reintenta todo lo que no
 sea 2xx.
 
 Cada aviso queda en UY Core Event (una vez por `event_id`); cada pago y cada devolución, una vez por su referencia.
@@ -123,6 +123,9 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 		from kamra_uy.notifications import confirmation
 
 		antes = _booking_status(folio)  # HR-413 (C-2): antes de asentar, que la retenida la confirma el propio pago
+		# HR-429 (C1 = A): el cobro de un enlace que recepción anuló (o sustituyó) se asienta igual y lo revisa Finanzas
+		anulado = frappe.db.get_value("Payment Link Record", {"link_id": event["link_id"]}, "state") in (
+			"Annulled", "Replaced")
 		# HR-427: sin correo del huésped, el de quien pagó en «Pagar tu reserva»: su confirmación o su «pago», con el
 		# recibo, van a él (el gancho de la reserva que confirma una retenida y _mail_the_payment)
 		quien_paga = link_page.payer_email_for(folio, event["link_id"])
@@ -144,8 +147,11 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 				_mail_the_payment(folio, event, antes)
 		if quien_paga:
 			link_page.forget_payer_email(folio)
-		return (APPLIED, "posted" + _charged_note(event), None) if out.get("posted") else \
-			(DUPLICATE, "payment already posted", None)
+		if not out.get("posted"):
+			return DUPLICATE, "payment already posted", None
+		if anulado:
+			return NEEDS_ATTENTION, "paid on an annulled link: posted" + _charged_note(event), texts.ACTION_ANNULLED_LINK
+		return APPLIED, "posted" + _charged_note(event), None
 
 	payment_id = event["payment_id"]
 	doc = frappe.get_doc("Folio", folio)

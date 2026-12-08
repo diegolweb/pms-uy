@@ -174,6 +174,8 @@ class Server {
         return reply([])
       case "kamra.api.allowance_requests":
         return reply({ requests: [], can_decide: false })
+      case "kamra.api.payment_links":  // HR-429: the links sent for this folio
+        return reply([])
       case "kamra.payments.gateway_refunds":
         return reply({ gateway: null, payments: [] })
       default:
