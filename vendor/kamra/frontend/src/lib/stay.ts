@@ -1,7 +1,10 @@
-/** Stay dates for the public booking pages. The stay arrives in the URL
- *  (/book/in/out/adults/children), so anything there may be a typo, a past
- *  date or not a date at all: these helpers never throw. Dates are local
- *  YYYY-MM-DD (toISOString would shift them a day east of UTC). */
+/** Calendar days for every screen, and the stay of the public booking pages.
+ *  A day the server sends ("2026-12-26") is read with parseDate or dayOf, and
+ *  today is todayPlus(0). Never new Date("2026-12-26"), which is UTC midnight
+ *  (still the 25th west of UTC), nor toISOString(), which gives the UTC day.
+ *  The stay arrives in the URL (/book/in/out/adults/children), so anything
+ *  there may be a typo, a past date or not a date at all: these helpers never
+ *  throw. Dates are local YYYY-MM-DD. */
 
 const pad = (n: number) => String(n).padStart(2, "0")
 
@@ -17,6 +20,12 @@ export function parseDate(s?: string | null): Date | null {
   return d.getMonth() === +m[2] - 1 ? d : null
 }
 
+/** A day the server sent, to show it: an Invalid Date when it is not one. */
+export function dayOf(date: string): Date {
+  return parseDate(date) ?? new Date(NaN)
+}
+
+/** The day `days` from today on this device's calendar; todayPlus(0) is today. */
 export function todayPlus(days: number) {
   const d = new Date()
   d.setDate(d.getDate() + days)

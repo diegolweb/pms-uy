@@ -172,6 +172,16 @@ class RevisionsTestCase(HealthCase):
 		self.assertIn("3 revisiones", got["detail"])
 		self.assertIn("hace 16 min", got["detail"])
 
+	def test_channex_not_answering_for_twenty_five_minutes_is_red(self):
+		conn = self.connection()
+		for minutes, status in ((24, "ok"), (26, "fail")):
+			self.backdate("Channel Manager Connection", conn, minutes, "feed_down_since")
+			got = self.signal("revisiones")
+			self.assertEqual(got["status"], status, got)
+		self.assertIn("no contesta desde hace 26 min", got["detail"])
+		frappe.db.set_value("Channel Manager Connection", conn, "feed_down_since", None, update_modified=False)
+		self.assertEqual(self.signal("revisiones")["status"], "ok")
+
 	def test_an_inactive_connection_does_not_count(self):
 		conn = self.connection()
 		self.revision(conn, "Failed", 30)
@@ -204,6 +214,15 @@ class AriTestCase(HealthCase):
 		got = self.signal("ari")
 		self.assertEqual(got["status"], "fail")
 		self.assertIn("1 envío", got["detail"])
+
+	def test_changes_waiting_for_twenty_five_minutes_are_red(self):
+		conn = self.connection(last_push_status="OK: 1 availability, 0 restrictions")
+		name = self.outbox(conn, "Pending", 1)
+		for minutes, status in ((24, "ok"), (26, "fail")):
+			self.backdate("Channel ARI Outbox", name, minutes)
+			got = self.signal("ari")
+			self.assertEqual(got["status"], status, got)
+		self.assertIn("hace 26 min", got["detail"])
 
 	def test_a_failed_last_push_is_red(self):
 		self.connection(last_push_status="FAILED: restrictions: 422 invalid rate for 2026-12-24")

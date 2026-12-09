@@ -44,7 +44,17 @@ def test_what_was_declared_against_the_document(declared, country, expected) -> 
 
 
 @pytest.mark.parametrize(("id_type", "country", "expected"), [
-    ("National ID", "AR", ("ci", "UY")),  # la cédula de Uruguay es uruguaya, diga lo que diga recepción
+    # HR-447: el país que escribe recepción manda sobre el nombre del documento
+    ("National ID", "UY", ("ci", "UY")),
+    ("National ID", None, ("ci", "UY")),
+    ("National ID", "PY", ("dni", "PY")),
+    ("National ID", "CL", ("dni", "CL")),
+    ("National ID", "AR", ("dni", "AR")),
+    ("National ID", "BO", ("other", "BO")),
+    ("DNI", "UY", ("ci", "UY")),
+    ("RG", "BR", ("dni", "BR")),
+    ("RG", "PT", ("other", "PT")),
+    ("Other", "UY", ("other", "UY")),
     ("DNI", "AR", ("dni", "AR")),
     ("DNI", "ES", ("other", "ES")),  # el tipo DNI de la DGI solo vale para AR, BR, CL o PY
     ("RG", None, ("dni", "BR")),
@@ -55,6 +65,27 @@ def test_what_was_declared_against_the_document(declared, country, expected) -> 
 def test_the_kamra_document_maps_to_the_dgi_document(id_type, country, expected) -> None:
     doc = model.document(id_type, "AB123", country)
     assert (None if doc is None else (doc["doc_type"], doc["country"])) == expected
+
+
+@pytest.mark.parametrize(("id_type", "country", "nationality", "expected"), [
+    ("National ID", None, None, "UY"),
+    ("National ID", None, "UY", "UY"),
+    ("National ID", None, "PY", None),  # un paraguayo con «cédula» y sin país escrito: se pregunta, no se supone
+    ("National ID", "UY", "PY", "UY"),  # el que vive aquí trae la uruguaya
+    ("National ID", "PY", "PY", "PY"),
+    ("RG", None, "BR", "BR"),
+    ("Passport", None, "AR", None),
+])
+def test_the_desk_says_the_country_and_the_card_only_when_nothing_contradicts_it(id_type, country, nationality,
+                                                                                expected) -> None:
+    assert model.document_country(id_type, country, nationality) == expected
+
+
+def test_a_card_of_who_declared_a_foreign_document_is_asked_for() -> None:
+    assert model.document_country("National ID", None, "UY", "No reside en Uruguay") is None
+    assert model.document_country("National ID", None, "UY", "Reside en Uruguay") == "UY"
+    assert model.document_country("National ID", "UY", "UY", "No reside en Uruguay") == "UY"
+    assert model.document_country("RG", None, None, "No reside en Uruguay") == "BR"
 
 
 def test_the_document_number_is_trimmed_and_capped() -> None:
@@ -469,6 +500,9 @@ def test_a_stay_whose_cfe_is_still_being_worked_out_is_pending() -> None:
 def test_without_the_residence_the_notice_says_what_to_do() -> None:
     block = model.desk_block([], [{"status": "Pending", "error": texts.RESIDENCE_MISSING}], PAGE)
     assert (block["state"], block["notice"], block["text"]) == ("pending", texts.RESIDENCE_MISSING, "")
+    # HR-447: el que espera el número del documento dice eso, no «el servicio no respondió»
+    block = model.desk_block([], [{"status": "Pending", "error": texts.NUMBER_MISSING}], PAGE)
+    assert (block["state"], block["notice"], block["text"]) == ("pending", texts.NUMBER_MISSING, "")
     assert block["link"] == {"label": model.PENDING_PAGE, "url": PAGE}
 
 

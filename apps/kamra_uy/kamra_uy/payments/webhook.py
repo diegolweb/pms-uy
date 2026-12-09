@@ -4,7 +4,8 @@
 Respuestas: cuerpo que no es un aviso → 400; firma mala, propiedad desconocida, `X-HR-Event-Id` cambiado o folio de
 otra propiedad → 403; aviso ya recibido → 200 {"duplicate": true}; lo que no se arregla reintentando (folio cerrado,
 otra moneda, folio que no existe, todo contracargo, el pago que llega con la reserva ya cancelada, el cobro de un
-enlace que recepción anuló —que se asienta igual, HR-429—) → 200, «Needs attention» y un correo a Finanzas. Un error inesperado no guarda nada y da 500: el servicio reintenta todo lo que no
+enlace que recepción anuló —que se asienta igual, HR-429—, el segundo cobro de un enlace y la devolución que no se hizo
+—HR-444—) → 200, «Needs attention», un correo a Finanzas y la campana de recepción. Un error inesperado no guarda nada y da 500: el servicio reintenta todo lo que no
 sea 2xx.
 
 Cada aviso queda en UY Core Event (una vez por `event_id`); cada pago y cada devolución, una vez por su referencia.
@@ -18,14 +19,14 @@ import frappe
 from frappe.utils import now_datetime
 
 from kamra_uy.payments import payer, texts
-from kamra_uy.payments.mercadopago import GATEWAY
+from kamra_uy.payments.mercadopago import GATEWAY, refund_settled
 from kamra_uy.pure.core_signature import verify
 from kamra_uy.pure.payments import amount_to_float, charged_fx, parse_core_event
 
 EVENT_DOCTYPE = "UY Core Event"
 APPLIED, DUPLICATE, NEEDS_ATTENTION = "Applied", "Duplicate", "Needs attention"
 _KIND = {"payment.approved": texts.KIND_PAYMENT, "payment.refunded": texts.KIND_REFUND,
-         "payment.charged_back": texts.KIND_CHARGEBACK}
+         "payment.refund_rejected": texts.KIND_REFUND_REJECTED, "payment.charged_back": texts.KIND_CHARGEBACK}
 # una reserva así ya no espera ningún pago: si llega uno (la retención venció mientras el huésped pagaba), es tardío
 LATE = ("Cancelled", "No Show")
 
@@ -89,6 +90,9 @@ def receive(payload: bytes, headers: dict) -> dict:
 	}).insert(ignore_permissions=True)
 	if action:
 		_mail_finance(doc, event, action)
+		_ring_the_desk(doc, event, action)
+	if event["type"] in ("payment.refunded", "payment.refund_rejected"):
+		refund_settled(event["payment_id"], event["amount"], event.get("refund_id"))
 	return {"ok": True, "status": status}
 
 
@@ -110,6 +114,8 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 	if currency != event["currency"]:
 		link_page.forget_payer_email_of(folio, event)  # HR-427: ese pago no se asienta, su correo no se usa
 		return NEEDS_ATTENTION, f"currency {event['currency']} != {currency or '-'}", texts.ACTION_CURRENCY
+	if event["type"] == "payment.refund_rejected":  # HR-444: se dijo «se está devolviendo» y Mercado Pago no la hizo
+		return NEEDS_ATTENTION, "refund not made: ask again", texts.ACTION_REFUND_REJECTED
 	if event["type"] == "payment.approved" and _booking_status(folio) in LATE:
 		return _late_payment(folio, payload, headers, event)
 	if frappe.db.get_value("Folio", folio, "status") == "Closed":
@@ -151,6 +157,8 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 			return DUPLICATE, "payment already posted", None
 		if anulado:
 			return NEEDS_ATTENTION, "paid on an annulled link: posted" + _charged_note(event), texts.ACTION_ANNULLED_LINK
+		if event.get("already_paid_by"):  # HR-444: el enlace ya estaba pagado con otro pago
+			return NEEDS_ATTENTION, "second payment of the same link: posted" + _charged_note(event), texts.ACTION_SECOND_PAYMENT
 		return APPLIED, "posted" + _charged_note(event), None
 
 	payment_id = event["payment_id"]
@@ -247,6 +255,19 @@ def _finance_users() -> list[str]:
 		return []
 	users = frappe.get_all("User", filters={"name": ["in", holders], "enabled": 1}, pluck="name")
 	return sorted(u for u in users if u not in ("Administrator", "Guest"))
+
+
+def _ring_the_desk(doc, event: dict, action: str) -> None:
+	"""HR-444: la campana de recepción, además del correo a Finanzas (que puede no tener a nadie): un cobro para revisar
+	no se queda callado. `record` nunca lanza."""
+	from kamra.localization import money_text
+	from kamra.notifications import record
+
+	reservation = frappe.db.get_value("Folio", doc.folio, "reservation") if doc.folio else None
+	record(doc.property, "front-desk", texts.BELL.format(
+		reservation=reservation or event["folio"], kind=_KIND[event["type"]],
+		amount=money_text(doc.property, amount_to_float(event["amount"])), action=action),
+		doctype="Folio" if doc.folio else None, name=doc.folio, route=f"/billing/{doc.folio}" if doc.folio else None)
 
 
 def _mail_finance(doc, event: dict, action: str) -> None:

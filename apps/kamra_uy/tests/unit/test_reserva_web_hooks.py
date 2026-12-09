@@ -75,8 +75,10 @@ def test_la_reserva_web_guarda_su_idioma_y_lo_declarado_al_crearse() -> None:
 
 def test_los_campos_se_crean_al_instalar_y_en_cada_migrate() -> None:
     hooks = _hooks()
+    # HR-447: cada despliegue deja la copia del documento guardada con la factura
+    assert hooks["after_migrate"][-1] == "kamra_uy.fiscal.retention.keep_documents"
     for hook in ("after_install", "after_migrate"):
-        assert hooks[hook] == ["kamra_uy.notifications.confirmation.ensure_fields",
+        assert [h for h in hooks[hook] if h.endswith(".ensure_fields")] == ["kamra_uy.notifications.confirmation.ensure_fields",
                                "kamra_uy.booking.residence.ensure_fields",
                                "kamra_uy.contact.form.ensure_fields",  # HR-314: el destinatario de la web
                                "kamra_uy.payments.payer.ensure_fields",  # HR-360: quien pagó

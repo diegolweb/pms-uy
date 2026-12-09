@@ -11,6 +11,9 @@ Cuándo (D-HR-32: la factura sale en el CHECK-IN, por la estancia entera):
   cuenta para una sola reserva (`owner`): en un grupo, la noche que Kamra lleva al folio maestro es de su habitación, y
   al cerrar el maestro se concilia cada habitación con cargos en él (HR-362). Lo del maestro que no es de una
   habitación que se alojó es de su pagador (`group_payer`), aunque la ancla del maestro no se haya alojado (HR-375).
+- `document_changed` (la foto, el número, el tipo o el país del documento de un huésped en casa, HR-447): el IVA de sus
+  noches, también las ya cargadas en la cuenta, y una tarea «Document» que rehace la factura si el IVA cambió o si la
+  del check-in quedó parada por el documento.
 - `process_reservation` (cola, barrido de kamra_uy.fiscal.sync cada 5 minutos o recepción con «Reintentar»): procesa
   en orden las filas pendientes de una reserva. Core caído deja la fila «Pending» con su error, visible en el folio, y
   nada impide facturar ni cerrar la cuenta.
@@ -42,6 +45,12 @@ ROOM_CHARGES = ("Room", "Extra Guests", "Discount")
 # lo que se cobra por noche, en la estancia (stay_lines) y en la cuenta: el descuento de la reserva se reparte entre
 # esas noches (HR-235)
 NIGHT_CHARGES = ("Room", "Extra Guests", "Meal Plan")
+# la corrección de una noche ya cargada (kamra.folio.post_rate_lines): es de la noche de su `stay_date`
+RATE_ADJUSTMENT = "Rate Adjustment"
+# las tareas que facturan la estancia entera, con el huésped en casa; las demás, lo que dicen las cuentas
+STAY_TASKS = ("Check-in", "Document")
+# core no deja usar la clave (sin el permiso, o revocada): es la configuración, no el comprobante, y se reintenta
+KEY_REFUSED = (401, 403)
 
 
 def commit() -> None:
@@ -57,7 +66,11 @@ class FiscalError(Exception):
 class ResidenceMissingError(FiscalError):
 	"""Sin el país del documento del huésped no se factura (HR-304, HR-346): la fila espera, «Pending», hasta que
 	recepción lo indique (fiscal.events.on_guest_update la vuelve a procesar). También la espera de la cotización
-	(fx.FxPendingError)."""
+	(fx.FxPendingError) y la del número del documento (DocumentNumberMissingError)."""
+
+
+class DocumentNumberMissingError(ResidenceMissingError):
+	"""La exportación de un no residente sin el número de su documento: core no la emite (HR-447)."""
 
 
 # ── propiedad y credenciales ─────────────────────────────────────────────────────────────────────────────────────
@@ -101,6 +114,27 @@ def _nationality(value: str | None) -> str | None:
 	return model.nationality_code(value, uruguay.DEFAULT_NATIONALITY, codes, names)
 
 
+def guest_document_country(g, res) -> str | None:
+	"""El país (ISO) del documento del huésped de una reserva: su ficha (id_type, uy_document_country y nationality) y lo
+	que declaró al reservar (booking.residence.FIELD)."""
+	return model.document_country(g.get("id_type"), _iso(g.get("uy_document_country")), _nationality(g.get("nationality")),
+	                              res.get("uy_declared_residence"))
+
+
+def keep_document_country(res) -> None:
+	"""Deja escrito en la ficha el país con que se decidió el IVA del check-in, también cuando se supuso (cédula sin país:
+	Uruguay): con el huésped en casa ya no se deduce de su nacionalidad ni del tipo, y solo lo cambia recepción (HR-447).
+	Sin ganchos: no cambia nada de lo ya decidido."""
+	g = frappe.db.get_value("Guest", res.guest, ["id_type", "uy_document_country", "nationality"],
+	                        as_dict=True) if res.get("guest") else None
+	if not g or g.uy_document_country:
+		return
+	code = guest_document_country(g, res)
+	name = frappe.db.get_value("Country", {"code": code.lower()}, "name") if code else None
+	if name:
+		frappe.db.set_value("Guest", res.guest, "uy_document_country", name, update_modified=False)
+
+
 def _adult(occupant, adult_age: int) -> bool:
 	age = occupant.age if occupant.age not in (None, "", 0) else occupant.guest_stated_age
 	return not age or int(age) >= adult_age
@@ -119,7 +153,8 @@ def guests_annex(res, titular: dict) -> list[dict]:
 		if not _adult(o, limit):
 			continue
 		nationality = _nationality(o.nationality)
-		entries.append(model.annex_entry(o.full_name, nationality, model.document(o.id_type, o.id_number, nationality)))
+		entries.append(model.annex_entry(o.full_name, nationality, model.document(
+			o.id_type, _full_number(o.id_number, res.get("name")), nationality)))
 	out, seen = [], set()
 	for e in entries:
 		if e and (e["country"], e["doc_number"]) not in seen:
@@ -128,31 +163,59 @@ def guests_annex(res, titular: dict) -> list[dict]:
 	return out
 
 
+def _invoiced(reservation: str | None, *fields: str) -> list:
+	"""Los CFE de la reserva que valen (sin los rechazados ni los parados), del último al primero."""
+	if not reservation:
+		return []
+	rows = frappe.get_all(DOCTYPE, filters={"reservation": reservation, "kind": "Original",
+	                                        "status": ["in", ["Sent", "Pending"]]},
+	                      fields=["core_status", *fields], order_by="creation desc, name desc")
+	return [r for r in rows if r.core_status != "rejected"]
+
+
 def document_copy(res, guest_file: str | None) -> str | None:
-	"""La copia del documento del huésped (la de la reserva, si no se descartó, o la de su ficha): la que va unida a
-	la factura del no residente (D-HR-74, pregunta 1)."""
+	"""La copia del documento del huésped: la de la reserva, si no se descartó, o la de su ficha. Es la que va unida a la
+	factura del no residente (D-HR-74, pregunta 1), y la que ya llevó una factura de la reserva vale aunque Kamra la
+	descarte después, a la salida («Verify & Discard»): lo facturado con ella no cambia (HR-447)."""
 	if res.get("id_document") and not res.get("id_document_discarded"):
 		return res.id_document
-	return guest_file or None
+	if guest_file or not res.get("id_document_discarded"):
+		return guest_file or None
+	return next((r.document_copy for r in _invoiced(res.get("name"), "document_copy") if r.document_copy), None)
+
+
+def _full_number(number: str | None, reservation: str | None) -> str | None:
+	"""El número del documento. Uno tapado («•••••3456», lo que deja «Verify & Discard» a la salida) no es un documento:
+	el entero es el que ya llevó una factura de la reserva; sin ella, None."""
+	number = (number or "").strip()
+	if "•" not in number:
+		return number or None
+	for row in _invoiced(reservation, "request_json"):
+		request = json.loads(row.request_json or "{}")
+		for party in (request.get("buyer") or {}, *(request.get("guests_annex") or [])):
+			known = party.get("doc_number") or ""
+			if len(known) == len(number) and known[-4:] == number[-4:]:
+				return known
+	return None
 
 
 def guest_inputs(res) -> dict:
 	"""guest (para determineIva), copy_on_file, buyer y el anexo de huéspedes (para el CFE), la copia del documento y,
 	facturado a un RUT, hasta cuándo vale su constancia de agencia del MINTUR (`mintur_agency_until`, HR-236).
-	Manda el país del documento (D-HR-74): el del tipo (la cédula es uruguaya) o el que indicó recepción
-	(`Guest.uy_document_country`), nunca el de residencia, que va como dato. Sin él, ResidenceMissingError: nunca se
+	Manda el país del documento (D-HR-74): el que indicó recepción (`Guest.uy_document_country`) o, sin él, el del tipo
+	(model.document_country), nunca el de residencia, que va como dato. Sin él, ResidenceMissingError: nunca se
 	supone (HR-304, HR-346)."""
 	g = frappe._dict()
 	if res.get("guest"):
 		g = frappe.db.get_value("Guest", res.guest, ["full_name", "id_type", "id_number", "residence_country",
 		                                             "uy_document_country", "nationality", "id_file"],
 		                        as_dict=True) or frappe._dict()
-	doc_country = model.document_country(g.id_type, _iso(g.uy_document_country))
+	doc_country = guest_document_country(g, res)
 	if not doc_country:
 		raise ResidenceMissingError(texts.RESIDENCE_MISSING)
 	copy_url = document_copy(res, g.id_file)
 	facts = model.guest_facts(doc_country, g.id_type, bool(copy_url), residence=_iso(g.residence_country))
-	doc = model.document(g.id_type, g.id_number, doc_country)
+	doc = model.document(g.id_type, _full_number(g.id_number, res.get("name")), doc_country)
 	rut, name = None, g.full_name or res.get("guest_name")
 	if res.get("company"):
 		company = frappe.db.get_value("Corporate Account", res.company, ["company_name", "gstin"], as_dict=True)
@@ -276,8 +339,15 @@ def stay_lines(res) -> list[dict]:
 	return out
 
 
+def _adjusted_night(c) -> str | None:
+	"""La noche que corrige un cargo «Rate Adjustment» (None: no es uno)."""
+	return str(c.get("stay_date")) if c.charge_type == RATE_ADJUSTMENT and c.get("stay_date") else None
+
+
 def _charge_line(c) -> dict:
-	return {"line_id": c.name, "kind": model.kind_for(c.charge_type), "date": str(c.posting_date),
+	night = _adjusted_night(c)
+	return {"line_id": c.name, "kind": "room" if night else model.kind_for(c.charge_type),
+	        "date": night or str(c.posting_date),
 	        "amount": model.money(c.amount), "description": c.description or c.charge_type or ""}
 
 
@@ -332,7 +402,8 @@ def account_lines(folios: list, reservation: str | None = None, rooms: set[str] 
 	habitaciones de su grupo, `rooms`). El descuento de la reserva (que Kamra pone en el folio en un solo cargo, con la
 	fecha del check-in) se reparte como en stay_lines: entre las noches que siguen cobradas en estas cuentas (sin las
 	anuladas), proporcional al importe de cada una; cada trozo lleva `charge`, el cargo del folio de donde sale. Sin
-	ninguna noche en las cuentas, el descuento va como está."""
+	ninguna noche en las cuentas, el descuento va como está. La corrección de una noche (`RATE_ADJUSTMENT`) es de esa
+	noche, con su IVA; la que solo le cambió el IVA (la quita y la vuelve a poner, HR-447) suma 0 y no es una línea."""
 	from kamra.folio import voided_rows
 
 	live = _staying(rooms or set()) if reservation is not None else set()
@@ -344,6 +415,12 @@ def account_lines(folios: list, reservation: str | None = None, rooms: set[str] 
 		return [c for c in f.charges if owner(c, f, live, payers.get(f.name)) == reservation]
 
 	nights: dict[str, Decimal] = {}
+	adjusted: dict[tuple, Decimal] = {}
+	for f in folios:
+		for c in charges(f):
+			if _adjusted_night(c):
+				key = (c.get("reservation"), _adjusted_night(c))
+				adjusted[key] = adjusted.get(key, Decimal(0)) + model.dec(c.amount)
 	for f in folios:
 		voided = voided_rows(f)
 		for c in charges(f):
@@ -354,6 +431,8 @@ def account_lines(folios: list, reservation: str | None = None, rooms: set[str] 
 	for f in folios:
 		for c in charges(f):
 			if abs(float(c.amount or 0)) < 0.005:
+				continue
+			if _adjusted_night(c) and abs(adjusted[(c.get("reservation"), _adjusted_night(c))]) < CENT:
 				continue
 			line = _charge_line(c)
 			pieces = spread(c.amount, nights) if c.charge_type == "Discount" else []
@@ -427,12 +506,40 @@ def _save_room_rates(res) -> None:
 	                                              "amount_after_tax": res.amount_after_tax}, update_modified=False)
 
 
+def annul_outdated_links(reservation: str, was_total) -> None:
+	"""Los enlaces de pago abiertos que piden lo de antes (`was_total`, el total de la reserva antes de corregir su IVA) se
+	anulan, y recepción lo lee en la reserva y en la campana, como en los demás cambios de total (HR-444). Lo último de
+	todo: la pasarela no se deshace."""
+	from kamra.payments import annul_outdated_links as annul
+
+	annul(frappe.get_doc("Reservation", reservation), was_total)
+
+
 def readjust(reservation: str) -> bool:
-	"""Lo mismo para una reserva ya guardada (cambió el huésped): solo las noches que faltan por cobrar."""
+	"""Lo mismo para una reserva ya guardada con el huésped en casa (cambió su documento): todas sus noches, las que
+	faltan por cobrar y las ya cargadas."""
+	from kamra.folio import correct_night_tax
+
 	res = frappe.get_doc("Reservation", reservation)
-	adjust_iva(res, timeout=JOB_TIMEOUT)
+	adjust_iva(res)
 	_save_room_rates(res)
+	correct_night_tax(res)
 	return True
+
+
+def document_changed(reservation: str) -> None:
+	"""La factura de un huésped en casa cuyo documento cambió (HR-447): una tarea «Document» compara la estancia con lo
+	facturado y, si cambió el IVA o el documento, salen la nota de crédito y la factura que toca, sin esperar a la
+	salida; si no, «Not needed». Se crea siempre, también con la del check-in «Pending»: puede estar calculándose ya con
+	los datos de antes. Lo que core rechazó (parado, «Needs attention») no está facturado: se retira y lo rehace la
+	tarea."""
+	if not _rows(reservation, kind="Reconcile", purpose=["in", list(STAY_TASKS)]):
+		return  # sin check-in en el conector (una estancia de antes): su factura no es de aquí
+	for row in _rows(reservation, status="Needs attention", kind=["in", ["Reconcile", "Original"]],
+	                 purpose=["in", list(STAY_TASKS)]):
+		if not row.core_cfe_id:
+			frappe.db.set_value(DOCTYPE, row.name, {"status": "Not needed", "error": texts.REDONE})
+	queue_task(frappe.get_doc("Reservation", reservation), "Document", reason=texts.REASON_DOCUMENT)
 
 
 # ── tareas y CFE ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -520,13 +627,25 @@ def _account_folios(res, rooms: set[str]) -> list:
 	return [frappe.get_doc("Folio", n) for n in dict.fromkeys(names)]
 
 
+def _extras_already_closed(res) -> list[dict]:
+	"""Lo que no es la estancia y ya está en cuentas cerradas de la reserva con el huésped en casa (unos consumos
+	cobrados aparte): está facturado y la tarea «Document» no lo devuelve."""
+	rooms = group_rooms(res)
+	folios = [f for f in _account_folios(res, rooms) if f.status == "Closed"]
+	stay = {c.name for f in folios for c in f.charges
+	        if c.charge_type in (*NIGHT_CHARGES, "Discount") or _adjusted_night(c)}
+	return [ln for ln in account_lines(folios, res.name, rooms) if (ln.get("charge") or ln["line_id"]) not in stay]
+
+
 def _desired(task, res, client, core_property, inputs, currency) -> tuple[list[dict], str | None, list]:
-	"""Lo que debería estar facturado: la estancia en el check-in; si no, los cargos de la reserva en todas sus
-	cuentas cerradas (al anular una, vuelve a estar abierta y deja de contar) y en el folio maestro de su grupo
-	(`_account_folios`). Cada cargo es de una sola reserva (`owner`): el ajuste de la reserva principal no factura las
-	noches de las otras habitaciones, que ya salieron en su check-in (HR-362)."""
-	if task.purpose == "Check-in":
+	"""Lo que debería estar facturado: la estancia en el check-in y al cambiar el documento; si no, los cargos de la
+	reserva en todas sus cuentas cerradas (al anular una, vuelve a estar abierta y deja de contar) y en el folio maestro
+	de su grupo (`_account_folios`). Cada cargo es de una sola reserva (`owner`): el ajuste de la reserva principal no
+	factura las noches de las otras habitaciones, que ya salieron en su check-in (HR-362)."""
+	if task.purpose in STAY_TASKS:
 		folios, lines, payments = [], stay_lines(res), _payments(task.folio)
+		if task.purpose == "Document":
+			lines += _extras_already_closed(res)
 	else:
 		rooms = group_rooms(res)
 		folios = _account_folios(res, rooms)
@@ -544,12 +663,46 @@ def _desired(task, res, client, core_property, inputs, currency) -> tuple[list[d
 
 def _posted_at_other_rate(folios: list, desired: list[dict]) -> int:
 	"""Los cargos del folio que Kamra cobró a otra tasa que la del CFE (el descuento repartido, si algún trozo va a
-	otra)."""
+	otra). Una noche corregida cuenta con sus correcciones: lo que suman ella y sus «Rate Adjustment»."""
 	rates: dict[str, set[Decimal]] = {}
 	for ln in desired:
 		rates.setdefault(ln.get("charge") or ln["line_id"], set()).add(Decimal(ln["rate"]))
+	fixes: dict[tuple, list] = {}
+	for f in folios:
+		for c in f.charges:
+			if _adjusted_night(c):
+				fixes.setdefault((c.get("reservation"), _adjusted_night(c)), []).append(c)
+
+	def charged(c) -> Decimal:
+		rows = [c, *fixes.get((c.get("reservation"), str(c.posting_date)), [])] if c.charge_type == "Room" else [c]
+		base = sum((model.dec(r.amount) for r in rows), Decimal(0))
+		if len(rows) == 1 or not base:
+			return Decimal(str(c.gst_rate or 0))
+		iva = sum((model.dec(r.amount) * model.dec(r.gst_rate) for r in rows), Decimal(0))
+		return (iva / base).quantize(CENT)
+
 	return sum(1 for f in folios for c in f.charges
-	           if c.name in rates and rates[c.name] != {Decimal(str(c.gst_rate or 0))})
+	           if c.name in rates and not _adjusted_night(c) and rates[c.name] != {charged(c)})
+
+
+def _with_other_document(reservation: str, buyer: dict) -> set[str]:
+	"""Los CFE de la reserva que salieron con otro documento del huésped que el de ahora (un número mal escrito y luego
+	corregido, HR-447). El que salió sin documento, o a un RUT, vale."""
+	if not buyer.get("doc_number"):
+		return set()
+	out = set()
+	for row in _invoiced(reservation, "name", "request_json"):
+		was = json.loads(row.request_json or "{}").get("buyer") or {}
+		if was.get("doc_number") and any(was.get(k) != buyer[k] for k in ("doc_type", "country", "doc_number")):
+			out.add(row.name)
+	return out
+
+
+def _needs_number(supplement: list[dict], inputs: dict) -> bool:
+	"""Si lo que hay que facturar a un no residente es exportación y falta el número de su documento: core no la emite."""
+	buyer = inputs["buyer"]
+	return buyer["type"] != "rut" and not buyer.get("doc_number") and any(
+		ln.get("tax_category") == model.EXPORT_CATEGORY for ln in supplement)
 
 
 def _run_task(task, res, client, core_property) -> None:
@@ -560,16 +713,27 @@ def _run_task(task, res, client, core_property) -> None:
 	inputs = guest_inputs(res)
 	# el IVA se decide en la moneda de la reserva (lo que Kamra cobra); solo el CFE va en la de la factura
 	desired, rules_version, folios = _desired(task, res, client, core_property, inputs, home)
-	checked_in = task.purpose == "Check-in" and res.status == "Checked In"
-	if checked_in and apply_room_rates(res, model.room_rate_by_date(desired)):
-		# core no contestó en el check-in (events.on_reservation_validate) y las noches seguían con el IVA de la
-		# cotización, 0 (HR-239): el folio cobra lo que factura este CFE, noche a noche
-		_save_room_rates(res)
-	plan = model.reconcile(desired, covered(res.name))
-	if task.purpose != "Check-in" and res.status == "Checked In":
+	if task.purpose in STAY_TASKS and res.status == "Checked In":
+		from kamra.folio import correct_night_tax
+
+		if apply_room_rates(res, model.room_rate_by_date(desired)):
+			# core no contestó en el check-in (events.on_reservation_validate) y las noches seguían con el IVA de la
+			# cotización, 0 (HR-239): el folio cobra lo que factura este CFE, noche a noche
+			_save_room_rates(res)
+		# las que la cuenta ya cargó a otra tasa, también las cargadas antes de llegar (HR-447): la reserva y la cuenta
+		# acaban en el mismo total
+		correct_night_tax(res)
+	have = covered(res.name)
+	wrong = _with_other_document(res.name, inputs["buyer"]) if task.purpose == "Document" else set()
+	plan = model.reconcile(desired, [c for c in have if c["row"] not in wrong])
+	# lo facturado con el documento equivocado se devuelve entero y sale otra vez con el bueno
+	plan["credits"] += model.reconcile([], [c for c in have if c["row"] in wrong])["credits"]
+	if task.purpose not in STAY_TASKS and res.status == "Checked In":
 		# una factura intermedia con el huésped en casa: lo que falta se cobra al salir, sin notas de crédito a medias
 		plan["credits"] = []
 	created = []
+	if _needs_number(plan["supplement"], inputs):
+		raise DocumentNumberMissingError(texts.NUMBER_MISSING)
 	if plan["supplement"]:
 		n = len(_rows(res.name, kind="Original")) + 1
 		fx = fx_rate(res.property, invoiced_in)
@@ -656,6 +820,7 @@ def process_reservation(reservation: str) -> dict:
 	ella. Devuelve {"sent", "pending", "attention"}."""
 	frappe.db.sql("SELECT name FROM `tabReservation` WHERE name = %s FOR UPDATE", reservation)
 	res = frappe.get_doc("Reservation", reservation)
+	was_total = res.amount_after_tax
 	out = {"sent": 0, "pending": 0, "attention": 0}
 	try:
 		core_property, client = client_for(res.property)
@@ -682,7 +847,7 @@ def process_reservation(reservation: str) -> dict:
 				split(row, parts)
 				commit()
 				continue
-			retry = e.retryable or e.status is None
+			retry = e.retryable or e.status is None or e.status in KEY_REFUSED
 			_fail(row, e, "Pending" if retry else "Needs attention")
 			out["pending" if retry else "attention"] += 1
 			break
@@ -696,6 +861,10 @@ def process_reservation(reservation: str) -> dict:
 			out["attention"] += 1
 			break
 		commit()
+	if res.amount_after_tax != was_total:
+		# el IVA que core no pudo dar en el check-in llegó con la tarea (_run_task)
+		commit()
+		annul_outdated_links(reservation, was_total)
 	return out
 
 

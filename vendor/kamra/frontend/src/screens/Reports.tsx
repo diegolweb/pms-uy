@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, serverLang, t as translate } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 import { useAuth } from "../lib/auth"
 
 const VOID_REPORT_ROLES = ["Finance", "Hotel Admin", "System Manager", "Administrator"]
@@ -103,16 +104,6 @@ interface Flash {
 const inr = (n: number) =>
   fmtAmount(n)
 
-function todayISO() {
-  return new Date().toISOString().slice(0, 10)
-}
-
-function daysAgo(n: number) {
-  const d = new Date()
-  d.setDate(d.getDate() - n)
-  return d.toISOString().slice(0, 10)
-}
-
 function downloadText(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime })
   const url = URL.createObjectURL(blob)
@@ -149,8 +140,8 @@ export default function Reports({ initialTab = "saved" }: { initialTab?: Tab }) 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [fromDate, setFromDate] = useState(() => daysAgo(6))
-  const [toDate, setToDate] = useState(todayISO)
+  const [fromDate, setFromDate] = useState(() => todayPlus(-6))
+  const [toDate, setToDate] = useState(() => todayPlus(0))
   const [editName, setEditName] = useState<string | null>(null)
   const [title, setTitle] = useState("")
   const [datasetId, setDatasetId] = useState("")
@@ -168,7 +159,7 @@ export default function Reports({ initialTab = "saved" }: { initialTab?: Tab }) 
   const [busy, setBusy] = useState(false)
 
   // Manager flash
-  const [flashDate, setFlashDate] = useState(todayISO)
+  const [flashDate, setFlashDate] = useState(() => todayPlus(0))
   const [flashFrom, setFlashFrom] = useState("") // "" = the one day
   const [flash, setFlash] = useState<Flash | null>(null)
 

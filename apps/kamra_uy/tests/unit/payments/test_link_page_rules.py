@@ -110,16 +110,19 @@ def test_core_instants_are_shown_in_the_site_zone() -> None:
         assert rules.in_zone(unreadable, "America/Montevideo") is None
 
 
-def test_the_stay_totals_use_the_folio_once_it_has_charges() -> None:
-    assert rules.stay_totals(folio_has_charges=False, grand_total=0, amount_after_tax=1810, payments_total=905) == \
-        {"total": 1810.0, "paid": 905.0, "pending": 905.0}
-    assert rules.stay_totals(folio_has_charges=True, grand_total=2010.555, amount_after_tax=1810, payments_total=2100) == \
-        {"total": 2010.56, "paid": 2100.0, "pending": 0.0}
-    assert rules.stay_totals(folio_has_charges=False, grand_total=None, amount_after_tax="x",
-                             payments_total=float("inf")) == {"total": 0.0, "paid": 0.0, "pending": 0.0}
-
-
 def test_the_codes_of_the_page_and_their_order() -> None:
-    assert rules.REFUSALS == ("invalid", "replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since",
-                              "unavailable")
-    assert set(rules.FORBIDDEN) | set(rules.PAGE_CODES) | {"unavailable"} == set(rules.REFUSALS)
+    assert rules.REFUSALS == ("invalid", "replaced", "annulled", "cancelled", "closed", "paid",
+                              "payment_in_process", "expired", "paid_since", "changed", "unavailable")
+    assert set(rules.FORBIDDEN) | set(rules.PAGE_CODES) | {"payment_in_process", "unavailable"} == set(rules.REFUSALS)
+
+
+def test_a_payment_in_process_wins_over_an_expired_link_and_never_over_a_paid_one() -> None:
+    assert rules.remote_refusal("expired", True, 0, 0, in_process=True) == "payment_in_process"
+    assert rules.remote_refusal("paid", False, 0, 0, in_process=True) == "paid"
+
+
+def test_a_link_never_charges_more_than_what_is_left() -> None:
+    assert rules.charges_too_much("330.00", 220.0) is True
+    assert rules.charges_too_much("330.00", 330.0) is False
+    assert rules.charges_too_much("330.00", 363.0) is False
+    assert rules.charges_too_much("330.00", None) is False  # no se sabe lo pendiente

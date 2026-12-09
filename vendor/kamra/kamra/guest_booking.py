@@ -125,9 +125,11 @@ def payment_link(reservation: str):
 	if state["still_due_now"] <= 0:
 		frappe.throw(_("Nothing is due now - the rest is paid at the hotel."))
 	from kamra.folio import open_folio
-	from kamra.payments import create_payment_link
+	from kamra.payments import create_payment_link, link_sent
 	link = create_payment_link(open_folio(res), amount=state["still_due_now"],
 	                           purpose="Booking deposit")
+	link_sent(link["link_id"])  # the assistant hands it to the guest in its answer
+	state = _status(_own_booking(reservation))
 	return {**state, "url": link["url"], "amount": link["amount"],
 	        "currency": link["currency"]}
 

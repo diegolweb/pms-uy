@@ -440,6 +440,9 @@ class VenueBooking(Document):
 			if block and frappe.db.exists("Room Block", block):
 				frappe.db.set_value("Room Block", block, "block_status",
 				                    "Released", update_modified=False)
+				# set_value skips the Room Block hooks: the room is on sale again
+				from kamra.channel_manager import enqueue_property_push
+				enqueue_property_push(self.property)
 			if block:
 				self.db_set("green_room_block", None, update_modified=False)
 			return

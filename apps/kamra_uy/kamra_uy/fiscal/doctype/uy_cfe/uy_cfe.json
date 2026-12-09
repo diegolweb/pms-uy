@@ -66,7 +66,7 @@
    "fieldname": "purpose",
    "fieldtype": "Select",
    "label": "Motivo",
-   "options": "\nCheck-in\nClose\nVoid\nForfeit",
+   "options": "\nCheck-in\nDocument\nClose\nVoid\nForfeit",
    "in_standard_filter": 1,
    "read_only": 1
   },
@@ -342,7 +342,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-24 23:00:00.000000",
+ "modified": "2026-12-08 22:30:00.000000",
  "modified_by": "Administrator",
  "module": "Fiscal",
  "name": "UY CFE",

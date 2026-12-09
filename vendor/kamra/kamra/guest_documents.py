@@ -170,6 +170,9 @@ def save_guest_file(guest: str, kind: str, data: str) -> dict:
 	f = save_file(fname=f"{kind}-{guest}.jpg", content=clean, dt="Guest", dn=guest,
 	              df=field, is_private=1, folder="Home/Attachments")
 	frappe.db.set_value("Guest", guest, field, f.file_url)
+	if kind == "id":
+		from kamra.localization import guest_document_changed
+		guest_document_changed(guest=guest)
 	return {"ok": True}
 
 

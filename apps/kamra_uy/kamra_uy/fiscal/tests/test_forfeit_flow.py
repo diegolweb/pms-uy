@@ -10,10 +10,12 @@ import frappe
 from kamra import folio as folio_mod
 from kamra.tests.audit_fixtures import d, make_guest, make_reservation
 
+from kamra_uy.booking import residence
 from kamra_uy.fiscal import api, connector, forfeit
 from kamra_uy.fiscal.tests.test_connector import FakeCore, FiscalCase, _Resp
 from kamra_uy.payments import payer, webhook
 from kamra_uy.payments.tests.fixtures import PROP
+from kamra_uy.pure import uy_tax
 
 
 class ForfeitCore(FakeCore):
@@ -44,6 +46,11 @@ class ForfeitCore(FakeCore):
 
 
 class TestForfeit(FiscalCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		residence.ensure_fields()
+
 	def setUp(self):
 		super().setUp()
 		self.core = ForfeitCore()
@@ -121,6 +128,27 @@ class TestForfeit(FiscalCase):
 		self.assertFalse(frappe.get_all(connector.DOCTYPE, filters={"reservation": res.name, "purpose": "Close"}))
 		forfeit.process(res.name)
 		self.assertEqual(len(self.forfeits(res)), 1)
+
+	def test_a_fee_in_two_tax_rates_with_a_voucher_bills_the_booking_total_once(self):
+		"""El comprobante sale por lo mismo que la cuenta: el total de la reserva (HR-441), aunque el cargo vaya en una
+		línea por tasa y la cuenta se abriera con el descuento del cupón."""
+		frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "voucher_code": "SENA10",
+		                "discount_type": "Percent", "value": 10, "min_nights": 1, "max_uses": 0}).insert(
+			ignore_permissions=True)
+		voucher = frappe.db.get_value("Discount Voucher", {"property": PROP, "voucher_code": "SENA10"})
+		# documento uruguayo, la primera noche con IVA y la segunda sin él; todo pagado
+		with patch("kamra_uy.pure.turismo.en_alta_temporada", side_effect=lambda night: str(night) == d(3)):
+			res = self.booked(voucher=voucher, uy_declared_residence=uy_tax.RESIDENT)
+			self.assertGreater(float(res.discount_amount), 0)
+			self.assertGreater(float(res.tax_amount), 0)
+			res = self.cancel_late(res)
+		total = round(float(res.amount_after_tax), 2)
+		folio = frappe.get_doc("Folio", connector._guest_folio(res.name))
+		self.assertEqual((round(float(folio.grand_total), 2), float(folio.balance)), (total, 0.0))
+		fees = forfeit.forfeit_charges([c.as_dict() for c in folio.charges])
+		self.assertEqual([float(c["gst_rate"]) for c in fees], [10.0, 0.0])
+		forfeit.process(res.name)
+		self.assertEqual([[ln["unit_amount"] for ln in b["lines"]] for b in self.sent_forfeits()], [[f"{total:.2f}"]])
 
 	def test_a_no_show_from_the_night_audit_leaves_one_document_even_if_the_hook_runs_twice(self):
 		res = self.booked()
@@ -202,6 +230,11 @@ class TestForfeit(FiscalCase):
 		self.assertEqual(row.status, "Sent")
 		buyer = self.sent_forfeits()[-1]["buyer"]
 		self.assertEqual((buyer["country"], buyer["doc_type"], buyer["doc_number"]), ("UY", "passport", "UY765432"))
+
+	def test_a_foreign_cedula_without_its_country_written_is_not_billed_as_uruguayan(self):
+		# HR-447: como en la estancia, la «cédula» de un paraguayo sin país escrito no se supone de Uruguay
+		guest = make_guest("UT Seña Paraguayo", nationality="Paraguayan", id_type="National ID", id_number="4567890")
+		self.assertNotIn("doc_number", forfeit._buyer(self.booked(guest=guest)))
 
 	# --- el documento de quien pagó por Mercado Pago (HR-360) -----------------------------------------------------------
 

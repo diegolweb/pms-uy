@@ -10,6 +10,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { useT, t as translate } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 
 
 interface Row {
@@ -28,8 +29,6 @@ interface Row {
 
 const ACTIONS = ["Void", "Allowance", "Allowance rejected", "Invoice cancelled", "POS void", "POS bill cancelled"] as const
 
-const iso = (d: Date) => d.toISOString().slice(0, 10)
-
 export default function VoidAllowanceReport() {
   const { t } = useT()
   // literal keys so the catalog picks them up
@@ -38,8 +37,8 @@ export default function VoidAllowanceReport() {
     "Invoice cancelled": t("Invoice cancelled"),
     "POS void": t("POS void"), "POS bill cancelled": t("POS bill cancelled"),
   }
-  const [from, setFrom] = useState(iso(new Date(Date.now() - 30 * 864e5)))
-  const [to, setTo] = useState(iso(new Date()))
+  const [from, setFrom] = useState(todayPlus(-30))
+  const [to, setTo] = useState(todayPlus(0))
   const [rows, setRows] = useState<Row[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [only, setOnly] = useState<string | null>(null)

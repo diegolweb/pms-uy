@@ -6,7 +6,7 @@ Lo corre `bench run-tests --app kamra_uy` (o `--module kamra_uy.payments.tests.t
 
 import json
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import frappe
@@ -96,6 +96,26 @@ class TestMercadoPago(CobrosCase):
 		saved = frappe.db.get_value("Folio", folio, ["payment_link_id", "payment_link_url"])
 		self.assertEqual(saved, ("8c3d1e22-1111-4222-8333-666666666666", "http://mp-mock:8080/checkout/v1/redirect?pref_id=1"))
 
+	def test_a_link_the_hotel_sends_is_valid_for_24_hours_from_then(self):
+		# HR-456 (D-HR-122): creado hace 9 horas y mandado ahora, core lo alarga a 24 horas desde ahora
+		res, folio = self.booking("Confirmed")
+		link_id = "8c3d1e22-1111-4222-8333-777777777777"
+		core = self.core(reply={"link_id": link_id, "url": "http://mp-mock:8080/x", "status": "pending", "expires_at": None})
+
+		def hours(body):
+			return (datetime.fromisoformat(body["expires_at"]) - datetime.now(UTC)).total_seconds() / 3600
+
+		kamra_payments.create_payment_link(folio, amount=100)
+		self.assertAlmostEqual(hours(core.calls[-1][1]), 24, delta=0.1)
+		frappe.db.set_value(kamra_payments.RECORD, {"link_id": link_id}, "creation", now_datetime() - timedelta(hours=9),
+		                    update_modified=False)
+		kamra_payments.link_sent(link_id)
+		path, body, _ = core.calls[-1]
+		self.assertEqual(path, f"/v1/payments/links/{link_id}/extend")
+		self.assertAlmostEqual(hours(body), 24, delta=0.1)
+		# una reserva confirmada no coge plazo: no se cancela sola
+		self.assertEqual(frappe.db.get_value("Reservation", res, ["status", "hold_expires_on"]), ("Confirmed", None))
+
 	def test_the_return_page_names_the_property_of_the_link_and_nothing_else(self):
 		from kamra_uy.www import pago
 
@@ -114,7 +134,9 @@ class TestMercadoPago(CobrosCase):
 		kamra_payments.create_payment_link(folio, amount=10)
 		made = [c for c in core.calls if c[0] == "/v1/payments/links"]  # HR-429: entre los dos, anular el primero
 		self.assertNotEqual(made[0][2], made[1][2])
-		self.assertNotIn("expires_at", made[0][1])
+		# HR-456 (D-HR-122): todo enlace vale 24 horas, también el de una reserva confirmada
+		ends = datetime.fromisoformat(made[0][1]["expires_at"].replace("Z", "+00:00"))
+		self.assertAlmostEqual((ends - datetime.now(UTC)).total_seconds(), 24 * 3600, delta=120)
 
 	def test_the_expiry_kamra_asks_for_goes_to_core(self):
 		# HR-398b: la diferencia de un cambio de fechas de una reserva confirmada deja de cobrar a las 2 h
@@ -213,7 +235,7 @@ class TestMercadoPago(CobrosCase):
 		folio = self.paid_folio()
 		self.core(reply={"status": "pending"})
 		self.assertEqual(kamra_payments.refund_via_gateway(folio, "pay-1", 10, "x"),
-		                 {"status": "pending", "message": texts.REFUND_REQUESTED})
+		                 {"status": "pending", "message": texts.REFUND_PENDING})
 
 	def test_a_refund_mercado_pago_refuses(self):
 		folio = self.paid_folio()
@@ -229,7 +251,28 @@ class TestMercadoPago(CobrosCase):
 		self.core(error=CoreError(None, "upstream_unavailable", "", retryable=True))
 		with self.assertRaises(frappe.ValidationError) as err:
 			kamra_payments.refund_via_gateway(folio, "pay-1", 10, "x")
-		self.assertIn(texts.UNAVAILABLE, str(err.exception))
+		self.assertIn(texts.REFUND_UNANSWERED, str(err.exception))
+		frappe.cache.delete_value("kamra_uy_refund_unanswered:pay-1:10.00")
+
+	def test_one_press_is_one_refund_and_an_unanswered_one_is_repeated_with_its_key(self):
+		# HR-444 (B-1): la clave que ve core es la de la pulsación; sin respuesta, la siguiente pulsación usa la misma
+		folio, n = self.paid_folio(), uuid.uuid4().hex
+		ask = lambda press: kamra_payments.refund_via_gateway(folio, "pay-1", 12.34, "x", idempotency_key=f"{n}{press}")  # noqa: E731
+		self.addCleanup(frappe.cache.delete_value, "kamra_uy_refund_unanswered:pay-1:12.34")
+		lost = self.core(error=CoreError(None, "upstream_unavailable", "", retryable=True))
+		with self.assertRaises(frappe.ValidationError):
+			ask("a")
+		core = self.core(reply={"status": "pending"})
+		ask("b")
+		self.assertEqual(core.calls[0][2], lost.calls[0][2])
+		# con respuesta, otra pulsación por el mismo importe es otra devolución
+		ask("c")
+		self.assertNotEqual(core.calls[1][2], core.calls[0][2])
+		# una rechazada no salió: volver a pulsar en el mismo formulario pide otra
+		no = self.core(reply={"status": "rejected", "error": {"code": "x"}})
+		ask("d")
+		ask("d")
+		self.assertNotEqual(no.calls[0][2], no.calls[1][2])
 
 	def test_the_secrets_stay_in_the_settings(self):
 		settings = frappe.get_doc("Payment Gateway Settings", {"property": PROP})

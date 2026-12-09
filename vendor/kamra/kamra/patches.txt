@@ -45,3 +45,4 @@ kamra.patches.v48.date_the_stock_ledger
 kamra.patches.v48.fill_paid_amounts
 kamra.patches.v48.take_tax_out_of_meal_nights #2026-11-28
 kamra.patches.v48.record_current_payment_links
+kamra.patches.v48.links_count_from_when_sent

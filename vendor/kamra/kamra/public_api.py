@@ -562,6 +562,13 @@ def _res_by_token(token: str):
 	return frappe.get_doc("Reservation", name)
 
 
+def _guest_in_house(res) -> bool:
+	"""Whether this booking's guest is staying now, on it or on another
+	booking: the profile, and what it decides of the bill, is the same one."""
+	return res.status == "Checked In" or bool(frappe.db.exists(
+		"Reservation", {"guest": res.guest, "status": "Checked In"}))
+
+
 @frappe.whitelist(allow_guest=True)
 def precheckin_info(token: str):
 	"""Stay summary for the pre-arrival check-in page."""
@@ -609,6 +616,8 @@ def precheckin_info(token: str):
 			"phone": guest.phone,
 			"email": guest.email,
 			"id_type": guest.id_type,
+			# in house the desk has seen the ID: only the desk changes it
+			"id_locked": _guest_in_house(res),
 			"has_id_file": bool(guest.get("id_file")),
 			"has_address_file": bool(guest.get("address_proof_file")),
 			"nationality": guest.nationality,
@@ -721,7 +730,7 @@ def _save_id_image(guest: str, data_url: str,
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=20, seconds=3600)
-def precheckin_submit(token: str, id_type: str, id_number: str,
+def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
                       email: str = "", nationality: str = "",
                       address_line: str = "", city: str = "",
                       eta: str = "", special_requests: str = "",
@@ -731,9 +740,11 @@ def precheckin_submit(token: str, id_type: str, id_number: str,
 	"""Guest completes pre-arrival check-in and signs the registration card
 	(PRD FR-20 - details + declaration + e-signature; the signed card becomes
 	the paperless GRC the desk views at arrival). The guest can attach a
-	photo of their ID - camera capture or upload - stored privately."""
-	if not id_type or not id_number.strip():
-		frappe.throw("ID type and number are required.")
+	photo of their ID - camera capture or upload - stored privately.
+
+	Once the guest is in house the ID type, number and nationality are the
+	desk's (the tax of the bill can go by them): the link refuses them and
+	still takes the photo and the rest."""
 	from kamra.id_documents import ACTIVE_STATUSES
 	res = _res_by_token(token)
 	if res.status not in ACTIVE_STATUSES:
@@ -744,7 +755,12 @@ def precheckin_submit(token: str, id_type: str, id_number: str,
 			"guest": res.guest, "precheckin_status": "Verified",
 			"status": ("in", ACTIVE_STATUSES)}):
 		frappe.throw("Check-in details were already verified by the desk.")
-	if id_type != frappe.db.get_value("Guest", res.guest, "id_type"):
+	in_house = _guest_in_house(res)
+	if in_house and (id_type or id_number.strip() or nationality):
+		frappe.throw("You are already at the hotel: to change your ID details, ask at the desk.")
+	if not in_house and (not id_type or not id_number.strip()):
+		frappe.throw("ID type and number are required.")
+	if not in_house and id_type != frappe.db.get_value("Guest", res.guest, "id_type"):
 		from kamra.localization import validate_id_type
 		validate_id_type(res.property, id_type)
 
@@ -758,10 +774,12 @@ def precheckin_submit(token: str, id_type: str, id_number: str,
 	                            "address_proof_file")
 	             if address_image else None)
 	frappe.db.set_value("Guest", res.guest, {
-		"id_type": id_type,
-		"id_number": id_number.strip(),
+		**({} if in_house else {
+			"id_type": id_type,
+			"id_number": id_number.strip(),
+			"nationality": nationality or None,
+		}),
 		"email": email or None,
-		"nationality": nationality or None,
 		"address_line": address_line or None,
 		"city": city or None,
 		**({"id_file": id_file} if id_file else {}),
@@ -777,6 +795,9 @@ def precheckin_submit(token: str, id_type: str, id_number: str,
 	})
 	if occupants:
 		_merge_precheckin_occupants(res, occupants)
+	if id_file:
+		from kamra.localization import guest_document_changed
+		guest_document_changed(guest=res.guest)
 
 	from kamra.savings import log_action
 	log_action(
@@ -1107,6 +1128,18 @@ def _hold_is_live(res) -> bool:
 	            and get_datetime(res.hold_expires_on) > now_datetime())
 
 
+def _deposit_left(res) -> float:
+	"""What is left of the advance the booking page asked for, never more than
+	what is left to pay on the booking now."""
+	from kamra.api import stay_due
+
+	left = round(float(res.advance_due or 0) - float(res.advance_paid or 0), 2)
+	if left <= 0:
+		return left
+	due = stay_due(res.name)
+	return left if due is None else min(left, due)
+
+
 def _guest_folio(reservation: str):
 	return frappe.db.get_value(
 		"Folio", {"reservation": reservation, "folio_type": "Guest"},
@@ -1408,9 +1441,12 @@ def booking_payment_link(token: str, return_url: str = "") -> dict:
 	own link when it is for what is left of the deposit, else a new one."""
 	res = _res_by_status_token(token)
 	_return_url(return_url, token)  # an unlisted origin is refused before anything
-	left = round(float(res.advance_due or 0) - float(res.advance_paid or 0), 2)
+	left = _deposit_left(res)
 	if not _hold_is_live(res) or left <= 0:
 		frappe.throw(frappe._("This booking is no longer waiting for a payment."))
+	from kamra.payments import unsettled_payment
+	if unsettled_payment(res.name)["state"] in ("paid", "pending"):
+		frappe.throw(frappe._("A payment for this booking is already being processed."))
 	folio = _guest_folio(res.name)
 	if folio and folio.payment_link_url and abs(float(folio.payment_link_amount or 0) - left) < 0.005:
 		url = folio.payment_link_url

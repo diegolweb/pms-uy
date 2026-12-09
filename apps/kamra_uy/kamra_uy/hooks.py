@@ -12,15 +12,21 @@ required_apps = ["kamra"]
 # después de kamra, así que este reclama «Uruguay» (vendor/kamra/kamra/hooks.py, kamra_localization).
 kamra_localization = {"Uruguay": "kamra_uy.localization.uruguay"}
 
+# HR-444: la reserva que se suelta con el pago del huésped sin aprobar: su correo (kamra.reservation_state)
+kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
+
 # HR-332: la reserva que toma recepción sin pagar queda en «Pago pendiente» y vence sola como la de la web
 # (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). HR-437 (el fundador, 07-12, en vez de
 # los 120 minutos de H3 de D-HR-65): la hecha a mano espera el pago 24 horas (desk_hold_minutes, 1440); la de la web sigue
-# con la retención de la propiedad (hold_minutes, 120). Son los valores por defecto de las propiedades del sitio; lo que
+# con la retención de la propiedad (hold_minutes, 120). HR-456 (D-HR-122): esas 24 horas son lo que vale TODO enlace que
+# manda el hotel y cuentan desde que se manda (kamra.payments.link_sent); sin enlace mandado no vence. HR-456 (D-HR-123):
+# a quien pagó toda la estadía y no llega la primera noche se le guarda un día más (hold_paid_arrivals). Son los valores por defecto de las propiedades del sitio; lo que
 # una guarde en Ajustes manda (vendor/kamra/kamra/settings.py, kamra_setting_defaults).
 # HR-426 (D-426-3): Kamra 2.8.6 aplica por primera vez el tope de devolución en efectivo por cajero (max_cash_refund,
 # 5000 por defecto; 0 = sin tope) y recepción no es supervisora: el hotel sigue sin tope, como hasta la 2.8.2. Los
 # Cashier y Property Setting que ya guardaban el 5000 de antes (sin efecto) los pone a 0 el parche sin_tope_efectivo.
-kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1, "desk_hold_minutes": 1440, "max_cash_refund": 0}
+kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1, "desk_hold_minutes": 1440, "hold_paid_arrivals": 1,
+                          "max_cash_refund": 0}
 
 # Campos propios (tasas de IVA de la propiedad, país de residencia del huésped) y las opciones de modo de pago que
 # añaden «Tarjeta local» y «Tarjeta extranjera». Solo lo del módulo Kamra UY: nunca lo de otra app.
@@ -175,6 +181,7 @@ extend_bootinfo = ["kamra_uy.health.sentry.extend_bootinfo"]
 # HR-236: la constancia del MINTUR de la agencia de viajes, en la Corporate Account (kamra_uy/fiscal/agency.py)
 # HR-374: cuándo salió el aviso de cancelación al huésped, en la Reservation (kamra_uy/notifications/cancelada.py)
 # HR-427: el correo de quien paga «Pagar tu reserva» sin correo del huésped, en el Folio (kamra_uy/payments/link_page.py)
+# HR-447: la copia del documento se guarda con la factura, en cada despliegue (kamra_uy/fiscal/retention.py)
 after_install = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
                  "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
@@ -182,7 +189,8 @@ after_install = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.
 after_migrate = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
                  "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
-                 "kamra_uy.notifications.cancelada.ensure_fields"]
+                 "kamra_uy.notifications.cancelada.ensure_fields",
+                 "kamra_uy.fiscal.retention.keep_documents"]
 
 # El IVA del residente al reservar (HR-266, D-HR-47): book de la página pública (la de la web y la de /book de Kamra)
 # pide en Uruguay la residencia declarada y cobra con ella el IVA de cada noche, y booking_status lleva su desglose

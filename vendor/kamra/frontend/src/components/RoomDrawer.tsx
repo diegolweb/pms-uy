@@ -302,9 +302,11 @@ function StatusTab({
         reason: k.reason,
         note: note.trim() || undefined,
       })
-      // a broken room is also flagged for housekeeping when the hold starts today
-      if (k.id === "ooo" && from <= today && d.can.supervise && status !== "Out of Order") {
-        await setHousekeepingStatus(d.room.name, "Out of Order")
+      // the hold's own dates take the room off sale. "Out of Order" has none:
+      // with it the room would stay closed on every other night too. After the
+      // repairs it needs a clean
+      if (k.id === "ooo" && from <= today && d.can.supervise && status !== "Dirty") {
+        await setHousekeepingStatus(d.room.name, "Dirty")
       }
       setFormOpen(false)
       setNote("")

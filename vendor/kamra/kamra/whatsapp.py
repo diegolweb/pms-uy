@@ -523,6 +523,11 @@ def send_payment_request(reservation: str, amount, note: str = "") -> dict:
 		guest=res.guest, reservation=res.name)
 	if link:
 		out["payment_link"] = link
+	# the guest's time to pay counts only from a message that went out
+	if link and out.get("sent"):
+		from kamra.payments import link_sent
+		link_sent(frappe.db.get_value("Folio", {"reservation": res.name, "folio_type": "Guest",
+		                                        "status": "Open"}, "payment_link_id"))
 	return out
 
 

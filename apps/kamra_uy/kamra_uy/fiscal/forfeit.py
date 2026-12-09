@@ -5,7 +5,7 @@ servicio, así que no hay exportación). Al huésped que no vino no se le cobra 
 
 Qué es lo retenido: el mínimo entre los cargos de política que Kamra asentó en la cuenta («Cancellation fee (…)»,
 «No-show charge (…)» y «Forfeited advance (no-show)», con sus impuestos y sin los anulados) y lo pagado neto de
-devoluciones. Kamra asienta esos cargos con el IVA de la habitación (kamra.folio.post_policy_fee, `_room_gst`) y no deja
+devoluciones. Kamra asienta esos cargos con el IVA de las noches, una línea por tasa (kamra.folio.fee_lines), y no deja
 cambiarlo desde la localización: el comprobante se calcula aquí, con la línea `forfeit` que decide el motor de IVA
 (determineIva; la regla es de core, HR-344), y Kamra no se toca.
 
@@ -241,11 +241,14 @@ def _buyer(res) -> dict:
 	frappe, connector = _frappe(), _connector()
 	g = frappe._dict()
 	if res.get("guest"):
-		g = frappe.db.get_value("Guest", res.guest, ["full_name", "id_type", "id_number", "uy_document_country"],
+		g = frappe.db.get_value("Guest", res.guest, ["full_name", "id_type", "id_number", "uy_document_country",
+		                                             "nationality"],
 		                        as_dict=True) or frappe._dict()
-	# el documento lleva el país que lo emitió, nunca el de residencia (HR-346, como connector._buyer); sin el del
-	# huésped, el de quien pagó por Mercado Pago (HR-360, payments/payer.py)
-	doc = model.document(g.id_type, g.id_number, connector._iso(g.uy_document_country)) or payer.document(res)
+	# el documento lleva el país que lo emitió, nunca el de residencia (HR-346), y se decide como en la estancia
+	# (connector.guest_document_country, HR-447); sin él, el de quien pagó por Mercado Pago (HR-360, payments/payer.py)
+	country = connector.guest_document_country(g, res)
+	doc = model.document(g.id_type, connector._full_number(g.id_number, res.name), country) if country else None
+	doc = doc or payer.document(res)
 	rut, name = None, g.full_name or res.get("guest_name")
 	if res.get("company"):
 		company = frappe.db.get_value("Corporate Account", res.company, ["company_name", "gstin"], as_dict=True)

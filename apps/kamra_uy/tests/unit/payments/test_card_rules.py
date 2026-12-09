@@ -17,6 +17,7 @@ from kamra_uy.pure.payments import (
     card_payment_request,
     card_result,
     core_error_is_logged,
+    unsettled,
     wallet_idempotency_key,
 )
 
@@ -163,7 +164,7 @@ def test_the_error_never_carries_the_token_or_the_document() -> None:
 
 def test_the_codes_the_web_translates() -> None:
     assert CARD_CODES == ("hold_expired", "link_not_payable", "card_not_enabled", "too_many_attempts", "charge_changed",
-                          "unavailable", "invalid")
+                          "payment_in_process", "unavailable", "invalid")
 
 
 @pytest.mark.parametrize("code", ["link_not_payable", "card_not_enabled", "too_many_attempts", "charge_changed"])
@@ -237,3 +238,15 @@ def test_a_reply_without_a_known_status_is_unavailable() -> None:
     assert card_result({"payment_id": "p-4", "status": "weird"})["code"] == "unavailable"
     assert card_result({}) == {"status": "error", "status_detail": None, "payment_id": None, "provider_payment_id": None,
                                "three_ds": None, "code": "unavailable"}
+
+
+@pytest.mark.parametrize("link,expected", [
+    (None, (False, False)),
+    ({"pending_payment": None}, (False, False)),
+    ({"pending_payment": {"payment_id": "p", "since": "x"}}, (True, False)),
+    ({"pending_payment": {"payment_id": "p", "since": "x", "challenge": False}}, (True, False)),
+    ({"pending_payment": {"payment_id": "p", "since": "x", "challenge": True}}, (False, True)),
+])
+def test_a_bank_check_left_halfway_is_not_a_payment_in_process(link, expected) -> None:
+    """HR-455: con una revisión no se cobra otro (HR-444); quien dejó a medias la verificación del banco paga de nuevo."""
+    assert unsettled(link) == expected

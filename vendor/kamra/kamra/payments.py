@@ -34,13 +34,16 @@ def _settings(property: str):
 def create_payment_link(folio_name: str, amount: float | None = None,
                         purpose: str = "Stay bill",
                         return_url: str | None = None, expires_at=None,
-                        guest_page: bool = False) -> dict:
+                        guest_page: bool = False, keep_hold: bool = False) -> dict:
 	"""A link for the folio's balance - or, before arrival, for an explicit
 	amount (a booking deposit), when the folio has no charges yet.
 	`return_url` is where the gateway sends the guest after paying, and
 	`expires_at` (a naive datetime in the system time zone) when the link
 	stops charging, for gateways that take them (see
-	localization.create_gateway_link). `guest_page` (the desk's buttons)
+	localization.create_gateway_link); without it, link_end. `keep_hold` is for
+	a link the guest asks for on a page of their own: the booking's hold goes on
+	as it was. Without it the hold waits until the new link is sent (link_sent).
+	`guest_page` (the desk's buttons)
 	sends the guest to the hotel's own payment page where the gateway's
 	provider offers one; test mode keeps its fake link."""
 	from kamra import localization as loc
@@ -62,10 +65,12 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	# one live link per folio: the open one goes before a new one is asked
 	# for; if the gateway says it was paid meanwhile, nothing new is sent
 	# unless that payment is already on the folio (the balance counts it)
-	for prev in frappe.get_all(RECORD, filters={"folio": folio.name, "state": "Open"},
-	                           pluck="link_id"):
+	sent_at = None
+	for prev, sent in frappe.get_all(RECORD, filters={"folio": folio.name, "state": "Open"},
+	                                 fields=["link_id", "sent_at"], as_list=True):
+		sent_at = sent_at or (sent if keep_hold else None)
 		try:
-			annul_link(prev, state="Replaced")
+			annul_link(prev, state="Replaced", keep_hold=keep_hold)
 		except LinkAlreadyPaid:
 			if _payment_on_folio(folio, pack, settings, prev):
 				frappe.clear_last_message()  # the refusal of the annul: not this request's answer
@@ -73,6 +78,7 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 			frappe.throw(frappe._("The previous link was already paid: check the folio "
 			                      "before sending another."), exc=LinkAlreadyPaid)
 
+	expires_at = expires_at or link_end(folio.property)
 	if settings.test_mode:
 		# local demo: fake link, settle via the webhook simulator
 		link_id = f"plink_TEST{frappe.generate_hash(length=10)}"
@@ -95,7 +101,7 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	folio.db_set("payment_link_id", link_id, update_modified=False)
 	folio.db_set("payment_link_url", url, update_modified=False)
 	folio.db_set("payment_link_amount", amount, update_modified=False)
-	_record_open(folio, link_id, url, amount, currency, purpose)
+	_record_open(folio, link_id, url, amount, currency, purpose, expires_at, sent_at)
 
 	from kamra.savings import log_action
 	log_action("send_payment_link", "Folio", folio.name, folio.property,
@@ -104,6 +110,74 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	           channel="API")
 	return {"url": url, "link_id": link_id, "amount": amount,
 	        "currency": currency, "test_mode": bool(settings.test_mode)}
+
+
+def link_end(property: str):
+	"""When a link the hotel sends now stops charging: desk_hold_minutes from
+	now, the same a desk booking waits for it. None (0 there): the gateway's
+	own expiry."""
+	from frappe.utils import add_to_date, cint
+
+	from kamra.settings import get_setting
+	minutes = cint(get_setting(property, "desk_hold_minutes"))
+	return add_to_date(now_datetime(), minutes=minutes) if minutes else None
+
+
+def link_sent(link_id: str) -> None:
+	"""The hotel sends the guest a link now (emailed, or copied to send it): its
+	time, and that of a booking waiting for its payment, count from here. Only
+	the first time: sending the same link again gives no more time."""
+	from frappe.utils import add_to_date, get_datetime
+
+	row = frappe.db.get_value(RECORD, {"link_id": link_id}, [
+		"name", "state", "sent_at", "creation", "expires_at", "property", "reservation"],
+		as_dict=True, for_update=True)
+	if not row or row.state != "Open" or row.sent_at:
+		return
+	now = now_datetime()
+	if row.expires_at and get_datetime(row.expires_at) <= now:
+		frappe.throw(frappe._("This payment link has expired: create a new one."))
+	values = {"sent_at": now}
+	end = link_end(row.property)
+	# one just made already ends when it should
+	if end and get_datetime(row.creation) < add_to_date(now, minutes=-1) and _extend(row, link_id, end):
+		values["expires_at"] = end
+	frappe.db.set_value(RECORD, row.name, values, update_modified=False)
+	if row.reservation and frappe.db.get_value("Reservation", row.reservation, "status") in (
+			"Pending Payment", "Held"):
+		from kamra.api import _desk_hold_minutes
+		from kamra.reservation_state import hold_expiry
+		frappe.db.set_value("Reservation", row.reservation, {
+			"hold_expires_on": hold_expiry(_desk_hold_minutes(row.property)), "link_reminder_on": None,
+		}, update_modified=False)
+
+
+def _extend(row, link_id: str, end) -> bool:
+	"""Ask the gateway to keep charging a link until `end`. One that cannot, or
+	does not answer, keeps the link's own end; the booking's hold is ours."""
+	from kamra import localization as loc
+
+	try:
+		settings = _settings(row.property)
+		if settings.test_mode:
+			return True
+		return loc.extend_gateway_link(loc.pack_for(row.property), settings, link_id, end)
+	except Exception as error:
+		frappe.clear_last_message()
+		frappe.log_error(title="Payment link not extended when sent", message=type(error).__name__,
+		                 reference_doctype=RECORD, reference_name=row.name)
+		return False
+
+
+def _wait_for_a_new_link(row) -> None:
+	"""A link the hotel had sent can no longer be paid: a booking waiting for
+	that payment is not released until the hotel sends another."""
+	from kamra.link_watch import first_reminder
+
+	if row.sent_at and row.reservation and frappe.db.get_value(
+			"Reservation", row.reservation, "status") in ("Pending Payment", "Held"):
+		frappe.db.set_value("Reservation", row.reservation, {
+			"hold_expires_on": None, "link_reminder_on": first_reminder()}, update_modified=False)
 
 
 def _payment_on_folio(folio, pack, settings, link_id: str) -> bool:
@@ -122,13 +196,14 @@ def _payment_on_folio(folio, pack, settings, link_id: str) -> bool:
 
 
 def _record_open(folio, link_id: str, url: str, amount: float, currency: str,
-                 purpose: str) -> None:
-	"""The record of a link just sent: Open. A gateway never gives the same id
+                 purpose: str, expires_at=None, sent_at=None) -> None:
+	"""The record of a link just made: Open. A gateway never gives the same id
 	twice; if one did, its record is reopened rather than duplicated."""
 	values = {"folio": folio.name, "reservation": folio.reservation,
 	          "property": folio.property, "amount": amount, "currency": currency,
 	          "purpose": purpose, "url": url, "state": "Open", "annulled_by": None,
-	          "annulled_at": None, "late_payment": 0}
+	          "annulled_at": None, "late_payment": 0, "expires_at": expires_at,
+	          "sent_at": sent_at, "lapse_told": 0}
 	name = frappe.db.get_value(RECORD, {"link_id": link_id}, "name")
 	if name:
 		frappe.db.set_value(RECORD, name, values, update_modified=False)
@@ -155,7 +230,7 @@ def _paid_per_gateway(name: str) -> None:
 	frappe.db.after_rollback.add(mark_and_keep)
 
 
-def annul_link(link_id: str, state: str = "Annulled") -> dict:
+def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False) -> dict:
 	"""Take a link out of use: the gateway stops charging it and whoever
 	opens it is told it is no longer valid. `state` is Annulled (the desk did
 	it) or Replaced (a newer link for the same folio). Already annulled or
@@ -163,7 +238,9 @@ def annul_link(link_id: str, state: str = "Annulled") -> dict:
 	that refuses leaves everything as it was. A gateway that cannot annul
 	links refuses the desk's annul; a newer link still replaces the old one
 	here (the gateway keeps it until it expires, as before). A payment that
-	still lands is posted as any other and flagged (settle_payment_link)."""
+	still lands is posted as any other and flagged (settle_payment_link). A
+	booking held for a link that had been sent waits for the next one, with no
+	end (_wait_for_a_new_link), unless `keep_hold`."""
 	from kamra import localization as loc
 
 	name = frappe.db.get_value(RECORD, {"link_id": link_id}, "name")
@@ -189,21 +266,177 @@ def annul_link(link_id: str, state: str = "Annulled") -> dict:
 		frappe.db.set_value("Folio", row.folio, {
 			"payment_link_id": None, "payment_link_url": None, "payment_link_amount": 0,
 		}, update_modified=False)
+	if not keep_hold:
+		_wait_for_a_new_link(row)
 	from kamra.assistant_changes import on_link_annulled
 	on_link_annulled(link_id, state)
 	return row.as_dict()
+
+
+def _site_time(instant):
+	"""An ISO 8601 instant as the naive datetime a field keeps (the site's zone)."""
+	from datetime import datetime
+	from zoneinfo import ZoneInfo
+
+	from frappe.utils import get_system_timezone
+	try:
+		when = datetime.fromisoformat(str(instant).replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	if when.tzinfo is None:
+		return when
+	return when.astimezone(ZoneInfo(get_system_timezone())).replace(tzinfo=None, microsecond=0)
+
+
+def unsettled_payment(reservation: str) -> dict:
+	"""Whether the guest already paid, or is paying, a booking whose money has
+	not reached its folio - asked to the gateway, link by link:
+	{"state": "paid" | "pending" | "silent" | "none", "since"}. paid: the
+	gateway has the money and its event is on the way; pending: it is still
+	reviewing the payment made at `since`; silent: it did not answer, so nobody
+	knows. A gateway that cannot tell how a link stands is "none"."""
+	from kamra import localization as loc
+
+	none = {"state": "none", "since": None}
+	folios = frappe.get_all("Folio", filters={"reservation": reservation, "folio_type": "Guest"},
+	                        pluck="name")
+	rows = frappe.get_all(RECORD, filters={"folio": ("in", folios), "state": ("in", ("Open", "Paid"))},
+	                      fields=["link_id", "folio", "property"], order_by="creation desc") if folios else []
+	if not rows:
+		return none
+	muted = frappe.flags.mute_messages
+	frappe.flags.mute_messages = True
+	try:
+		settings = _settings(rows[0].property)
+		pack = loc.pack_for(rows[0].property)
+		if settings.test_mode or not loc.gateway_tells_link_status(pack, settings.gateway):
+			return none
+	except frappe.ValidationError:
+		return none  # the property no longer takes payments online
+	finally:
+		frappe.flags.mute_messages = muted
+	out = none
+	for row in rows:
+		try:
+			live = loc.gateway_link_status(pack, settings, row.link_id)
+		except Exception:
+			live = None
+		if not live:
+			out = {"state": "silent", "since": None}
+			continue
+		if live.get("status") == "paid":
+			reference = live.get("reference")
+			if reference and frappe.db.exists("Folio Payment", {"parenttype": "Folio", "parent": row.folio,
+			                                                    "reference": reference}):
+				continue
+			return {"state": "paid", "since": None}
+		if live.get("pending_since"):
+			return {"state": "pending", "since": _site_time(live["pending_since"])}
+	return out
+
+
+def annul_outdated_links(res, was_total, *, refuse: bool = False) -> dict:
+	"""A booking whose total just changed (`was_total` is what it was): its
+	open links that ask for an amount that is no longer the right one - neither
+	what is left to pay nor the deposit still due - are annulled, as a total set
+	by hand annuls them. Call it last: the gateway cannot be rolled back.
+
+	`refuse` is for a change the desk is making: a link the gateway says was
+	paid, or a gateway that does not answer, raises and the change is undone.
+	Without it (a platform's change, a check-in) the change stands and the desk
+	is told what could not be annulled.
+	{"annulled": [amounts], "notice": what the desk should read | None}"""
+	from frappe.utils import flt
+
+	from kamra.api import _DEPOSIT_STATUSES, _deposit_state, _open_stay_links, stay_due
+	from kamra.localization import money_text
+	out = {"annulled": [], "notice": None}
+	if abs(flt(res.amount_after_tax) - flt(was_total)) < 0.005:
+		return out
+	links = _open_stay_links(res.name)
+	if not links:
+		return out
+
+	def shown(amount) -> str:
+		return money_text(res.property, amount)
+
+	due = stay_due(res.name)
+	right = [] if due is None else [due]
+	if res.status in _DEPOSIT_STATUSES:
+		deposit = flt(_deposit_state(res)["due"])
+		if deposit > 0 and (due is None or deposit <= due):
+			right.append(deposit)
+	lines = []
+	for link in links:
+		if any(abs(link["amount"] - amount) < 0.005 for amount in right):
+			continue
+		try:
+			annul_link(link["link_id"])
+		except LinkAlreadyPaid:
+			frappe.clear_last_message()  # the gateway's words: the desk reads its own
+			text = frappe._("The link of {0} was already paid: nothing was changed. Wait for the "
+			                "payment to show on the booking and look at it again.").format(shown(link["amount"]))
+			if refuse:
+				frappe.throw(text, exc=LinkAlreadyPaid)
+			lines.append(frappe._("The link of {0} was already paid with the amount before this "
+			                      "change.").format(shown(link["amount"])))
+			continue
+		except Exception:
+			if refuse:
+				raise
+			frappe.clear_last_message()
+			lines.append(frappe._("The payment link of {0} could not be annulled: annul it on the "
+			                      "booking.").format(shown(link["amount"])))
+			continue
+		out["annulled"].append(link["amount"])
+		lines.append(frappe._("Payment link of {0} annulled.").format(shown(link["amount"])))
+	if not lines:
+		return out
+	if out["annulled"] and due:
+		lines.append(frappe._("The booking changed and {0} is left to pay: send a new link.").format(shown(due)))
+	out["notice"] = " ".join(lines)
+	res.add_comment("Comment", out["notice"])
+	if not refuse:
+		from kamra.notifications import record
+		record(res.property, "front-desk", f"{res.name}: {out['notice']}", doctype="Reservation",
+		       name=res.name, route=f"/reservations?open={res.name}")
+	return out
+
+
+def folio_account(folio) -> dict | None:
+	"""{"total", "paid", "due"} of a folio's bill now. The stay's guest bill is
+	the booking's (api.stay_account) until it ends; None when it cannot be told
+	(a folio with nothing on it yet that is not a booking's own)."""
+	from frappe.utils import flt
+
+	if folio.reservation and folio.folio_type == "Guest":
+		if frappe.db.get_value("Reservation", folio.reservation, "status") not in (
+				"Checked Out", "No Show", "Cancelled"):
+			from kamra.api import stay_account
+			return stay_account(folio.reservation)
+	elif not folio.get("charges"):
+		return None
+	return {"total": round(flt(folio.grand_total), 2), "paid": round(flt(folio.payments_total), 2),
+	        "due": max(0.0, flt(folio.balance))}
+
+
+def most_a_link_may_charge(folio) -> float | None:
+	"""What is left to pay on a folio's bill now (folio_account): a link never
+	takes more. None when it cannot be told."""
+	account = folio_account(folio)
+	return account["due"] if account else None
 
 
 def booking_deposit_link(reservation: str, amount: float,
                          return_url: str | None = None) -> dict:
 	"""A link for a booking's deposit on its guest folio (opened if it has
 	none yet), as the desk's deposit link - for callers that send the guest
-	back to a page of their own."""
+	back to a page of their own. It ends with the booking's hold."""
 	from kamra.folio import open_folio
 
-	return create_payment_link(open_folio(frappe.get_doc("Reservation", reservation)),
-	                           amount=amount, purpose="Booking deposit",
-	                           return_url=return_url)
+	res = frappe.get_doc("Reservation", reservation)
+	return create_payment_link(open_folio(res), amount=amount, purpose="Booking deposit",
+	                           return_url=return_url, expires_at=res.hold_expires_on, keep_hold=True)
 
 
 def settle_payment_link(folio_name: str, link_id: str, amount: float,
@@ -459,7 +692,9 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 	With an idempotency key (one per refund the desk asks, kept on its
 	retries) a repeat - a double press, a retry after a lost answer - gets
 	the first answer back, with "idempotent_replay", and the gateway is not
-	asked again. A refused refund is not remembered: asking again asks."""
+	asked again. A refused refund is not remembered: asking again asks. A
+	provider whose refund() takes `idempotency_key` gets it too, so a retry
+	that does reach the gateway is the same refund there."""
 	from kamra import localization as loc
 
 	amount = float(amount)
@@ -492,8 +727,9 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 	refund = getattr(provider, "refund", None)
 	if not callable(refund):
 		loc._not_offered(frappe._("Refunds through {0}").format(settings.gateway))
+	extra = {"idempotency_key": key} if key and loc._takes(refund, "idempotency_key") else {}
 	out = refund(settings, reference=reference, amount=amount,
-	             reason=reason.strip())
+	             reason=reason.strip(), **extra)
 	if replay_key and (out or {}).get("status") != "rejected":
 		frappe.cache.set_value(replay_key, dict(out or {}),
 		                       expires_in_sec=REFUND_REPLAY_SECONDS)

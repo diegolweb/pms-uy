@@ -36,6 +36,7 @@ class TestTaxResidence(AuditTestCase):
 		self.assertIsNone(loc.guest_residence(generic, "RES-X"))
 		quote = {"amount_after_tax": 100}
 		self.assertIs(loc.quote_residence(generic, quote, "1", {}), quote)
+		self.assertIs(loc.quote_stay(generic, quote, object()), quote)
 		loc.residence_on_new_booking(generic, object(), "1")  # nothing to do, nothing raised
 		loc.save_residence_country(generic, "G-X", "Uruguay")
 		with self.assertRaises(frappe.ValidationError):

@@ -686,6 +686,7 @@ This check-in link is not valid anymore.,Este enlace de check-in ya no es válid
 The ID photo is too large - please retake it.,La foto del documento es demasiado grande: vuelva a sacarla.
 ID type and number are required.,El tipo y el número de documento son obligatorios.
 Check-in details were already verified by the desk.,Recepción ya verificó los datos del check-in.
+"You are already at the hotel: to change your ID details, ask at the desk.","Ya estás en el hotel: para cambiar los datos de tu documento de identidad, pídelo en recepción."
 Please accept the registration declaration to sign.,Acepte la declaración de registro para firmar.
 The desk has already verified your check-in details.,Recepción ya verificó sus datos de check-in.
 Laundry pickup is available once you're checked in.,El retiro de lavandería está disponible cuando hayas hecho el check-in.
@@ -1741,3 +1742,30 @@ Total changed from {0} to {1}.,Total cambiado de {0} a {1}.
 Reason: {0},Motivo: {0}
 Payment link of {0} annulled.,Enlace de pago de {0} anulado.
 {0} changed this booking: the total set by hand ({1}) is no longer valid; it is now {2}.,{0} modificó esta reserva: el total puesto a mano ({1}) ya no vale; ahora es {2}.
+{0} cancelled this booking and the guest is in house: the stay goes on. Talk to the guest and settle it with the platform.,{0} canceló esta reserva y el huésped está alojado: la estadía sigue. Hable con el huésped y resuélvalo con la plataforma.
+"{0} changed this booking and room {1} is taken on the new dates: it stays confirmed as {2}, without a room number. Assign it one.","{0} modificó esta reserva y la habitación {1} está ocupada en las fechas nuevas: sigue confirmada en {2}, sin número de habitación. Asígnele una."
+"{0} changed this booking and there is no room left for it: it is now in Booking requests. Find it a room, or settle it with the platform.",{0} modificó esta reserva y no queda sitio para ella: está en «Solicitudes de reserva». Búsquele habitación o resuélvalo con la plataforma.
+OVERBOOKED ({0}).,SOBREVENTA ({0}).
+"{0} changed the stay of {1}, in house in room {2}: it now ends on {3}.","{0} modificó la estadía de {1}, en la habitación {2}: ahora sale el {3}."
+Booking {0} had that room and now has room {1}.,La reserva {0} tenía esa habitación y pasa a la {1}.
+Booking {0} had that room and is left without one: find it another.,La reserva {0} tenía esa habitación y queda sin número: búsquele otra.
+Find a room of another type for one of the arrivals.,Busque una habitación de otra categoría para una de las llegadas.
+{0} changed this stay in another currency: its price was left as it was. Check it.,{0} modificó esta estadía en otra moneda: el precio se dejó como estaba. Revíselo.
+{0} changed this booking to {1} and the guest is in house in room {2}: the guest stays there. Move them if it was agreed.,{0} cambió esta reserva a {1} y el huésped está alojado en la {2}: sigue ahí. Cámbielo de habitación si se acordó.
+{0} changed this booking to {1}: it has no room number now. Assign it one.,{0} cambió esta reserva a {1}: quedó sin número de habitación. Asígnele una.
+{0} sold booking {1} and it could not be entered: enter it by hand with that booking reference.,{0} vendió la reserva {1} y no pudo entrar: cárguela a mano con ese número de reserva.
+{0} cancelled booking {1} and it could not be cancelled here: cancel it by hand.,{0} canceló la reserva {1} y aquí no se pudo cancelar: cancélela a mano.
+{0} changed booking {1} and the change could not be entered: check the booking against the platform and correct it by hand.,{0} modificó la reserva {1} y el cambio no pudo entrar: compárela con la plataforma y corríjala a mano.
+The link of {0} was already paid: nothing was changed. Wait for the payment to show on the booking and look at it again.,El enlace de {0} ya se pagó: no se cambió nada. Espera a que el pago aparezca en la reserva y vuelve a mirarla.
+The link of {0} was already paid with the amount before this change.,El enlace de {0} ya se pagó con el importe de antes de este cambio.
+The payment link of {0} could not be annulled: annul it on the booking.,El enlace de pago de {0} no se pudo anular: anúlalo en la reserva.
+The booking changed and {0} is left to pay: send a new link.,La reserva cambió y quedan por pagar {0}: manda otro enlace.
+Released: the guest's payment was not approved in time. Its payment link was annulled.,Reserva cancelada: el pago del huésped no se aprobó a tiempo. Su enlace de pago quedó anulado.
+Only {0} is left to pay on this booking.,En esta reserva solo quedan por pagar {0}.
+A payment for this booking is already being processed.,Ya hay un pago de esta reserva en proceso.
+"The guest already paid online, but the payment has not reached the booking. The room is kept: do not charge the guest again and tell the manager.","El huésped ya pagó en línea, pero el pago no llegó a la reserva. La habitación se guarda: no le cobres otra vez y avisa a administración."
+"The arrival date has passed and the booking is still unpaid, with no payment link: it is holding the room. Confirm it or cancel it: it is not cancelled on its own.","La fecha de llegada ya pasó y la reserva sigue sin pagar y sin enlace de pago: ocupa la habitación. Confírmala o cancélala: sola no se cancela."
+"The guest has no payment link to pay with. Send it, or confirm or cancel the booking: it is not cancelled on its own.","El huésped no tiene un enlace para pagar. Mándaselo, o confirma o cancela la reserva: sola no se cancela."
+"The payment link sent to this {0} guest expired unpaid. The booking stays as it is: send another link, or sort it out on the platform.","El enlace de pago de este huésped de {0} venció sin pagar. La reserva sigue igual: manda otro enlace o resuélvelo en la plataforma."
+"The link is valid for {0} hours.","El enlace vale {0} horas."
+"This payment link has expired: create a new one.","Este enlace de pago venció: crea uno nuevo."

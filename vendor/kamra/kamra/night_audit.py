@@ -1943,15 +1943,17 @@ def no_show_preview(reservation: str):
 	what is already paid, and the credit left for the guest afterwards with
 	the property's default for it (refund or keep)."""
 	from kamra import no_show
-	from kamra.folio import _room_gst, policy_fee
+	from kamra.folio import fee_total, policy_fee, stay_lines
 	res, _bd = _no_show_target(reservation)
 	pol = no_show.policy(res.property)
 	d = no_show.fee_decision(res, pol)
 	fee = flt(policy_fee(res, pol.charge), 2) if d.fee == "charge" else 0.0
-	fee_total = flt(fee * (1 + flt(_room_gst(res)) / 100), 2) if fee else 0.0
-	balance = flt(frappe.db.get_value(
+	charged = fee_total(res, pol.charge) if d.fee == "charge" else 0.0
+	folio, balance = frappe.db.get_value(
 		"Folio", {"reservation": res.name, "folio_type": "Guest",
-		          "status": ("!=", "Closed")}, "balance") or 0)
+		          "status": ("!=", "Closed")}, ["name", "balance"]) or (None, 0)
+	# the voucher, cleaning and pet lines go with the stay (void_stay_lines)
+	balance = flt(balance) - sum(flt(x.total) for x in stay_lines(res.name) if x.folio == folio)
 	paid = flt(frappe.db.sql(
 		"""SELECT COALESCE(SUM(fp.amount), 0) FROM `tabFolio Payment` fp
 		   JOIN `tabFolio` f ON fp.parent = f.name
@@ -1961,9 +1963,9 @@ def no_show_preview(reservation: str):
 		"reservation": res.name, "guest_name": res.guest_name,
 		"check_in_date": str(res.check_in_date),
 		"fee": d.fee, "fee_reason": d.reason, "fee_basis": pol.charge,
-		"fee_amount": fee, "fee_total": fee_total,
+		"fee_amount": fee, "fee_total": charged,
 		"paid": paid,
-		"credit_after": flt(max(0.0, -(balance + fee_total)), 2),
+		"credit_after": flt(max(0.0, -(balance + charged)), 2),
 		"credit_default": _credit_default(res.property),
 	}
 

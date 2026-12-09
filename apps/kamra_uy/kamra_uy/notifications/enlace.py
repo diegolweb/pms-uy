@@ -43,9 +43,12 @@ PENDIENTE = "pending"  # el estado de core de un enlace que todavía cobra (serv
 def email_payment_link(link_id: str, reservation: str | None = None, folio: str | None = None) -> dict:
 	"""`kamra.api.email_payment_link` con la marca: UN correo al huésped de la reserva con ESE enlace."""
 	from kamra import api
+	from kamra.payments import RECORD, link_sent
 
 	link = api.payment_link_to_email(link_id, reservation, folio)
 	_pendiente_en_core(link)
+	link_sent(link_id)  # HR-456: las 24 horas, la del enlace y la de la reserva, cuentan desde aquí
+	link["vence"] = frappe.db.get_value(RECORD, {"link_id": link["link_id"]}, "expires_at")
 	res = link["reservation"]
 	mail = compose(res, link)
 	try:
@@ -93,6 +96,8 @@ def compose(res, link: dict) -> dict:
 		# el importe del enlace con la moneda de la propiedad, como lo enseña el panel
 		"importe": formato.importe(link["amount"], link["currency"], idioma),
 		"url": link["url"],
+		"vence": link.get("vence"),
+		"espera_pago": res.status in ("Pending Payment", "Held"),
 		"telefono": (prop.phone or "").strip(),
 		"correo": (prop.email or "").strip(),
 	}
@@ -100,6 +105,18 @@ def compose(res, link: dict) -> dict:
 	return {"to": link["email"], "subject": subject, "message": correo.envolver(html, idioma),
 	        "sender": confirmation.sender(prop), "reply_to": datos["correo"] or None, "idioma": idioma,
 	        "texto": confirmation.texto_si_plataforma(res, render(datos, idioma, en_texto=True)[1], idioma)}
+
+
+def _plazo(datos: dict, e: dict, idioma: str) -> str:
+	"""Hasta cuándo vale el enlace (HR-456) y, si la reserva espera ese pago, que sin él se cancela."""
+	if not datos.get("vence"):
+		return ""
+	vence = frappe.utils.get_datetime(datos["vence"])
+	fecha = formato.fecha_corta(vence.date(), idioma)
+	texto = e["vence"].format(fecha=fecha if idioma == "en" else fecha.lower(), hora=formato.hora(vence.time()))
+	if datos.get("espera_pago"):
+		texto += " " + e["sin_pagar"]
+	return f"<p>{escape(texto)}</p>"
 
 
 def render(datos: dict, idioma: str, en_texto: bool = False) -> tuple[str, str]:
@@ -122,6 +139,7 @@ def render(datos: dict, idioma: str, en_texto: bool = False) -> tuple[str, str]:
 		'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
 		'style="border-collapse:collapse;margin:16px 0 8px 0;">'
 		+ "".join(confirmation._fila(r, v) for r, v in filas if v) + "</table>",
+		_plazo(datos, e, idioma),
 		correo.boton(e["boton"], datos["url"]),
 		"" if en_texto else (f'<p data-enlace style="word-break:break-all;">{escape(e["enlace"])}<br>'
 		                     f'{correo.enlace(datos["url"], datos["url"])}</p>'),

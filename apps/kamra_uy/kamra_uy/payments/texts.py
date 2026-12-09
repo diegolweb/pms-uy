@@ -12,6 +12,12 @@ LINK_FAILED = "No se pudo crear el enlace: {reason}."
 CURRENCY = "Solo se puede cobrar en pesos o en dólares."
 REFUND_REJECTED = "Mercado Pago rechazó la devolución: {reason}."
 REFUND_REQUESTED = "Devolución pedida a Mercado Pago. Aparecerá en el folio cuando la confirme."
+# HR-444: Mercado Pago no contestó o la deja en proceso; core la termina solo, una vez
+REFUND_PENDING = "Se está devolviendo: aparecerá en el folio cuando Mercado Pago la confirme. No la repitas."
+# HR-444: no contestó el servicio de cobros; repetir la misma usa la misma clave
+REFUND_UNANSWERED = (
+    "No hubo respuesta y la devolución puede estar en camino. Vuelve a pedirla por el mismo importe: no sale dos veces."
+)
 # HR-429: anular un enlace que el huésped ya pagó (o crear otro encima)
 LINK_ALREADY_PAID = "Este enlace ya se pagó: el pago aparecerá en el folio en unos segundos."
 
@@ -28,6 +34,7 @@ REVIEW_BODY = (
 KIND_PAYMENT = "un cobro"
 KIND_REFUND = "una devolución"
 KIND_CHARGEBACK = "un contracargo"
+KIND_REFUND_REJECTED = "una devolución que no se hizo"
 ACTION_FOLIO_CLOSED = "el folio está cerrado: regístralo con una nota de crédito en un folio nuevo."
 ACTION_CHARGEBACK = "revisa el contracargo en el panel de Mercado Pago."
 ACTION_CURRENCY = "la moneda del movimiento no es la de la propiedad: asiéntalo a mano con su tipo de cambio."
@@ -38,6 +45,12 @@ ACTION_ANNULLED_LINK = (
     "el enlace nuevo, devuelve uno de los dos desde el folio."
 )
 ACTION_LATE_PAYMENT = (
-    "la reserva ya estaba cancelada cuando llegó el pago (por ejemplo, venció la retención): si hay disponibilidad, "
-    "reactívala a mano; si no, devuelve el pago desde el folio."
+    "la reserva ya estaba cancelada y no se puede reactivar: devuelve el pago desde el folio y, si hay lugar, haz una "
+    "reserva nueva."
 )
+# HR-444
+ACTION_SECOND_PAYMENT = (
+    "el huésped pagó dos veces el mismo enlace: los dos cobros están en el folio. Devuelve uno de los dos desde el folio."
+)
+ACTION_REFUND_REJECTED = "el dinero no salió: vuelve a pedir la devolución desde el folio."
+BELL = "{reservation}: {kind} de Mercado Pago para revisar ({amount}): {action}"

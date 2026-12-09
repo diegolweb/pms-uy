@@ -21,7 +21,8 @@ existing pack keeps working untouched:
 Optional country integrations - absent means "not offered in this country",
 and the accessors refuse rather than fall back to another country's:
   PAYMENT_GATEWAYS = [...]; payment_provider(gateway) -> module
-    (the module may offer cancel_link(settings, link_id) and
+    (the module may offer cancel_link(settings, link_id),
+     extend_link(settings, link_id, expires_at) and
      link_status(settings, link_id) -> {status, expires_at, reference} | None)
   tax_return_rows(property, from_date, to_date) -> list[dict]
   verify_tax_id(property, tax_id, business_name) -> dict
@@ -184,6 +185,13 @@ def invoice_language(prop_doc) -> str:
 	return (language.replace("_", "-").split("-")[0] or "en").lower()
 
 
+def desk_language(property: str) -> str:
+	"""The language the front desk is written to from a background job, where
+	no user's language applies: the pack's DESK_LANGUAGE, else the bills'."""
+	return getattr(pack_for(property), "DESK_LANGUAGE", None) or invoice_language(
+		frappe.get_cached_doc("Property", property))
+
+
 def amount_in_words(pack, prop_doc, amount) -> str:
 	"""The invoice's amount in words. The pack's own speller if it has one;
 	else num2words in the bill's language; else Kamra's English speller."""
@@ -326,13 +334,26 @@ def front_desk_vocabulary(pack) -> dict:
 #        "declared": "resident" | "non_resident" | None,   said at booking
 #        "country": "<Country>" | None,    the guest's country of residence
 #        "can_declare": bool,              still before check-in
-#        "missing": bool}                  check-in cannot go on without it
+#        "missing": bool,                  check-in cannot go on without it
+#        "photo_missing_tax": float | None}    the tax the stay carries only
+#                                          because the photo of the document
+#                                          is not on file (optional)
 #   declare_residence(reservation, resident: bool)    an existing booking
 #   residence_on_new_booking(doc, resident: bool)     a booking being made
 #   quote_residence(quote, resident: bool, inputs) -> quote    (get_quote)
 #   save_residence_country(guest, country)            at check-in
 #
 # A pack without them never asks: the desk screens show nothing.
+#
+# A pack that changes the tax of a booking's nights when it is saved also
+# implements
+#
+#   quote_stay(quote, res) -> quote    a booking being priced again
+#
+# with that tax already on each night (`nightly`) and in the amounts, so the
+# total the desk is shown before a change is the one the save leaves. `res`
+# is the Reservation with its new dates or room on it and its old nights. It
+# runs while the desk types: nothing is written and no service is asked.
 #
 # What the question is about is the pack's RESIDENCE_BASIS: "residence"
 # (the default: where the guest lives) or "document" (the country that
@@ -388,9 +409,30 @@ def quote_residence(pack, quote, tax_resident, inputs: dict):
 	return pack.quote_residence(quote, resident, inputs)
 
 
+def quote_stay(pack, quote: dict, res) -> dict:
+	taxed = getattr(pack, "quote_stay", None)
+	return taxed(quote, res) if callable(taxed) else quote
+
+
 def save_residence_country(pack, guest: str, country: str) -> None:
 	if asks_residence(pack) and (country or "").strip():
 		pack.save_residence_country(guest, country)
+
+
+def guest_document_changed(guest: str | None = None, reservation: str | None = None) -> None:
+	"""The guest's ID, or the photo of it, was just written (a plain write: no
+	document event runs). Tell the pack of each stay in house it belongs to:
+	the stay's, or every stay of that guest. A pack whose tax or invoice goes
+	by the document implements guest_document_changed(reservation) and puts
+	both right; it must not raise."""
+	filters = {"name": reservation} if reservation else {"guest": guest}
+	if not (reservation or guest):
+		return
+	for stay in frappe.get_all("Reservation", filters={**filters, "status": "Checked In"},
+	                           fields=["name", "property"]):
+		tell = getattr(pack_for(stay.property), "guest_document_changed", None)
+		if callable(tell):
+			tell(stay.name)
 
 
 def financial_year_start(pack, d) -> date:
@@ -563,20 +605,37 @@ def cancel_gateway_link(pack, settings, link_id: str) -> dict:
 	return provider.cancel_link(settings, link_id)
 
 
+def extend_gateway_link(pack, settings, link_id: str, expires_at) -> bool:
+	"""Keep a live link charging until `expires_at` (a naive datetime in the
+	system time zone). False when its provider cannot; its own refusal raises."""
+	provider = _provider(pack, settings.gateway)
+	if not getattr(provider, "extend_link", None):
+		return False
+	provider.extend_link(settings, link_id, expires_at)
+	return True
+
+
 def gateway_cancels_links(pack, gateway: str | None) -> bool:
 	"""Whether the gateway's provider can annul a live link (cancel_link)."""
 	return bool(getattr(_provider(pack, gateway), "cancel_link", None))
 
 
 def gateway_link_status(pack, settings, link_id: str) -> dict | None:
-	"""What the gateway says of a link now ({status, expires_at, reference}),
-	or None when its provider cannot say. `reference` is the payment it was
-	paid with, named as verify_webhook names it; empty when there is none or
-	the provider does not know."""
+	"""What the gateway says of a link now ({status, expires_at, reference,
+	pending_since}), or None when its provider cannot say or does not answer.
+	`reference` is the payment it was paid with, named as verify_webhook names
+	it; empty when there is none or the provider does not know.
+	`pending_since` (ISO 8601) is when the guest made a payment the gateway
+	has not settled yet (a card in review); empty when there is none."""
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "link_status", None):
 		return None
 	return provider.link_status(settings, link_id)
+
+
+def gateway_tells_link_status(pack, gateway: str | None) -> bool:
+	"""Whether the gateway's provider can say how a link stands (link_status)."""
+	return bool(getattr(_provider(pack, gateway), "link_status", None))
 
 
 def test_gateway_link(pack, gateway: str | None, link_id: str) -> str:

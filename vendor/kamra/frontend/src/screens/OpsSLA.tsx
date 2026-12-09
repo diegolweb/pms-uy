@@ -5,6 +5,7 @@ import { Link } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useT, t as translate } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { Badge } from "../components/ui/badge"
 
@@ -74,20 +75,14 @@ function humanMins(m: number | null): string {
   return h < 24 ? `${h.toFixed(1)} h` : `${(h / 24).toFixed(1)} d`
 }
 
-function isoDaysAgo(days: number): string {
-  const d = new Date()
-  d.setDate(d.getDate() - days)
-  return d.toISOString().slice(0, 10)
-}
-
 function breachTone(pct: number): "rose" | "amber" | "brand" {
   return pct >= 25 ? "rose" : pct >= 10 ? "amber" : "brand"
 }
 
 export default function OpsSLA() {
   const { t } = useT()
-  const [from, setFrom] = useState(isoDaysAgo(30))
-  const [to, setTo] = useState(new Date().toISOString().slice(0, 10))
+  const [from, setFrom] = useState(todayPlus(-30))
+  const [to, setTo] = useState(todayPlus(0))
   const [data, setData] = useState<Sla | null>(null)
   const [error, setError] = useState<string | null>(null)
 

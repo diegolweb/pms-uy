@@ -13,6 +13,7 @@ from frappe.utils import add_to_date, now_datetime
 
 from kamra import payments as kamra_payments
 from kamra.tests.audit_fixtures import ensure_user
+from kamra_uy.core.client import CoreError
 from kamra_uy.payments import payer, texts, webhook
 from kamra_uy.payments.tests.fixtures import (
 	CODE,
@@ -132,6 +133,44 @@ class TestCoreEvent(CobrosCase):
 		self.assertEqual([(r.amount, r.reference, r.mode) for r in refunds],
 		                 [(-100.0, f"refund:{PAY_1}:{body['refund_id']}", "Tarjeta local")])
 
+	def test_two_equal_refunds_on_purpose_are_two_once_the_first_is_known(self):
+		# HR-444: la primera se quedó sin respuesta, pero su aviso ya la apuntó: la segunda, pedida a propósito, sale
+		_, folio = self.booking()
+		self.receive(event("payment.approved", folio))
+		keys, fail, reply = [], [True], {}
+
+		class Core:
+			def __init__(self, *a, **k):
+				pass
+
+			def post(self, path, body, key):
+				keys.append(key)
+				if fail[0]:
+					raise CoreError(None, "upstream_unavailable", "", retryable=True)
+				return {"status": "pending", **reply}
+
+		n = uuid.uuid4().hex
+		self.addCleanup(frappe.cache.delete_value, f"kamra_uy_refund_unanswered:{PAY_1}:30.00")
+		ask = lambda press: kamra_payments.refund_via_gateway(folio, PAY_1, 30, "x", idempotency_key=n + press)  # noqa: E731
+		with patch("kamra_uy.payments.mercadopago.CoreClient", Core), \
+				patch.dict(frappe.conf, {"hr_core_base_url": "http://core.example.com"}):
+			for press, kind in (("a", "payment.refunded"), ("b", "payment.refund_rejected")):
+				fail[0] = True
+				with self.assertRaises(frappe.ValidationError):
+					ask(press)
+				self.receive(event(kind, folio, amount="30.00"))
+			fail[0], reply["refund_id"] = False, str(uuid.uuid4())
+			ask("c")
+			self.assertEqual(len(set(keys)), 3)
+			# el aviso de una que core sí contestó no suelta la clave de la que espera: repetirla no la dobla
+			fail[0] = True
+			with self.assertRaises(frappe.ValidationError):
+				ask("d")
+			self.receive(event("payment.refunded", folio, amount="30.00", refund_id=reply["refund_id"]))
+			fail[0], reply["refund_id"] = False, str(uuid.uuid4())
+			ask("e")
+			self.assertEqual(keys[4], keys[3])
+
 	def test_a_total_refund_returns_the_whole_payment(self):
 		res, folio = self.booking()
 		self.receive(event("payment.approved", folio))
@@ -216,6 +255,32 @@ class TestCoreEvent(CobrosCase):
 		self.assertIn(texts.ACTION_ANNULLED_LINK, quopri.decodestring(raw.encode()).decode("utf-8", "replace"))
 		self.assertEqual(self.receive(event("payment.approved", folio))["status"], "Duplicate")
 
+	def bells(self, folio: str) -> list[str]:
+		return frappe.get_all("Kamra Notification", {"reference_name": folio, "module": "front-desk"}, pluck="subject")
+
+	def test_a_second_payment_of_the_same_link_is_posted_and_the_desk_is_told(self):
+		# HR-444 (B-2): el dinero entró dos veces; nunca «Applied» en silencio
+		_, folio = self.booking("Held")
+		first = event("payment.approved", folio)
+		self.assertEqual(self.receive(first)["status"], "Applied")
+		self.assertEqual(self.bells(folio), [])
+		second = event("payment.approved", folio, payment_id="7a2b0c11-1111-4222-8333-5555555559aa",
+		               already_paid_by=first["payment_id"])
+		self.assertEqual(self.receive(second)["status"], "Needs attention")
+		self.assertEqual(len(self.rows(folio)), 2)
+		self.assertTrue(self.stored(second).detail.startswith("second payment of the same link: posted"))
+		(bell,) = self.bells(folio)
+		self.assertIn("pagó dos veces", bell)
+
+	def test_a_refund_that_was_not_made_is_told_and_posts_nothing(self):
+		_, folio = self.booking("Held")
+		self.receive(event("payment.approved", folio))
+		body = event("payment.refund_rejected", folio, amount="30.00")
+		self.assertEqual(self.receive(body)["status"], "Needs attention")
+		self.assertEqual(len(self.rows(folio)), 1)
+		(bell,) = self.bells(folio)
+		self.assertIn(texts.ACTION_REFUND_REJECTED, bell)
+
 	def test_a_late_payment_on_a_closed_folio_is_flagged_and_not_posted(self):
 		self.outbox()
 		res, folio = self.expired()
@@ -270,7 +335,7 @@ class TestCoreEvent(CobrosCase):
 		                                               "reference_name": body["event_id"]}))
 
 	def test_the_late_payment_action_says_what_to_do(self):
-		self.assertIn("reactívala a mano", texts.ACTION_LATE_PAYMENT)
+		self.assertIn("no se puede reactivar", texts.ACTION_LATE_PAYMENT)  # HR-444: Kamra no deja
 		self.assertIn("devuelve el pago desde el folio", texts.ACTION_LATE_PAYMENT)
 
 	def test_a_refund_on_a_closed_folio_needs_attention_and_mails_finance(self):

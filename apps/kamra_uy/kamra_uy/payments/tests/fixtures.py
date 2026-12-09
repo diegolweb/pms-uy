@@ -86,6 +86,8 @@ def event(kind: str, folio: str, **over) -> dict:
 	elif kind == "payment.refunded":
 		base.update(refund_id=str(uuid.uuid4()), refunded_total=over.get("amount", base["amount"]),
 		            refunded_at="2031-03-13T12:00:00Z")
+	elif kind == "payment.refund_rejected":
+		base.update(refund_id=str(uuid.uuid4()), rejected_at="2031-03-13T12:00:00Z")
 	else:
 		base.update(charged_back_at="2031-03-14T12:00:00Z")
 	base.update(over)

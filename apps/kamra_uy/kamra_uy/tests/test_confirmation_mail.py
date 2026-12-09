@@ -176,7 +176,12 @@ class Core:
 	def __call__(self, base_url, api_key, *a, **k):
 		return self
 
+	def get(self, path):  # HR-444: antes de soltar una retenida, Kamra pregunta por su enlace
+		return {"status": "pending", "expires_at": None, "pending_payment": None}
+
 	def post(self, path, body, idempotency_key):
+		if path.endswith("/cancel"):
+			return {"status": "cancelled"}
 		assert path == "/v1/payments/links", path
 		self.links += 1
 		return {"link_id": f"link-ut-{self.links}", "url": f"http://mp-mock:8080/checkout/v1/redirect?pref_id={self.links}"}

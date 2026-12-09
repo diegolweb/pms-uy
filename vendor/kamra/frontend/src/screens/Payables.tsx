@@ -8,6 +8,7 @@ import { Sheet } from "../components/ui/sheet"
 import { fmtMoney, taxLabel, taxRates, useLocale } from "../lib/money"
 import { useAuth } from "../lib/auth"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 
 // Accounts payable: suppliers and the bills the hotel owes them. Every
 // figure (tax, total, still owed, aging) comes from kamra.payables.
@@ -54,7 +55,7 @@ type Vendor = {
 type Aging = Record<"not_due" | "d1_30" | "d31_60" | "d61_90" | "d90p" | "overdue" | "balance", number>
 
 const field = "w-full rounded-lg border border-zinc-300 px-2 py-1.5 text-sm"
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => todayPlus(0)
 
 export default function Payables() {
   useUILanguage()

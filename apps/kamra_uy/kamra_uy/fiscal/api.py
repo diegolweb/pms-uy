@@ -61,7 +61,8 @@ def invoice_print_block(source_doctype: str, source_name: str, number: str | Non
 		"contingency": waiting,
 		"needs_attention": attention,
 		"residence_missing": residence,
-		"status_text": texts.RESIDENCE_MISSING if residence else model.STATUS_TEXTS["pending"] if tasks or not documents else (
+		"status_text": texts.RESIDENCE_MISSING if residence else texts.NUMBER_MISSING if any(
+			(t.error or "") == texts.NUMBER_MISSING for t in tasks) else model.STATUS_TEXTS["pending"] if tasks or not documents else (
 			next((d["status_text"] for d in documents if d["status_text"]), "")),
 	}
 
@@ -241,7 +242,9 @@ def pending(property: str, day: str | None = None) -> dict:
 			texts.NOT_IN_CORE_YET if not r.core_cfe_id else model.STATUS_TEXTS.get(r.core_status or "", ""),
 			"codes": model.type_codes(r.cfe_type),
 		})
-	waiting = frappe.get_all(connector.DOCTYPE, filters={"property": property, "kind": "Reconcile", "status": "Pending",
-	                                                     "error": texts.RESIDENCE_MISSING},
-	                         fields=["reservation"], distinct=True, pluck="reservation")
-	return {"items": items, "residence_missing": sorted(set(waiting))}
+	def waiting(error: str) -> list[str]:
+		return sorted(set(frappe.get_all(connector.DOCTYPE, pluck="reservation", filters={
+			"property": property, "kind": "Reconcile", "status": "Pending", "error": error})))
+
+	return {"items": items, "residence_missing": waiting(texts.RESIDENCE_MISSING),
+	        "number_missing": waiting(texts.NUMBER_MISSING)}

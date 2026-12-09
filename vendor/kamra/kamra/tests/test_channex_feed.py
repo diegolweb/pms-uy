@@ -503,30 +503,212 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual(str(res[0].check_out_date), str(add_days(nowdate(), 2)))
 		self.assertEqual(self.fake.acks(), [new["id"], mod["id"], cancel["id"]])
 
-	def test_a_failed_modify_holds_back_the_later_cancel(self):
-		code = "UT-HOLD-" + frappe.generate_hash(length=6)
-		new, mod, cancel = self.rev(code=code), self.rev(code=code, status="modified", nights=2), \
-			self.rev(code=code, status="cancelled")
-		other = self.rev()
-		for r in (new, mod, cancel, other):
+	# ── HR-445: what the platform already agreed with the guest always gets in ──
+
+	def superior(self):
+		"""A second room type with one room, "SUP" 201, mapped as rt-sup."""
+		rt = frappe.get_doc({"doctype": "Room Type", "property": self.property, "room_type_code": "SUP",
+			"room_type_name": "Superior", "base_price": 150, "adults_capacity": 2}).insert(ignore_permissions=True).name
+		room = frappe.get_doc({"doctype": "Room", "property": self.property, "room_type": rt,
+			"room_number": "201"}).insert(ignore_permissions=True).name
+		frappe.get_doc({"doctype": "Channel Room Mapping", "connection": self.conn.name,
+			"room_type": rt, "external_room_id": "rt-sup"}).insert(ignore_permissions=True)
+		return rt, room
+
+	def deliver(self, *revs):
+		for r in revs:
 			self.fake.serve(r)
-		real = cm._apply_event
+		return self.pull()
+
+	def stay_of(self, code):
+		return frappe.get_doc("Reservation", {"property": self.property, "ota_ref": code})
+
+	def number(self, room_number):
+		return frappe.db.get_value("Room", {"property": self.property, "room_number": room_number})
+
+	def change(self, code, start=0, nights=1, room_type_id="rt-std", adults=2, **kw):
+		"""A modified revision of `code` for [today + start, + nights)."""
+		rev = self.rev(code=code, status=kw.pop("status", "modified"), **kw)
+		ci, co = str(add_days(nowdate(), start)), str(add_days(nowdate(), start + nights))
+		rev.update(arrival_date=ci, departure_date=co, amount=f"{100 * nights:.2f}", rooms=[dict(
+			rev["rooms"][0], checkin_date=ci, checkout_date=co, room_type_id=room_type_id,
+			amount=f"{100 * nights:.2f}", days={str(add_days(ci, i)): "100.00" for i in range(nights)},
+			occupancy={"adults": adults, "children": 0, "infants": 0})])
+		return rev
+
+	def put(self, code, **values):
+		doc = self.stay_of(code)
+		doc.update(values)
+		# under tests Frappe keeps no history unless asked to, and the desk's
+		# change of category is read from it
+		doc.save(ignore_permissions=True, ignore_version=False)
+		return doc.name
+
+	def bells(self, name) -> str:
+		return " | ".join(frappe.get_all("Kamra Notification", filters={"reference_name": name}, pluck="subject"))
+
+	def test_a_cancel_gets_in_past_a_change_that_cannot(self):
+		code = "UT-PAST-" + frappe.generate_hash(length=6)
+		stuck = self.change(code, adults=9)
+		self.assertEqual(self.deliver(self.rev(code=code), stuck), {"acked": 1, "failed": 1, "skipped": 0})
+		self.pull()
+		# the desk is told once, with the booking's number, and not once a minute
+		self.assertEqual(frappe.db.count("Kamra Notification", {"reference_name": stuck["id"]}), 1)
+		self.assertIn(code, self.bells(stuck["id"]))
+		cancel = self.rev(code=code, status="cancelled")
+		self.assertEqual(self.deliver(cancel), {"acked": 1, "failed": 1, "skipped": 0})
+		self.assertEqual(self.stay_of(code).status, "Cancelled")
+		# the stuck change is out of date: acked, never applied
+		self.assertEqual(self.pull(), {"acked": 1, "failed": 0, "skipped": 0})
+		self.assertEqual(self.fake.acks()[-2:], [cancel["id"], stuck["id"]])
+		self.assertEqual(json.loads(self.row(stuck).results)[0]["result"], "replaced")
+		self.assertEqual(self.stay_of(code).adults, 2)
+
+	def test_a_new_booking_that_failed_does_not_come_back_after_its_cancel(self):
+		code = "UT-GONE-" + frappe.generate_hash(length=6)
+		new, real = self.rev(code=code), cm._apply_event
 
 		def flaky(conn, e, *a, **k):
-			if e["event"] == "modify":
-				raise RuntimeError("modify failed")
+			if e["event"] == "book":
+				raise RuntimeError("a bad minute")
 			return real(conn, e, *a, **k)
 
 		with patch.object(cm, "_apply_event", side_effect=flaky):
-			out = self.pull()
-		self.assertEqual(out, {"acked": 2, "failed": 1, "skipped": 1})
-		self.assertEqual(self.fake.acks(), [new["id"], other["id"]])
-		self.assertEqual([r.status for r in self.reservations(code)], ["Confirmed"])
-		self.assertFalse(frappe.db.exists("Channel Booking Revision", cancel["id"]))
-		# fixed: modify, then cancel, in order
-		self.assertEqual(self.pull(), {"acked": 2, "failed": 0, "skipped": 0})
-		self.assertEqual(self.fake.acks()[2:], [mod["id"], cancel["id"]])
-		self.assertEqual([r.status for r in self.reservations(code)], ["Cancelled"])
+			self.deliver(new, self.rev(code=code, status="cancelled"))
+		self.assertEqual(self.bells(new["id"]), "")  # an error that may pass on its own waits for the third try
+		self.pull()
+		self.assertEqual(self.reservations(code), [])
+		self.assertEqual(self.row(new).status, "Acked")
+
+	def test_a_change_keeps_the_room_and_category_the_hotel_chose(self):
+		"""Moved by the hotel to another category, with the field or, for a
+		booking from before it, with its history."""
+		sup, room = self.superior()
+		for i, forget in enumerate((False, True)):
+			with self.subTest(from_history=forget):
+				code = "UT-UP-" + frappe.generate_hash(length=6)
+				start = 10 * (i + 1)
+				self.deliver(self.change(code, start, 2, status="new"))
+				self.put(code, room_type=sup, room=room)
+				if forget:
+					frappe.db.set_value("Reservation", self.stay_of(code).name, "ota_room_type", None)
+				self.assertEqual(self.deliver(self.change(code, start, 3, arrival_hour="22:00")),
+				                 {"acked": 1, "failed": 0, "skipped": 0})
+				doc = self.stay_of(code)
+				self.assertEqual((doc.status, doc.room_type, doc.room, doc.nights, float(doc.amount_after_tax)),
+				                 ("Confirmed", sup, room, 3, 300.0))
+				self.assertIn("22:00", doc.special_requests)
+				self.deliver(self.rev(code=code, status="cancelled"))
+				self.assertEqual(self.stay_of(code).status, "Cancelled")
+
+	def test_a_category_the_platform_changed_drops_the_old_number(self):
+		sup, _room = self.superior()
+		code = "UT-TYPE-" + frappe.generate_hash(length=6)
+		self.deliver(self.change(code, 10, 2, status="new"))
+		name = self.put(code, room=self.number("101"))
+		self.assertEqual(self.deliver(self.change(code, 10, 2, "rt-sup")), {"acked": 1, "failed": 0, "skipped": 0})
+		doc = self.stay_of(code)
+		self.assertEqual((doc.status, doc.room_type, doc.room or None, doc.ota_room_type),
+		                 ("Confirmed", sup, None, sup))
+		self.assertIn("Superior", self.bells(name))
+
+	def test_new_dates_with_its_room_taken_stay_confirmed_without_a_number(self):
+		a, b = ("UT-TAKEN-" + frappe.generate_hash(length=6) for _ in range(2))
+		self.deliver(self.change(a, 10, 2, status="new"), self.change(b, 12, 2, status="new"))
+		room = self.number("101")
+		name = self.put(a, room=room)
+		self.put(b, room=room)
+		self.deliver(self.change(a, 10, 3))
+		doc = self.stay_of(a)
+		self.assertEqual((doc.status, doc.room or None, doc.nights), ("Confirmed", None, 3))
+		self.assertEqual(cm._sellable_by_night(self.property, self.room_type, add_days(nowdate(), 12),
+		                                       add_days(nowdate(), 13)), [0])
+		self.assertIn("101", self.bells(name))
+
+	def test_only_the_room_that_does_not_fit_waits(self):
+		self.superior()
+		code = "UT-ADD-" + frappe.generate_hash(length=6)
+		one = self.change(code, 10, 2)["rooms"][0]
+		sup = dict(one, room_type_id="rt-sup")
+		self.deliver(self.change("UT-ADD-X" + code, 10, 2, "rt-sup", status="new"),
+		             self.rev(code=code, rooms=[one, dict(one)]))
+		self.deliver(self.rev(code=code, status="modified", rooms=[one, dict(one), sup]))
+		self.assertEqual([r.status for r in self.reservations(code)], ["Confirmed", "Confirmed", "Requested"])
+
+	def test_dropping_the_first_of_two_rooms_keeps_the_other(self):
+		sup, room = self.superior()
+		code = "UT-DROP-" + frappe.generate_hash(length=6)
+		one = self.change(code, 10, 2)["rooms"][0]
+		self.deliver(self.rev(code=code, rooms=[one, dict(one, room_type_id="rt-sup")]))
+		kept = self.put(code + "-1", room=room)
+		self.deliver(self.change(code, 10, 2, "rt-sup"))
+		doc = self.stay_of(code)
+		self.assertEqual((doc.name, doc.status, doc.room_type, doc.room), (kept, "Confirmed", sup, room))
+		self.assertEqual(self.stay_of(code + "-0").status, "Cancelled")
+
+	def in_house(self, code, room, nights=1, room_type_id="rt-std"):
+		# a country with no check-in rules of its own
+		frappe.db.set_value("Property", self.property, "country", "Uganda")
+		self.deliver(self.change(code, 0, nights, room_type_id, status="new"))
+		return self.put(code, room=room, status="Checked In")
+
+	def test_a_guest_in_house_who_extends_keeps_the_room_and_the_arrival_moves(self):
+		a, b = ("UT-IN-" + frappe.generate_hash(length=6) for _ in range(2))
+		room = self.number("101")
+		name = self.in_house(a, room)
+		self.deliver(self.change(b, 1, 2, status="new"))
+		self.put(b, room=room)
+		self.assertEqual(self.deliver(self.change(a, 0, 2)), {"acked": 1, "failed": 0, "skipped": 0})
+		doc, other = self.stay_of(a), self.stay_of(b)
+		self.assertEqual((doc.status, doc.room, doc.nights), ("Checked In", room, 2))
+		self.assertEqual((other.status, other.room), ("Confirmed", self.number("102")))
+		self.assertIn(other.name, self.bells(name))
+		self.assertIn("102", self.bells(name))
+
+	def test_a_guest_in_house_who_extends_on_a_full_house_stays_and_the_desk_knows(self):
+		sup, room = self.superior()
+		a, b = ("UT-FULL-" + frappe.generate_hash(length=6) for _ in range(2))
+		name = self.in_house(a, room, room_type_id="rt-sup")
+		self.deliver(self.change(b, 1, 2, "rt-sup", status="new"))
+		self.put(b, room=room)
+		self.assertEqual(self.deliver(self.change(a, 0, 2, "rt-sup")), {"acked": 1, "failed": 0, "skipped": 0})
+		doc, other = self.stay_of(a), self.stay_of(b)
+		self.assertEqual((doc.status, doc.room, doc.nights), ("Checked In", room, 2))
+		self.assertEqual((other.status, other.room or None), ("Confirmed", None))
+		self.assertEqual(cm._sellable_by_night(self.property, sup, nowdate(), add_days(nowdate(), 3)), [0, 0, 0])
+		self.assertIn("OVERBOOKED", self.bells(name))
+		self.assertIn(other.name, self.bells(name))
+		# both can still be worked on while the type is oversold
+		self.put(a, special_requests="Extra towels")
+		self.put(b, eta="20:00")
+
+	def test_a_guest_in_house_stays_in_house_whatever_the_platform_changes(self):
+		self.superior()
+		code = "UT-STAY-" + frappe.generate_hash(length=6)
+		room = self.number("101")
+		name = self.in_house(code, room, nights=2)
+		for rev in (self.change(code, 0, 2, "rt-sup"), self.change(code, 0, 2, "rt-sup", currency="EUR"),
+		            self.rev(code=code, status="cancelled")):
+			before = len(self.bells(name))
+			self.assertEqual(self.deliver(rev)["failed"], 0)
+			doc = self.stay_of(code)
+			self.assertEqual((doc.status, doc.room, doc.room_type, float(doc.amount_after_tax)),
+			                 ("Checked In", room, self.room_type, 200.0))
+			self.assertGreater(len(self.bells(name)), before)
+
+	def test_the_connection_says_since_when_channex_does_not_answer(self):
+		def since():
+			return frappe.db.get_value("Channel Manager Connection", self.conn.name, "feed_down_since")
+		self.pull()
+		self.assertIsNone(since())
+		self.fake.fail("GET", "booking_revisions/feed", channex.ChannexError(503, "down"), times=2)
+		self.pull()
+		first = since()
+		self.assertTrue(first)
+		self.pull()
+		self.assertEqual(since(), first)  # the first one, not the last
+		self.pull()
+		self.assertIsNone(since())
 
 	def test_two_rooms_are_two_reservations_and_one_cancel_reaches_both(self):
 		code = "UT-TWO-" + frappe.generate_hash(length=6)

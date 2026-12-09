@@ -12,7 +12,7 @@ import { cur, useLocale, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
-import PaymentLinks, { openLink, type PaymentLinkRow } from "./PaymentLinks"
+import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 
 
@@ -121,6 +121,21 @@ export default function DepositPanel(props: {
     }
   }
 
+  // the message was copied or WhatsApp opened with it: the guest's time starts
+  async function sent(linkId: string) {
+    try {
+      await markLinkSent(linkId)
+      onLinkSent()
+    } catch (e) {
+      setError(serverError(e))
+    }
+  }
+
+  function onLinkSent() {
+    props.onChanged(deposit)
+    setLinksKey((k) => k + 1)
+  }
+
   async function simulate() {
     setBusy(true)
     setError(null)
@@ -198,6 +213,7 @@ export default function DepositPanel(props: {
         onRows={setLinks}
         onDeposit={props.onChanged}
         onAnnulled={(id) => setLink((l) => (l?.link_id === id ? null : l))}
+        onSent={() => props.onChanged(deposit)}
       />
 
       {deposit.can_take && !mode && (
@@ -285,7 +301,10 @@ export default function DepositPanel(props: {
 
           {mode === "link" && link && (
             <div className="space-y-2">
-              <p className="break-all rounded-md border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-700">
+              <p
+                className="whitespace-pre-line break-all rounded-md border border-zinc-200 bg-white px-2.5 py-2 text-xs text-zinc-700"
+                onCopy={() => sent(link.link_id)}
+              >
                 {translate(link.message)}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -297,8 +316,9 @@ export default function DepositPanel(props: {
                       setCopied(true)
                       setTimeout(() => setCopied(false), 1500)
                     } catch {
-                      /* clipboard blocked - the text is selectable */
+                      return // clipboard blocked - the text is selectable
                     }
+                    await sent(link.link_id)
                   }}
                 >
                   {copied ? <Check className="size-4" aria-hidden /> : <Copy className="size-4" aria-hidden />}
@@ -310,10 +330,11 @@ export default function DepositPanel(props: {
                     href={`https://wa.me/${waPhone}?text=${encodeURIComponent(link.message)}`}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() => void sent(link.link_id)}
                   >
                     <MessageCircle className="size-4" aria-hidden />{translate("WhatsApp")}</a>
                 )}
-                <EmailPaymentLink key={link.link_id} linkId={link.link_id} reservation={props.reservation} />
+                <EmailPaymentLink key={link.link_id} linkId={link.link_id} reservation={props.reservation} onSent={onLinkSent} />
                 {link.test_mode && (
                   <Button variant="ghost" disabled={busy} onClick={simulate}>
                     {t("Simulate payment (test mode)")}
@@ -357,7 +378,7 @@ export default function DepositPanel(props: {
     once sent it says where, and the same link is not sent again (a new link
     remounts it: key={link_id}). Rendered inside a wrapping button row: its
     note takes a line of its own at the end of the row. */
-export function EmailPaymentLink(props: { linkId: string; reservation?: string; folio?: string }) {
+export function EmailPaymentLink(props: { linkId: string; reservation?: string; folio?: string; onSent?: () => void }) {
   const { t } = useT()
   const [to, setTo] = useState<string | null | undefined>(undefined)
   const [sentTo, setSentTo] = useState<string | null>(null)
@@ -393,6 +414,7 @@ export function EmailPaymentLink(props: { linkId: string; reservation?: string; 
         ...target,
       })
       setSentTo(r.sent_to)
+      props.onSent?.()
     } catch (e) {
       sending.current = false
       setError(serverError(e))

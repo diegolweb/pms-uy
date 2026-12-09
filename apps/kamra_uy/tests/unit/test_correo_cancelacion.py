@@ -192,7 +192,7 @@ def test_dos_bandas_seguidas_con_el_mismo_cargo_se_dicen_juntas():
 
 
 def test_el_porcentaje_como_lo_cobra_kamra():
-	# Kamra cobra percent_fee(res, pct): con pct <= 0 no cobra (inside_window = pct > 0); con decimales, el decimal
+	# Kamra cobra fee_total(res, pct=pct): con pct <= 0 no cobra (inside_window = pct > 0); con decimales, el decimal
 	_, textos = cancelacion.parrafos("es", 0, None, "None", tramos=_tramos((7, -5), (3, 12.5), (0, 150)))
 	assert textos[1:4] == ["7 días o más antes: no se cobra nada y te devolvemos el total.",
 	                       "De 3 a 6 días antes: se cobra el 12,5% de la estadía.",

@@ -15,7 +15,8 @@ POST; nunca en una consulta ni en un log.
 
 Los rechazos van en el orden de D-S418-3, el primero que aplique: `invalid` (forma o firma) · `replaced` (ningún folio
 tiene ese enlace: recepción mandó otro) · `annulled` (recepción lo anuló, HR-429) · `cancelled` · `closed` · `paid` ·
-`expired` · `paid_since` · `unavailable` (core no contesta). `invalid`, `replaced` y `annulled` no dan datos (HTTP 403);
+`payment_in_process` (ya hay un pago que Mercado Pago no resolvió, HR-444) · `expired` · `paid_since` · `changed` (el enlace
+pide más de lo que queda por pagar: la reserva cambió, HR-444) · `unavailable` (core no contesta). `invalid`, `replaced` y `annulled` no dan datos (HTTP 403);
 los demás, sí.
 """
 
@@ -35,10 +36,11 @@ DEFAULT_LANGUAGE = "es"
 # la forma que también exige la web (booking/pagar.ts): el UUID de core, hasta 12 cifras de céntimos y 32 hex
 TOKEN = re.compile(r"([0-9a-f-]{36})\.(\d{1,12})\.([0-9a-f]{32})")
 # los rechazos, en su orden; los tres primeros no enseñan nada de la reserva
-REFUSALS = ("invalid", "replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since", "unavailable")
+REFUSALS = ("invalid", "replaced", "annulled", "cancelled", "closed", "paid", "payment_in_process",
+            "expired", "paid_since", "changed", "unavailable")
 FORBIDDEN = ("invalid", "replaced", "annulled")
 # los códigos que da la página, además de los del cobro con tarjeta (`payments.CARD_CODES`)
-PAGE_CODES = ("replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since")
+PAGE_CODES = ("replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since", "changed")
 CANCELLED_STATUSES = ("Cancelled", "No Show")
 # un pago posterior se nota a partir de medio céntimo (lo que redondea un float de Frappe no cuenta)
 TOLERANCE = Decimal("0.005")
@@ -157,12 +159,25 @@ def paid_since(payments_total, cents: int) -> bool:
     return now > Decimal(int(cents)) / 100 + TOLERANCE
 
 
-def remote_refusal(link_status, expired: bool, payments_total, cents: int) -> str | None:
-    """Lo que falta tras los rechazos locales, en su orden: `paid` (core lo dio por pagado), `expired` (core no lo tiene
-    `pending`, o su caducidad pasó), `paid_since` y `unavailable`. `link_status` None: core no contestó; entonces solo
+def charges_too_much(link_amount, due) -> bool:
+    """Si el enlace pide más de lo que queda por pagar de la reserva (HR-444). Sin una de las dos cifras, no se sabe:
+    False."""
+    try:
+        amount, left = Decimal(str(link_amount)), Decimal(str(due))
+    except InvalidOperation:
+        return False
+    return amount.is_finite() and left.is_finite() and amount > left + TOLERANCE
+
+
+def remote_refusal(link_status, expired: bool, payments_total, cents: int, in_process: bool = False) -> str | None:
+    """Lo que falta tras los rechazos locales, en su orden: `paid` (core lo dio por pagado), `payment_in_process` (hay un
+    pago en revisión, también con el enlace ya vencido), `expired` (core no lo tiene `pending`, o su caducidad pasó),
+    `paid_since` y `unavailable`. `link_status` None: core no contestó; entonces solo
     `paid_since` (que se sabe sin core) gana a `unavailable`."""
     if link_status == "paid":
         return "paid"
+    if link_status is not None and in_process:
+        return "payment_in_process"
     if link_status is not None and (link_status != "pending" or expired):
         return "expired"
     if paid_since(payments_total, cents):
@@ -170,18 +185,3 @@ def remote_refusal(link_status, expired: bool, payments_total, cents: int) -> st
     if link_status is None:
         return "unavailable"
     return None
-
-
-def stay_totals(*, folio_has_charges: bool, grand_total, amount_after_tax, payments_total) -> dict:
-    """El total de la estadía, lo pagado y lo pendiente que enseña la página, redondeados al céntimo. El total es el del
-    folio cuando ya tiene cargos (el enlace del folio, en la estadía) y, antes, el de la reserva."""
-    def cents(value) -> Decimal:
-        try:
-            v = Decimal(str(value or 0))
-        except InvalidOperation:
-            return Decimal(0)
-        return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if v.is_finite() else Decimal(0)
-
-    total = cents(grand_total if folio_has_charges else amount_after_tax)
-    paid = cents(payments_total)
-    return {"total": float(total), "paid": float(paid), "pending": float(max(total - paid, Decimal(0)))}

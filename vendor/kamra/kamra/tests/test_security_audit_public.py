@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, nowdate
 
@@ -93,3 +95,33 @@ class PublicBookingSecurityTestCase(AuditTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			submit(token=token, id_type="Passport", id_number="CHANGED999")
 		self.assertEqual(frappe.db.get_value("Guest", guest, "id_number"), "VERIFIED123")
+
+	def test_in_house_only_the_desk_changes_the_identity(self):
+		guest = make_guest("UT In House", phone="919800071006", id_type="Passport", id_number="OLD111",
+		                   nationality="Indian")
+		stays = [make_reservation(PROP, self.rt, add_days(nowdate(), day), add_days(nowdate(), day + 1), guest=guest)
+		         for day in (60, 62)]
+		tokens = [frappe.generate_hash(length=32) for _ in stays]
+		for stay, token in zip(stays, tokens, strict=True):
+			frappe.db.set_value("Reservation", stay.name, "precheckin_token", token)
+
+		def identity():
+			return frappe.db.get_value("Guest", guest, ["id_type", "id_number", "nationality"])
+
+		# before arrival the link works as always
+		self.assertFalse(public_api.precheckin_info(tokens[0])["guest"]["id_locked"])
+		submit(token=tokens[0], id_type="Passport", id_number="NEW222", nationality="British")
+		self.assertEqual(identity(), ("Passport", "NEW222", "British"))
+
+		# in house, neither this stay's link nor the one of another booking of the same guest
+		frappe.db.set_value("Reservation", stays[0].name, "status", "Checked In")
+		for token in tokens:
+			self.assertTrue(public_api.precheckin_info(token)["guest"]["id_locked"])
+			for attempt in ({"id_type": "Passport", "id_number": "FAKE333"}, {"nationality": "Brazilian"}):
+				with self.assertRaisesRegex(frappe.ValidationError, "ask at the desk"):
+					submit(token=token, **attempt)
+		# the rest, and the photo, still go in and leave the identity as it was
+		with patch.object(public_api, "_save_id_image", return_value="/private/files/ut-id.jpg"):
+			submit(token=tokens[0], city="Salto", id_image="data:image/png;base64,x")
+		self.assertEqual(identity(), ("Passport", "NEW222", "British"))
+		self.assertEqual(frappe.db.get_value("Guest", guest, ["city", "id_file"]), ("Salto", "/private/files/ut-id.jpg"))

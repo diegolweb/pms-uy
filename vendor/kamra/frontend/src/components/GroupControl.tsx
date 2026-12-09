@@ -146,6 +146,7 @@ const daysBetween = (a: string, b: string) =>
 const STATUS_TONE: Record<string, "green" | "amber" | "zinc"> = {
   "Checked In": "green",
   Confirmed: "amber",
+  "Pending Payment": "amber",
 }
 const inputSm = "rounded-lg border border-zinc-300 px-2 py-1.5 text-sm"
 const sectionTitle = "mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500"
@@ -274,7 +275,10 @@ export default function GroupControl({
 
   const g = d.group
   const list = d.rooming_list
-  const active = (r: Guest) => r.status === "Confirmed" || r.status === "Checked In"
+  // booked and still to arrive: one waiting for its payment is checked in
+  // only once paid, but it can be named, moved, given a room or cancelled
+  const booked = (r: Guest) => r.status === "Confirmed" || r.status === "Pending Payment"
+  const active = (r: Guest) => booked(r) || r.status === "Checked In"
   // every room with a guest, including those who have already checked out
   const namedCount = list.filter((r) => active(r) || r.status === "Checked Out").length
   // a group action works on the ticked rooms, or on every room
@@ -289,10 +293,12 @@ export default function GroupControl({
     )
   })
   const ciCount = countOf("Confirmed")
-  const noRoomCount = targets.filter((r) => r.status === "Confirmed" && !r.room).length
+  const cancelCount = targets.filter(booked).length
+  const noRoomCount = targets.filter((r) => booked(r) && !r.room).length
   const coCount = countOf("Checked In")
-  const amendCount = countOf("Confirmed", "Checked In")
+  const amendCount = targets.filter(active).length
   const toArrive = list.filter((r) => r.status === "Confirmed").length
+  const unpaid = list.filter((r) => r.status === "Pending Payment").length
   const inHouse = list.filter((r) => r.status === "Checked In").length
   const kept = g.rooms_total
   const stillFree = d.pickup.reduce((s, p) => s + p.remaining, 0)
@@ -305,7 +311,7 @@ export default function GroupControl({
       : g.status === "Open" ? "quote"
         : toArrive > 0 && today >= g.check_in_date ? "arrival"
           : inHouse > 0 ? "inhouse"
-            : toArrive > 0 || today < g.check_in_date ? "before"
+            : toArrive > 0 || unpaid > 0 || today < g.check_in_date ? "before"
               : groupBillDue > 0.5 ? "settle" : "done"
   const shownTab: Tab = tab ?? (stage === "settle" || stage === "done" ? "bill" : stage === "quote" ? "rooms" : "guests")
   const main = list.find((r) => r.is_master)
@@ -414,7 +420,7 @@ export default function GroupControl({
         return {
           tone: "brand",
           text: [
-            days > 0 ? translate("Arrives in {v0} day(s).", { v0: String(days) }) : translate("Arrives today."),
+            days > 0 ? translate("Arrives in {v0} day(s).", { v0: String(days) }) : days === 0 ? translate("Arrives today.") : "",
             translate("{v0} of {v1} rooms have a guest name.", { v0: String(namedCount), v1: String(kept) }),
             stillFree > 0 && g.cutoff_date
               ? translate("{v0} room(s) are kept free for the group until {v1}.", { v0: String(stillFree), v1: g.cutoff_date })
@@ -587,11 +593,11 @@ export default function GroupControl({
               >{translate("Change dates")}</button>
               <button
                 className="text-sm font-medium text-rose-600 hover:text-rose-800 disabled:opacity-40"
-                disabled={busy || ciCount === 0}
+                disabled={busy || cancelCount === 0}
                 onClick={() =>
                   groupAction(
                     "kamra.api.group_cancel", { group_booking: name },
-                    translate("Cancel {v0} room(s)? The cancellation policy applies to each room.", { v0: String(ciCount) }),
+                    translate("Cancel {v0} room(s)? The cancellation policy applies to each room.", { v0: String(cancelCount) }),
                     translate("cancelled"),
                   )
                 }

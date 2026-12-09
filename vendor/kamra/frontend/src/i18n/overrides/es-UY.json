@@ -484,5 +484,6 @@
   "Already issued": "Ya se dio salida",
   "Ends before check-out ({date})": "Vence antes del check-out ({date})",
   "Check-in needs the new price first.": "Confirme primero el nuevo precio para hacer el check-in.",
-  "Move arrival and check in": "Adelantar la llegada y hacer el check-in"
+  "Move arrival and check in": "Adelantar la llegada y hacer el check-in",
+  "The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.": "Falta la foto del documento: sin ella se suman {amount} de IVA a la estadía. Súbala y no se cobran."
 }

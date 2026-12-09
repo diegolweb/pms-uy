@@ -16,7 +16,7 @@ from typing import ClassVar
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import get_datetime
+from frappe.utils import flt, get_datetime
 
 from kamra import business_date as bdm
 from kamra import folio as folio_mod
@@ -363,9 +363,11 @@ class NightAuditTestCase(AuditTestCase):
 		lock_channel_rates(res, 1810)
 		res.save(ignore_permissions=True)
 		out = folio_mod.run_night_audit(PROP_A)
-		self.assertEqual([float(c.amount) for c in charges(res.name)
-		                  if c.description == "No-show charge (Full Stay)"], [1810.0])
-		self.assertAlmostEqual(out["amount_posted"], 1810, places=2)
+		folio = frappe.get_doc("Folio", guest_folio(res.name))
+		self.assertEqual({c.description for c in folio.charges}, {"No-show charge (Full Stay)"})
+		# the total the platform sold, with the tax its nights carry inside it
+		self.assertAlmostEqual(float(folio.grand_total), 1810, places=2)
+		self.assertAlmostEqual(out["amount_posted"], float(folio.charges_total), places=2)
 
 	def test_policy_fee_basis_none_is_zero(self):
 		res = self.arrival()
@@ -844,6 +846,33 @@ class NoShowPolicyTestCase(AuditTestCase):
 		self.assertEqual(self.status(res), "Confirmed")
 		self.assertEqual(out["held_late_arrivals"][0]["reason"],
 		                 "flagged late arrival")
+
+	def test_a_longer_stay_paid_in_full_is_held_one_more_day(self):
+		from kamra import api, settings
+		settings.write_kv(PROP_A, "hold_paid_arrivals", 1)
+		settings.write_kv(PROP_A, "use_cashier_tills", 0)
+		settings.clear_cache(PROP_A)
+		self.addCleanup(settings.clear_cache, PROP_A)
+		paid, unpaid, part, one_night, late = (self.due(), self.due(), self.due(), self.due(check_out=TODAY), self.due())
+		for res, share in ((paid, 1), (part, 0.5), (one_night, 1), (late, 1)):
+			api.record_advance(res.name, flt(res.amount_after_tax * share, 2), mode="Cash")
+		self.clock(TODAY, "03:00")
+		folio_mod.run_night_audit(PROP_A)
+		self.assertEqual([self.status(r) for r in (paid, unpaid, part, one_night, late)],
+		                 ["Confirmed", "No Show", "No Show", "No Show", "Confirmed"])
+		# still expected today, and its nights are still taken
+		self.at(TODAY, "kamra.api", "kamra.checkin", "kamra.ledger", "kamra.payments")
+		arrivals = [r.name for r in api.front_desk_snapshot(PROP_A)["arrivals"]]
+		self.assertIn(paid.name, arrivals)
+		# one comes that day: in, and the bill is the stay they paid
+		api.check_in(late.name, room=self.rooms[0])
+		self.assertEqual(self.status(late), "Checked In")
+		self.assertAlmostEqual(api.stay_due(late.name), 0, places=2)
+		# the other does not: the next audit
+		self.clock(d(1), "03:00")
+		self.at(d(1))
+		folio_mod.run_night_audit(PROP_A)
+		self.assertEqual(self.status(paid), "No Show")
 
 	def test_held_arrival_is_no_showed_at_the_next_audit(self):
 		res = self.due(late_arrival=1)

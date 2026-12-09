@@ -22,7 +22,7 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, date_diff, getdate, nowdate
+from frappe.utils import add_days, date_diff, formatdate, get_datetime, getdate, nowdate
 
 from kamra.authz import require_perm
 from kamra.channels import provider_for
@@ -520,7 +520,8 @@ def _reservations_for_booking(property: str, booking_id: str) -> list[dict]:
 	# the id is OTA text: a literal, never a LIKE pattern ('%' would match all)
 	esc = booking_id.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
 	return frappe.db.sql(
-		"""SELECT name, status, ota_ref, ota_collect, ota_free_cancel_until
+		"""SELECT name, status, ota_ref, ota_collect, ota_free_cancel_until,
+		          room_type, ota_room_type
 		   FROM `tabReservation`
 		   WHERE property = %(p)s
 		     AND (ota_ref = %(b)s OR ota_ref LIKE %(bl)s)""",
@@ -552,22 +553,26 @@ def _kept_contact_line(notes: str | None) -> str | None:
 	return None
 
 
-def _sibling_reservation(property: str, e: dict):
+def _sibling_reservation(property: str, e: dict, room_type: str | None = None):
 	"""A modify that turns a one-room booking into several (X -> X-0, X-1),
 	or several into one (X-0, X-1 -> X), renames its lines: the reservation
-	under the other name is the same stay, with its folio and payments."""
+	under the other name is the same stay, with its folio and payments.
+
+	Of several, the one that stays is the one sold as `room_type`, whichever
+	room the guest dropped; then the one in house; then the first."""
 	ref = e.get("ota_ref") or ""
 	booking_id = e.get("booking_id") or ""
-	if booking_id and ref == f"{booking_id}-0":
-		sibling = booking_id
-	elif booking_id and ref == booking_id:
-		sibling = f"{booking_id}-0"
-	else:
+	if not booking_id or ref not in (booking_id, f"{booking_id}-0"):
 		return None
-	return frappe.db.get_value(
-		"Reservation", {"property": property, "ota_ref": sibling,
-		                "status": ("in", ("Confirmed", "Requested"))},
-		["name", "status"], as_dict=True)
+	rows = [r for r in _reservations_for_booking(property, booking_id)
+	        if r.status in ("Confirmed", "Requested", "Checked In")]
+	if ref == booking_id:
+		rows = [r for r in rows if r.ota_ref[len(booking_id) + 1:].isdigit()]
+		rows.sort(key=lambda r: ((r.ota_room_type or r.room_type) != room_type,
+		                         r.status != "Checked In", int(r.ota_ref[len(booking_id) + 1:])))
+	else:
+		rows = [r for r in rows if r.ota_ref == booking_id]
+	return rows[0] if rows else None
 
 
 def _locked_live_ota(property: str, ota_ref: str | None):
@@ -596,7 +601,8 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 	if e["event"] == "modify" and not existing and e.get("ota_ref"):
 		# one room to two (X -> X-0, X-1) or back: the line under its sibling
 		# name is the same stay - keep it, with its folio and payments
-		existing = _sibling_reservation(conn.property, e)
+		existing = _sibling_reservation(conn.property, e,
+		                                _room_type_for(conn.name, e.get("room_type_external_id")))
 
 	if e["event"] == "cancel":
 		# A cancel frees the room(s) through the exact front-desk path. Who
@@ -615,6 +621,12 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 			return {"ota_ref": e.get("ota_ref"), "result": "cancel_unmatched"}
 		cancelled, vouchers = [], []
 		for r in rows:
+			if r.status == "Checked In":
+				# the guest is in the room: the stay goes on, and the desk is told
+				_tell_desk(frappe.get_doc("Reservation", r.name), lambda: _(
+					"{0} cancelled this booking and the guest is in house: the stay goes on. Talk to the "
+					"guest and settle it with the platform.").format(e.get("channel") or "OTA"))
+				continue
 			if r.status not in ("Confirmed", "Requested"):
 				continue  # idempotent: already cancelled / checked out
 			res = frappe.get_doc("Reservation", r.name)
@@ -653,65 +665,7 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 		e = dict(e, notes="\n".join(s for s in (e.get("notes"), requested_reason) if s))
 
 	if e["event"] == "modify" and existing:
-		# A modify payload is the full new state - overwrite the record, never
-		# merge. Room type can change too (guest moved to a different category).
-		doc = frappe.get_doc("Reservation", existing.name)
-		from kamra.channel_payments import HOTEL, collector_of
-		# the hotel set this booking's total by hand (api.set_stay_total). The
-		# platform sends the whole booking on any change, so its own price stands
-		# again only when it is another one, or for other dates, or it collects
-		# the money itself now
-		replaced, hand_total = float(doc.get("ota_replaced_total") or 0), float(doc.amount_after_tax or 0)
-		keeps_hand_total = bool(
-			replaced and not requested_reason
-			and getdate(doc.check_in_date) == getdate(e["check_in"])
-			and getdate(doc.check_out_date) == getdate(e["check_out"])
-			and (not e.get("total") or abs(float(e["total"]) - replaced) < 0.01)
-			and collector_of(e.get("payment_collect"), e.get("payment_type"),
-			                 e.get("channel") or doc.get("channel")) == HOTEL)
-		doc.room_type = room_type
-		doc.check_in_date = e["check_in"]
-		doc.check_out_date = e["check_out"]
-		doc.adults = e.get("adults") or 2
-		doc.children = e.get("children") or 0
-		doc.ota_ref = e["ota_ref"]
-		# the plan it was sold on (HR-86); an unmapped rate leaves the one it had
-		doc.rate_plan = _rate_plan_for(conn.name, e.get("external_rate_id")) or doc.rate_plan
-		# #468 follow-up: a modify carries the contact line too - the new one
-		# when the channel sends a contact the profile can't hold, else the one
-		# the reservation already had.
-		unstorable = _unstorable_contact(e.get("phone"), e.get("email"), conn.property)
-		contact = (_contact_line(e.get("channel"), unstorable) if unstorable
-		           else _kept_contact_line(doc.special_requests))
-		doc.special_requests = "\n".join(s for s in (e.get("notes"), contact) if s) or None
-		if not keeps_hand_total:
-			doc.ota_replaced_total = 0
-			doc.auto_price = 0 if requested_reason or e.get("total") else 1
-			if not doc.auto_price:
-				doc.amount_after_tax = e.get("total") or 0
-				# the new price has no breakdown yet: the one of the old price would
-				# add its tax again when the save taxes the new nights
-				doc.amount_before_tax = doc.tax_amount = 0
-				lock_channel_rates(doc, e.get("total"), e.get("nightly"))
-		# who collects and from when (HR-380): recomputed, money kept
-		from kamra.channel_payments import apply_to as apply_collection
-		apply_collection(doc, e)
-		old_transition = frappe.flags.kamra_status_transition
-		try:
-			if requested_reason:
-				doc.status = "Requested"
-				frappe.flags.kamra_status_transition = True
-			doc.save(ignore_permissions=True)
-		finally:
-			frappe.flags.kamra_status_transition = old_transition
-		if replaced and not keeps_hand_total:
-			_tell_hand_total_lost(doc, hand_total)
-		if doc.status == "Checked In":
-			# the platform's payment on the bill follows the new total (HR-380)
-			from kamra.channel_payments import adjust_platform_payment
-			adjust_platform_payment(doc, e.get("revision_id"))
-		return {"ota_ref": e["ota_ref"], "result": "modified",
-		        "reservation": existing.name}
+		return _apply_change(conn, existing, e, room_type, requested_reason)
 
 	if existing:
 		return {"ota_ref": e["ota_ref"], "result": "duplicate_ignored",
@@ -729,6 +683,7 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 		"property": conn.property,
 		"guest": guest,
 		"room_type": room_type,
+		"ota_room_type": room_type,
 		"check_in_date": e["check_in"],
 		"check_out_date": e["check_out"],
 		"adults": e.get("adults") or 2,
@@ -777,6 +732,255 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 	        "reservation": doc.name}
 
 
+OVERBOOKED = "OTA overbooking — resolve"
+# a stay whose room is the guest's own, or was: a platform's change never
+# moves it to another room or room type, and never turns it into a request
+_ARRIVED = ("Checked In", "Checked Out")
+
+
+def _in_desk_language(property: str, say) -> str:
+	"""What `say` returns, translated for the front desk: a worker has no user
+	and would write in English."""
+	from kamra.localization import desk_language
+	before = frappe.local.lang
+	frappe.local.lang = desk_language(property)
+	try:
+		return say()
+	finally:
+		frappe.local.lang = before
+
+
+def _tell_desk(doc, say) -> None:
+	"""A comment on the booking and the front desk's bell, with what `say`
+	returns."""
+	from kamra.notifications import record
+	text = _in_desk_language(doc.property, say)
+	doc.add_comment("Comment", text)
+	record(doc.property, "front-desk", f"{doc.name}: {text}", doctype="Reservation",
+	       name=doc.name, route=f"/reservations?open={doc.name}")
+
+
+def _type_name(room_type: str | None) -> str:
+	return frappe.db.get_value("Room Type", room_type, "room_type_name") or room_type or ""
+
+
+def _sold_as(doc, room_type: str) -> bool:
+	"""Whether the platform already had this booking as `room_type`: what it
+	sends then is not a change of category, whatever room type the hotel has
+	put the guest in since. A booking from before the field was kept is read
+	from its history: any type it ever had."""
+	if doc.get("ota_room_type"):
+		return doc.ota_room_type == room_type
+	if doc.room_type == room_type:
+		return True
+	for data in frappe.get_all("Version", filters={
+			"ref_doctype": "Reservation", "docname": doc.name}, pluck="data"):
+		for change in json.loads(data or "{}").get("changed") or []:
+			if change[0] == "room_type" and change[1] == room_type:
+				return True
+	return False
+
+
+def _apply_change(conn, existing, e: dict, room_type: str, requested_reason: str | None) -> dict:
+	"""A platform's change to a booking Kamra has. It was already agreed with
+	the guest, so what does not fit as it stands is fitted, in this order:
+
+	- a guest in house stays in house, in the same room: another booking that
+	  had that room for the new nights moves to a free one of its type, or is
+	  left without a number; with no room left, the type is oversold and the
+	  desk is told
+	- a booking still to arrive drops its room number, then goes back to the
+	  category the platform sold, and only then waits as a request"""
+	from kamra.kamra.doctype.reservation.reservation import InventoryRefused
+
+	def attempt(**fit):
+		frappe.db.savepoint("ota_change")
+		try:
+			return _change_stay(conn, existing.name, e, room_type, requested_reason, **fit)
+		except InventoryRefused:
+			frappe.db.rollback(save_point="ota_change")
+			return None
+
+	out = attempt()
+	if out:
+		return out
+	channel = e.get("channel") or "OTA"
+	if existing.status == "Checked In":
+		others = _give_way(existing.name, e)
+		out = attempt()
+		oversold = not out
+		out = out or _change_stay(conn, existing.name, e, room_type, requested_reason, oversell=True)
+		_tell_guest_kept_room(frappe.get_doc("Reservation", existing.name), channel, others, oversold)
+		return out
+
+	from kamra.notifications import room_no
+	room = room_no(frappe.db.get_value("Reservation", existing.name, "room"))
+	for fit in ({"no_room": True}, {"no_room": True, "sold_type": True}):
+		out = attempt(**fit)
+		if out:
+			doc = frappe.get_doc("Reservation", existing.name)
+			if room:
+				_tell_desk(doc, lambda: _(
+					"{0} changed this booking and room {1} is taken on the new dates: it stays confirmed as "
+					"{2}, without a room number. Assign it one.").format(channel, room, _type_name(doc.room_type)))
+			return out
+	out = _change_stay(conn, existing.name, dict(
+		e, notes="\n".join(s for s in (e.get("notes"), OVERBOOKED) if s)), room_type, OVERBOOKED, no_room=True)
+	_tell_desk(frappe.get_doc("Reservation", existing.name), lambda: _(
+		"{0} changed this booking and there is no room left for it: it is now in Booking requests. Find it "
+		"a room, or settle it with the platform.").format(channel))
+	return out
+
+
+def _give_way(name: str, e: dict) -> list[tuple[str, str | None]]:
+	"""The bookings still to arrive that hold an in-house guest's room on the
+	stay's new nights: each to a free room of its type, else without a number.
+	Returns [(booking, its new room or None)]."""
+	from kamra.api import _available_rooms_raw
+	stay = frappe.db.get_value("Reservation", name, ["property", "room"], as_dict=True)
+	if not stay.room:
+		return []
+	out = []
+	for other in frappe.db.sql_list(
+			"""SELECT name FROM `tabReservation`
+			   WHERE room = %(room)s AND name != %(name)s
+			     AND status IN ('Confirmed', 'Held', 'Pending Payment')
+			     AND check_in_date < %(co)s
+			     AND GREATEST(check_out_date, DATE_ADD(check_in_date, INTERVAL 1 DAY)) > %(ci)s
+			   ORDER BY check_in_date, name FOR UPDATE""",
+			{"room": stay.room, "name": name, "ci": e["check_in"], "co": e["check_out"]}):
+		doc = frappe.get_doc("Reservation", other)
+		free = [r.name for r in _available_rooms_raw(
+			stay.property, doc.room_type, str(doc.check_in_date), str(doc.check_out_date))]
+		for room in [*free, None]:
+			frappe.db.savepoint("ota_give_way")
+			try:
+				doc = frappe.get_doc("Reservation", other)
+				doc.room = room
+				doc.save(ignore_permissions=True)
+			except frappe.ValidationError:
+				frappe.db.rollback(save_point="ota_give_way")
+				continue
+			out.append((other, room))
+			break
+	return out
+
+
+def _tell_guest_kept_room(doc, channel: str, others: list, oversold: bool) -> None:
+	"""What the platform's change of an in-house stay did to other bookings."""
+	from kamra.notifications import room_no
+
+	def say():
+		lines = []
+		if oversold:
+			lines.append(_("OVERBOOKED ({0}).").format(_type_name(doc.room_type)))
+		lines.append(_("{0} changed the stay of {1}, in house in room {2}: it now ends on {3}.").format(
+			channel, doc.guest_name, room_no(doc.room), formatdate(doc.check_out_date, "dd/MM/yyyy")))
+		for other, room in others:
+			if room:
+				lines.append(_("Booking {0} had that room and now has room {1}.").format(other, room_no(room)))
+			else:
+				lines.append(_("Booking {0} had that room and is left without one: find it another.").format(other))
+		if oversold and all(room for _other, room in others):
+			lines.append(_("Find a room of another type for one of the arrivals."))
+		return " ".join(lines)
+
+	_tell_desk(doc, say)
+	for other, _room in others:
+		frappe.get_doc("Reservation", other).add_comment("Comment", _in_desk_language(doc.property, say))
+
+
+def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str | None = None, *,
+                 no_room: bool = False, sold_type: bool = False, oversell: bool = False) -> dict:
+	"""Put a platform's change on its booking and save it. The payload is the
+	full new state: it overwrites the record, except the room and the room
+	type the hotel chose, which stand unless the platform changed the
+	category it sold (or `no_room` / `sold_type` give them up)."""
+	doc = frappe.get_doc("Reservation", name)
+	from kamra.channel_payments import HOTEL, collector_of
+	arrived = doc.status in _ARRIVED
+	# the hotel set this booking's total by hand (api.set_stay_total). The
+	# platform sends the whole booking on any change, so its own price stands
+	# again only when it is another one, or for other dates, or it collects
+	# the money itself now
+	replaced, hand_total = float(doc.get("ota_replaced_total") or 0), float(doc.amount_after_tax or 0)
+	keeps_hand_total = bool(
+		replaced and not requested_reason
+		and getdate(doc.check_in_date) == getdate(e["check_in"])
+		and getdate(doc.check_out_date) == getdate(e["check_out"])
+		and (not e.get("total") or abs(float(e["total"]) - replaced) < 0.01)
+		and collector_of(e.get("payment_collect"), e.get("payment_type"),
+		                 e.get("channel") or doc.get("channel")) == HOTEL)
+	# a price in another currency says nothing to a bill already open: it stays
+	keeps_money = keeps_hand_total or bool(arrived and requested_reason)
+	had_room, recategorised = doc.room, not _sold_as(doc, room_type)
+	if sold_type or (recategorised and not arrived):
+		doc.room_type = room_type
+	doc.ota_room_type = room_type
+	if not arrived and doc.room and (
+			no_room or frappe.db.get_value("Room", doc.room, "room_type") != doc.room_type):
+		doc.room = None
+	doc.check_in_date = e["check_in"]
+	doc.check_out_date = e["check_out"]
+	doc.adults = e.get("adults") or 2
+	doc.children = e.get("children") or 0
+	doc.ota_ref = e["ota_ref"]
+	# the plan it was sold on (HR-86); an unmapped rate leaves the one it had
+	doc.rate_plan = _rate_plan_for(conn.name, e.get("external_rate_id")) or doc.rate_plan
+	# #468 follow-up: a modify carries the contact line too - the new one
+	# when the channel sends a contact the profile can't hold, else the one
+	# the reservation already had.
+	unstorable = _unstorable_contact(e.get("phone"), e.get("email"), conn.property)
+	contact = (_contact_line(e.get("channel"), unstorable) if unstorable
+	           else _kept_contact_line(doc.special_requests))
+	doc.special_requests = "\n".join(s for s in (e.get("notes"), contact) if s) or None
+	if not keeps_money:
+		doc.ota_replaced_total = 0
+		doc.auto_price = 0 if requested_reason or e.get("total") else 1
+		if not doc.auto_price:
+			doc.amount_after_tax = e.get("total") or 0
+			# the new price has no breakdown yet: the one of the old price would
+			# add its tax again when the save taxes the new nights
+			doc.amount_before_tax = doc.tax_amount = 0
+			lock_channel_rates(doc, e.get("total"), e.get("nightly"))
+	# who collects and from when (HR-380): recomputed, money kept
+	from kamra.channel_payments import apply_to as apply_collection
+	apply_collection(doc, e)
+	doc.flags.kamra_oversell = oversell
+	old_transition = frappe.flags.kamra_status_transition
+	try:
+		if requested_reason and not arrived:
+			doc.status = "Requested"
+			frappe.flags.kamra_status_transition = True
+		doc.save(ignore_permissions=True)
+	finally:
+		frappe.flags.kamra_status_transition = old_transition
+	channel = e.get("channel") or "OTA"
+	if replaced and not keeps_money:
+		_tell_hand_total_lost(doc, hand_total)
+	if arrived and requested_reason:
+		_tell_desk(doc, lambda: _("{0} changed this stay in another currency: its price was left as it was. "
+		                  "Check it.").format(channel))
+	if doc.status == "Checked In" and recategorised and doc.room_type != room_type:
+		from kamra.notifications import room_no
+		_tell_desk(doc, lambda: _("{0} changed this booking to {1} and the guest is in house in room {2}: the guest "
+		                  "stays there. Move them if it was agreed.").format(
+			channel, _type_name(room_type), room_no(doc.room)))
+	elif had_room and not doc.room and not no_room and doc.status == "Confirmed":
+		_tell_desk(doc, lambda: _("{0} changed this booking to {1}: it has no room number now. Assign it one.").format(
+			channel, _type_name(room_type)))
+	if doc.status == "Checked In":
+		# the platform's payment on the bill follows the new total (HR-380)
+		from kamra.channel_payments import adjust_platform_payment
+		adjust_platform_payment(doc, e.get("revision_id"))
+	# a link already sent for the amount before this change (hand_total is the
+	# total it had, whoever set it); last, once the platform's payment on the bill
+	# follows the new total, or a right link for extras would look out of date
+	from kamra.payments import annul_outdated_links
+	annul_outdated_links(doc, hand_total)
+	return {"ota_ref": e["ota_ref"], "result": "modified", "reservation": name}
+
+
 def _tell_hand_total_lost(doc, hand_total: float) -> None:
 	"""The platform's change put its own price back over the total the hotel
 	had set by hand: a comment on the booking and the front desk's bell.
@@ -785,13 +989,9 @@ def _tell_hand_total_lost(doc, hand_total: float) -> None:
 	if abs(total - hand_total) <= 0.01:
 		return
 	from kamra.localization import money_text
-	from kamra.notifications import record
-	text = _("{0} changed this booking: the total set by hand ({1}) is no longer valid; it is now "
-	         "{2}.").format(doc.get("channel") or "OTA", money_text(doc.property, hand_total),
-	                        money_text(doc.property, total))
-	doc.add_comment("Comment", text)
-	record(doc.property, "front-desk", f"{doc.name}: {text}", doctype="Reservation",
-	       name=doc.name, route=f"/reservations?open={doc.name}")
+	_tell_desk(doc, lambda: _("{0} changed this booking: the total set by hand ({1}) is no longer valid; it is now "
+	                  "{2}.").format(doc.get("channel") or "OTA", money_text(doc.property, hand_total),
+	                                 money_text(doc.property, total)))
 
 
 def split_held_night(property: str, room_type_doc, gross, exempt) -> tuple:
@@ -878,8 +1078,7 @@ def process_webhook_events(connection: str, payload: dict) -> None:
 	"""Enqueued worker for an inbound OTA webhook (one delivery = one booking).
 
 	Kept off the request path so the endpoint can answer Aiosell instantly.
-	The whole booking is applied atomically. A capacity refusal rolls back
-	all lines, then retains them as Requested for staff to resolve."""
+	The whole booking is applied in one transaction (_apply_booking_events)."""
 	conn = frappe.get_doc("Channel Manager Connection", connection)
 	if not conn.active:
 		return
@@ -901,27 +1100,35 @@ def process_webhook_events(connection: str, payload: dict) -> None:
 
 
 def _apply_booking_events(conn, events: list[dict]) -> list[dict]:
-	"""One booking's events, all or nothing: apply each line, release the
-	lines a modify dropped, and on a capacity refusal roll back every line and
-	retain them all as Requested for staff to resolve. Returns _apply_event's
-	results; commits nothing - the caller does. Any other error propagates."""
+	"""One booking's events in one transaction. A new booking is all or
+	nothing: on a capacity refusal every line is rolled back and retained as
+	Requested for staff to resolve. In a change only the line that has no room
+	waits; the others keep theirs, and the lines it dropped are released.
+	Returns _apply_event's results; commits nothing - the caller does. Any
+	other error propagates."""
 	if not events:
 		return []
-	action = events[0].get("event")
-	booking_id = events[0].get("booking_id") or events[0].get("ota_ref")
-	try:
-		results = [_apply_event(conn, e) for e in events]
-		if action == "modify":
-			_reconcile_booking_rooms(
-				conn, booking_id, keep={e.get("ota_ref") for e in events})
+	from kamra.kamra.doctype.reservation.reservation import InventoryRefused
+	if events[0].get("event") == "modify":
+		results = []
+		for e in events:
+			frappe.db.savepoint("ota_line")
+			try:
+				results.append(_apply_event(conn, e))
+			except InventoryRefused:  # a room the change adds
+				frappe.db.rollback(save_point="ota_line")
+				results.append(_apply_event(conn, e, requested_reason=OVERBOOKED))
+		_reconcile_booking_rooms(
+			conn, events[0].get("booking_id") or events[0].get("ota_ref"),
+			keep={e.get("ota_ref") for e in events})
 		return results
-	except Exception as exc:
-		from kamra.kamra.doctype.reservation.reservation import InventoryRefused
-		if not (isinstance(exc, InventoryRefused) and action in ("book", "modify")):
+	try:
+		return [_apply_event(conn, e) for e in events]
+	except InventoryRefused:
+		if events[0].get("event") != "book":
 			raise
 		frappe.db.rollback()
-		return [_apply_event(conn, e, requested_reason="OTA overbooking — resolve")
-		        for e in events]
+		return [_apply_event(conn, e, requested_reason=OVERBOOKED) for e in events]
 
 
 # ---------------------------------------------------------------------------
@@ -932,6 +1139,8 @@ def _apply_booking_events(conn, events: list[dict]) -> list[dict]:
 # transaction per revision, applies it, commits and only then acks it:
 # Channex wipes the guest's contact data from an acked revision, and an
 # unacked one comes back in the feed, so a failure is retried from there.
+# A revision is the booking's whole state: one that fails does not hold back
+# the next ones of its booking, and the next one applied replaces it.
 
 FEED_JOB = "channex-feed::{connection}"
 _FEED_PAUSE = "channex_pause::{connection}"
@@ -1008,7 +1217,55 @@ def _apply_revision(conn, row, rev: dict) -> None:
 	row.results = json.dumps([{"result": r.get("result"),
 		"reservation": r.get("reservation") or r.get("reservations")} for r in results])[:2000]
 	row.save(ignore_permissions=True)
+	_replace_older(row)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- feed worker: the booking and its row commit together, before the ack
+
+
+def _replace_older(row) -> None:
+	"""The booking's earlier revisions that never got in are out of date now:
+	they count as applied, so the next pass acks them and none is put over this
+	one. In the same transaction as the revision that replaces them."""
+	if not row.booking_id:
+		return
+	for old in frappe.get_all("Channel Booking Revision", filters={
+			"connection": row.connection, "booking_id": row.booking_id,
+			"status": ("in", ("Received", "Failed")), "name": ("!=", row.name)},
+			fields=["name", "inserted_at", "creation"]):
+		if (old.inserted_at or "", get_datetime(old.creation)) < (
+				row.inserted_at or "", get_datetime(row.creation)):
+			frappe.db.set_value("Channel Booking Revision", old.name, {
+				"status": "Applied", "applied_at": row.applied_at,
+				"results": json.dumps([{"result": "replaced", "by": row.name}])})
+
+
+def _tell_unapplied(conn, row, rev: dict, exc: Exception) -> None:
+	"""The front desk's bell, once per revision, for one Kamra cannot take: what
+	to do by hand, and why. A refusal says so at once; any other error may pass
+	on its own and waits for the third try."""
+	refused = isinstance(exc, frappe.ValidationError | _UnappliedRevision)
+	if not refused and (row.attempts or 0) < 3:
+		return
+	if frappe.db.exists("Kamra Notification", {"reference_doctype": row.doctype, "reference_name": row.name}):
+		return
+	from kamra.notifications import record
+	code = str(rev.get("ota_reservation_code") or rev.get("unique_id") or rev.get("booking_id") or "")
+	stays = _reservations_for_booking(conn.property, code)
+
+	def say():
+		text = {
+			"new": _("{0} sold booking {1} and it could not be entered: enter it by hand with that booking "
+			         "reference."),
+			"cancelled": _("{0} cancelled booking {1} and it could not be cancelled here: cancel it by hand."),
+		}.get(rev.get("status"), _("{0} changed booking {1} and the change could not be entered: check the "
+		                           "booking against the platform and correct it by hand."))
+		text = text.format(canonical_channel(rev.get("ota_name")) or "OTA", code)
+		if refused:
+			text += " " + _("Reason: {0}").format(_scrub(frappe.utils.strip_html(str(exc)), rev))
+		return text
+
+	text = _in_desk_language(conn.property, say)
+	record(conn.property, "front-desk", text, doctype=row.doctype, name=row.name,
+	       route=f"/reservations?open={stays[0].name}" if stays else "/reservations")
 
 
 def _fail_revision(conn, row, rev: dict, exc: Exception) -> None:
@@ -1019,6 +1276,7 @@ def _fail_revision(conn, row, rev: dict, exc: Exception) -> None:
 	row.status = "Failed"
 	row.last_error = _scrub(f"{type(exc).__name__}: {exc}", rev)[:500]
 	row.save(ignore_permissions=True)
+	_tell_unapplied(conn, row, rev, exc)
 	key = _REVISION_ERROR.format(connection=conn.name, revision=rev["id"])
 	if frappe.cache.get_value(key):
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- feed worker: the failure is recorded; the revision stays unacked in the feed
@@ -1038,6 +1296,21 @@ def _feed_error(conn, exc: Exception) -> None:
 	frappe.cache.set_value(key, 1, expires_in_sec=3600)
 	frappe.log_error(title=f"Channex feed {conn.name}", message=f"{type(exc).__name__}: {exc}"[:1000])
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- feed worker: keep the error log of a failed pass
+
+
+def _feed_answered(conn, answered: bool) -> None:
+	"""Since when Channex has not given the feed (feed_down_since; empty while
+	it does), for whoever watches the connection. Written only when it changes,
+	on a fresh snapshot: the row may have moved while Channex was answering."""
+	if answered != bool(conn.get("feed_down_since")):
+		return
+	try:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- feed worker: nothing pending, a fresh snapshot
+		frappe.db.set_value("Channel Manager Connection", conn.name, "feed_down_since",
+		                    None if answered else frappe.utils.now_datetime(), update_modified=False)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- feed worker: kept whatever the pass does next
+	except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+		frappe.db.rollback()  # the next pass writes it
 
 
 def _foreign_listing(conn, rev: dict) -> bool:
@@ -1084,12 +1357,14 @@ def pull_feed(connection: str) -> dict:
 	try:
 		revisions = channex.fetch_feed(conn)
 	except channex.ChannexRateLimited as exc:
+		_feed_answered(conn, False)
 		return _pause(conn, exc.retry_after)
 	except Exception as exc:
+		_feed_answered(conn, False)
 		_feed_error(conn, exc)
 		return counts
+	_feed_answered(conn, True)
 
-	held_back = set()  # bookings whose earlier revision failed this pass
 	for rev in revisions:
 		if str(rev.get("property_id") or "") != str(conn.external_property_id):
 			# another property's revision (or nobody's): neither stored, applied nor acked
@@ -1112,10 +1387,6 @@ def pull_feed(connection: str) -> dict:
 			frappe.logger("kamra.channex").info(
 				f"Airbnb revision {str(rev['id'])[:8]} of an unmapped listing acked, not applied")
 			continue
-		booking = rev.get("booking_id") or rev.get("ota_reservation_code") or rev["id"]
-		if booking in held_back:
-			counts["skipped"] += 1
-			continue
 		row = _revision_row(conn, rev)
 		if row.status not in ("Applied", "Acked"):
 			try:
@@ -1123,7 +1394,6 @@ def pull_feed(connection: str) -> dict:
 			except Exception as exc:
 				_fail_revision(conn, row, rev, exc)
 				counts["failed"] += 1
-				held_back.add(booking)
 				continue
 		try:
 			channex.ack_revision(conn, rev["id"])

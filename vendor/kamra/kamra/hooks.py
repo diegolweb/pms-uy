@@ -51,6 +51,8 @@ scheduler_events = {
 			"kamra.folio.nightly_audit_all_properties",
 			"kamra.housekeeping.escalate_overdue_tasks",
 			"kamra.reservation_state.expire_holds",
+			# payment links nobody sent, and platform guests' links that expired
+			"kamra.link_watch.run",
 			# group blocks past their cutoff give unpicked rooms back to sale
 			"kamra.group_blocks.release_expired_blocks",
 			"kamra.no_show.release_non_guaranteed_arrivals",
@@ -420,7 +422,8 @@ doc_events["Reservation"] = {
 	              "kamra.channel_manager.on_reservation_change",
 	              "kamra.webhooks.on_reservation_update",
 	              "kamra.notifications.on_reservation_update"],
-	"on_trash": "kamra.realtime.notify",
+	"on_trash": ["kamra.realtime.notify",
+	             "kamra.channel_manager.on_reservation_change"],
 }
 
 # What moves availability or price queues an ARI change for the connections

@@ -13,6 +13,7 @@ from email import policy
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import now_datetime
 from kamra import api as kamra_api
 from kamra import payments as kamra_payments
 from kamra import public_api
@@ -79,7 +80,7 @@ class Core:
 		link = self.links[link_id]
 		return {"link_id": link_id, "url": f"http://mp-mock:8080/checkout/v1/redirect?pref_id={link_id}",
 		        "status": link["status"], "expires_at": link["expires_at"], "amount": link["amount"],
-		        "currency": link["currency"], "purpose": "deposit", "created_at": datetime.now(UTC).isoformat(),
+		        "currency": link["currency"], "pending_payment": link.get("pending_payment"), "purpose": "deposit", "created_at": datetime.now(UTC).isoformat(),
 		        "card": {"public_key": PUBLIC_KEY, "charge": CHARGE, "equivalents": EQUIVALENTS}}
 
 	def charges(self, since: int) -> list[tuple]:
@@ -230,12 +231,87 @@ class TestLinkPage(CobrosCase):
 		self.core.links[out["link_id"]]["status"] = "paid"
 		self.assert_refused_without_charging(token, "paid")
 
+	def test_a_payment_in_review_is_not_paid_again(self):
+		_, _, out, token = self.desk_link()  # HR-444 (B-2)
+		self.core.links[out["link_id"]]["pending_payment"] = {"payment_id": "p-1", "since": "2031-03-12T12:00:00Z"}
+		self.assert_refused_without_charging(token, "payment_in_process")
+
+	def test_a_bank_check_left_halfway_can_be_paid_again(self):
+		_, _, out, token = self.desk_link()  # HR-455
+		self.assertIs(link_page.view(token)["challenge"], False)
+		self.core.links[out["link_id"]]["pending_payment"] = {"payment_id": "p-1", "since": "2031-03-12T12:00:00Z", "challenge": True}
+		view = link_page.view(token)
+		self.assertEqual((view["code"], view["card"], view["challenge"]), (None, True, True))
+		n = len(self.core.calls)
+		self.assertEqual(self.pay(token)["status"], "approved")
+		self.assertEqual(len(self.core.charges(n)), 1)
+
+	def test_a_link_for_more_than_is_left_to_pay_is_changed(self):
+		res, _, _, token = self.desk_link()  # HR-444 (B-4): la red, aunque nadie anulara el enlace
+		frappe.db.set_value("Reservation", res, "amount_after_tax", 1200)
+		self.assert_refused_without_charging(token, "changed")
+
+	def totals(self, token: str) -> tuple:
+		view = link_page.view(token)
+		return view["code"], view["reservation"]["total"], view["reservation"]["paid"], view["reservation"]["pending"]
+
+	def test_with_a_voucher_the_page_shows_and_charges_the_discounted_total(self):
+		# HR-444 (L-3): la cuenta empieza con la línea del cupón: ni el total es ese descuento ni lo pendiente la resta otra vez
+		voucher = frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "voucher_code": "UT444PAGE",
+		                          "discount_type": "Percent", "value": 10, "min_nights": 1, "max_uses": 0}).insert(
+			ignore_permissions=True).name
+		res, folio = self.booking(status="Confirmed", voucher=voucher)
+		self.assertLess(float(frappe.db.get_value("Folio", folio, "grand_total")), 0)
+		total = round(float(frappe.db.get_value("Reservation", res, "amount_after_tax")), 2)
+		token = kamra_api.deposit_payment_link(res, amount=total)["url"].partition("#t=")[2]
+		self.assertEqual(self.totals(token), (None, total, 0.0, total))
+		n = len(self.core.calls)
+		self.assertEqual(self.pay(token)["status"], "approved")
+		self.assertEqual(len(self.core.charges(n)), 1)
+
+	def test_in_house_the_page_shows_the_whole_stay_and_what_is_left(self):
+		# HR-444 (B-7): 2 noches, una pagada y solo una cargada: el total es el de la estadía, no lo cargado hasta hoy
+		from kamra.folio import post_room_night
+
+		res = make_reservation(PROP, self.rt, d(0), d(2), status="Checked In", guest=make_guest(
+			"UT Alojado Cobros", residence_country="Argentina", uy_document_country="Argentina"),
+		                       room=make_room(PROP, self.rt, "UYC7"))
+		folio = open_folio(res)
+		post_room_night(res, d(0))
+		half = round(float(res.amount_after_tax) / 2, 2)
+		kamra_payments.settle_payment_link(folio, "l-alojado", half, reference="pay-alojado")
+		left = round(float(res.amount_after_tax) - half, 2)
+		token = kamra_api.folio_payment_link(folio, amount=left)["url"].partition("#t=")[2]
+		self.assertEqual(self.totals(token), (None, round(float(res.amount_after_tax), 2), half, left))
+
 	def test_an_expired_link_is_expired(self):
 		_, _, out, token = self.desk_link()
 		self.core.links[out["link_id"]]["expires_at"] = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
 		self.assert_refused_without_charging(token, "expired")
 		self.core.links[out["link_id"]]["status"] = "expired"
 		self.assert_refused_without_charging(token, "expired")
+
+	def test_a_link_that_ended_while_the_room_is_kept_is_renewed_under_the_same_address(self):
+		# HR-444 y HR-456: el enlace venció (se mandó más tarde de crearlo y core no lo alargó) y la retención sigue viva
+		_, folio, out, token = self.desk_link(status="Pending Payment", hold_expires_on=now_datetime() + timedelta(minutes=30))
+		old = out["link_id"]
+		self.core.links[old].update(status="expired", pending_payment={"payment_id": "p-1", "since": "2031-03-12T12:00:00Z"})
+		self.assertEqual(link_page.view(token)["code"], "payment_in_process")
+		self.core.links[old]["pending_payment"] = None
+		self.core.fail["links"] = CoreError(503, "upstream_unavailable", retryable=True)
+		self.assertEqual(link_page.view(token)["code"], "expired")  # no se pudo pedir: la próxima vez se intenta otra vez
+		del self.core.fail["links"]
+		view = link_page.view(token)
+		self.assertEqual((view["code"], view["card"], view["link"]["amount"]), (None, True, 1810.0))
+		new = frappe.db.get_value("Folio", folio, "payment_link_id")
+		self.assertNotEqual(new, old)
+		n = len(self.core.calls)
+		self.assertEqual(self.pay(token)["status"], "approved")
+		self.assertEqual([c[1] for c in self.core.charges(n)], [f"/v1/payments/links/{new}/card-payments"])
+		self.assertEqual(len(self.core.links), 2)
+		# si recepción manda otro, la dirección vieja deja de valer, como siempre
+		kamra_payments.create_payment_link(folio, amount=100, guest_page=True)
+		self.assertEqual(link_page.view(token), {"code": "replaced"})
 
 	def test_a_payment_taken_after_the_link_makes_it_paid_since(self):
 		res, _, _, token = self.desk_link(amount=1810)
@@ -378,9 +454,9 @@ class TestLinkPage(CobrosCase):
 	def test_the_card_token_and_the_page_token_never_reach_an_error_log(self):
 		_, _, _, token = self.desk_link()
 		self.core.fail["card-payments"] = CoreError(500, "internal_error", f"boom {SENTINEL_TOKEN} {token}")
-		started = frappe.utils.now_datetime() - timedelta(seconds=1)
+		earlier = frappe.get_all("Error Log", {"method": link_page.LOG_TITLE}, pluck="name")  # los de otras pruebas se quedan
 		self.assertEqual(self.pay(token, card_token=SENTINEL_TOKEN)["code"], "unavailable")
-		logs = frappe.get_all("Error Log", {"creation": [">=", started], "method": link_page.LOG_TITLE}, pluck="error")
+		logs = frappe.get_all("Error Log", {"method": link_page.LOG_TITLE, "name": ["not in", earlier or [""]]}, pluck="error")
 		self.assertTrue(logs)
 		for text in logs:
 			self.assertNotIn(SENTINEL_TOKEN, text)
@@ -388,11 +464,11 @@ class TestLinkPage(CobrosCase):
 
 	def test_an_unexpected_error_in_view_is_unavailable_and_its_log_has_no_token(self):
 		_, _, _, token = self.desk_link()
-		started = frappe.utils.now_datetime() - timedelta(seconds=1)
+		earlier = frappe.get_all("Error Log", {"method": link_page.LOG_TITLE}, pluck="name")  # los de otras pruebas se quedan
 		with patch("kamra_uy.payments.mercadopago.link_card", side_effect=RuntimeError(f"boom {token}")):
 			self.assertEqual(link_page.view(token), {"code": "unavailable"})
 		self.assertEqual(self.status_code(), 503)
-		logs = frappe.get_all("Error Log", {"creation": [">=", started], "method": link_page.LOG_TITLE}, pluck="error")
+		logs = frappe.get_all("Error Log", {"method": link_page.LOG_TITLE, "name": ["not in", earlier or [""]]}, pluck="error")
 		self.assertTrue(logs)
 		for text in logs:
 			self.assertIn("RuntimeError", text)

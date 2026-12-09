@@ -5,6 +5,7 @@ import { call } from "../lib/api"
 import { Badge } from "../components/ui/badge"
 import { cur, fmtAmount } from "../lib/money"
 import { useT } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 import {
   Card,
   CardContent,
@@ -96,7 +97,7 @@ export default function Guests() {
     ].join("\n")
     const a = document.createElement("a")
     a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }))
-    a.download = `guests-${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = `guests-${todayPlus(0)}.csv`
     a.click()
     URL.revokeObjectURL(a.href)
   }

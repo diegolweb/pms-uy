@@ -17,6 +17,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from kamra import public_api
+from kamra.reservation_state import expire_holds
 from kamra.tests.audit_fixtures import d, make_property, make_room
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import card
@@ -30,6 +31,8 @@ CHARGE = {"amount": "4478.14", "currency": "UYU", "exchange_rate": "40.7104",
 # HR-368: las equivalencias informativas de core (USD 110 al cambio del simulador), con una que la web no pinta
 EQUIVALENTS = [{"currency": "USD", "amount": "110.00"}, {"currency": "BRL", "amount": "647.08"},
                {"currency": "EUR", "amount": "100.00"}, {"currency": "ARS", "amount": "176440.00"}]
+# HR-455: el `pending_payment` de core de una verificación del banco a medias
+CHALLENGE = {"payment_id": "p-1", "since": "2031-03-12T12:00:00Z", "challenge": True}
 WALLET_URL = "http://mp-mock:8080/checkout/v1/redirect?pref_id=wallet-1"
 SENTINEL_TOKEN = "SENTINEL-TOK"
 SENTINEL_DOC = "99999999"
@@ -51,6 +54,7 @@ class Core:
 		self.fail: dict[str, Exception] = {}
 		self.calls: list[tuple] = []
 		self.links = 0
+		self.link: dict = {}  # HR-444: lo que cambia del enlace en core (`status`, `pending_payment`)
 		self.keys: dict[str, tuple] = {}
 
 	def __call__(self, base_url, api_key, *a, **k):
@@ -80,7 +84,7 @@ class Core:
 			raise self.fail["get"]
 		return {"link_id": path.rsplit("/", 1)[-1], "url": "http://mp/x", "status": "pending", "expires_at": None,
 		        "card": {"public_key": self.public_key, "charge": self.charge, "equivalents": EQUIVALENTS}
-		        if self.public_key and self.charge else None}
+		        if self.public_key and self.charge else None, **self.link}
 
 	def after(self, n: int) -> list[tuple]:
 		return self.calls[n:]
@@ -130,6 +134,60 @@ class TestCard(CobrosCase):
 		return [f"{r.method}\n{r.error}" for r in rows if r.name not in self.earlier_logs]
 
 	# --- paso 0: lo que importa de kamra.public_api (código del hotel, HR-31) ----------------------------------
+
+	def test_a_payment_in_review_or_already_in_is_in_process_and_no_other_is_offered(self):
+		# HR-444 (B-2): en revisión, o ya pagado y con el aviso en camino: «en proceso», nunca la página de Mercado Pago
+		token = self.held()["status_token"]
+		for link in ({"pending_payment": {"payment_id": "p-1", "since": "2031-03-12T12:00:00Z"}},
+		             {"status": "paid", "card": None}):
+			self.core.link = link
+			got = card.checkout(token)
+			self.assertEqual((got["code"], got["card"], got["charge"]), ("payment_in_process", False, None))
+
+	def test_a_bank_check_left_halfway_does_not_stop_the_guest_from_paying(self):
+		# HR-455: la verificación del banco a medias no es un pago: el paso 4 lo dice y deja pagar de nuevo
+		token = self.held()["status_token"]
+		self.assertIs(card.checkout(token)["challenge"], False)
+		self.core.link = {"pending_payment": CHALLENGE}
+		got = card.checkout(token)
+		self.assertEqual((got["code"], got["card"], got["challenge"]), (None, True, True))
+		self.assertEqual(self.pay(token)["status"], "approved")
+		self.assertTrue(public_api.booking_payment_link(token)["payment_url"])
+
+	def test_a_bank_check_left_halfway_does_not_keep_the_room(self):
+		# HR-455 y D-HR-122: se suelta a su hora, con el enlace anulado, y sin el aviso de un pago en revisión
+		out = self.held()
+		self.core.link = {"pending_payment": CHALLENGE}
+		frappe.db.set_value("Reservation", out["reservation"], "hold_expires_on", now_datetime() - timedelta(minutes=1))
+		link, n = self.folio_link(out["reservation"]), len(self.core.calls)
+		expire_holds()
+		self.assertEqual(frappe.db.get_value("Reservation", out["reservation"], ["status", "payment_review_since"]),
+		                 ("Cancelled", None))
+		self.assertIn(f"/v1/payments/links/{link}/cancel", [c[1] for c in self.core.after(n)])
+
+	def test_a_voucher_is_taken_off_once_and_the_link_is_not_changed(self):
+		# HR-444: la cuenta ya lleva la línea del cupón; el paso 4 pide el total con descuento, por el enlace de `book`
+		from kamra_uy.booking import residence
+
+		frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "voucher_code": "UT444WEB",
+		                "discount_type": "Percent", "value": 10, "min_nights": 1, "max_uses": 0}).insert(
+			ignore_permissions=True)
+		make_room(PROP, self.rt, "C102")
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		frappe.local.form_dict = frappe._dict()
+		for i, resident in enumerate(("0", "1")):  # con documento extranjero y con documento uruguayo (IVA)
+			with self.subTest(resident=resident):
+				out = residence.book(property=PROP, room_type=self.rt, check_in_date=d(20), check_out_date=d(23),
+				                     guest_name=f"UT Cupón {'Uno' if i else 'Dos'}", phone=f"+5989900044{i}",
+				                     email=f"cupon-{i}-ut@example.com", adults=2, uy_resident=resident,
+				                     voucher_code="UT444WEB")
+				res = frappe.get_doc("Reservation", out["reservation"])
+				self.assertGreater(float(res.discount_amount), 0)
+				link, n = self.folio_link(res.name), len(self.core.calls)
+				got = card.checkout(out["status_token"])
+				self.assertEqual((got["code"], got["amount"]), (None, round(float(res.amount_after_tax), 2)))
+				self.assertEqual(self.folio_link(res.name), link)
+				self.assertEqual([c for c in self.core.after(n) if c[0] == "POST"], [])
 
 	def test_the_public_api_it_imports_keeps_its_signatures(self):
 		expected = {
@@ -205,7 +263,7 @@ class TestCard(CobrosCase):
 		out = self.held()
 		got = card.checkout(out["status_token"])
 		self.assertEqual(set(got), {"card", "public_key", "amount", "currency", "charge", "equivalents", "hold_expires_on",
-		                            "code"})
+		                            "code", "challenge"})
 		self.assertEqual((got["card"], got["public_key"], got["currency"], got["code"]), (True, PUBLIC_KEY, "USD", None))
 		# HR-366: lo que cobra la tarjeta, en pesos, para que la web lo enseñe
 		self.assertEqual(got["charge"], {"amount": 4478.14, "currency": "UYU", "exchange_rate": "40.7104"})

@@ -427,6 +427,8 @@ ENLACE = {
 		"titulo": "Pago de tu reserva",
 		"intro": "Te enviamos el enlace para pagar tu reserva. Estos son los datos de tu estadía.",
 		"a_pagar": "Importe a pagar",
+		"vence": "Este enlace vale hasta el {fecha} a las {hora}.",
+		"sin_pagar": "Si no pagas antes, la reserva se cancela.",
 		"boton": "Pagar",
 		"enlace": "Si el botón no funciona, copia y pega este enlace en tu navegador:",
 	},
@@ -435,6 +437,8 @@ ENLACE = {
 		"titulo": "Pagamento da sua reserva",
 		"intro": "Enviamos o link para você pagar a sua reserva. Estes são os dados da sua estadia.",
 		"a_pagar": "Valor a pagar",
+		"vence": "Este link vale até {fecha} às {hora}.",
+		"sin_pagar": "Se você não pagar antes, a reserva é cancelada.",
 		"boton": "Pagar",
 		"enlace": "Se o botão não funcionar, copie e cole este link no seu navegador:",
 	},
@@ -443,6 +447,8 @@ ENLACE = {
 		"titulo": "Payment for your booking",
 		"intro": "Here is the link to pay for your booking. These are the details of your stay.",
 		"a_pagar": "Amount to pay",
+		"vence": "This link is valid until {fecha} at {hora}.",
+		"sin_pagar": "If it is not paid by then, the booking is cancelled.",
 		"boton": "Pay",
 		"enlace": "If the button does not work, copy and paste this link into your browser:",
 	},
@@ -497,4 +503,16 @@ CONTACTO = {
 		"saludo": "Hi {nombre},",
 		"saludo_sin_nombre": "Hi,",
 	},
+}
+
+# HR-444: la reserva que se soltó con el pago sin aprobar (kamra_uy.notifications.soltada). Textos nuevos: esperan el OK del
+# fundador en su tanda. El asunto, el saludo y el pie son los del correo de contacto.
+SOLTADA_FUENTE = "HR-444"
+SOLTADA = {
+	"es": "Mercado Pago no aprobó tu pago a tiempo y tu reserva se canceló. Ese pago quedó anulado.\n\n"
+	      "Si todavía quieres venir, haz una reserva nueva en nuestra web o responde a este correo.",
+	"pt": "O Mercado Pago não aprovou o seu pagamento a tempo e a sua reserva foi cancelada. Esse pagamento foi anulado.\n\n"
+	      "Se ainda quiser vir, faça uma nova reserva no nosso site ou responda a este e-mail.",
+	"en": "Mercado Pago did not approve your payment in time and your booking was cancelled. That payment was voided.\n\n"
+	      "If you still want to come, make a new booking on our website or reply to this email.",
 }

@@ -9,6 +9,7 @@ DISCOUNT = "Descuento de la reserva"
 
 # motivos de las notas de crédito (salen en el CFE)
 REASON_CLOSE = "Ajuste de la estancia al cerrar la cuenta"
+REASON_DOCUMENT = "Documento del huésped corregido"
 REASON_CHECK_IN_UNDONE = "Check-in anulado"
 REASON_VOID = "Factura anulada: {reason}"
 
@@ -23,6 +24,12 @@ BAD_CURRENCY = "La moneda {currency} no se puede facturar con CFE (solo UYU o US
 # cuanto se indica
 RESIDENCE_MISSING = ("Falta el país del documento del huésped: indique en el check-in si el documento es uruguayo y, si "
                      "no, de qué país es. El comprobante fiscal sale en cuanto esté.")
+# HR-447: core no emite la exportación sin el número del documento; la factura espera y sale sola al escribirlo
+NUMBER_MISSING = ("Falta el número del documento del huésped: escríbalo en el check-in o en la ficha del huésped y el "
+                  "comprobante fiscal sale solo.")
+# lo que el check-in espera de recepción: el comprobante sale en cuanto esté
+WAITING_FOR_THE_DESK = (RESIDENCE_MISSING, NUMBER_MISSING)
+REDONE = "Se volvió a hacer con el documento corregido."
 COPY_MISSING = ("Falta la copia del documento del huésped: sin ella no corresponde el IVA 0 de no residente.")
 POSTED_AT_OTHER_RATE = "El folio tiene {count} cargos con otro IVA que el del CFE: revíselos con Finanzas."
 

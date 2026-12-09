@@ -301,6 +301,10 @@ export async function call<T = unknown>(
     })
     const store = offlineStore()
     if (store) offline.saveRead(store, cookieUser(), method, params, data.message, Date.now())
+    // a change to a booking that annulled its payment link: whoever made it
+    // has to send another (kamra.payments.annul_outdated_links)
+    const notice = (data.message as { link_notice?: unknown } | null | undefined)?.link_notice
+    if (typeof notice === "string" && notice) window.alert(notice)
     return data.message
   } catch (e) {
     // an outage (#228): the last copy of a read-only screen, or a safe
@@ -1983,6 +1987,9 @@ export interface TaxResidence {
   can_declare: boolean
   /** check-in cannot go on without it */
   missing: boolean
+  /** the tax the stay carries only because the photo of a foreign document is
+   *  not on file; null when nothing is at stake */
+  photo_missing_tax?: number | null
   /** what the question is about: where the guest lives, or the country that
    *  issued the guest's ID document (Uruguay taxes by it). `country` is then
    *  that country, and "resident" means a document from `home_country`. */

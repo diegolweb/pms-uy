@@ -10,3 +10,4 @@ kamra_uy.patches.v1_0.cobro_plataformas
 kamra_uy.patches.v1_0.conocimiento_a_preguntas
 kamra_uy.patches.v1_0.huella_correo_confirmacion
 kamra_uy.patches.v1_0.sin_tope_efectivo
+kamra_uy.patches.v1_0.facturas_sin_permiso

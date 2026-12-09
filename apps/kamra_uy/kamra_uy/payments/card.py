@@ -7,7 +7,7 @@ Las tres son públicas (sin sesión, solo POST, con su `rate_limit`) y se apoyan
 la confirmación, el aviso firmado, la conciliación, el pago tardío y la devolución desde el folio valen igual.
 
 - El importe lo pone el servidor: lo que falta de lo que se paga al reservar (`advance_due − advance_paid`; con
-  «Full online», el total), y core cobra el del enlace, en pesos al dólar del BCU (HR-366, HR-410). `pay` no fija el
+  «Full online», el total) y nunca más que lo pendiente de la reserva (HR-444), y core cobra el del enlace, en pesos al dólar del BCU (HR-366, HR-410). `pay` no fija el
   importe: lleva el `charge` que vio el huésped solo para que core compruebe que sigue siendo ese.
 - Devuelven códigos, no textos (`kamra_uy.pure.payments.CARD_CODES`): la web los traduce.
 - Ni el token de la tarjeta, ni el documento, ni el email salen en un Error Log: se registra el estado y el código de
@@ -23,17 +23,17 @@ import frappe
 from frappe.rate_limiter import rate_limit
 from frappe.utils import get_datetime, get_system_timezone
 
-from kamra.public_api import _deposit_link, _guest_folio, _hold_is_live, _res_by_status_token, _return_url
+from kamra.public_api import _deposit_left, _deposit_link, _guest_folio, _hold_is_live, _res_by_status_token, _return_url
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import mercadopago
 from kamra_uy.pure.payments import (
 	CURRENCIES,
-	amount_left,
 	card_code,
 	card_idempotency_key,
 	card_payment_request,
 	card_result,
 	core_error_is_logged,
+	unsettled,
 	wallet_idempotency_key,
 )
 
@@ -77,12 +77,13 @@ def _log(res, link_id: str | None, what: str, secrets: tuple[str, ...] = ()) -> 
 
 
 def _payable(res, return_url: str | None) -> tuple[str, object]:
-	"""(link_id, settings) del enlace del folio por lo que falta pagar; lo pide si el del folio es de otro importe.
+	"""(link_id, settings) del enlace del folio por lo que falta pagar; pide otro si el del folio es de otro importe o
+	venció con la habitación aún guardada (HR-444: Mercado Pago rechazó un pago en revisión pasado el plazo).
 
 	_Refused con el código si no falta nada, la retención venció o la propiedad no cobra con Mercado Pago. Sin llamar a
 	core en ninguno de esos casos."""
 	# primero lo que falta: una reserva ya pagada (el doble clic tras el aprobado) no está retenida, pero no «venció»
-	left = amount_left(res.advance_due, res.advance_paid)
+	left = _deposit_left(res)
 	if left <= 0:
 		raise _Refused("link_not_payable")
 	if not _hold_is_live(res):
@@ -122,7 +123,7 @@ def _core_failed(res, link_id: str, error: CoreError) -> str:
 def checkout(token: str) -> dict:
 	"""Lo que el paso de pago necesita: si hay tarjeta (y su `public_key` de Mercado Pago), el importe, la moneda y
 	hasta cuándo se guarda la habitación. `code` solo si no se puede pagar (hold_expired, link_not_payable,
-	unavailable); sin tarjeta, `card` es False y la web ofrece el pago en Mercado Pago.
+	payment_in_process —hay un pago en revisión, o entró y su aviso está en camino (HR-444)—, unavailable); sin tarjeta, `card` es False y la web ofrece el pago en Mercado Pago.
 
 	`charge` (HR-366): lo que cobra la tarjeta, siempre en pesos (`{amount, currency, exchange_rate}`; el importe en
 	dólares, en los pesos que fijó core al crear el enlace con el dólar del BCU de la víspera hábil, HR-410), o None. Sin
@@ -130,12 +131,14 @@ def checkout(token: str) -> dict:
 	página de Mercado Pago.
 
 	`equivalents` (HR-368): lo que vale en dólares, reales y pesos argentinos (`[{amount, currency}]`, en ese orden),
-	informativo, al BCU del mismo día; las que core no da, no están. Vacío sin tarjeta."""
+	informativo, al BCU del mismo día; las que core no da, no están. Vacío sin tarjeta.
+
+	`challenge` (HR-455): el último intento espera la verificación del banco. No está cobrado y se puede pagar de nuevo."""
 	res = _res_by_status_token(token)
 	live = _hold_is_live(res)
-	out = {"card": False, "public_key": None, "amount": max(amount_left(res.advance_due, res.advance_paid), 0.0),
+	out = {"card": False, "public_key": None, "amount": max(_deposit_left(res), 0.0),
 	       "currency": _currency(res), "hold_expires_on": _zoned(res.hold_expires_on) if live else None, "code": None,
-	       "charge": None, "equivalents": []}
+	       "charge": None, "equivalents": [], "challenge": False}
 	try:
 		link_id, settings = _payable(res, None)
 	except _Refused as refused:
@@ -145,6 +148,9 @@ def checkout(token: str) -> dict:
 	except CoreError as error:
 		code = _core_failed(res, link_id, error)
 		return out if code == "card_not_enabled" else {**out, "code": "unavailable" if code == "invalid" else code}
+	in_process, out["challenge"] = unsettled(link)
+	if link.get("status") == "paid" or in_process:
+		return {**out, "code": "payment_in_process"}
 	card = link.get("card") if isinstance(link.get("card"), dict) else {}
 	key = card.get("public_key") or None
 	charge = _charge_of(card.get("charge"))

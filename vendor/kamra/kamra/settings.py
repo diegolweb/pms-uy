@@ -219,12 +219,13 @@ MODULES: tuple[Module, ...] = (
 				S("hold_minutes", "Hold unconfirmed bookings for", "number", 120, P, min=5, max=10080, unit="min"),
 				S("hold_unpaid_desk_bookings", "Desk bookings wait for payment too", "check", 0,
 				  hint="On: a reservation taken at the desk (phone, e-mail) that the payment policy asks to pay "
-				       "now waits in Pending Payment for the time below, like an online booking, and is "
-				       "released on its own if it is neither paid nor confirmed by hand. Walk-ins, platform "
-				       "and company bookings are never held."),
-				S("desk_hold_minutes", "Desk bookings wait for payment for", "number", 0, min=0, max=10080, unit="min",
-				  hint="How long a reservation taken at the desk waits for its payment before it is released. "
-				       "0: the same as an online booking."),
+				       "now waits in Pending Payment. Once its payment link is sent it has the time below to be "
+				       "paid, or it is released on its own; until then it is not released and the front desk "
+				       "is reminded. Walk-ins, platform and company bookings are never held."),
+				S("desk_hold_minutes", "Payment links are valid for", "number", 0, min=0, max=10080, unit="min",
+				  hint="How long a payment link can be paid, and how long the booking waits for it, from the "
+				       "moment the hotel sends it. 0: the booking waits as an online one does and the link "
+				       "has the gateway's own expiry."),
 				S("sell_message", "Sell message", "textarea", store=P,
 				  hint="Shown in the booking dialog and used by the AI agent as its upsell prompt."),
 			)),
@@ -239,6 +240,10 @@ MODULES: tuple[Module, ...] = (
 				  hint="An arrival due on the day being closed stays Due In if it is flagged Late arrival, "
 				       "or its ETA is later than the moment the audit runs (property time; an ETA before "
 				       "06:00 means after midnight). The next audit marks it a no-show if it still has not arrived."),
+				S("hold_paid_arrivals", "Hold paid stays for one more day", "check", 0,
+				  hint="A stay of two nights or more that is paid in full is not marked a no-show on its first "
+				       "night: the room stays theirs and they are still expected the next day. The next audit "
+				       "marks it if they have not arrived."),
 				S("waive_no_show_fee_for_ota", "No no-show fee on OTA bookings", "check", 1, P,
 				  hint="Bookings from an OTA or channel are still marked No Show, but no fee is posted - "
 				       "the OTA charges the guest under its own policy."),

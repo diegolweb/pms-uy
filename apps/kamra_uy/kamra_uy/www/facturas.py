@@ -50,8 +50,9 @@ def get_context(context):
 		property = None
 	context.property = property
 	context.choices = [] if property else choices
-	context.items, context.residence_missing = [], []
+	context.items, context.residence_missing, context.number_missing = [], [], []
 	if property:
 		data = api.pending(property, context.day or None)
 		context.items, context.residence_missing = data["items"], data["residence_missing"]
+		context.number_missing = data["number_missing"]
 	return context

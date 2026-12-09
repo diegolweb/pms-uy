@@ -13,7 +13,7 @@ import { amt, deskFirst, mixedCurrency, moneyOf, tripMoney } from "../lib/tripMo
 import { useT, t as translate } from "../lib/i18n"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { isEmailComplete } from "../lib/email"
-import { shiftDate } from "../lib/stay"
+import { shiftDate, todayPlus } from "../lib/stay"
 
 
 const inputCls =
@@ -133,13 +133,9 @@ function openLeg(property: string, reservation: string) {
   window.location.assign(toFullPath(`/reservations?q=${encodeURIComponent(reservation)}`))
 }
 
-function isoToday() {
-  return new Date().toISOString().slice(0, 10)
-}
-
 export default function CRS() {
   const { t, tn } = useT()
-  const [checkIn, setCheckIn] = useState(isoToday())
+  const [checkIn, setCheckIn] = useState(todayPlus(0))
   const [nights, setNights] = useState(1)
   const [adults, setAdults] = useState(2)
   const [children, setChildren] = useState(0)

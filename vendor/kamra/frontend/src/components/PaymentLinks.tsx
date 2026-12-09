@@ -4,9 +4,10 @@
     money still came in on one that was annulled. An open link can be
     annulled here (kamra.api.annul_payment_link): the gateway stops taking
     money on it and whoever opens it is told it is no longer valid. Shown in
-    the deposit panel and on the folio. */
+    the deposit panel and on the folio. A live link can be copied from here:
+    copying one is sending it, and its time counts from then. */
 import { useCallback, useEffect, useState } from "react"
-import { Link2 } from "lucide-react"
+import { Check, Copy, Link2 } from "lucide-react"
 import { call } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { cur, fmtAmount, moneyLocale } from "../lib/money"
@@ -46,6 +47,11 @@ export function isLive(row: PaymentLinkRow): boolean {
   return !(row.expires_at && new Date(row.expires_at).getTime() < Date.now())
 }
 
+/** The desk copied a link, or opened WhatsApp with it, to send it: its time - and the booking's, if it
+    waits for that payment - counts from now (kamra.api.payment_link_sent). */
+export const markLinkSent = (linkId: string) =>
+  call<{ ok: boolean }>("kamra.api.payment_link_sent", { link_id: linkId })
+
 /** The link that still takes money and a new one would annul (kamra.payments.create_payment_link),
     if any: one already paid or expired is not announced. */
 export const openLink = (rows: PaymentLinkRow[]) => rows.find(isLive) ?? null
@@ -59,12 +65,15 @@ export default function PaymentLinks(props: {
   onDeposit?: (d: DepositState) => void
   /** the server annulled this link (a box still offering it should go) */
   onAnnulled?: (linkId: string) => void
+  /** a link was copied to send it (the booking's own time may have moved) */
+  onSent?: () => void
   /** the wrapper's spacing (default: below the deposit amounts) */
   className?: string
 }) {
   const { t } = useT()
   const [rows, setRows] = useState<PaymentLinkRow[]>([])
   const [busy, setBusy] = useState<string | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { reservation, folio, onRows } = props
 
@@ -81,6 +90,24 @@ export default function PaymentLinks(props: {
   useEffect(() => {
     void load()
   }, [load, props.refreshKey])
+
+  async function copy(row: PaymentLinkRow) {
+    setError(null)
+    try {
+      await navigator.clipboard.writeText(row.url || "")
+    } catch {
+      return // clipboard blocked: nothing was copied
+    }
+    setCopied(row.link_id)
+    setTimeout(() => setCopied(null), 1500)
+    try {
+      await markLinkSent(row.link_id)
+      props.onSent?.()
+      await load()
+    } catch (e) {
+      setError(serverError(e))
+    }
+  }
 
   async function annul(row: PaymentLinkRow) {
     if (!window.confirm(t("Annul this link of {amt}? Whoever opens it will see it is no longer valid.", { amt: fmt(row.amount) }))) return
@@ -144,9 +171,15 @@ export default function PaymentLinks(props: {
               )}
             </div>
             {isLive(row) && row.url && (
-              <a href={row.url} target="_blank" rel="noreferrer" className="mt-1 block truncate text-brand-700 hover:underline">
-                {row.url}
-              </a>
+              <div className="mt-1 flex items-center gap-2">
+                <a href={row.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-brand-700 hover:underline">
+                  {row.url}
+                </a>
+                <Button variant="ghost" className="h-7 shrink-0 px-2 text-xs" onClick={() => copy(row)}>
+                  {copied === row.link_id ? <Check className="size-3.5" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+                  {copied === row.link_id ? t("Copied") : t("Copy link")}
+                </Button>
+              </div>
             )}
             {row.late_payment && (
               <p className="mt-1 font-medium text-rose-700">{t("A payment came in after it was annulled: review it")}</p>

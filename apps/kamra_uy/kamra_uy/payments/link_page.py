@@ -31,11 +31,13 @@ tarjeta rechazada también lo borra. Nunca va al huésped: quien paga puede ser 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import cached_property
 
 import frappe
 from frappe.rate_limiter import rate_limit
 from frappe.utils import date_diff, get_system_timezone
 
+from kamra.public_api import GUEST_AGENT, _hold_is_live
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import card, mercadopago
 from kamra_uy.pure import link_page as rules
@@ -48,6 +50,7 @@ from kamra_uy.pure.payments import (
 	card_result,
 	core_error_is_logged,
 	is_payer_email,
+	unsettled,
 	wallet_idempotency_key,
 )
 
@@ -67,6 +70,7 @@ FIELDS = {
 		                "pago va a él. Se borra al llegar el pago."},
 	],
 }
+RENEWED_SECONDS = 7 * 24 * 3600  # más que lo que se guarda una habitación con un pago en revisión
 LOG_TITLE = "kamra_uy: página de pago del enlace de recepción"
 LANGUAGE_FIELD = "uy_booking_language"
 
@@ -77,6 +81,16 @@ class _Link:
 	def __init__(self, folio, res, link_id: str, cents: int, settings, core_link: dict | None, code: str | None):
 		self.folio, self.res, self.link_id, self.cents = folio, res, link_id, cents
 		self.settings, self.core_link, self.code = settings, core_link, code
+
+	@cached_property
+	def account(self) -> dict | None:
+		"""{total, paid, due} de la cuenta del enlace ahora (kamra.payments.folio_account), o None si no se puede saber."""
+		from kamra.payments import folio_account
+
+		return folio_account(self.folio)
+
+	def charges_too_much(self, amount) -> bool:
+		return rules.charges_too_much(amount, self.account["due"]) if self.account else False
 
 
 def ensure_fields() -> None:
@@ -152,18 +166,63 @@ def _forbidden(reply: dict) -> dict:
 	return reply
 
 
-def _inspect(token: str) -> _Link:
+def _renewed_key(link_id: str) -> str:
+	return f"kamra_uy_link_renewed:{link_id}"
+
+
+def _folio_of(link_id: str) -> tuple[str | None, str]:
+	"""(folio, enlace) del enlace de un token: el suyo, o el que lo renovó (`_renew`), para que la dirección que tiene el
+	huésped siga valiendo."""
+	while True:
+		folio = frappe.db.get_value("Folio", {"payment_link_id": link_id}, "name")
+		newer = None if folio else frappe.cache.get_value(_renewed_key(link_id), use_local_cache=False)
+		if not newer:
+			return folio, link_id
+		link_id = newer
+
+
+def _renew(link: _Link) -> bool:
+	"""HR-444 y HR-456: el enlace venció pero la habitación se sigue guardando (el hotel lo mandó más tarde de crearlo y
+	core no contestó al alargarlo): se pide otro por el mismo importe, en el mismo folio, y el huésped puede volver a pagar. False si no toca
+	o no se pudo; entonces sigue `expired` y la siguiente vez se vuelve a intentar."""
+	from kamra.authz import act_as
+	from kamra.payments import create_payment_link
+
+	amount = float(link.folio.payment_link_amount or 0)
+	if (link.folio.folio_type != "Guest" or amount <= 0 or not _hold_is_live(link.res)
+			or rules.paid_since(link.folio.payments_total, link.cents) or link.charges_too_much(amount)):
+		return False
+	# dos a la vez (dos pestañas): la segunda espera aquí y encuentra el enlace que ya pidió la primera
+	if frappe.db.get_value("Folio", link.folio.name, "payment_link_id", for_update=True) == link.link_id:
+		savepoint = "kamra_uy_renew_link"
+		frappe.db.savepoint(savepoint)
+		try:
+			with act_as(GUEST_AGENT):
+				new = create_payment_link(link.folio.name, amount=amount, purpose="Booking deposit", guest_page=True,
+				                          expires_at=link.res.hold_expires_on, keep_hold=True)
+		except frappe.ValidationError as error:
+			frappe.db.rollback(save_point=savepoint)
+			frappe.clear_last_message()
+			_log(link, f"el enlace venció y no se pudo pedir otro: {type(error).__name__}")
+			return False
+		frappe.cache.set_value(_renewed_key(link.link_id), new["link_id"], expires_in_sec=RENEWED_SECONDS)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- el enlace nuevo, en el folio antes de cobrarlo
+	return True
+
+
+def _inspect(token: str, renew: bool = True) -> _Link:
 	"""El enlace del token con el primer rechazo de D-S418-3 que le aplique (`code`, None si se puede pagar).
 
 	_Refused solo con `invalid` (forma o firma; o un folio sin reserva, que nunca tiene página), `annulled` (ningún folio
 	tiene ese enlace y su Payment Link Record está anulado: recepción lo anuló, HR-429) y `replaced` (ningún folio lo
 	tiene: recepción mandó otro). Después, en su orden: `cancelled`, `closed` (sin preguntar a core),
-	`paid`, `expired`, `paid_since` y `unavailable` (core no contesta, o la propiedad ya no cobra con Mercado Pago)."""
+	`paid`, `payment_in_process`, `expired`, `paid_since`, `unavailable` (core no contesta, o la propiedad ya no cobra con
+	Mercado Pago) y `changed` (HR-444: pide más de lo que queda por pagar ahora; nunca se cobra de más)."""
 	parsed = rules.parse_token(_key(), token)
 	if not parsed:
 		raise card._Refused("invalid")
 	link_id, cents = parsed
-	folio_name = frappe.db.get_value("Folio", {"payment_link_id": link_id}, "name")
+	folio_name, link_id = _folio_of(link_id)
 	if not folio_name:
 		state = frappe.db.get_value("Payment Link Record", {"link_id": link_id}, "state")
 		raise card._Refused("annulled" if state == "Annulled" else "replaced")
@@ -187,7 +246,12 @@ def _inspect(token: str) -> _Link:
 				_log(link, f"core respondió {error.status or 'sin respuesta'} {error.code}")
 	status = link.core_link.get("status") if link.core_link else None
 	expired = rules.expired_at(link.core_link.get("expires_at"), datetime.now(UTC)) if link.core_link else False
-	link.code = rules.remote_refusal(status, expired, folio.payments_total, cents)
+	in_process, _ = unsettled(link.core_link)
+	link.code = rules.remote_refusal(status, expired, folio.payments_total, cents, in_process)
+	if not link.code and link.charges_too_much(link.core_link.get("amount")):
+		link.code = "changed"
+	if link.code == "expired" and renew and _renew(link):
+		return _inspect(token, renew=False)
 	return link
 
 
@@ -202,9 +266,7 @@ def _payable_link(token: str) -> _Link:
 def _reservation(link: _Link) -> dict:
 	"""Los datos de la reserva que enseña la página (D-S418-5): nunca el email, el teléfono ni el documento. HR-424: solo
 	si el huésped tiene un email con que cobrar (`has_email`): con él, la página no lo pide y `pay` usa el de la reserva."""
-	res, folio = link.res, link.folio
-	totals = rules.stay_totals(folio_has_charges=bool(folio.get("charges")), grand_total=folio.grand_total,
-	                           amount_after_tax=res.amount_after_tax, payments_total=folio.payments_total)
+	res = link.res
 	guest = frappe.db.get_value("Guest", res.guest, ["first_name", "email"], as_dict=True) if res.guest else None
 	first_name = guest.first_name if guest else None
 	return {
@@ -220,9 +282,21 @@ def _reservation(link: _Link) -> dict:
 		"children": int(res.children or 0),
 		"first_name": first_name or None,
 		"has_email": is_payer_email(guest.email if guest else None),
-		**totals,
+		**_totals(link),
 		"currency": card._currency(res),
 	}
+
+
+def _totals(link: _Link) -> dict:
+	"""El total, lo pagado y lo pendiente que enseña la página: los de la cuenta que decide si deja pagar (`_Link.account`).
+	Si esa cuenta no se puede saber, la del panel de recepción. De una reserva cancelada sin cargos, su total."""
+	from kamra.api import _stay_balance
+
+	account = link.account or _stay_balance(link.res.name)
+	total, pending = account["total"], account["due"]
+	if link.res.status in rules.CANCELLED_STATUSES and not total:
+		total = float(link.res.amount_after_tax or 0)
+	return {"total": round(total, 2), "paid": round(account["paid"], 2), "pending": round(pending, 2)}
 
 
 def _this_payment(link: _Link) -> dict:
@@ -249,11 +323,14 @@ def _http_url(value) -> str | None:
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=240, seconds=3600)
 def view(token: str) -> dict:
-	"""Lo que enseña la página. Solo lee: abrir el enlace no cobra ni pide nada nuevo a core.
+	"""Lo que enseña la página. Abrir el enlace no cobra, ni pide nada nuevo a core salvo otro enlace si venció con la
+	habitación aún guardada (`_renew`).
 
-	{code: None | cancelled | closed | paid | expired | paid_since | unavailable, language: es | pt | en,
+	{code: None | cancelled | closed | paid | payment_in_process | expired | paid_since | changed | unavailable,
+	language: es | pt | en,
 	reservation: {name, property_name, room_type_name, check_in_date, check_out_date, nights, adults, children,
 	first_name, has_email, total, paid, pending, currency}, link: {amount, currency, purpose, expires_at},
+	challenge: bool (HR-455: el último intento espera la verificación del banco; no está cobrado y se puede pagar de nuevo),
 	card: bool, public_key, charge: {amount, currency, exchange_rate, rate_as_of} | None, equivalents: [{amount, currency}],
 	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; sin ella y pagable, `mp_url`, la
 	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid`, `replaced` y `annulled` (HR-429): 403 y {code}. Un
@@ -275,7 +352,7 @@ def _view_of(link: _Link) -> dict:
 	"""La respuesta de `view` para un enlace ya inspeccionado."""
 	out = {"code": link.code, "language": rules.page_language(link.res.get(LANGUAGE_FIELD)),
 	       "reservation": _reservation(link), "link": _this_payment(link), "card": False, "public_key": None,
-	       "charge": None, "equivalents": [], "mp_url": None}
+	       "charge": None, "equivalents": [], "mp_url": None, "challenge": unsettled(link.core_link)[1]}
 	if link.code:
 		return out
 	core_card = link.core_link.get("card") if isinstance(link.core_link.get("card"), dict) else {}

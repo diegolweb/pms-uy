@@ -19,18 +19,19 @@ PURPOSES = ("deposit", "balance", "other")
 CURRENCIES = ("UYU", "USD")
 DEFAULT_MODE = "Payment Link"
 
-# lo que acepta el servicio de cobros como caducidad propia; fuera de eso pone la suya (72 h)
+# lo que acepta el servicio de cobros como caducidad propia; fuera de eso pone la suya (24 h)
 MIN_EXPIRY = timedelta(minutes=5)
 MAX_EXPIRY = timedelta(days=30)
 
 PAYER_NAME_MAX = 150
 EMAIL_MAX = 254
 
-EVENT_TYPES = ("payment.approved", "payment.refunded", "payment.charged_back")
+EVENT_TYPES = ("payment.approved", "payment.refunded", "payment.refund_rejected", "payment.charged_back")
 _COMMON = ("event_id", "type", "property", "folio", "payment_id", "amount", "currency")
 _BY_TYPE = {
     "payment.approved": ("link_id",),
     "payment.refunded": ("refund_id", "refunded_total"),
+    "payment.refund_rejected": ("refund_id",),
     "payment.charged_back": ("charged_back_at",),
 }
 
@@ -119,7 +120,7 @@ def amount_to_float(value: str) -> float:
 
 
 def parse_core_event(body: bytes) -> dict:
-    """Un aviso del servicio de cobros, con su forma comprobada. ValueError si no es uno de los tres o le falta algo."""
+    """Un aviso del servicio de cobros, con su forma comprobada. ValueError si no es uno de los suyos o le falta algo."""
     try:
         event = json.loads(body)
     except (UnicodeDecodeError, ValueError) as exc:
@@ -176,11 +177,13 @@ def payment_mode(event: dict) -> str:
 # --- el cobro con tarjeta y el botón del saldo que Kamra abre a la web (HR-222) --------------------------------------
 # Contrato de core: KICKOFF-HR-220 §7 (HR-221). La web nunca manda importe: lo pone el enlace de core.
 
-CARD_CODES = ("hold_expired", "link_not_payable", "card_not_enabled", "too_many_attempts", "charge_changed", "unavailable",
-              "invalid")
+CARD_CODES = ("hold_expired", "link_not_payable", "card_not_enabled", "too_many_attempts", "charge_changed",
+              "payment_in_process", "unavailable", "invalid")
 CARD_STATUSES = ("approved", "pending", "in_process", "rejected")
 # `charge_changed` (HR-366): el importe en pesos de la tarjeta cambió desde que se enseñó; la web lo vuelve a pedir
-_KEPT_409 = ("link_not_payable", "card_not_enabled", "too_many_attempts", "charge_changed")
+# `payment_in_process` (HR-444): ya hay un pago que Mercado Pago no resolvió (o que entró y su aviso viene): no se cobra otro
+_KEPT_409 = ("link_not_payable", "card_not_enabled", "too_many_attempts", "charge_changed", "payment_in_process")
+# HR-455: una verificación del banco a medias no es un pago en proceso (`unsettled`)
 _LATER = ("upstream_unavailable", "idempotency_in_progress", "not_ready")
 # Los largos de `CardPaymentRequest` en core: lo que core rechazaría se rechaza aquí, sin preguntarle.
 TOKEN_MAX = 256
@@ -193,6 +196,17 @@ ID_NUMBER_MAX = 30
 DEVICE_MAX = 512
 
 
+def unsettled(link) -> tuple[bool, bool]:
+    """(en proceso, verificación a medias) del `pending_payment` de un enlace de core: lo primero, un pago en revisión, con
+    el que no se cobra otro (HR-444); lo segundo, uno que espera la verificación del banco (HR-455): no está cobrado, el
+    huésped puede pagar de nuevo y core cancela ese antes."""
+    pending = link.get("pending_payment") if isinstance(link, dict) else None
+    if not pending:
+        return False, False
+    challenge = isinstance(pending, dict) and pending.get("challenge") is True
+    return not challenge, challenge
+
+
 def amount_left(advance_due, advance_paid) -> float:
     """Lo que falta de lo que se paga al reservar (con «Full online», el total), redondeado al céntimo."""
     left = Decimal(str(advance_due or 0)) - Decimal(str(advance_paid or 0))
@@ -202,6 +216,12 @@ def amount_left(advance_due, advance_paid) -> float:
 def card_idempotency_key(link_id: str, card_token: str) -> str:
     """La Idempotency-Key de un cobro con tarjeta: sha256 de "<link_id>:<token>". El mismo token, el mismo cobro."""
     return hashlib.sha256(f"{link_id}:{card_token}".encode()).hexdigest()
+
+
+def refund_idempotency_key(reference: str, press: str) -> str:
+    """La de una devolución (HR-444): la de la pulsación de recepción en ese pago. La misma pulsación, la misma
+    devolución, aunque se reintente; otra pulsación es otra, aunque sea por el mismo importe."""
+    return hashlib.sha256(f"refund:{reference}:{press}".encode()).hexdigest()
 
 
 def wallet_idempotency_key(link_id: str, return_url: str | None) -> str:

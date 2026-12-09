@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC
 from zoneinfo import ZoneInfo
 
 import frappe
 from frappe.utils import get_datetime, get_system_timezone, get_url, now_datetime
 
-from kamra_uy.core.client import CoreClient, CoreError, core_base_url
+from kamra_uy.core.client import DEFAULT_TIMEOUT, CoreClient, CoreError, core_base_url
 from kamra_uy.payments import texts
 from kamra_uy.pure.core_signature import verify
 from kamra_uy.pure.payments import (
@@ -30,6 +31,8 @@ from kamra_uy.pure.payments import (
 	money_text,
 	parse_core_event,
 	payment_mode,
+	refund_idempotency_key,
+	unsettled,
 )
 
 GATEWAY = "Mercado Pago"
@@ -38,11 +41,15 @@ WEBHOOK_PATH = "/api/method/kamra_uy.payments.webhook.core_event"
 LINKS_PATH = "/v1/payments/links"
 
 
-def _client(settings) -> CoreClient:
+# HR-455: core espera a Mercado Pago hasta 45 s en un cobro con tarjeta (CARD_CHARGE_BUDGET_MS): Kamra, algo más
+CARD_TIMEOUT = 70
+
+
+def _client(settings, timeout: float = DEFAULT_TIMEOUT) -> CoreClient:
 	key = settings.get_password("key_secret", raise_exception=False)
 	if not settings.get("key_id") or not key:
 		raise CoreError(None, "not_configured", texts.SETTINGS_INCOMPLETE)
-	return CoreClient(core_base_url(), key)
+	return CoreClient(core_base_url(), key, timeout=timeout)
 
 
 def _throw(error: CoreError, failed_text: str):
@@ -65,7 +72,8 @@ def create_link(settings, *, amount: float, currency: str, reference: str, descr
 
 	`return_url` es adónde vuelve el huésped tras pagar cuando Kamra la pide (la reserva web: /kamra/book?booking=…,
 	HR-31); sin ella, `hr_payment_return_url` del sitio o la página /pago. `expires_at` es cuándo deja de cobrar cuando
-	Kamra lo pide (HR-398b: la diferencia de un cambio de fechas, a las 2 h, con la solicitud); sin él, la caducidad de la
+	Kamra lo pide (el de la web, con su retención; el que manda el hotel, a las 24 h, HR-456; HR-398b: la diferencia de un
+	cambio de fechas, a las 2 h, con la solicitud); sin él, la caducidad de la
 	retención de la reserva, si la tiene.
 
 	`guest_page` (HR-418: solo los dos botones de recepción) da, en vez de la página de Mercado Pago, la de la web del
@@ -152,22 +160,34 @@ def cancel_link(settings, link_id: str) -> dict:
 		_throw(e, texts.UNAVAILABLE)
 
 
+def extend_link(settings, link_id: str, expires_at) -> None:
+	"""El enlace se manda ahora y vale hasta `expires_at` (`POST …/extend`, HR-456): su plazo cuenta desde el envío."""
+	body = {"expires_at": _aware(expires_at).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+	try:
+		_client(settings).post(_link_path(link_id, "/extend"), body, str(uuid.uuid4()))
+	except CoreError as e:
+		_throw(e, texts.UNAVAILABLE)
+
+
 def link_status(settings, link_id: str) -> dict | None:
-	"""Lo que dice core del enlace ahora (`GET …`): {status, expires_at, reference}; None si core no contesta (la lista de
+	"""Lo que dice core del enlace ahora (`GET …`): {status, expires_at, reference, pending_since}; None si core no contesta (la lista de
 	enlaces de recepción no se rompe por eso). `reference` es el pago con el que se pagó, el mismo `payment_id` del aviso
-	`payment.approved` (`verify_webhook`): con él sabe Kamra si ya está en el folio (HR-429)."""
+	`payment.approved` (`verify_webhook`): con él sabe Kamra si ya está en el folio (HR-429). `pending_since`, desde cuándo
+	hay un pago que Mercado Pago no resolvió (HR-444): mientras lo haya no se cobra otro. Una verificación del banco a
+	medias no lo es (HR-455): quien la dejó no ha pagado, y su reserva se suelta a su hora como la de quien no lo intentó."""
 	try:
 		got = link_card(settings, link_id)
 	except CoreError:
 		return None
 	if not isinstance(got, dict):
 		return None
-	return {"status": got.get("status"), "expires_at": got.get("expires_at"), "reference": got.get("payment_id")}
+	return {"status": got.get("status"), "expires_at": got.get("expires_at"), "reference": got.get("payment_id"),
+	        "pending_since": got["pending_payment"].get("since") if unsettled(got)[0] else None}
 
 
 def card_payment(settings, link_id: str, body: dict, idempotency_key: str) -> dict:
 	"""Cobra el enlace con el token de una tarjeta (`POST …/card-payments`, HR-221). CoreError si core no lo cobra."""
-	return _client(settings).post(_link_path(link_id, "/card-payments"), body, idempotency_key)
+	return _client(settings, CARD_TIMEOUT).post(_link_path(link_id, "/card-payments"), body, idempotency_key)
 
 
 def wallet_link(settings, link_id: str, idempotency_key: str, return_url: str | None = None) -> dict:
@@ -219,17 +239,59 @@ def verify_webhook(settings, payload: bytes, headers: dict) -> dict | None:
 	return out
 
 
-def refund(settings, *, reference: str, amount: float, reason: str) -> dict:
-	"""Pide al servicio que devuelva (parte de) un pago. {"status": "approved" | "pending" | "rejected", "message"}."""
+REFUND_KEY_SECONDS = 7 * 24 * 3600
+
+
+def _unanswered_key(reference: str, amount) -> str:
+	return f"kamra_uy_refund_unanswered:{reference}:{money_text(amount)}"
+
+
+def refund_settled(reference: str, amount, refund_id: str | None) -> None:
+	"""Llegó el aviso de una devolución (hecha o rechazada): si era la que se quedó sin respuesta, ya se sabe cómo acabó,
+	y otra igual pedida después es otra. La que core sí contestó no es esa: su aviso no toca la clave guardada."""
+	if not frappe.cache.get_value(f"kamra_uy_refund_answered:{refund_id}", use_local_cache=False):
+		frappe.cache.delete_value(_unanswered_key(reference, amount))
+
+
+def refund(settings, *, reference: str, amount: float, reason: str, idempotency_key: str | None = None) -> dict:
+	"""Pide al servicio que devuelva (parte de) un pago. {"status": "approved" | "pending" | "rejected", "message"}.
+
+	Una pulsación es UNA devolución (HR-444): la clave que ve core sale de `idempotency_key`, la del botón de recepción.
+	Si core no contesta, nadie sabe si la pidió: su clave se guarda y la siguiente devolución del mismo pago por el mismo
+	importe la usa, aunque venga de otra pulsación, hasta que haya respuesta o llegue su aviso (`refund_settled`). Una rechazada no salió: volver a pulsar pide
+	otra, así que esa pulsación ya no repite su clave."""
 	body = {"amount": money_text(amount), "reason": (reason or "").strip()[:500]}
+	unanswered = _unanswered_key(reference, amount)
+	refused = f"kamra_uy_refund_refused:{reference}:{idempotency_key}"
+	kept = frappe.cache.get_value(unanswered, use_local_cache=False)
+	if kept:
+		key, body = kept["key"], kept["body"]  # el mismo cuerpo: core compara los dos
+	elif idempotency_key and not frappe.cache.get_value(refused, use_local_cache=False):
+		key = refund_idempotency_key(reference, idempotency_key)
+	else:
+		key = str(uuid.uuid4())
+	# antes de pedirla: si esta petición muere a medias, la siguiente usa la misma clave
+	frappe.cache.set_value(unanswered, {"key": key, "body": body}, expires_in_sec=REFUND_KEY_SECONDS)
 	try:
-		out = _client(settings).post(f"/v1/payments/{reference}/refunds", body, str(uuid.uuid4()))
+		out = _client(settings).post(f"/v1/payments/{reference}/refunds", body, key)
 	except CoreError as e:
+		if e.code != "not_configured" and (e.retryable or e.status is None or e.status < 400):
+			if not frappe.cache.get_value(unanswered, use_local_cache=False):
+				# su aviso llegó antes que la respuesta: salió; pedirla otra vez sería otra
+				return {"status": "pending", "message": texts.REFUND_PENDING}
+			frappe.throw(texts.REFUND_UNANSWERED)
+		frappe.cache.delete_value(unanswered)
 		if e.status == 422:
 			return {"status": "rejected", "message": texts.REFUND_REJECTED.format(reason=e.detail or e.code)}
 		_throw(e, texts.REFUND_REJECTED)
+	frappe.cache.delete_value(unanswered)
+	if out.get("refund_id"):
+		frappe.cache.set_value(f"kamra_uy_refund_answered:{out['refund_id']}", 1, expires_in_sec=REFUND_KEY_SECONDS)
 	status = out.get("status")
 	if status == "rejected":
+		if idempotency_key:
+			frappe.cache.set_value(refused, 1, expires_in_sec=REFUND_KEY_SECONDS)
 		reason_text = (out.get("error") or {}).get("message") or (out.get("error") or {}).get("code") or ""
 		return {"status": "rejected", "message": texts.REFUND_REJECTED.format(reason=reason_text)}
-	return {"status": status or "pending", "message": texts.REFUND_REQUESTED}
+	return {"status": status or "pending",
+	        "message": texts.REFUND_REQUESTED if status == "approved" else texts.REFUND_PENDING}

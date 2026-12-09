@@ -154,6 +154,41 @@ class GuestImagesTestCase(_GuestCase):
 		save_guest_file(g, "photo", _png())
 		self.assertTrue(guest_documents(g)["photo"])
 
+	def test_a_number_masked_at_an_earlier_checkout_is_not_an_id_on_file(self):
+		g = make_guest("Back Again", id_type="Passport", id_number="•••••3456")
+		res = make_reservation(PROP_A, self.rt, d(0), d(1), room=self.room, guest=g)
+		flow = checkin.checkin_flow(res.name)
+		self.assertEqual((flow["guest"]["id_on_file"], flow["guest"]["id_status"]), (False, "none"))
+		self.assertIn(res.guest_name, flow["ids"]["missing"])
+		# the number alone is on file, its photo is not
+		frappe.db.set_value("Guest", g, "id_number", "AB123456")
+		flow = checkin.checkin_flow(res.name)
+		self.assertEqual((flow["guest"]["id_on_file"], flow["guest"]["id_photo_on_file"]), (True, False))
+		# Aadhaar is always kept masked: that is the document
+		make_property(PROP_A, country="India", business_date=TODAY)
+		frappe.db.set_value("Guest", g, {"id_type": "Aadhaar", "id_number": "••••••••1012"})
+		self.assertTrue(checkin.checkin_flow(res.name)["guest"]["id_on_file"])
+
+	def test_a_new_id_photo_tells_the_country_pack_of_the_stay_in_house(self):
+		from unittest.mock import patch
+
+		from kamra import localization
+		from kamra.guest_documents import save_guest_file
+
+		frappe.db.set_value("Property", PROP_A, "id_retention", "Store")
+		g = make_guest("Late Photo")
+		res = make_reservation(PROP_A, self.rt, d(0), d(1), "Checked In", room=self.room, guest=g)
+		self.stay(g)  # an earlier stay is not told
+		told = []
+		pack = localization.pack_for(PROP_A)
+		with patch.object(pack, "guest_document_changed", told.append, create=True):
+			save_guest_file(g, "photo", _png())
+			self.assertEqual(told, [])
+			save_guest_file(g, "id", _png())
+			api.upload_id_document(res.name, _png())
+			checkin.save_guest_details(res.name, id_type="Passport", id_number="AB123456")
+		self.assertEqual(told, [res.name] * 3)
+
 	def test_store_keeps_the_id_image_and_erasure_removes_every_image(self):
 		from kamra.guest_documents import save_guest_file
 		from kamra.privacy import erase_guest

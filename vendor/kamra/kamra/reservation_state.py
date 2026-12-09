@@ -157,30 +157,56 @@ HOLD_EXPIRY_REASON = "Other"
 HOLD_EXPIRY_NOTE = "Hold / payment window expired"
 
 
+# A payment the gateway already collected keeps the hold until its event comes,
+# this much at a time.
+PAID_STEP_MINUTES = 30
+# A gateway that does not answer: the hold waits, at most this long past its end.
+SILENT_GATEWAY_MINUTES = 60
+# Money the gateway says it collected and whose event has not come: the desk is
+# told once, this long after it was first seen.
+PAID_WITHOUT_EVENT_MINUTES = 60
+# The gateway is asked before the hold ends (the job runs every 15 minutes), so
+# a guest who paid never reads that the booking expired.
+HOLD_LOOKAHEAD_MINUTES = 20
+
+
 def expire_holds() -> dict:
-	"""Release Held / Pending Payment reservations past hold_expires_on."""
+	"""Release Held / Pending Payment reservations past hold_expires_on.
+
+	The gateway is asked first (kamra.payments.unsettled_payment): a booking
+	the guest already paid waits for its money and one whose gateway does not
+	answer waits for the next run (SILENT_GATEWAY_MINUTES at most). A payment in
+	review does not lengthen the hold. A booking that is released has its open
+	links annulled, and the gateway cancels what was still pending on them. One
+	with no hold_expires_on is never released: nobody has sent its guest a link
+	to pay yet (kamra.link_watch tells the desk)."""
 	import frappe
-	from frappe.utils import now_datetime
+	from frappe.utils import add_to_date, get_datetime, now_datetime
 
 	if not frappe.db.has_column("Reservation", "hold_expires_on"):
 		return {"expired": 0}
 	now = now_datetime()
 	rows = frappe.get_all(
 		"Reservation",
-		filters={
-			"status": ("in", ["Held", "Pending Payment"]),
-			"hold_expires_on": ("<", now),
-		},
-		pluck="name",
+		filters=[
+			["status", "in", ["Held", "Pending Payment"]],
+			["hold_expires_on", "is", "set"],
+			["hold_expires_on", "<", add_to_date(now, minutes=HOLD_LOOKAHEAD_MINUTES)],
+		],
+		fields=["name", "property", "hold_expires_on", "payment_review_since"],
+		order_by="hold_expires_on asc",
 		limit=200,
 	)
 	expired = 0
-	for name in rows:
+	for row in rows:
+		name = row.name
 		# one savepoint per hold: a hold that fails to save is rolled back on
 		# its own and logged, and the job carries on releasing the others
 		savepoint = "kamra_expire_hold"
 		try:
 			frappe.db.savepoint(savepoint)
+			if _hold_waits(row, now) or get_datetime(row.hold_expires_on) >= now:
+				continue
 			frappe.flags.kamra_status_transition = True
 			frappe.flags.kamra_cancelling = True
 			doc = frappe.get_doc("Reservation", name)
@@ -192,7 +218,13 @@ def expire_holds() -> dict:
 			doc.cancelled_on = now
 			doc.hold_expires_on = None
 			doc.save(ignore_permissions=True)
-			expired += 1
+			# last: the gateway cannot be rolled back
+			if _annul_links_of_lapsed(row, now):
+				expired += 1
+				if doc.get("payment_review_since"):
+					_tell_released_in_review(doc)
+			else:
+				frappe.db.rollback(save_point=savepoint)
 		except Exception:
 			try:
 				frappe.db.rollback(save_point=savepoint)
@@ -208,3 +240,109 @@ def expire_holds() -> dict:
 			frappe.flags.kamra_cancelling = False
 	# Scheduler commits at end of the job; do not frappe.db.commit() here.
 	return {"expired": expired}
+
+
+def _hold_waits(row, now) -> bool:
+	"""Whether a hold at its end is kept for now, because the gateway has its
+	money (hold_expires_on moves on: the guest's page reads it) or cannot tell.
+	A payment still in review is noted, so its guest and the desk are told when
+	the hold is released, and waits for nothing."""
+	import frappe
+	from frappe.utils import add_to_date, get_datetime
+
+	from kamra.payments import unsettled_payment
+	payment = unsettled_payment(row.name)
+	if payment["state"] == "none":
+		return False
+	if payment["state"] == "silent":
+		return now < add_to_date(get_datetime(row.hold_expires_on), minutes=SILENT_GATEWAY_MINUTES)
+	values = {"payment_review_since": row.payment_review_since or payment["since"] or now}
+	if payment["state"] == "paid":
+		# what the gateway already collected is never released: its event is coming
+		values["hold_expires_on"] = row.hold_expires_on = max(
+			add_to_date(now, minutes=PAID_STEP_MINUTES), get_datetime(row.hold_expires_on))
+	elif get_datetime(row.hold_expires_on) >= now:
+		return False
+	frappe.db.set_value("Reservation", row.name, values, update_modified=False)
+	if payment["state"] != "paid":
+		return False
+	_tell_paid_without_event(row, now)
+	return True
+
+
+def _tell_paid_without_event(row, now) -> None:
+	"""A booking kept because the gateway has its money, whose event never came:
+	a comment and the desk's bell, once, PAID_WITHOUT_EVENT_MINUTES after it was
+	first seen."""
+	import frappe
+	from frappe.utils import add_to_date, get_datetime
+
+	key = f"kamra_paid_without_event:{row.name}"
+	seen = frappe.cache.get_value(key, use_local_cache=False)
+	if not seen:
+		seen = {"since": str(now), "told": 0}
+	elif seen["told"] or now < add_to_date(get_datetime(seen["since"]), minutes=PAID_WITHOUT_EVENT_MINUTES):
+		return
+	else:
+		from kamra.notifications import record
+		text = frappe._("The guest already paid online, but the payment has not reached the booking. The room is "
+		                "kept: do not charge the guest again and tell the manager.")
+		frappe.get_doc("Reservation", row.name).add_comment("Comment", text)
+		record(row.property, "front-desk", f"{row.name}: {text}", doctype="Reservation", name=row.name,
+		       route=f"/reservations?open={row.name}")
+		seen["told"] = 1
+	frappe.cache.set_value(key, seen, expires_in_sec=30 * 24 * 3600)
+
+
+def _annul_links_of_lapsed(row, now) -> bool:
+	"""Annul the open links of a hold being released. False when the release has
+	to wait: the link was paid meanwhile, or the gateway does not answer and the
+	hold is not SILENT_GATEWAY_MINUTES past its end yet."""
+	import frappe
+	from frappe.utils import add_to_date, get_datetime
+
+	from kamra.payments import RECORD, LinkAlreadyPaid, annul_link
+	folios = frappe.get_all("Folio", filters={"reservation": row.name, "folio_type": "Guest"}, pluck="name")
+	links = frappe.get_all(RECORD, filters={"folio": ("in", folios), "state": "Open"},
+	                       pluck="link_id") if folios else []
+	for link_id in links:
+		try:
+			annul_link(link_id, state="Annulled", keep_hold=True)
+		except LinkAlreadyPaid:
+			frappe.clear_last_message()
+			return False
+		except Exception:
+			frappe.clear_last_message()
+			if _gateway_annuls(row.property) and now < add_to_date(
+					get_datetime(row.hold_expires_on), minutes=SILENT_GATEWAY_MINUTES):
+				return False
+	return True
+
+
+def _gateway_annuls(property: str) -> bool:
+	"""Whether the property's gateway can annul a link at all: one that cannot
+	keeps it until it expires, and the hold is released as ever."""
+	import frappe
+
+	from kamra import localization as loc
+	from kamra.payments import _settings
+	try:
+		return loc.gateway_cancels_links(loc.pack_for(property), _settings(property).gateway)
+	except Exception:
+		frappe.clear_last_message()
+		return False
+
+
+def _tell_released_in_review(doc) -> None:
+	"""A booking released after its guest had paid and the payment did not go
+	through in time: the desk's bell, a comment, and the country app's own mail
+	to the guest (hook kamra_hold_released_in_review)."""
+	import frappe
+
+	from kamra.notifications import record
+	text = frappe._("Released: the guest's payment was not approved in time. Its payment link was annulled.")
+	doc.add_comment("Comment", text)
+	record(doc.property, "front-desk", f"{doc.name}: {text}", doctype="Reservation", name=doc.name,
+	       route=f"/reservations?open={doc.name}")
+	for method in frappe.get_hooks("kamra_hold_released_in_review"):
+		frappe.get_attr(method)(doc)

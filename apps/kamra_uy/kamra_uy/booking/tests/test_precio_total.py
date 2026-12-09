@@ -181,8 +181,9 @@ class TestPrecioTotal(AuditTestCase):
 				name = self.total(1810)
 				if documento:
 					api.declare_residence(name, documento)
-				self.assertEqual(api.cancellation_preview(name)["estimated_fee"], 1810.0)
-				self.assertEqual(api.cancel_reservation(name)["fee"], 1810.0)
+				# lo que paga el huésped, con el IVA de la línea (HR-441)
+				self.assertEqual(api.cancellation_preview(name)["estimated_fee"], cuenta)
+				self.assertEqual(api.cancel_reservation(name)["fee"], cuenta)
 				self.assertEqual(self.cargo(name), (1810.0, tasa, cuenta))
 			with self.subTest("no llegar", documento=documento), \
 					patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True):
@@ -276,8 +277,9 @@ class TestPrecioTotal(AuditTestCase):
 		rt = make_room_type(PROP, "WEB", base_price=250, adults_capacity=2)
 		for numero in ("W101", "W102", "W103"):
 			make_room(PROP, rt, numero)
-		# (cómo cobra la web, lo declarado, lo que corrige recepción, lo que pedía, lo que pide con un total de 990)
-		for modo, declara, corrige, pedia, pide in (("Full online", "0", "1", 1000.0, 990.0),
+		# (cómo cobra la web, lo declarado, lo que corrige recepción, lo que pedía, lo que pide con un total de 990). Al
+		# corregir el documento, lo que pide ya es el total nuevo, con su IVA (HR-444, B-4): 1.000 + 10 %
+		for modo, declara, corrige, pedia, pide in (("Full online", "0", "1", 1100.0, 990.0),
 		                                            ("Advance percent", "0", None, 500.0, 495.0),
 		                                            ("Advance percent", "1", None, 550.0, 495.0)):
 			with self.subTest(modo=modo, declara=declara):

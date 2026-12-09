@@ -649,7 +649,7 @@ export function ResourceScreen({
     })
     const cols = visibleCols
     downloadCsv(
-      `${config.doctype.toLowerCase().replace(/ /g, "-")}-${new Date().toISOString().slice(0, 10)}`,
+      `${config.doctype.toLowerCase().replace(/ /g, "-")}-${todayPlus(0)}`,
       cols.map((c) => c.label),
       all.map((r) => cols.map((c) => r[c.field] as string | number | null)),
     )

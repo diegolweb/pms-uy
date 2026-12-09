@@ -57,6 +57,16 @@ def _escalate(task, level, overdue_min):
 	           rationale=body)
 
 
+def set_room_cleaning(room: str, status: str) -> bool:
+	"""What a cleaning or inspection task leaves the room as. A room Out of
+	Order stays so, and off sale: only someone putting it back in service
+	(api.set_housekeeping_status) ends that. Returns whether it was set."""
+	if frappe.db.get_value("Room", room, "housekeeping_status") == "Out of Order":
+		return False
+	frappe.db.set_value("Room", room, "housekeeping_status", status)
+	return True
+
+
 def notify_room_ready(task):
 	"""Completion alert - only for the time-critical case: a checkout clean
 	finished for a room with a guest arriving today."""
@@ -218,7 +228,7 @@ def hk_fail_inspection(task: str, reason: str):
 	doc.fail_reason = reason[:500]
 	doc.status = "Done"  # closes the inspection; the room stays out of Ready
 	doc.save(ignore_permissions=True)
-	frappe.db.set_value("Room", doc.room, "housekeeping_status", "Dirty")
+	set_room_cleaning(doc.room, "Dirty")
 	attendant = (frappe.db.get_value("Housekeeping Task", doc.clean_task, "assigned_to_user")
 	             if doc.clean_task else None)
 	reclean = frappe.get_doc({

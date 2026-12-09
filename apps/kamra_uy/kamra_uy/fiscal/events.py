@@ -48,6 +48,8 @@ def on_reservation_update(doc, method=None):
 	before = doc.get_doc_before_save()
 	was = before.status if before else None
 	if doc.status == "Checked In" and was != "Checked In":
+		if connector.is_uruguay(doc.property):
+			_safe("país del documento en el check-in", connector.keep_document_country, doc)
 		_safe("CFE del check-in", connector.queue_task, doc, "Check-in")
 	elif was == "Checked In" and doc.status in ("Confirmed", "Cancelled", "No Show"):
 		_safe("check-in deshecho", connector.queue_task, doc, "Void", None, texts.REASON_CHECK_IN_UNDONE)
@@ -85,14 +87,22 @@ def on_invoice_cancelled(doc, method=None):
 
 
 def on_guest_update(doc, method=None):
-	"""Se corrigió la residencia o el documento de un huésped en casa: el IVA de las noches que faltan, y el
-	comprobante que esperaba a la residencia (HR-304) sale ya, sin esperar al barrido."""
+	"""Se corrigió la residencia o el documento de un huésped en casa."""
 	if not _changed(doc, GUEST_INPUTS):
 		return
 	for name in frappe.get_all("Reservation", filters={"guest": doc.name, "status": "Checked In"}, pluck="name"):
-		if not connector.is_uruguay(frappe.db.get_value("Reservation", name, "property")):
-			continue
-		_safe("ajuste de IVA del huésped", connector.readjust, name)
-		if frappe.db.exists(connector.DOCTYPE, {"reservation": name, "status": "Pending"}):
-			frappe.enqueue("kamra_uy.fiscal.connector.process_reservation", queue="short", enqueue_after_commit=True,
-			               reservation=name)
+		if connector.is_uruguay(frappe.db.get_value("Reservation", name, "property")):
+			on_document_changed(name)
+
+
+def on_document_changed(reservation: str):
+	"""El documento de un huésped en casa, o su foto, cambió: al guardar su ficha (on_guest_update) o por donde Kamra lo
+	escribe sin eventos (kamra.localization.guest_document_changed: la foto del check-in o de la ficha y los datos del
+	check-in, HR-447). El IVA de sus noches y su comprobante, también el que esperaba a ese dato (HR-304)."""
+	from kamra_uy.booking import residence
+
+	was_total = frappe.db.get_value("Reservation", reservation, "amount_after_tax")
+	_safe("ajuste de IVA del huésped", connector.readjust, reservation)
+	_safe("factura con el documento corregido", connector.document_changed, reservation)
+	_safe("nota de la foto que faltaba", residence.drop_photo_note, reservation)
+	_safe("enlaces de pago de antes", connector.annul_outdated_links, reservation, was_total)

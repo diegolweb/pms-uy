@@ -20,6 +20,9 @@
   "url",
   "column_break_a",
   "state",
+  "expires_at",
+  "sent_at",
+  "lapse_told",
   "annulled_by",
   "annulled_at",
   "late_payment"
@@ -102,6 +105,29 @@
    "read_only": 1
   },
   {
+   "description": "When the link stops charging, as far as Kamra knows.",
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires At",
+   "read_only": 1
+  },
+  {
+   "description": "When the hotel first sent the link to the guest (emailed or copied). Its time counts from here.",
+   "fieldname": "sent_at",
+   "fieldtype": "Datetime",
+   "label": "Sent At",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "description": "The desk was told that the link expired unpaid.",
+   "fieldname": "lapse_told",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Expiry Told",
+   "read_only": 1
+  },
+  {
    "fieldname": "annulled_by",
    "fieldtype": "Link",
    "label": "Annulled By",
@@ -164,7 +190,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-12-07 10:00:00.000000",
- "modified": "2026-12-07 10:00:00.000000",
+ "modified": "2026-12-08 23:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

@@ -1,12 +1,12 @@
-"""HR-332 y HR-437 (el fundador, 07-12: «en estos casos deberíamos mantener la reserva "Pendiente de Pago" durante 24
-horas»): la reserva hecha a mano sin pagar vence sola a las 24 horas; la de la web, a los 120 minutos de siempre.
+"""HR-332, HR-437 y HR-456 (D-HR-122): la reserva hecha a mano espera el pago 24 horas desde que se le MANDA el enlace; la
+de la web, 120 minutos desde que se hace.
 
 kamra_uy enciende `hold_unpaid_desk_bookings` y pone `desk_hold_minutes` en 1440 en las propiedades del sitio (hooks.py,
 kamra_setting_defaults). En una propiedad del hotel (cobro completo al reservar: «Full online», deposit_pct 100,
-hold_minutes 120), la reserva que hace recepción (kamra.api.create_booking) nace en «Pago pendiente» con su retención, y
-el trabajo de Kamra que suelta las de la web (kamra.reservation_state.expire_holds, cada 15 minutos) la cancela pasadas
-las 24 horas. La que se paga (el aviso del pago de Mercado Pago: kamra.payments.settle_payment_link) queda confirmada y no
-vence. Con `desk_hold_minutes` en 0, espera lo mismo que la de la web.
+hold_minutes 120), la reserva que hace recepción (kamra.api.create_booking) nace en «Pago pendiente» y sin plazo: no se
+cancela nunca porque el hotel tarde. Al mandar o copiar su enlace (kamra.payments.link_sent) tiene 24 horas, y pasadas la
+cancela el trabajo que suelta las de la web (kamra.reservation_state.expire_holds, cada 15 minutos). La que se paga queda
+confirmada y no vence. Con `desk_hold_minutes` en 0, espera lo mismo que la de la web.
 
 Lo corre `bench run-tests --module kamra_uy.booking.tests.test_desk_hold`.
 """
@@ -18,13 +18,13 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import get_datetime, now_datetime
-from kamra import api, settings
+from kamra import api, no_show, settings
 from kamra.folio import open_folio
 from kamra.payments import settle_payment_link
 from kamra.reservation_state import expire_holds
 from kamra.tests.audit_fixtures import AuditTestCase, d, ensure_user, make_room, make_room_type
 
-from kamra_uy.payments.tests.fixtures import make_uy_property
+from kamra_uy.payments.tests.fixtures import gateway_settings, make_uy_property
 
 PROP = "UT Recepción Retención"
 DESK = "recepcion-retencion-ut@example.com"
@@ -42,6 +42,7 @@ class TestDeskHold(AuditTestCase):
 		self.rt = make_room_type(PROP, "RET", base_price=100)
 		make_room(PROP, self.rt, "T101")
 		make_room(PROP, self.rt, "T102")
+		make_room(PROP, self.rt, "T103")
 		ensure_user(DESK, ["Front Desk"])
 
 	def phone_booking(self, n: int) -> str:
@@ -53,34 +54,45 @@ class TestDeskHold(AuditTestCase):
 		finally:
 			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
 
-	def test_la_reserva_de_recepcion_sin_pagar_vence_a_las_24_horas_y_la_pagada_no(self):
-		booked = now_datetime()
-		unpaid, paid = self.phone_booking(1), self.phone_booking(2)
+	def send_link(self, name: str) -> None:
+		link = api.deposit_payment_link(name)
+		self.assertIn("24 ", link["message"].rsplit("\n", 1)[-1])
+		api.payment_link_sent(link["link_id"])
+
+	def test_vence_a_las_24_horas_de_mandar_el_enlace_y_sin_mandarlo_nunca(self):
+		gateway_settings(PROP, test_mode=1)
+		unsent, unpaid, paid = (self.phone_booking(n) for n in (1, 2, 3))
+		for name in (unsent, unpaid, paid):
+			self.assertEqual(frappe.db.get_value("Reservation", name, ["status", "hold_expires_on"]), ("Pending Payment", None))
+		sent = now_datetime()
 		for name in (unpaid, paid):
-			status, expires = frappe.db.get_value("Reservation", name, ["status", "hold_expires_on"])
-			self.assertEqual(status, "Pending Payment")
-			self.assertAlmostEqual((get_datetime(expires) - booked).total_seconds() / 60, 24 * 60, delta=2)
+			self.send_link(name)
+			expires = frappe.db.get_value("Reservation", name, "hold_expires_on")
+			self.assertAlmostEqual((get_datetime(expires) - sent).total_seconds() / 60, 24 * 60, delta=2)
 
 		folio = open_folio(frappe.get_doc("Reservation", paid))
 		total = float(frappe.db.get_value("Reservation", paid, "amount_after_tax"))
 		self.assertTrue(settle_payment_link(folio, "ut-link-retencion", total, reference="ut-pago-retencion"))
-		self.assertEqual(frappe.db.get_value("Reservation", paid, "status"), "Confirmed")
 
-		def later(minutes: int):
-			return patch("frappe.utils.now_datetime", return_value=booked + timedelta(minutes=minutes))
+		def at(minutes: int) -> list[str]:
+			with patch("frappe.utils.now_datetime", return_value=sent + timedelta(minutes=minutes)):
+				expire_holds()
+			return [frappe.db.get_value("Reservation", name, "status") for name in (unsent, unpaid, paid)]
 
-		with later(24 * 60 - 2):
-			expire_holds()
-		self.assertEqual(frappe.db.get_value("Reservation", unpaid, "status"), "Pending Payment")
-		with later(24 * 60 + 2):
-			expire_holds()
-		self.assertEqual(frappe.db.get_value("Reservation", unpaid, "status"), "Cancelled")
-		self.assertEqual(frappe.db.get_value("Reservation", paid, "status"), "Confirmed")
+		self.assertEqual(at(24 * 60 - 2), ["Pending Payment", "Pending Payment", "Confirmed"])
+		self.assertEqual(at(24 * 60 + 3), ["Pending Payment", "Cancelled", "Confirmed"])
+		self.assertEqual(at(30 * 24 * 60), ["Pending Payment", "Cancelled", "Confirmed"])
 
 	def test_con_0_la_de_recepcion_espera_lo_mismo_que_la_de_la_web(self):
+		gateway_settings(PROP, test_mode=1)
 		self.addCleanup(settings.clear_cache, PROP)
 		settings.write_kv(PROP, "desk_hold_minutes", 0)
 		settings.clear_cache(PROP)
-		booked = now_datetime()
-		expires = frappe.db.get_value("Reservation", self.phone_booking(3), "hold_expires_on")
-		self.assertAlmostEqual((get_datetime(expires) - booked).total_seconds() / 60, 120, delta=2)
+		name, sent = self.phone_booking(4), now_datetime()
+		api.payment_link_sent(api.deposit_payment_link(name)["link_id"])
+		expires = frappe.db.get_value("Reservation", name, "hold_expires_on")
+		self.assertAlmostEqual((get_datetime(expires) - sent).total_seconds() / 60, 120, delta=2)
+
+	def test_el_hotel_guarda_un_dia_mas_a_quien_pago_toda_la_estadia(self):
+		# HR-456 (D-HR-123): el ajuste de Kamra, encendido en las propiedades del hotel
+		self.assertEqual(no_show.policy(PROP).hold_paid, 1)

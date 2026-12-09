@@ -9,6 +9,7 @@ import PickupPace from "../components/PickupPace"
 import { cur, fmtAmount } from "../lib/money"
 import { getLang } from "../lib/dir"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 
 const inr = (n: number) =>
   fmtAmount(n || 0)
@@ -63,7 +64,7 @@ function BudgetVsActual() {
   useUILanguage()
   const property = getCurrentProperty()
   const [period, setPeriod] = useState(() =>
-    new Date().toISOString().slice(0, 7),
+    todayPlus(0).slice(0, 7),
   )
   const [data, setData] = useState<Bva | null>(null)
   const [edit, setEdit] = useState(false)
@@ -241,8 +242,8 @@ const BY_OPTIONS: { key: string; label: string }[] = [
 function Contribution() {
   useUILanguage()
   const property = getCurrentProperty()
-  const today = new Date().toISOString().slice(0, 10)
-  const monthAgo = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10)
+  const today = todayPlus(0)
+  const monthAgo = todayPlus(-30)
   const [from, setFrom] = useState(monthAgo)
   const [to, setTo] = useState(today)
   const [by, setBy] = useState("source")

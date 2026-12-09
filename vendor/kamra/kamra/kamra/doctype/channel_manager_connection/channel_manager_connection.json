@@ -26,7 +26,8 @@
   "ari_batch_seconds",
   "last_full_sync",
   "last_push",
-  "last_push_status"
+  "last_push_status",
+  "feed_down_since"
  ],
  "fields": [
   {
@@ -153,6 +154,13 @@
    "fieldtype": "Data",
    "label": "Last push result",
    "read_only": 1
+  },
+  {
+   "description": "Since when the provider has not answered the reading of bookings. Empty while it answers.",
+   "fieldname": "feed_down_since",
+   "fieldtype": "Datetime",
+   "label": "Bookings not read since",
+   "read_only": 1
   }
  ],
  "permissions": [
@@ -234,5 +242,5 @@
  "actions": [],
  "states": [],
  "allow_rename": 0,
- "modified": "2026-10-30 12:32:21.000000"
+ "modified": "2026-12-08 22:00:00.000000"
 }

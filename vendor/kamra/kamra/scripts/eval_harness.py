@@ -279,7 +279,7 @@ def t3f():
 
 		# the fee follows the band, not a whole-stay/first-night basis
 		from kamra.folio import policy_fee
-		res = frappe._dict({"amount_before_tax": 20000})
+		res = frappe._dict({"property": P, "amount_before_tax": 20000})
 		assert policy_fee(res, "", pct=50) == 10000.0
 		assert policy_fee(res, "", pct=0) == 0.0
 
@@ -964,9 +964,9 @@ def t18():
 	g2 = _guest("Eval Late", "+91 70000 00016")
 	late = _res(g2, add_days(nowdate(), 1), add_days(nowdate(), 2))
 	preview = api.cancellation_preview(late.name)
-	assert preview["inside_window"] and preview["estimated_fee"] == 4000
+	assert preview["inside_window"] and preview["estimated_fee"] == 4200  # with its 5% GST
 	out = api.cancel_reservation(late.name, reason="Change of plans")
-	assert out["fee"] == 4000, out
+	assert out["fee"] == 4200, out
 	assert out["cancellation_number"].startswith("CXL-"), out
 	folio = frappe.db.get_value(
 		"Folio", {"reservation": late.name, "folio_type": "Guest"})

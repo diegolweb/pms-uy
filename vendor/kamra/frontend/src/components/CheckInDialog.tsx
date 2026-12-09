@@ -91,6 +91,8 @@ interface Flow {
     id_type: string | null
     id_number: string | null
     id_on_file: boolean
+    /** the photo itself, not only the number: a foreign document needs it */
+    id_photo_on_file: boolean
     /** what the profile already holds: warnings for the desk, never a block */
     id_status: "none" | "valid" | "expiring" | "expired"
     id_expiry_date: string | null
@@ -497,6 +499,20 @@ export default function CheckInDialog(props: {
   // open on the first visible step still to do (room first when missing)
   const started = useRef(false)
   const { goTo } = nav
+  // a foreign document without its photo: what it costs the guest, said at the
+  // ID step and again before the last button
+  const photoMissing = flow?.residence?.photo_missing_tax ? (
+    <p
+      className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900"
+      role="alert"
+      data-testid="id-photo-missing"
+    >
+      {t("The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.", {
+        amount: fmtMoney(flow.residence.photo_missing_tax),
+      })}
+    </p>
+  ) : null
+
   useEffect(() => {
     if (!flow || started.current) return
     started.current = true
@@ -524,7 +540,9 @@ export default function CheckInDialog(props: {
 
   async function saveDetails() {
     if (!detailsDirty) return true
-    if (residenceDirty && residence.where === "abroad" && !residence.country.trim()) {
+    // "foreign" may be there from the booking: a new kind of ID needs its country too
+    const idChanged = residenceDirty || (details.id_type || "") !== (flow?.guest.id_type ?? "")
+    if (flow?.residence && idChanged && residence.where === "abroad" && !residence.country.trim()) {
       setError(byDocument ? t("Pick the country that issued the guest's document.") : t("Pick the country where the guest lives."))
       return false
     }
@@ -1000,10 +1018,11 @@ export default function CheckInDialog(props: {
                   />
                 </label>
               </div>
+              {photoMissing}
               <IdDocumentField
                 method="kamra.api.upload_id_document"
                 params={{ reservation: r.name }}
-                uploaded={flow.guest.id_on_file}
+                uploaded={flow.guest.id_photo_on_file}
                 onUploaded={load}
                 label={t("Photograph the guest's ID")}
               />
@@ -1531,6 +1550,7 @@ export default function CheckInDialog(props: {
                   onPick={setInvoiceCurrency}
                 />
               )}
+              {photoMissing}
               {flow.missing_required.length > 0 ? (
                 <p className="text-sm font-medium text-rose-700">
                   {roomReady

@@ -12,6 +12,9 @@ All of it is per property (Settings → Front Desk → Night audit & no-shows):
                               is held, not no-showed, while it is flagged
                               late_arrival or its ETA is still ahead of the
                               moment the audit runs. The next audit decides.
+  hold_paid_arrivals          off (default). On: a stay of two nights or more
+                              paid in full is held, not no-showed, on its first
+                              night. The next audit marks it.
   waive_no_show_fee_for_ota   on (default): an OTA / channel booking is still
                               marked No Show but carries no fee - the OTA
                               collects under its own policy.
@@ -31,7 +34,7 @@ import re
 from datetime import datetime, time, timedelta
 
 import frappe
-from frappe.utils import cint, get_datetime, getdate
+from frappe.utils import cint, date_diff, get_datetime, getdate
 
 AT_AUDIT = "At audit for arrival date"
 ONE_DAY_LATER = "One day later"
@@ -47,6 +50,7 @@ NOT_OTA_CHANNELS = {"", "direct", "walk-in", "walkin", "website", "phone",
 
 def policy(property: str) -> frappe._dict:
 	"""The property's no-show settings, with the defaults filled in."""
+	from kamra.settings import get_setting
 	row = frappe.db.get_value(
 		"Property", property,
 		["no_show_charge", "no_show_timing", "protect_late_arrivals",
@@ -64,6 +68,7 @@ def policy(property: str) -> frappe._dict:
 		waive_ota=flag(row.get("waive_no_show_fee_for_ota")),
 		release_time=_as_time(row.get("non_guaranteed_release_time")),
 		auto_check_in=cint(row.get("auto_check_in")),
+		hold_paid=cint(get_setting(property, "hold_paid_arrivals")),
 	)
 
 
@@ -179,7 +184,8 @@ def audit_outcome(res, pol, business_date, run_at: datetime) -> frappe._dict:
 
 	outcome: "defer"   - "One day later" timing: stays Due In tonight
 	         "defer"   - also when the property checks arrivals in automatically
-	         "hold"    - late arrival protected until the next audit
+	         "hold"    - late arrival protected until the next audit, or the
+	                     first night of a longer stay already paid in full
 	         "no_show" - marked No Show tonight
 	fee (no_show only): "none" (policy charges nothing), "waived" (OTA) or
 	"charge" (the policy's basis is posted)."""
@@ -196,7 +202,17 @@ def audit_outcome(res, pol, business_date, run_at: datetime) -> frappe._dict:
 		why = late_arrival_reason(res, run_at)
 		if why:
 			return frappe._dict(outcome="hold", reason=why, fee=None)
+	if pol.hold_paid and ci == bd and date_diff(res.check_out_date, ci) > 1 and _paid_in_full(res):
+		return frappe._dict(outcome="hold", reason="the whole stay is paid", fee=None)
 	return fee_decision(res, pol)
+
+
+def _paid_in_full(res) -> bool:
+	"""Nothing is left to pay on this booking, and something was paid - here or
+	to the platform that collects it."""
+	from kamra.api import stay_account
+	account = stay_account(res.name)
+	return bool(account and account["paid"] > 0 and account["due"] < 0.005)
 
 
 def fee_decision(res, pol) -> frappe._dict:

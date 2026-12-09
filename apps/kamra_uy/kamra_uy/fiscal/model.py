@@ -73,15 +73,26 @@ def _rate_key(rate) -> str:
 
 
 # ── el documento (D-HR-74: manda el país del documento) ─────────────────────────────────────────────────────────────
-# los tipos de Kamra cuyo país no hay que preguntar: la cédula («National ID» en el paquete de Uruguay) es uruguaya y el
-# RG, brasileño; el pasaporte, el DNI y los demás llevan el país que indica recepción en el check-in
-FIXED_DOCUMENT_COUNTRY = {"National ID": HOME_COUNTRY, "RG": "BR"}
+# El país del documento lo dice recepción (HR-447): «cédula» también se llama la de Paraguay, Chile o Bolivia. Solo si no
+# escribió ninguno, la «National ID» (la cédula en el paquete de Uruguay) es uruguaya y el RG, brasileño; los demás tipos no
+# dicen de dónde son.
+DEFAULT_DOCUMENT_COUNTRY = {"National ID": HOME_COUNTRY, "RG": "BR"}
 
 
-def document_country(id_type: str | None, country: str | None) -> str | None:
-	"""El país (ISO) que emitió el documento del huésped: el del tipo, si el tipo lo dice; si no, el que indicó
-	recepción (`Guest.uy_document_country`). Nunca el de residencia. None si no se sabe: el check-in lo pide."""
-	return FIXED_DOCUMENT_COUNTRY.get(id_type or "") or (country or "").strip().upper() or None
+def document_country(id_type: str | None, country: str | None, nationality: str | None = None,
+                     declared: str | None = None) -> str | None:
+	"""El país (ISO) que emitió el documento del huésped: el que indicó recepción (`Guest.uy_document_country`) y, sin
+	él, el del tipo si el tipo lo dice y nada lo contradice: con otra nacionalidad (ISO), o si al reservar declaró que su
+	documento es extranjero, una «cédula» puede ser la suya o la uruguaya, y se pregunta. Nunca el de residencia. None si
+	no se sabe: el check-in lo pide."""
+	written = (country or "").strip().upper()
+	if written:
+		return written
+	usual = DEFAULT_DOCUMENT_COUNTRY.get(id_type or "")
+	if usual and nationality and nationality != usual:
+		return None
+	foreign = bool((declared or "").strip()) and declared.strip() != DECLARED_RESIDENT
+	return None if usual == HOME_COUNTRY and foreign else usual
 
 
 def document(id_type: str | None, id_number: str | None, country: str | None) -> dict | None:
@@ -95,12 +106,13 @@ def document(id_type: str | None, id_number: str | None, country: str | None) ->
 
 
 def doc_type(id_type: str | None, country: str) -> str:
-	"""El tipo de documento de la DGI: la cédula, el DNI (solo de AR, BR, CL o PY: tipo 6), el pasaporte u otro."""
-	if id_type == "National ID":
+	"""El tipo de documento de la DGI, por el tipo y por el país que lo emitió: la cédula («ci») solo si es de Uruguay, el
+	DNI solo si es de AR, BR, CL o PY (tipo 6; también la cédula o el RG de esos países), el pasaporte, u otro."""
+	if id_type == "Passport":
+		return "passport"
+	if id_type in ("National ID", "DNI") and country == HOME_COUNTRY:
 		return "ci"
-	if id_type == "RG" or (id_type == "DNI" and country in DNI_COUNTRIES):
-		return "dni"
-	return "passport" if id_type == "Passport" else "other"
+	return "dni" if id_type in ("National ID", "DNI", "RG") and country in DNI_COUNTRIES else "other"
 
 
 class ResidenceMissing(ValueError):
@@ -714,7 +726,7 @@ def desk_block(rows: list[dict], tasks: list[dict], pending_url: str) -> dict | 
 			"url": (row.get("pdf_url") or None) if issued else None,
 			"date": str(row["issued_at"])[:10] if issued and row.get("issued_at") else None,
 		})
-	residence = any((t.get("error") or "") == texts.RESIDENCE_MISSING for t in tasks)
+	residence = next((t["error"] for t in tasks if t.get("error") in texts.WAITING_FOR_THE_DESK), "")
 	states = {d["state"] for d in documents}
 	if residence:
 		state = "pending"
@@ -730,7 +742,7 @@ def desk_block(rows: list[dict], tasks: list[dict], pending_url: str) -> dict | 
 		"title": DESK_TITLE,
 		"state": state,
 		"text": STATUS_TEXTS["pending"] if not documents and not residence else "",
-		"notice": texts.RESIDENCE_MISSING if residence else "",
+		"notice": residence,
 		"documents": documents,
 		"link": None if state == "issued" else {"label": PENDING_PAGE, "url": pending_url},
 	}

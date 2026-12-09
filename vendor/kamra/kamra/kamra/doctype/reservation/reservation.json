@@ -84,6 +84,9 @@
   "agreed_rate",
   "price_kept_for",
   "ota_replaced_total",
+  "ota_room_type",
+  "payment_review_since",
+  "link_reminder_on",
   "sb_notes",
   "special_requests",
   "sb_precheckin",
@@ -591,6 +594,38 @@
    "read_only": 1
   },
   {
+   "description": "The room type the platform has this booking as. While it keeps sending the same one, the booking keeps the room type and the room the hotel chose.",
+   "fieldname": "ota_room_type",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "ignore_user_permissions": 1,
+   "label": "Room Type Sold by the Platform",
+   "no_copy": 1,
+   "options": "Room Type",
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "description": "When the guest paid, if the payment had not reached the booking as the hold was ending.",
+   "fieldname": "payment_review_since",
+   "fieldtype": "Datetime",
+   "hidden": 1,
+   "label": "Payment in Review Since",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "description": "When the desk is next reminded that nobody has sent this booking's payment link. Empty: it was sent, or none is due.",
+   "fieldname": "link_reminder_on",
+   "fieldtype": "Datetime",
+   "hidden": 1,
+   "label": "Payment Link Reminder On",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
    "default": "0",
    "description": "Same-day stay: check-out date equals check-in date.",
    "fieldname": "is_day_use",
@@ -1023,7 +1058,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-08 09:00:00.000000",
+ "modified": "2026-12-08 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

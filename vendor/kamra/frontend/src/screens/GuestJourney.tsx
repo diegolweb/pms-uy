@@ -36,6 +36,7 @@ import {
 import { cn } from "../lib/utils"
 import { cur, fmtAmount } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 
 /** Guest profile hub - the person is the center, stays hang off them.
  * Everything the desk needs when a returning guest calls: history at a
@@ -387,7 +388,7 @@ export default function GuestJourney() {
   }
 
   const { guest, stats, timeline, reservations } = data
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayPlus(0)
   const upcoming = reservations
     .filter((r) => r.status === "Confirmed" && r.check_in_date >= today)
     .sort((a, b) => a.check_in_date.localeCompare(b.check_in_date))

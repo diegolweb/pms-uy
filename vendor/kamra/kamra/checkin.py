@@ -132,14 +132,27 @@ def _symbol(property: str) -> str:
 	return pack_for(property).locale(prop).get("currency_symbol", "")
 
 
+def _has_id_number(pack, guest) -> bool:
+	"""A number the desk can read. One masked when an earlier stay discarded it
+	is not a document, unless that is how the country keeps it (India: Aadhaar)."""
+	number = (guest.get("id_number") or "") if guest else ""
+	if "•" not in number:
+		return bool(number)
+	from kamra.localization import store_id_number
+	return store_id_number(pack, guest.get("id_type"), number) == number
+
+
+def _has_id_photo(res, guest) -> bool:
+	return bool(res.get("id_document") or guest and guest.get("id_file"))
+
+
 def _ids(res, guest) -> dict:
 	"""Whose ID is still missing, under the country's register rules: a
 	minor is recorded by name and age only unless the pack keeps their ID."""
 	from kamra.localization import is_minor, minor_id_kept, pack_for
 	pack = pack_for(res.property)
 	missing = []
-	primary_ok = bool(guest and (guest.get("id_number") or guest.get("id_file"))
-	                  or res.get("id_document"))
+	primary_ok = _has_id_number(pack, guest) or _has_id_photo(res, guest)
 	if not primary_ok:
 		missing.append(res.guest_name or _("the guest"))
 	occupants, adults_named = [], 1
@@ -534,6 +547,8 @@ def _flow_payload(res, steps, ctx, guest) -> dict:
 		pack_for,
 	)
 	residence = guest_residence(pack_for(res.property), res.name)
+	id_photo = _has_id_photo(res, guest)
+	id_on_file = _has_id_number(pack_for(res.property), guest) or id_photo
 	return {
 		"reservation": {
 			"name": res.name, "status": res.status,
@@ -555,13 +570,12 @@ def _flow_payload(res, steps, ctx, guest) -> dict:
 			"nationality": guest.get("nationality") if guest else None,
 			"id_type": guest.get("id_type") if guest else None,
 			"id_number": _mask(guest.get("id_number")) if guest else None,
-			"id_on_file": bool(guest and (guest.get("id_number") or guest.get("id_file"))
-			                   or res.get("id_document")),
+			"id_on_file": id_on_file,
+			"id_photo_on_file": id_photo,
 			# what the profile already holds, so the desk can reuse it instead
 			# of asking again; warnings only, never a reason to stop a check-in
 			"id_expiry_date": str(guest.get("id_expiry_date") or "") or None if guest else None,
-			"id_status": id_status(guest.get("id_expiry_date"), bool(
-				guest.get("id_number") or guest.get("id_file") or res.get("id_document")))
+			"id_status": id_status(guest.get("id_expiry_date"), id_on_file)
 			if guest else "none",
 			"id_used_count": used_stays_count(guest.name) if guest else 0,
 			"has_photo": bool(guest and guest.get("photo")),
@@ -753,6 +767,9 @@ def save_guest_details(reservation: str, phone: str | None = None,
 	if residence_country is not None:
 		from kamra import localization as loc
 		loc.save_residence_country(loc.pack_for(res.property), res.guest, residence_country)
+	if {"id_type", "id_number", "nationality"} & set(changes):
+		from kamra.localization import guest_document_changed
+		guest_document_changed(guest=res.guest)
 	return checkin_flow(reservation)
 
 

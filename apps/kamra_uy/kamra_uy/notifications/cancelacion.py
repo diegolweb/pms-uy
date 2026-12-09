@@ -10,7 +10,7 @@ Dice lo que Kamra cobra (kamra.api._cancellation_terms, la vista previa de la ca
 - Con tramos (`Property.cancellation_tiers`), Kamra cobra por ellos y no por N (HR-301): el correo dice cada banda, con
   lo que cobra `kamra.api.cancellation_tier_for` cada día que falte para la llegada. Manda la banda de `days_before` más
   alto que no pase de los días que faltan y, antes que todas, la última; con `charge_pct` <= 0 no se cobra
-  (`inside_window = pct > 0`), y si no, el `charge_pct` % de la estadía (`percent_fee`). Dos bandas seguidas que cobran
+  (`inside_window = pct > 0`), y si no, el `charge_pct` % de la estadía (`fee_total`). Dos bandas seguidas que cobran
   lo mismo se dicen juntas, y con una sola (o todas iguales) es lo mismo en cualquier momento.
 - Si alguna noche cae en una temporada o un paquete `non_refundable`, Kamra cobra el 100 % al cancelar, con tramos o
   sin ellos: lo dice en vez de la ventana.

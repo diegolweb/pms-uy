@@ -48,6 +48,8 @@ class FakeCore:
 
 	def __init__(self):
 		self.calls, self.cfes, self.by_key, self.down, self.seq = [], {}, {}, False, 0
+		# HR-447: la clave de Kamra sin `fiscal:write`
+		self.forbidden = False
 		# sin Gsoft conectado (HR-304): core guarda cada CFE en contingencia, sin serie ni número
 		self.contingency = False
 		# la alta temporada (D-HR-40, Decreto 267/001): el consumidor final que no está exento paga el 10 % solo en sus
@@ -110,6 +112,8 @@ class FakeCore:
 		self.calls.append((method, path, body, headers or {}))
 		if self.down:
 			raise OSError("core is down")
+		if self.forbidden and path.startswith("/v1/fiscal/"):
+			return _Resp(403, {"code": "forbidden", "status": 403, "title": "x", "type": "about:blank", "request_id": "r"})
 		key = (headers or {}).get("Idempotency-Key")
 		if key and key in self.by_key:
 			return _Resp(202, self.by_key[key])
@@ -388,6 +392,17 @@ class TestTheDocumentDecides(FiscalCase):
 		                 {"type": "ci", "country": "UY", "copy_on_file": True})
 		self.assertEqual({float(r.gst_rate) for r in res.night_rates}, {10.0})
 
+	def test_the_country_the_desk_writes_decides_not_the_name_of_the_document(self):
+		# HR-447: «cédula» también es la de Paraguay o la de Chile; con su país y su copia, exportación y su documento
+		for country, code, kind, rate in (("Paraguay", "PY", "dni", 0.0), ("Chile", "CL", "dni", 0.0),
+		                                  ("Argentina", "AR", "dni", 0.0), ("Uruguay", "UY", "ci", 10.0)):
+			with self.subTest(country=country):
+				res = self.checked_in(id_type="National ID", id_number="4567890", uy_document_country=country)
+				self.assertEqual({float(r.gst_rate) for r in res.night_rates}, {rate})
+				connector.process_reservation(res.name)
+				sent = self.core.bodies("/v1/fiscal/cfe")[-1]["buyer"]
+				self.assertEqual((sent["country"], sent["doc_type"], sent["doc_number"]), (code, kind, "4567890"))
+
 	def test_a_company_invoice_with_export_nights_carries_the_foreign_adults_and_the_copy(self):
 		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": "UT Empresa Anexo",
 		                          "gstin": "21-999999-0016"}).insert(ignore_permissions=True).name
@@ -457,6 +472,245 @@ class TestTheDocumentDecides(FiscalCase):
 		self.assertEqual(out, {"sent": 0, "pending": 1, "attention": 0})
 		self.assertEqual([t.error for t in self.waiting(res)], [fx.FX_PENDING])
 		self.assertEqual({o["note"] for o in api.invoice_currency(res.name)["options"]}, {fx.FX_PENDING})
+
+
+class TestTheCopyAndTheInvoice(FiscalCase):
+	"""HR-447: la copia que llevó la factura vale hasta después de la salida; sin foto, recepción ve lo que se suma y al
+	subirla se corrigen las noches, la cuenta y la factura; lo que falta del documento espera y sale solo."""
+
+	def leave(self, res) -> None:
+		"""La salida de recepción: Kamra da la salida, descarta los documentos (valor de fábrica) y luego cierra."""
+		frappe.db.set_value("Property", PROP, "id_retention", "Verify & Discard")
+		frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)
+		kamra_api._scrub_stay_ids(frappe.get_doc("Reservation", res.name))
+		self.assertIsNone(frappe.db.get_value("Guest", res.guest, "id_file"))
+
+	def kinds(self, res) -> list[tuple]:
+		return [(r.kind, r.cfe_type, r.total) for r in self.documents(res)]
+
+	def total_on_the_bill(self, res) -> float:
+		folio = frappe.get_doc("Folio", connector._guest_folio(res.name))
+		return round(sum(float(c.amount) * (1 + float(c.gst_rate or 0) / 100) for c in folio.charges), 2)
+
+	def test_a_foreigner_with_the_photo_gets_nothing_more_at_check_out(self):
+		res = self.stay()
+		connector.process_reservation(res.name)
+		before = self.kinds(res)
+		self.leave(res)
+		self.assertEqual(frappe.db.get_value("Guest", res.guest, "id_number"), "••••1222")
+		self.settle_and_close(res, 2)
+		connector.process_reservation(res.name)
+		self.assertEqual(self.kinds(res), before)
+		[close] = [t for t in self.documents(res, kind="Reconcile") if t.purpose == "Close"]
+		self.assertEqual((close.status, close.error or ""), ("Not needed", ""))
+
+	def test_what_is_billed_at_check_out_carries_the_whole_number_and_the_copy(self):
+		from kamra.folio import _recalculate
+
+		res = self.stay()
+		connector.process_reservation(res.name)
+		folio = frappe.get_doc("Folio", connector._guest_folio(res.name))
+		folio.append("charges", {"posting_date": d(1), "charge_type": "Misc", "description": "Minibar", "qty": 1,
+		                         "rate": 10, "amount": 10, "gst_rate": 0, "reservation": res.name})
+		_recalculate(folio)
+		folio.save(ignore_permissions=True)
+		self.leave(res)
+		self.settle_and_close(res, 2)
+		connector.process_reservation(res.name)
+		first, extra = self.documents(res)
+		self.assertEqual((extra.kind, extra.document_copy), ("Original", first.document_copy))
+		sent = self.core.bodies("/v1/fiscal/cfe")[-1]
+		self.assertEqual((sent["buyer"]["doc_number"], {ln["rate"] for ln in sent["lines"]}), ("30111222", {"0"}))
+
+	def test_without_the_photo_the_desk_sees_what_it_costs_and_uploading_it_puts_everything_right(self):
+		from kamra.folio import post_room_night
+		from kamra.tests.test_guest_documents import _png
+
+		res = self.stay(copy=False)
+		connector.process_reservation(res.name)
+		res.reload()
+		base, iva = float(res.amount_before_tax), float(res.tax_amount)
+		self.assertAlmostEqual(iva, base * 0.10, places=2)
+		self.assertEqual(kamra_checkin.checkin_flow(res.name)["residence"]["photo_missing_tax"], round(iva, 2))
+		post_room_night(res, d(0))  # la primera noche ya está en la cuenta, al 10
+		self.assertGreater(self.total_on_the_bill(res), base / 2)
+
+		kamra_api.upload_id_document(res.name, _png())
+		res.reload()
+		self.assertEqual({float(r.gst_rate) for r in res.night_rates}, {0.0})
+		self.assertAlmostEqual(float(res.amount_after_tax), base, places=2)
+		self.assertAlmostEqual(self.total_on_the_bill(res), base / 2, places=2)
+		self.assertIsNone(kamra_checkin.checkin_flow(res.name)["residence"]["photo_missing_tax"])
+
+		connector.process_reservation(res.name)
+		self.assertEqual([k[:2] for k in self.kinds(res)], [
+			("Original", "e-ticket"), ("Credit note", "nc-e-ticket"), ("Original", "e-factura-exportacion")])
+		self.assertEqual(self.documents(res)[1].reason, texts.REASON_DOCUMENT)
+		self.assertEqual(self.documents(res)[2].document_copy, res.id_document)
+
+		# y a la salida, nada más: ni comprobantes ni el aviso de «otro IVA»
+		self.leave_with_the_copy_kept(res)
+		self.assertEqual(len(self.documents(res)), 3)
+		[close] = [t for t in self.documents(res, kind="Reconcile") if t.purpose == "Close"]
+		self.assertEqual((close.status, close.error or ""), ("Not needed", ""))
+
+	def leave_with_the_copy_kept(self, res) -> None:
+		frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)
+		self.settle_and_close(res, 2)
+		connector.process_reservation(res.name)
+
+	def test_a_document_corrected_after_the_first_night_leaves_one_total(self):
+		# C-12: de extranjero a uruguayo con una noche cargada; la reserva, la cuenta y la factura, lo mismo
+		from kamra.folio import post_room_night
+
+		res = self.stay()
+		connector.process_reservation(res.name)
+		post_room_night(frappe.get_doc("Reservation", res.name), d(0))
+		guest = frappe.get_doc("Guest", res.guest)
+		guest.uy_document_country = "Uruguay"
+		guest.save(ignore_permissions=True)
+		connector.process_reservation(res.name)
+		self.leave_with_the_copy_kept(res)
+		res.reload()
+		self.assertAlmostEqual(self.total_on_the_bill(res), float(res.amount_after_tax), places=2)
+		self.assertEqual([k[0] for k in self.kinds(res)], ["Original", "Credit note", "Original"])
+
+	def test_a_number_corrected_after_the_invoice_issues_it_again_with_the_right_one(self):
+		res = self.stay()
+		connector.process_reservation(res.name)
+		kamra_checkin.save_guest_details(res.name, id_number="30111333")
+		connector.process_reservation(res.name)
+		first, credit, second = self.documents(res)
+		self.assertEqual((credit.kind, credit.references_cfe, credit.total), ("Credit note", first.name, first.total))
+		self.assertEqual((second.kind, second.total), ("Original", first.total))
+		self.assertEqual([b["buyer"]["doc_number"] for b in self.core.bodies("/v1/fiscal/cfe")], ["30111222", "30111333"])
+		# y a la salida, nada más
+		self.leave_with_the_copy_kept(res)
+		self.assertEqual(len(self.documents(res)), 3)
+
+	def test_a_night_billed_before_arrival_takes_the_iva_of_the_check_in(self):
+		# R-4: la noche cargada por adelantado va al 0 de la cotización; el check-in pone el 10 en la reserva y en la cuenta
+		from kamra.folio import post_room_night
+
+		res = make_reservation(PROP, self.rt, d(0), d(2), room=self.room, guest=make_guest(
+			"UT Adelantado", id_type="National ID", id_number="45678901", uy_document_country="Uruguay"))
+		post_room_night(res, d(0))
+		self.assertAlmostEqual(self.total_on_the_bill(res), 100.0, places=2)
+		res = frappe.get_doc("Reservation", res.name)
+		res.status = "Checked In"
+		res.save(ignore_permissions=True)
+		connector.process_reservation(res.name)
+		self.assertAlmostEqual(self.total_on_the_bill(res), 110.0, places=2)
+		res = frappe.get_doc("Reservation", res.name)
+		post_room_night(res, d(1))
+		self.assertAlmostEqual(self.total_on_the_bill(res), float(res.amount_after_tax), places=2)
+
+	def test_in_house_the_guest_cannot_take_the_iva_off_from_their_link(self):
+		# R-1: una cédula sin país escrito es uruguaya; ya alojado, el enlace no la cambia por un RG brasileño
+		from kamra import public_api
+
+		submit = getattr(public_api.precheckin_submit, "__wrapped__", public_api.precheckin_submit)
+		res = make_reservation(PROP, self.rt, d(0), d(2), room=self.room, guest=make_guest(
+			"UT Cédula", nationality="Uruguayan"))
+		token = frappe.generate_hash(length=32)
+		frappe.db.set_value("Reservation", res.name, "precheckin_token", token)
+		# antes de llegar, su enlace funciona como siempre
+		submit(token=token, id_type="National ID", id_number="45678901", nationality="Uruguayan")
+		self.assertEqual(frappe.db.get_value("Guest", res.guest, ["id_number", "uy_document_country"]), ("45678901", None))
+		res = frappe.get_doc("Reservation", res.name)
+		res.status = "Checked In"
+		res.save(ignore_permissions=True)
+		connector.process_reservation(res.name)
+		# el país que se supuso queda escrito
+		self.assertEqual(frappe.db.get_value("Guest", res.guest, "uy_document_country"), "Uruguay")
+		total = float(frappe.db.get_value("Reservation", res.name, "amount_after_tax"))
+
+		with self.assertRaises(frappe.ValidationError):
+			submit(token=token, id_type="RG", id_number="1234567", nationality="Brazilian")
+		with patch.object(public_api, "_save_id_image", return_value="/private/files/ut-otra.jpg"):
+			submit(token=token, id_image="data:image/png;base64,x")  # la foto sola, sí
+		connector.process_reservation(res.name)
+		res.reload()
+		self.assertEqual({float(r.gst_rate) for r in res.night_rates}, {10.0})
+		self.assertEqual(float(res.amount_after_tax), total)
+		self.assertEqual([k[:2] for k in self.kinds(res)], [("Original", "e-ticket")])
+
+	def sent_link(self, res):
+		"""Manda el enlace de pago del total de ahora; devuelve la función que dice (su estado, los avisos a recepción)."""
+		from kamra import localization, payments
+
+		for name, value in (("create_gateway_link", {"return_value": ("ut-enlace", "https://pay.example.test/1")}),
+		                    ("gateway_cancels_links", {"return_value": True}), ("cancel_gateway_link", {"return_value": {}})):
+			self._stack.enter_context(patch.object(localization, name, **value))
+		total = float(frappe.db.get_value("Reservation", res.name, "amount_after_tax"))
+		payments.create_payment_link(connector._guest_folio(res.name), amount=total)
+
+		def now():
+			return (frappe.db.get_value(payments.RECORD, {"link_id": "ut-enlace"}, "state"),
+			        frappe.db.count("Kamra Notification", {"reference_name": res.name, "subject": ("like", f"{res.name}:%")}))
+		return now
+
+	def test_the_photo_that_changes_the_total_annuls_the_payment_link_of_before(self):
+		from kamra.tests.test_guest_documents import _png
+
+		res = self.stay(copy=False)
+		connector.process_reservation(res.name)
+		link = self.sent_link(res)
+		self.assertEqual(link(), ("Open", 0))
+		kamra_api.upload_id_document(res.name, _png())
+		self.assertEqual(link(), ("Annulled", 1))
+
+	def test_the_iva_that_core_gives_after_the_check_in_annuls_the_payment_link_of_before(self):
+		self.core.down = True
+		res = self.stay(copy=False)
+		link = self.sent_link(res)
+		self.core.down = False
+		connector.process_reservation(res.name)
+		self.assertEqual(link(), ("Annulled", 1))
+
+	def test_the_invoice_waits_for_the_number_of_the_document_and_goes_out_once_written(self):
+		# I-5: la foto sin el número
+		res = self.stay()
+		frappe.db.set_value("Guest", res.guest, "id_number", None)
+		connector.process_reservation(res.name)
+		self.assertEqual(self.core.bodies("/v1/fiscal/cfe"), [])
+		self.assertEqual([t.error for t in self.waiting(res)], [texts.NUMBER_MISSING])
+		self.assertIn(res.name, api.pending(PROP)["number_missing"])
+		kamra_checkin.save_guest_details(res.name, id_number="30111222")
+		connector.process_reservation(res.name)
+		[sent] = self.core.bodies("/v1/fiscal/cfe")
+		self.assertEqual(sent["buyer"]["doc_number"], "30111222")
+		# R-3: la de corregir se crea aunque la del check-in siga esperando (podía estar calculándose ya); aquí sobra
+		self.assertEqual([(t.purpose, t.status) for t in self.documents(res, kind="Reconcile")],
+		                 [("Check-in", "Done"), ("Document", "Not needed")])
+		self.assertEqual(api.pending(PROP)["number_missing"], [])
+
+	def test_a_key_without_the_permission_waits_and_goes_out_when_it_has_it(self):
+		from kamra_uy.patches.v1_0 import facturas_sin_permiso
+
+		self.core.forbidden = True
+		res = self.stay()
+		self.assertEqual(connector.process_reservation(res.name), {"sent": 0, "pending": 1, "attention": 0})
+		# una fila de antes de HR-447, parada por la clave: el parche la devuelve a la cola
+		[task] = self.waiting(res)
+		frappe.db.set_value(connector.DOCTYPE, task.name, "status", "Needs attention")
+		facturas_sin_permiso.execute()
+		self.core.forbidden = False
+		sync.sweep()
+		self.assertEqual([k[:2] for k in self.kinds(res)], [("Original", "e-factura-exportacion")])
+
+	def test_every_deploy_keeps_the_documents_in_uruguay_only(self):
+		from kamra.tests.audit_fixtures import PROP_A, make_property
+
+		from kamra_uy.fiscal import retention
+
+		self.addCleanup(frappe.clear_document_cache, "Property", PROP_A)
+		make_property(PROP_A, country="India", id_retention="Verify & Discard")
+		frappe.db.set_value("Property", PROP, "id_retention", "Verify & Discard")
+		self.assertIn(PROP, retention.keep_documents())
+		self.assertEqual([frappe.db.get_value("Property", p, "id_retention") for p in (PROP, PROP_A)],
+		                 ["Store", "Verify & Discard"])
+		self.assertNotIn(PROP, retention.keep_documents())
 
 
 class TestClosingAndVoiding(FiscalCase):

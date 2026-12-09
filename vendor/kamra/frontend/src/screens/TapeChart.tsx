@@ -11,7 +11,7 @@ import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
 import { cn } from "../lib/utils"
-import { parseDate, shiftDate } from "../lib/stay"
+import { dayOf, parseDate, shiftDate } from "../lib/stay"
 import { cur, moneyLocale } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import CheckOutDialog from "../components/CheckOutDialog"
@@ -500,7 +500,7 @@ export default function TapeChart() {
             <span key={c.in_res} className="me-3 whitespace-nowrap">
               {t("Room {room} on {date}: out {etd} ({out}) / in {eta} ({in})", {
                 room: c.room_number,
-                date: new Date(c.date).toLocaleDateString(uiDateLocale(moneyLocale()), { day: "numeric", month: "short" }),
+                date: dayOf(c.date).toLocaleDateString(uiDateLocale(moneyLocale()), { day: "numeric", month: "short" }),
                 etd: c.etd, out: c.out_guest, eta: c.eta, in: c.in_guest,
               })}
             </span>
@@ -515,7 +515,7 @@ export default function TapeChart() {
           <div className="flex border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
             <div className="w-[130px] shrink-0 px-3 py-2">{t("Room")}</div>
             {data?.dates.map((d) => {
-              const day = new Date(d)
+              const day = dayOf(d)
               const weekend = day.getDay() === 0 || day.getDay() === 6
               return (
                 <div key={d} style={{ width: cellW }}

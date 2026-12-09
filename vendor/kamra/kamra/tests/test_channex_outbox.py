@@ -1077,6 +1077,38 @@ class ChannexAriTriggersTestCase(_AriWorkerMixin, IntegrationTestCase):
 		room.save(ignore_permissions=True)
 		self.assertEqual([r.kinds for r in self.rows()], ["availability"])
 
+	def test_out_of_order_by_hand_goes_out_at_once_both_ways(self):
+		"""Today and the room board write the status straight to the row (HR-445)."""
+		from kamra import api
+		room = frappe.get_all("Room", filters={"room_type": self.twin}, pluck="name")[0]
+		for status, left in (("Out of Order", 7), ("Dirty", 8)):
+			self.fake.calls.clear()
+			api.set_housekeeping_status(room, status)
+			self.flush()
+			self.assertEqual([v["availability"] for post in self.fake.posts("availability") for v in post
+			                  if v["room_type_id"] == "rt-twin" and (v.get("date_from") or v["date"]) == day(0)],
+			                 [left], status)
+		frappe.db.delete("Channel ARI Outbox", {"connection": self.conn.name})
+		api.set_housekeeping_status(room, "Clean")
+		self.assertEqual(self.rows(), [])
+
+	def test_a_finished_clean_does_not_put_a_broken_room_on_sale(self):
+		from kamra import api
+		room = frappe.get_all("Room", filters={"room_type": self.twin}, pluck="name")[0]
+		api.set_housekeeping_status(room, "Out of Order")
+		for task_type, status in (("Checkout Clean", "Done"), ("Inspection", "Verified")):
+			task = frappe.get_doc({"doctype": "Housekeeping Task", "property": self.property, "room": room,
+				"task_type": task_type, "priority": "High", "status": "Pending"}).insert(ignore_permissions=True)
+			task.status = status
+			task.save(ignore_permissions=True)
+			self.assertEqual(frappe.db.get_value("Room", room, "housekeeping_status"), "Out of Order", task_type)
+
+	def test_a_deleted_booking_gives_its_nights_back(self):
+		res = self.book(self.twin, 10)
+		frappe.db.delete("Channel ARI Outbox", {"connection": self.conn.name})
+		frappe.delete_doc("Reservation", res.name, force=True, ignore_permissions=True)
+		self.assertEqual([(str(r.date_from), str(r.date_to)) for r in self.rows()], [(day(10), day(10))])
+
 	def test_a_moved_booking_covers_the_old_and_new_dates(self):
 		res = self.book(self.twin, 10)
 		frappe.db.delete("Channel ARI Outbox", {"connection": self.conn.name})

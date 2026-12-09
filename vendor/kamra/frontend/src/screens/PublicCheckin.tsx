@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import PrivacyNotice, { setPrivacyTerms } from "../components/PrivacyNotice"
 import { CalendarDays, Check, Clock } from "lucide-react"
 import { useParams } from "react-router-dom"
-import { call } from "../lib/api"
+import { call, serverError } from "../lib/api"
 import { Button } from "../components/ui/button"
 import { SignaturePad } from "../components/SignaturePad"
 import { IdDocumentField } from "../components/IdDocumentField"
@@ -127,6 +127,8 @@ interface Info {
     phone: string | null
     email: string | null
     id_type: string | null
+    /** the guest is in house: only the desk changes the ID details */
+    id_locked?: boolean
     has_id_file?: boolean
     has_address_file?: boolean
     nationality: string | null
@@ -203,6 +205,7 @@ export default function PublicCheckin() {
     try {
       await call("kamra.public_api.precheckin_submit", {
         token, ...form, nationality: normalizeNationality(form.nationality),
+        ...(info?.guest.id_locked ? { id_type: "", id_number: "", nationality: "" } : {}),
         signature, consent: consent ? 1 : 0,
         address_image: addrImage || "",
         occupants: JSON.stringify(
@@ -213,8 +216,11 @@ export default function PublicCheckin() {
         ),
       })
       setDone(true)
-    } catch {
-      setError(t("Couldn't save - please check the details and try again."))
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 0
+      // a refusal is written for the guest: say it
+      setError(status >= 400 && status < 500 ? serverError(e)
+        : t("Couldn't save - please check the details and try again."))
     } finally {
       setBusy(false)
     }
@@ -287,6 +293,11 @@ export default function PublicCheckin() {
             <p className="text-sm text-zinc-500">
               {t("Save time at the desk - fill your details now, show the ID once on arrival.")}
             </p>
+            {guest.id_locked ? (
+              <p className="rounded-lg bg-zinc-50 px-3 py-2 text-sm text-zinc-600">
+                {t("You are already at the hotel: to change your ID details, ask at the desk.")}
+              </p>
+            ) : (
             <div className="grid grid-cols-2 gap-3">
               <label className="block">
                 <span className="mb-1.5 block text-sm font-medium text-zinc-600">{t("ID type")}</span>
@@ -301,6 +312,7 @@ export default function PublicCheckin() {
                   onChange={(e) => setForm({ ...form, id_number: e.target.value })} />
               </label>
             </div>
+            )}
 
             {/* Optional, and it stays optional: the submit button below never
                 mentions this. A guest on a locked-down phone or a bad lobby
@@ -336,14 +348,14 @@ export default function PublicCheckin() {
                 <input className={inputCls} type="email" value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })} />
               </label>
-              <label className="block">
+              {!guest.id_locked && <label className="block">
                 <span className="mb-1.5 block text-sm font-medium text-zinc-600">{t("Nationality")}</span>
                 <input className={inputCls} value={form.nationality} list="guest-nationalities"
                   autoComplete="off" onFocus={(e) => e.target.select()}
                   onChange={(e) => setForm({ ...form, nationality: e.target.value })}
                   onBlur={(e) => setForm((f) => ({ ...f, nationality: normalizeNationality(e.target.value) }))} />
                 <NationalityList id="guest-nationalities" />
-              </label>
+              </label>}
             </div>
             <label className="block">
               <span className="mb-1.5 block text-sm font-medium text-zinc-600">{t("Address")}</span>
@@ -470,7 +482,7 @@ export default function PublicCheckin() {
             )}
             <Button
               className="w-full justify-center py-2.5 text-base"
-              disabled={busy || !form.id_number || !signature || !consent}
+              disabled={busy || (!form.id_number && !guest.id_locked) || !signature || !consent}
               onClick={submit}
             >
               {busy ? t("Saving…") : t("Sign & complete check-in")}

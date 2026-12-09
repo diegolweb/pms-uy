@@ -14,8 +14,10 @@ from frappe.utils import add_days, getdate, now_datetime, nowdate
 CENT = Decimal("0.01")  # the least a folio can owe or hold
 FNB_GST = 5.0  # F&B / meal-plan GST rate (India default; kept for imports)
 
-# how the folio line for a voucher's share of the room levy starts
-VOUCHER_ON_LEVY = "Booking discount (voucher) on "
+# the folio line of a voucher, and how the one for its share of the room levy
+# starts
+VOUCHER_LINE = "Booking discount (voucher)"
+VOUCHER_ON_LEVY = VOUCHER_LINE + " on "
 
 # SQL on `tabFolio Charge` fc: a line that is neither voided nor a void's
 # reversal. Both stay on the folio (void_charge) and net to zero, so sums
@@ -35,6 +37,18 @@ STANDS_ON_ITS_DATE = """(IFNULL(fc.reversal_of, '') = '' AND NOT EXISTS (
 	SELECT 1 FROM `tabFolio Charge` v
 	WHERE v.parent = fc.parent AND v.reversal_of = fc.name
 	  AND v.posting_date = fc.posting_date))"""
+
+# SQL on `tabFolio Charge` fc, the one place that says what a booking's total
+# already holds. OPENING_LINE: what an open folio takes beforehand for the stay
+# itself - the voucher's discount, the cleaning fee, the pets. IN_BOOKING_TOTAL:
+# those and the nights posted before the guest arrives, with what goes with a
+# night. A line the desk typed (auto_posted 0) is an extra, whatever its type.
+OPENING_LINE = f"""(fc.auto_posted = 1
+	AND (fc.charge_type IN ('Cleaning Fee', 'Pet Charge')
+	     OR (fc.charge_type = 'Discount'
+	         AND LOCATE('{VOUCHER_LINE}', IFNULL(fc.description, '')) = 1)))"""
+IN_BOOKING_TOTAL = f"""({OPENING_LINE} OR (fc.auto_posted = 1
+	AND fc.charge_type IN ('Room', 'Room Levy', 'Extra Guests', 'Meal Plan', 'Rate Adjustment')))"""
 
 
 def _fnb_gst(property):
@@ -62,14 +76,19 @@ def _recalculate(folio):
 	folio.balance = float(balance) if abs(balance) >= CENT else 0.0
 
 
-def open_folio(reservation) -> str:
-	"""Open (or return) the folio for a reservation. Called at check-in."""
+def open_folio(reservation, ended: bool = False) -> str:
+	"""Open (or return) the folio for a reservation. Called at check-in.
+
+	`ended`: the stay will not happen (a cancellation, a no-show), so the folio
+	does not take the stay's own lines (void_stay_lines)."""
+	ended = ended or reservation.get("status") in ("Cancelled", "No Show")
 	existing = frappe.db.get_value(
 		"Folio", {"reservation": reservation.name, "folio_type": "Guest"}
 	)
 	if existing:
 		_post_addons(reservation, existing)
-		_post_pet_charge(reservation, existing)
+		if not ended:
+			_post_pet_charge(reservation, existing)
 		return existing
 	folio = frappe.get_doc({
 		"doctype": "Folio",
@@ -79,11 +98,11 @@ def open_folio(reservation) -> str:
 		"status": "Open",
 		"opened_on": now_datetime(),
 	})
-	if reservation.discount_amount:
+	if reservation.discount_amount and not ended:
 		folio.append("charges", {
 			"posting_date": nowdate(),
 			"charge_type": "Discount",
-			"description": "Booking discount (voucher)",
+			"description": VOUCHER_LINE,
 			"qty": 1,
 			"rate": -float(reservation.discount_amount),
 			"amount": -float(reservation.discount_amount),
@@ -110,9 +129,49 @@ def open_folio(reservation) -> str:
 		# the one-time fees, and they arrive inside the opening balance
 		return folio.name
 	_post_addons(reservation, folio.name)
-	_post_cleaning_fee(reservation, folio.name)
-	_post_pet_charge(reservation, folio.name)
+	if not ended:
+		_post_cleaning_fee(reservation, folio.name)
+		_post_pet_charge(reservation, folio.name)
 	return folio.name
+
+
+def stay_lines(reservation: str) -> list[dict]:
+	"""[{folio, row, total}]: the lines an open folio took beforehand for the
+	stay itself - the voucher's discount, the cleaning fee, the pets. They are
+	inside the booking's total."""
+	return frappe.db.sql(
+		"""
+		SELECT f.name AS folio, fc.name AS `row`, fc.total
+		FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
+		WHERE f.reservation = %(res)s AND f.status != 'Closed'
+		  AND IFNULL(f.folio_type, '') NOT IN ('Group', 'Account')
+		  AND """ + NOT_VOIDED + " AND " + OPENING_LINE + """
+		ORDER BY f.creation, fc.idx
+		""",
+		{"res": reservation}, as_dict=True)
+
+
+def extras_on_bill(reservation: str) -> float:
+	"""What the guest bill of a booking not yet in house adds to the booking's
+	total: its lines less those the total already holds (IN_BOOKING_TOTAL). A
+	line moved here from another stay is an extra too."""
+	return float(frappe.db.sql(
+		"""
+		SELECT COALESCE(SUM(fc.total), 0)
+		FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
+		WHERE f.reservation = %(res)s AND f.folio_type = 'Guest'
+		  AND """ + NOT_VOIDED + """
+		  AND NOT (IFNULL(fc.reservation, '') IN ('', f.reservation)
+		           AND """ + IN_BOOKING_TOTAL + """)
+		""", {"res": reservation})[0][0] or 0)
+
+
+def void_stay_lines(reservation: str, reason: str) -> None:
+	"""A stay that will not happen (cancelled, no-show) takes back the lines its
+	folio opened with: a fee on the booking's total already holds them, and
+	with no fee the guest is owed what they paid, no more and no less."""
+	for line in stay_lines(reservation):
+		void_charge(line.folio, line.row, reason)
 
 
 def _voucher_on_room(reservation) -> tuple[float, float]:
@@ -922,6 +981,34 @@ def post_rate_lines(reservation, lines: list) -> None:
 	save_folios(folios)
 
 
+def correct_night_tax(reservation) -> int:
+	"""The tax of a stay's nights changed after some were billed (the guest's
+	document arrived or was corrected later). Each billed night at another
+	rate is reversed and posted again at the one the booking now holds, with
+	the lines of a corrected rate (Reservation.hold_charged_nights), so the
+	bill ends at the booking's total. Returns how many nights it corrected."""
+	from kamra.pricing import room_rate_digits
+	digits = room_rate_digits(reservation.property)
+	money = f",.{digits}f"
+	billed = charged_nights(reservation.name, digits)
+	lines = []
+	for row in reservation.get("night_rates") or []:
+		night = str(getdate(row.stay_date))
+		held, rate = billed.get(night), float(row.gst_rate or 0)
+		if not held or not held["base"] or abs(held["gst_rate"] - rate) < 0.01:
+			continue
+		base = held["base"]
+		lines += [
+			{"night": night, "folio": held["folio"], "amount": -base, "gst_rate": held["gst_rate"],
+			 "description": f"Rate correction: night of {night} reversed at {base:{money}}"},
+			{"night": night, "folio": held["folio"], "amount": base, "gst_rate": rate,
+			 "description": f"Rate correction: night of {night} at {base:{money}}"},
+		]
+	if lines:
+		post_rate_lines(reservation, lines)
+	return len(lines) // 2
+
+
 def save_folios(folios: dict):
 	"""Save each touched folio and post its new lines to the ledger."""
 	from kamra.ledger import save_folio
@@ -1239,48 +1326,103 @@ def _stay_base(reservation) -> float:
 	                     reservation.tax_amount), 6)
 
 
-def percent_fee(reservation, pct: float) -> float:
-	"""₹ for a cancellation band expressed as a percentage of the stay.
+def _voucher_share(reservation) -> float:
+	"""The share (0 to 1) the voucher takes off the stay's room and meals."""
+	sold = sum(float(r.rate or 0) + float(r.meal_amount or 0)
+	           for r in reservation.stay_night_rows()) if reservation.get("night_rates") else 0.0
+	if not sold:
+		return voucher_room_share(reservation)
+	return min(1.0, max(0.0, float(reservation.discount_amount or 0)) / sold)
 
-	A tiered policy says "half back between three and seven days", which is
-	neither one night nor the whole stay, so it cannot be said with a fee
-	basis. Pre-tax; GST rides on the folio line.
-	"""
-	return round(_stay_base(reservation) * float(pct) / 100.0, 2)
+
+def _stay_parts(reservation) -> dict[float, float]:
+	"""{tax %: what the stay sells at that rate, before tax}, its voucher taken
+	off: what splits a fee on the whole stay between its tax rates."""
+	parts: dict[float, float] = {}
+
+	def add(amount, gst):
+		if amount > 0:
+			gst = round(float(gst or 0), 2)
+			parts[gst] = parts.get(gst, 0.0) + float(amount)
+
+	rows = reservation.stay_night_rows() if reservation.get("night_rates") else []
+	left = 1 - _voucher_share(reservation) if rows else 1.0
+	# a platform's total with no breakdown is its nights alone
+	itemised = bool(float(reservation.amount_before_tax or 0))
+	for row in rows:
+		for amount, gst in reservation._night_parts(row, on_top=itemised):
+			add(amount * left, gst)
+	if rows and itemised:
+		gst = rows[0].gst_rate
+		levy, levy_tax = reservation._fixed_levy_money(len(rows), gst)
+		add(levy, gst if levy_tax else 0)
+		for amount, pct in stay_fees(reservation):
+			add(amount, pct)
+	if not parts:  # booked before rates were locked
+		parts[_room_gst(reservation) if reservation.get("room_type") else 0.0] = 1.0
+	return parts
+
+
+def fee_total(reservation, basis: str, pct: float | None = None) -> float:
+	"""What the guest pays for a cancellation/no-show fee, tax included:
+	'Full Stay' is the booking's total, `pct` (a band of a tiered policy) that
+	share of it, 'First Night' that night with its tax and its share of the
+	voucher. Never more than the total. Half a cent goes up."""
+	from kamra.ledger import home_currency, round_to
+	from kamra.pricing import advance_digits
+	total = float(reservation.amount_after_tax or 0) \
+		or _stay_base(reservation) + float(reservation.tax_amount or 0)
+	if pct is not None:
+		amount = total * float(pct) / 100
+	elif basis == "Full Stay":
+		amount = total
+	elif basis == "First Night":
+		amount = (_nightly_room_rate(reservation, reservation.check_in_date)
+		          * (1 - _voucher_share(reservation)) * (1 + _room_gst(reservation) / 100))
+	else:
+		return 0.0
+	# 6 decimals, what a night keeps at most, take the float noise off
+	return round_to(round(max(0.0, min(amount, total)), 6),
+	                advance_digits(home_currency(reservation.property)))
+
+
+def fee_lines(reservation, basis: str, pct: float | None = None) -> list[tuple[float, float]]:
+	"""fee_total as folio lines, [(amount before tax, tax %)]: one per tax rate
+	of the stay, each with its share, so the fee carries the tax of every night
+	and not the first one's. 6 decimals: in cents the lines plus their tax could
+	miss the total by one."""
+	total = fee_total(reservation, basis, pct)
+	if total <= 0:
+		return []
+	parts = {_room_gst(reservation): 1.0} if pct is None and basis == "First Night" \
+		else _stay_parts(reservation)
+	gross = sum(amount * (1 + gst / 100) for gst, amount in parts.items())
+	return [(round(amount * total / gross, 6), gst)
+	        for gst, amount in sorted(parts.items(), reverse=True)]
 
 
 def policy_fee(reservation, basis: str, pct: float | None = None) -> float:
-	"""₹ for a cancellation/no-show fee basis: 'First Night' or
-	'Full Stay' (pre-tax; GST rides on the folio line).
-
-	`pct` defers to percent_fee(), so a caller holding a tiered band can use
-	the one entry point the posting path already calls.
-	"""
-	if pct is not None:
-		return percent_fee(reservation, pct)
-	if basis == "First Night":
-		return float(_nightly_room_rate(reservation,
-		                                reservation.check_in_date))
-	if basis == "Full Stay":
-		return _stay_base(reservation)
-	return 0.0
+	"""A cancellation/no-show fee before tax (the tax rides on its folio
+	lines). fee_total is what the guest pays."""
+	return round(sum(amount for amount, _gst in fee_lines(reservation, basis, pct)), 6)
 
 
 def post_policy_fee(reservation, basis: str, label: str,
                     pct: float | None = None,
                     posting_date: str | None = None) -> float:
 	"""Open the guest folio and post a policy fee (no-show / late
-	cancellation). Returns the pre-tax amount posted.
+	cancellation), one line per tax rate (fee_lines). Returns the pre-tax
+	amount posted.
 
 	`pct` posts that percentage of the stay, for a tiered policy.
 	`posting_date` is the business day the fee belongs to: the night audit
 	passes the date it is closing; left out (a cancellation at the desk) it
 	is the property's current business date - never the calendar, which
 	runs a day ahead between midnight and the audit."""
-	amount = policy_fee(reservation, basis, pct=pct)
-	if amount <= 0:
+	lines = fee_lines(reservation, basis, pct)
+	if not lines:
 		return 0.0
-	folio = frappe.get_doc("Folio", open_folio(reservation))
+	folio = frappe.get_doc("Folio", open_folio(reservation, ended=True))
 	if folio.status == "Closed":
 		return 0.0
 	already = any(c.description == label for c in folio.charges)
@@ -1289,17 +1431,18 @@ def post_policy_fee(reservation, basis: str, label: str,
 	if not posting_date:
 		from kamra.business_date import get_business_date
 		posting_date = get_business_date(reservation.property)
-	folio.append("charges", {
-		"posting_date": str(posting_date),
-		"charge_type": "Misc",
-		"reservation": reservation.name,
-		"description": label,
-		"qty": 1,
-		"rate": amount,
-		"amount": amount,
-		"gst_rate": _room_gst(reservation),
-		"auto_posted": 1,
-	})
+	for amount, gst in lines:
+		folio.append("charges", {
+			"posting_date": str(posting_date),
+			"charge_type": "Misc",
+			"reservation": reservation.name,
+			"description": label,
+			"qty": 1,
+			"rate": amount,
+			"amount": amount,
+			"gst_rate": gst,
+			"auto_posted": 1,
+		})
 	_recalculate(folio)
 	from kamra.ledger import save_folio, transfer_advances_to_guest
 	save_folio(folio)
@@ -1307,7 +1450,7 @@ def post_policy_fee(reservation, basis: str, label: str,
 	# for an arrival) for the Guest ledger, as at check-in. Left behind, a
 	# no-show's advance showed as still held while its folio read settled.
 	transfer_advances_to_guest(reservation.name, business_date=str(posting_date))
-	return amount
+	return round(sum(amount for amount, _gst in lines), 6)
 
 
 def close_folio(folio_name: str) -> str:
@@ -1564,6 +1707,7 @@ def apply_no_show(res, pol, decision, business_date) -> dict:
 	charge the same way. Returns the audit pack's no-show row."""
 	before = res.status
 	frappe.db.set_value("Reservation", res.name, "status", "No Show")
+	void_stay_lines(res.name, "No-show")
 	# a direct status write skips the Reservation doc events, so tell the
 	# webhook subscribers here
 	from kamra.webhooks import emit, reservation_payload
@@ -1591,7 +1735,7 @@ def apply_no_show(res, pol, decision, business_date) -> dict:
 		fee = post_policy_fee(res, pol.charge,
 		                      f"No-show charge ({pol.charge})",
 		                      posting_date=business_date)
-		ns["fee_amount"] = float(fee or 0)
+		ns["fee_amount"] = round(float(fee or 0), 2)
 		ns["outcome"] = f"No show - {pol.charge.lower()} fee posted"
 	ns["credit"] = no_show_credit(res.name)
 	return ns

@@ -7,6 +7,7 @@ import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader } from "../components/ui/card"
 import { cur, moneyLocale } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { todayPlus } from "../lib/stay"
 import { downloadCsv } from "../lib/csv"
 
 type Row = Record<string, unknown>
@@ -129,8 +130,8 @@ const FORMATS = [
 export default function AccountingExport() {
   useUILanguage()
   const property = getCurrentProperty()
-  const today = new Date().toISOString().slice(0, 10)
-  const monthAgo = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10)
+  const today = todayPlus(0)
+  const monthAgo = todayPlus(-30)
   const [from, setFrom] = useState(monthAgo)
   const [to, setTo] = useState(today)
   const [format, setFormat] = useState("generic")

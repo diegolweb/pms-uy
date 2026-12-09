@@ -153,6 +153,8 @@ def store_id_document(res, data: str, source: str) -> str:
 		"id_document_on": frappe.utils.now_datetime(),
 		"id_document_discarded": 0,
 	}, update_modified=False)
+	from kamra.localization import guest_document_changed
+	guest_document_changed(reservation=res.name)
 	return f.file_url
 
 

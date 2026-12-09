@@ -51,10 +51,14 @@ recibo siempre. Incluso no corresponde factura hasta que se presta el servicio»
 ## Lo que lee de Kamra
 
 - Huésped: `Guest.residence_country` (campo de HR-23), `id_type`, `id_number`; copia del documento =
-  `Reservation.id_document` (sin descartar) o `Guest.id_file`. Sin país de residencia se factura como residente y queda
+  `Reservation.id_document` (sin descartar) o `Guest.id_file`; si Kamra la descartó a la salida, la que ya llevó una factura
+  de la reserva. `id_retention` queda en «Store» en cada migrate (`retention.py`, HR-447). Si cambia el documento o su foto
+  con el huésped en casa, `events.on_document_changed` corrige las noches, la cuenta y la factura. Sin país de residencia se factura como residente y queda
   marcado (`residence_assumed`).
-- País del documento: Kamra no lo guarda. La cédula («National ID») es de Uruguay, el RG de Brasil; el DNI, el
-  pasaporte y los demás toman el país de residencia (el DNI solo para AR, BR, CL y PY).
+- País del documento (HR-447): manda el que escribe recepción (`Guest.uy_document_country`), se llame como se llame el
+  documento. Sin él, la cédula («National ID») es de Uruguay y el RG de Brasil solo si no lo contradicen la nacionalidad o
+  lo declarado al reservar; si no, el check-in lo pide. La cédula de AR, BR, CL o PY va como DNI y la de otro país, como
+  «otro».
 - Comprador: e-Factura si la reserva es de una empresa (`Corporate Account.gstin`) con un RUT válido; si no, e-Ticket.
 - Tipo de cambio: la cotización del BCU que carga Kamra (`Exchange Rate`, `market_rate`; `connector.fx_quote`): pesos
   por dólar. El CFE en pesos manda `1`.

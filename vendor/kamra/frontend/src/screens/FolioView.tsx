@@ -12,7 +12,7 @@ import { pickedRate } from "../lib/pickedRate"
 import ChangeCompany from "../components/ChangeCompany"
 import FiscalDocuments, { type FiscalDocumentsData } from "../components/FiscalDocuments"
 import { EmailPaymentLink } from "../components/DepositPanel"
-import PaymentLinks, { openLink, type PaymentLinkRow } from "../components/PaymentLinks"
+import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "../components/PaymentLinks"
 import { loadLocale, sellsAlcohol, taxRates, fmtAmount } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -825,9 +825,9 @@ export default function FolioView() {
                 setPayLink({ folio: folio.name, url: r.url, link_id: r.link_id })
                 setLinkForm(null)
                 setLinksKey((k) => k + 1)
-                navigator.clipboard.writeText(r.url).catch(() => {
-                  /* clipboard blocked - the link is in view below */
-                })
+                // clipboard blocked: the link is in view below
+                const copied = await navigator.clipboard.writeText(r.url).then(() => true, () => false)
+                if (copied) await markLinkSent(r.link_id)
               })
             }}
           >
@@ -870,14 +870,16 @@ export default function FolioView() {
                 setLinkCopied(true)
                 setTimeout(() => setLinkCopied(false), 1500)
               } catch {
-                /* clipboard blocked - the link is selectable */
+                return // clipboard blocked - the link is selectable
               }
+              await markLinkSent(payLink.link_id).catch((e) => setError(serverError(e)))
+              setLinksKey((k) => k + 1)
             }}
           >
             {linkCopied ? <Check className="size-4" aria-hidden /> : <Copy className="size-4" aria-hidden />}
             {linkCopied ? t("Copied") : t("Copy link")}
           </Button>
-          <EmailPaymentLink key={payLink.link_id} linkId={payLink.link_id} folio={payLink.folio} />
+          <EmailPaymentLink key={payLink.link_id} linkId={payLink.link_id} folio={payLink.folio} onSent={() => setLinksKey((k) => k + 1)} />
           <Button variant="ghost" aria-label={t("Close")} title={t("Close")} onClick={() => setPayLink(null)}>
             <X className="size-4" aria-hidden />
           </Button>

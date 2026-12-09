@@ -44,6 +44,14 @@
       </div>
     {% endif %}
 
+    {% if number_missing %}
+      <div class="item warn" data-testid="fp-number">
+        <h3>Esperan el número del documento del huésped</h3>
+        <p>Escríbalo en el check-in (paso de datos del huésped) o en la ficha del huésped y la factura sale sola:</p>
+        <ul>{% for r in number_missing %}<li>{{ r }}</li>{% endfor %}</ul>
+      </div>
+    {% endif %}
+
     {% if not items %}
       <p class="ok" data-testid="fp-empty">No hay facturas pendientes{% if day %} de ese día{% endif %}.</p>
     {% endif %}

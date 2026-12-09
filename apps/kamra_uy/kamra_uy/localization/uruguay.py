@@ -28,6 +28,8 @@ Qué cubre:
   Uruguay (y cotiza el 10 % del residente como la reserva en línea), lo deja declarar en una reserva ya hecha (la de una
   plataforma) y pide en el check-in el país que emitió el documento, sin el cual el check-in no se hace. Lo que pregunta
   es el documento y no dónde vive (D-HR-74): `RESIDENCE_BASIS = "document"` le da a Kamra esas palabras (HR-361).
+  `quote_stay` pone ese IVA en las noches cada vez que Kamra vuelve a poner precio a una reserva (fechas, habitación,
+  precios por noche): la vista previa dice el total que queda guardado (HR-441).
 - La moneda de la factura (HR-316; kamra.localization, «the currency a stay is invoiced in»): `invoice_currency` y
   `set_invoice_currency`, de kamra_uy.fiscal.api. Recepción elige en la última pantalla del check-in si la factura sale
   en dólares o en pesos (por defecto, dólares del 16 de noviembre al domingo de Turismo y pesos el resto del año); los
@@ -59,6 +61,8 @@ DEFAULT_CURRENCY = "UYU"
 FX_CURRENCIES = ["UYU", "USD", "ARS", "BRL", "EUR"]
 DEFAULT_TIMEZONE = "America/Montevideo"
 DEFAULT_NATIONALITY = "Uruguayan"
+# el idioma de los avisos a recepción que salen de un trabajo, sin usuario (kamra.localization.desk_language)
+DESK_LANGUAGE = "es"
 # el código de país que usa la MRZ de un pasaporte o una cédula uruguaya (con él, el escaneo del documento marca en el
 # check-in si lo emitió Uruguay)
 HOME_COUNTRY_ISO3 = "URY"
@@ -243,10 +247,22 @@ def quote_residence(quote: dict, resident: bool, inputs: dict) -> dict:
 	return residence.quote_for(quote, resident, inputs)
 
 
+def quote_stay(quote: dict, res) -> dict:
+	from kamra_uy.booking import residence
+
+	return residence.quote_stay(quote, res)
+
+
 def save_residence_country(guest: str, country: str) -> None:
 	from kamra_uy.booking import residence
 
 	residence.save_country(guest, country)
+
+
+def guest_document_changed(reservation: str) -> None:
+	from kamra_uy.fiscal import events
+
+	events.on_document_changed(reservation)
 
 
 # ── el CFE en el folio y /facturas desde el menú (HR-307) ──────────────────────────────────────────────────────────

@@ -83,6 +83,25 @@ class TestEnlacePorCorreo(CobrosCase):
 
 	# --- con correo ---
 
+	def test_mandarlo_por_correo_arranca_las_24_horas_y_el_correo_dice_hasta_cuando(self):
+		# HR-456 (D-HR-122): el plazo cuenta desde que se manda, también el de la reserva que espera ese pago
+		from frappe.utils import get_datetime, now_datetime
+		from kamra.payments import RECORD
+
+		res = self.reserva(idioma="es")
+		folio, url = self.enlace(res, "ut456-link-a")
+		frappe.get_doc({"doctype": RECORD, "link_id": "ut456-link-a", "folio": folio, "reservation": res.name,
+		                "property": PROP, "amount": 585, "currency": "USD", "url": url, "state": "Open",
+		                "expires_at": frappe.utils.add_to_date(now_datetime(), hours=24)}).insert(ignore_permissions=True)
+		self.assertIsNone(frappe.db.get_value("Reservation", res.name, "hold_expires_on"))
+		antes = len(self.correos(res.name))
+		self.http(link_id="ut456-link-a", reservation=res.name)
+		vence = get_datetime(frappe.db.get_value("Reservation", res.name, "hold_expires_on"))
+		self.assertAlmostEqual((vence - now_datetime()).total_seconds() / 3600, 24, delta=0.1)
+		html = self.correos(res.name)[antes:][0]["html"]
+		self.assertIn(f"a las {get_datetime(frappe.db.get_value(RECORD, {'link_id': 'ut456-link-a'}, 'expires_at')):%H:%M}.", html)
+		self.assertIn(texts.ENLACE["es"]["sin_pagar"], html)
+
 	def test_con_correo_sale_un_correo_en_pt_con_la_url_y_el_importe_del_registro(self):
 		res = self.reserva()
 		folio, url = self.enlace(res, "ut419-link-a")

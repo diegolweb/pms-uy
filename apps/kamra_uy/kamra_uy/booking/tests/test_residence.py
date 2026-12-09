@@ -294,6 +294,20 @@ class TestResidence(AuditTestCase):
 		if folio:
 			self.assertTrue(frappe.db.exists("Comment", {"reference_doctype": "Folio", "reference_name": folio}))
 
+	def test_sin_la_foto_la_nota_dice_que_falta_la_foto(self):
+		# HR-447: documento extranjero, como declaró, pero sin la copia core cobra el 10
+		with patch.object(residence, "document_country", return_value="AR"):
+			res = self.check_in(uy_tax.NON_RESIDENT, 10)
+			[note] = [n for n in self.notes(res) if "IVA" in n]
+			self.assertIn("falta la foto", note)
+			self.assertIn("20", note)
+			# sigue mientras falte y se quita sola al llegar
+			residence.drop_photo_note(res.name)
+			self.assertIn(note, self.notes(res))
+			frappe.db.set_value("Guest", res.guest, "id_file", "/private/files/ut-foto.png")
+			residence.drop_photo_note(res.name)
+			self.assertNotIn(note, self.notes(res))
+
 	def test_si_el_documento_dice_extranjero_el_folio_apunta_lo_que_hay_que_devolver(self):
 		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True):
 			res = self.check_in(uy_tax.RESIDENT, 0)
@@ -401,7 +415,7 @@ class TestResidenceAtTheDesk(AuditTestCase):
 		seen = api.reservation_detail(res.name)["residence"]
 		# «basis»: lo que recepción pregunta es el país del documento (HR-361)
 		self.assertEqual(seen, {"home_country": "Uruguay", "declared": None, "country": None, "can_declare": True,
-		                        "missing": True, "basis": "document"})
+		                        "missing": True, "photo_missing_tax": None, "basis": "document"})
 		out = api.declare_residence(res.name, "1")
 		self.assertEqual(out["declared"], "resident")
 		# lo declarado pone el IVA de cada noche, pero para facturar falta el país del documento (HR-346)
@@ -447,6 +461,13 @@ class TestResidenceAtTheDesk(AuditTestCase):
 		                                          uy_document_country="Brazil")).status, "Checked In")
 		# la cédula es uruguaya: no se pregunta
 		self.assertEqual(self.check_in(make_guest("UT Cédula", id_type="National ID")).status, "Checked In")
+
+	def test_una_cedula_de_quien_puede_no_ser_uruguayo_se_pregunta(self):
+		# HR-447: con otra nacionalidad, o declarado documento extranjero, la cédula puede ser la de su país
+		for guest, fields in (({"nationality": "Paraguayan"}, {}),
+		                      ({"nationality": "Uruguayan"}, {residence.FIELD: uy_tax.NON_RESIDENT})):
+			with self.assertRaises(residence.ResidenceRequiredError):
+				self.check_in(make_guest("UT Cédula Dudosa", id_type="National ID", **guest), **fields)
 
 	def test_el_flujo_del_check_in_la_pide_y_la_guarda_en_el_huesped(self):
 		from kamra import checkin

@@ -51,7 +51,7 @@ import OtaMessagesCard from "../components/OtaMessagesCard"
 import StayRates from "../components/StayRates"
 import ChangeGuestDialog from "../components/ChangeGuestDialog"
 import { useAuth } from "../lib/auth"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, fmtMoney } from "../lib/money"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { momentParts } from "../lib/localDates"
 import { isoDate } from "../lib/stay"
@@ -768,6 +768,13 @@ export default function ReservationDetail({
               {translate("Check-in asks for it: the tax on the bill depends on it.")}
             </p>
           )}
+          {!!d.residence.photo_missing_tax && (
+            <p className="mt-2 text-sm font-medium text-amber-800" role="alert" data-testid="id-photo-missing">
+              {translate("The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.", {
+                amount: fmtMoney(d.residence.photo_missing_tax),
+              })}
+            </p>
+          )}
           {d.residence.can_declare && (
             <div className="mt-2 flex flex-wrap gap-2">
               {(
@@ -829,7 +836,7 @@ export default function ReservationDetail({
           <p className="mt-0.5 text-xs">
             {d.hold_expires_on
               ? translate("If it is not paid or confirmed by {time}, it is cancelled on its own and the room goes back on sale.", { time: d.hold_expires_on.slice(0, 16) })
-              : translate("If it is not paid or confirmed in time, it is cancelled on its own and the room goes back on sale.")}
+              : translate("The guest has not been sent a payment link. Their time to pay starts when you send it; until then the booking is not cancelled on its own.")}
           </p>
           <div className="mt-2">
             <Button disabled={busy} onClick={() => act(() => confirmPendingReservation(name))}>

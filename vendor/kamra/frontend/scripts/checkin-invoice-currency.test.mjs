@@ -138,6 +138,7 @@ class Server {
   constructor(offer) {
     this.flow = flow(offer)
     this.checkIns = []
+    this.saved = []
     this.unknown = []
   }
 
@@ -159,6 +160,9 @@ class Server {
         return reply({ user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] })
       case "kamra.checkin.checkin_flow":
         return reply(this.flow)
+      case "kamra.checkin.save_guest_details":
+        this.saved.push(route.request().postDataJSON())
+        return reply(this.flow)
       case "kamra.api.check_in":
         this.checkIns.push(route.request().postDataJSON())
         return reply({ ok: true, reservation: RES, room: "R-101", checked_in_by: "desk@example.com" })
@@ -175,8 +179,9 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened(offer, { lang = "en" } = {}) {
+async function opened(offer, { lang = "en", change = {}, ready = /Check-in summary|Resumen del check-in/ } = {}) {
   const server = new Server(offer)
+  Object.assign(server.flow, change)
   const context = await browser.newContext()
   await context.addInitScript((l) => {
     localStorage.setItem("kamra-lang", l)
@@ -194,7 +199,7 @@ async function opened(offer, { lang = "en" } = {}) {
     console.log("errors:", page.errors, "unknown:", server.unknown,
       "\nbody:", (await page.innerText("body")).slice(0, 1200))
   }
-  await page.getByText(/Check-in summary|Resumen del check-in/).waitFor()
+  await page.getByText(ready).first().waitFor()
   page.server = server
   return page
 }
@@ -257,5 +262,50 @@ describe("The invoice currency at check-in", () => {
     await choice(page).waitFor()
     assert.match(await choice(page).innerText(), /^Moneda de la factura/)
     assert.equal(await choice(page).getByRole("radiogroup").getAttribute("aria-label"), "Moneda de la factura")
+  })
+})
+
+// A country that taxes by the guest's document (kamra.localization
+// guest_residence, basis "document") exempts a foreign one only with its photo:
+// the desk reads what is missing and what it costs before the last button.
+describe("A foreign document without its photo", () => {
+  const FOREIGN = {
+    home_country: "Uruguay", declared: "non_resident", country: "Argentina", can_declare: true, missing: false,
+    basis: "document", photo_missing_tax: 24,
+  }
+  const notice = (page) => page.getByTestId("id-photo-missing")
+  const ID_STEP = {
+    step_key: "guest_ids", step_type: "confirm", title: "Guest & IDs", instruction: "", prompt_to_guest: "",
+    is_blocking: 1, sequence: 1, relevant: true, state: "todo", facts_ok: true, tip: "",
+  }
+
+  test("the summary says the photo is missing and how much tax it adds", async () => {
+    const page = await opened(null, { change: { residence: FOREIGN } })
+    assert.match(await notice(page).innerText(), /photo of the ID document is missing.*24/)
+    await checkIn(page) // a warning, never a block
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("with the photo, or with no tax at stake, it says nothing", async () => {
+    const page = await opened(null, { change: { residence: { ...FOREIGN, photo_missing_tax: null } } })
+    assert.equal(await notice(page).count(), 0)
+  })
+
+  test("the ID step says it too, and a new kind of ID needs the country that issued it", async () => {
+    const page = await opened(null, {
+      change: { residence: { ...FOREIGN, country: null, missing: true }, steps: [ID_STEP], missing_required: ["residence"],
+        vocabulary: { id_types: ["National ID", "Passport"] } },
+      ready: /Is the guest's ID document from Uruguay/,
+    })
+    assert.match(await notice(page).innerText(), /24/)
+    await page.getByLabel("ID type").first().selectOption("National ID")
+    await page.getByRole("button", { name: /continue/i }).click()
+    await page.getByText("Pick the country that issued the guest's document.").waitFor()
+    assert.deepEqual(page.server.saved, [])
+    await page.getByLabel("Country of the document").fill("Paraguay")
+    await page.getByRole("button", { name: /continue/i }).click()
+    for (let i = 0; i < 20 && !page.server.saved.length; i++) await page.waitForTimeout(50)
+    assert.equal(page.server.saved[0].residence_country, "Paraguay")
+    assert.equal(page.server.saved[0].id_type, "National ID")
   })
 })

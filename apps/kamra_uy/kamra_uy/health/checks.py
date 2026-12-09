@@ -8,10 +8,12 @@ conexión de Channex, sin facturación electrónica, sin core): nunca avisa. Los
   tick de 4 min; nunca menos de 5; o hr_health_scheduler_minutes), o el programador está apagado (desactivado, en
   pausa o en mantenimiento). Con el vigía mirando cada minuto, parar el programador avisa en 4-9 min.
 - revisiones: una revisión de Channex (Channel Booking Revision, HR-15) de una conexión activa lleva más de 15 min sin
-  acusar (Received, Applied o Failed): una reserva que Kamra no tomó, o que tomó y Channex seguirá mandando.
+  acusar (Received, Applied o Failed): una reserva que Kamra no tomó, o que tomó y Channex seguirá mandando. O Channex
+  lleva más de 25 min seguidos sin contestar a la lectura de reservas (feed_down_since de la conexión, HR-445).
 - ari: Channex rechazó un envío de disponibilidad o tarifas (HR-16): filas «Failed» de Channel ARI Outbox de las
   últimas 24 h (el barrido de cada noche lo vuelve a mandar; una sincronización completa enviada después las da por
-  arregladas) o el último envío de la conexión en «FAILED».
+  arregladas) o el último envío de la conexión en «FAILED». O hay cambios esperando a salir desde hace más de 25 min
+  (filas «Pending» o «Sending»: Channex no contesta y Kamra reintenta, HR-445).
 - cfe: en Kamra, filas de UY CFE «Pending» de más de 30 min (no llegaron a core) o «Needs attention» (Finanzas tiene
   que mirarlas); en core (listCfe, la clave de la propiedad con el alcance `read`), CFE en cola de más de 30 min o en
   contingencia. Core que no contesta también es rojo: no se puede facturar.
@@ -46,6 +48,7 @@ TOKEN_HEADER = "X-HR-Health-Token"
 TOKEN_CONF = "hr_health_token"
 DEFAULTS = {
 	"hr_health_revision_minutes": 15,
+	"hr_health_channex_minutes": 25,
 	"hr_health_ari_hours": 24,
 	"hr_health_cfe_minutes": 30,
 	"hr_health_errors_minutes": 60,
@@ -127,16 +130,24 @@ def _channex_connections(fields=("name",)) -> list:
 
 
 def revisiones(now: datetime) -> dict:
-	conns = [c.name for c in _channex_connections()]
+	found = _channex_connections(("name", "feed_down_since"))
+	conns = [c.name for c in found]
 	if not conns:
 		return _off("sin conexión de Channex activa")
 	limit = setting("hr_health_revision_minutes")
+	problems = []
+	down = [_minutes(now, c.feed_down_since) for c in found if c.feed_down_since]
+	if down and max(down) >= setting("hr_health_channex_minutes"):
+		problems.append(f"Channex no contesta desde hace {max(down)} min: las reservas nuevas, los cambios y las "
+		                "cancelaciones de las plataformas no están entrando en Kamra")
 	rows = frappe.get_all("Channel Booking Revision", filters={
 		"connection": ["in", conns], "status": ["!=", "Acked"],
 		"creation": ["<", add_to_date(now, minutes=-limit)]}, fields=["creation"], order_by="creation asc", limit=500)
 	if rows:
-		return _fail(f"{_n(len(rows), 'revisión', 'revisiones')} de Channex sin acusar desde hace más de {limit} min "
-		             f"(la más antigua, hace {_minutes(now, rows[0].creation)} min)")
+		problems.append(f"{_n(len(rows), 'revisión', 'revisiones')} de Channex sin acusar desde hace más de {limit} min "
+		                f"(la más antigua, hace {_minutes(now, rows[0].creation)} min)")
+	if problems:
+		return _fail("; ".join(problems))
 	return _ok(f"ninguna revisión de Channex lleva más de {limit} min sin acusar")
 
 
@@ -161,6 +172,14 @@ def ari(now: datetime) -> dict:
 	if failed:
 		problems.append(f"Channex rechazó {_n(len(failed), 'envío', 'envíos')} de disponibilidad o tarifas en las "
 		                f"últimas {hours} h")
+	waiting = frappe.get_all("Channel ARI Outbox", filters={
+		"connection": ["in", names], "status": ["in", ["Pending", "Sending"]],
+		"creation": ["<=", add_to_date(now, minutes=-setting("hr_health_channex_minutes"))]},
+		fields=["creation"], order_by="creation asc", limit=500)
+	if waiting:
+		problems.append(f"{_n(len(waiting), 'cambio', 'cambios')} de disponibilidad o tarifas sin llegar a Channex (el más "
+		                f"antiguo, hace {_minutes(now, waiting[0].creation)} min): las plataformas pueden vender lo que ya "
+		                "no hay")
 	for c in conns:
 		status = c.last_push_status or ""
 		if status.startswith("FAILED"):

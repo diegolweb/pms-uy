@@ -157,7 +157,7 @@ function DeskPanel() {
   const [unitCut, setUnitCut] = useState<Record<string, string>>({})
   const [users, setUsers] = useState("")
   const [costFor, setCostFor] = useState("")
-  const [cost, setCost] = useState({ date: new Date().toISOString().slice(0, 10), description: "", amount: "" })
+  const [cost, setCost] = useState({ date: iso(0), description: "", amount: "" })
 
   const load = useCallback(() => {
     call<Desk>("kamra.owners.desk", { property })

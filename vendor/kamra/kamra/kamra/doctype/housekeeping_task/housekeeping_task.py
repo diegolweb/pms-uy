@@ -50,11 +50,12 @@ class HousekeepingTask(Document):
 			if self.due_by and now_datetime() > get_datetime(self.due_by):
 				self.db_set("breached", 1, update_modified=False)
 		elif self.status == "Done":
-			frappe.db.set_value("Room", self.room, "housekeeping_status", "Clean")
+			from kamra.housekeeping import notify_room_ready, set_room_cleaning
+			in_service = set_room_cleaning(self.room, "Clean")
 			if self.due_by and now_datetime() > get_datetime(self.due_by):
 				self.db_set("breached", 1, update_modified=False)
-			from kamra.housekeeping import notify_room_ready
-			notify_room_ready(self)
+			if in_service:
+				notify_room_ready(self)
 			try:
 				from kamra.turnover import on_checkout_clean_done
 				on_checkout_clean_done(self)
@@ -72,6 +73,5 @@ class HousekeepingTask(Document):
 			if profile and profile.get("requires_inspection"):
 				mark_room_ready(self.room)
 			else:
-				frappe.db.set_value(
-					"Room", self.room, "housekeeping_status", "Inspected"
-				)
+				from kamra.housekeeping import set_room_cleaning
+				set_room_cleaning(self.room, "Inspected")
