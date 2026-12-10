@@ -408,13 +408,15 @@ def _checkout_context(reservation: str) -> dict:
 	each tied to the step it belongs to)."""
 	from kamra.authz import assert_property_access
 	from kamra.channel_payments import card_paid_over, paid_by_the_guest
-	from kamra.localization import pack_for
+	from kamra.localization import Amount, money_locale, pack_for
 	from kamra.sop import group_for_charge
 
 	res = frappe.get_doc("Reservation", reservation)
 	assert_property_access(res.property)
 	prop = frappe.get_cached_doc("Property", res.property)
 	symbol = pack_for(res.property).locale(prop).get("currency_symbol", "")
+	# the sentences below write money as the screen around them does (US$45,31 in Uruguay)
+	locale = money_locale(res.property)
 	modes = _modes(res.property)
 	in_house = res.status == "Checked In"
 	blockers: list[dict] = []
@@ -604,7 +606,7 @@ def _checkout_context(reservation: str) -> dict:
 					"message": _("{0}{1:,.2f} is owed back on folio {2}, which is "
 					             "already invoiced ({3}). A refund needs the invoice "
 					             "cancelled first: open the folio.").format(
-						symbol, due, f["folio"], f["invoice_number"] or "")})
+						symbol, Amount(due, locale), f["folio"], f["invoice_number"] or "")})
 				continue
 			from_deposit = 0.0
 			if f["folio"] == dep_folio and held > EPS:
@@ -639,14 +641,14 @@ def _checkout_context(reservation: str) -> dict:
 						             "favour but only {1}{3:,.2f} was collected on it, "
 						             "so it can't all be refunded. Open the folio and "
 						             "correct it (move a charge or a payment).").format(
-							f["folio"], symbol, rest, max(avail, 0.0))})
+							f["folio"], symbol, Amount(rest, locale), Amount(max(avail, 0.0), locale))})
 
 	if held > EPS and in_house and not any(r["kind"] == "deposit" for r in refunds):
 		notices.append({
 			"code": "deposit_applied",
 			"message": _("The security deposit of {0}{1:,.2f} still held counts "
 			             "toward the bill; check-out records it as applied.")
-			.format(symbol, held)})
+			.format(symbol, Amount(held, locale))})
 	companions = _companions(res)
 	if res.get("group_booking"):
 		notices.append({
@@ -670,7 +672,7 @@ def _checkout_context(reservation: str) -> dict:
 		notices.append({
 			"code": "virtual_card",
 			"message": _("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.")
-			.format(res.get("channel") or "OTA", symbol, card)})
+			.format(res.get("channel") or "OTA", symbol, Amount(card, locale))})
 
 	if any(r["kind"] == "virtual_card" for r in refunds):
 		notices.append({
@@ -735,11 +737,11 @@ def _checkout_context(reservation: str) -> dict:
 	if take > EPS:
 		blockers.append({"code": "owed", "step": "settle", "amount": take,
 		                 "message": _("Collect {0}{1:,.2f} before departure.")
-		                 .format(symbol, take)})
+		                 .format(symbol, Amount(take, locale))})
 	if refund_due > EPS:
 		blockers.append({"code": "refund", "step": "settle", "amount": refund_due,
 		                 "message": _("Refund {0}{1:,.2f} before departure.")
-		                 .format(symbol, refund_due)})
+		                 .format(symbol, Amount(refund_due, locale))})
 
 	checkout_charges = round(sum(f["grand_total"] for f in own), 2)
 	will_post = round(sum(
@@ -787,6 +789,7 @@ def _checkout_context(reservation: str) -> dict:
 		},
 		"room": room,
 		"currency_symbol": symbol,
+		"money_locale": locale,
 		"payment_modes": modes,
 		"pin_required": needs_pin,
 		"till_open": till_open,

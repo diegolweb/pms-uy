@@ -17,6 +17,35 @@ from kamra.tests.test_channex_feed import _ChannexConnectionMixin
 
 SECRET = "Texto-del-huesped-que-no-se-guarda"
 
+# HR-475: four invented Airbnb listings of the hotel, one per room type (code, name, price, listing id)
+LISTED = (("DBL", "Doble", 90, "1000000000000000001"), ("DSU", "Doble Superior", 90, "1000000000000000002"),
+          ("TPL", "Triple", 90, "1000000000000000003"), ("APT", "Apartamento", 160, "1000000000000000004"))
+
+
+def listed_on_airbnb(case, fake, channel: str) -> dict[str, str]:
+	"""The four room types of LISTED in case.property, each mapped by room
+	(f"rt-{code}") and by its listing's rate plan (f"rp-{listing}"), and an
+	Airbnb channel listing them: {code: room type name}."""
+	types = {}
+	for code, name, price, lid in LISTED:
+		types[code] = frappe.get_doc({"doctype": "Room Type", "property": case.property,
+			"room_type_code": code, "room_type_name": name, "base_price": price,
+			"adults_capacity": 5 if code == "APT" else 2}).insert(ignore_permissions=True).name
+		frappe.get_doc({"doctype": "Channel Room Mapping", "connection": case.conn.name,
+			"room_type": types[code], "external_room_id": f"rt-{code}",
+			"external_rate_id": f"rp-{lid}"}).insert(ignore_permissions=True)
+	fake.channel(channel, [row[3] for row in LISTED])
+	return types
+
+
+def inquiry_event(tid: str, room_id: str) -> dict:
+	"""A live_feed inquiry payload as Channex gives it: 31-12 to 05-01, 3 adults."""
+	return {"message_thread_id": tid, "booking_details": {
+		"checkin_date": "2026-12-31", "checkout_date": "2027-01-05", "currency": "USD",
+		"guest_name": "Lucía Inventada", "listing_name": "Anuncio-que-no-se-guarda", "nights": 5,
+		"number_of_adults": 3, "number_of_children": 0, "number_of_guests": 3, "number_of_infants": 0,
+		"number_of_pets": 0, "payout_amount": "1234.56", "room_type_id": room_id}}
+
 
 class FakeMessages:
 	"""Channex's message_threads API in memory. Records every call as
@@ -29,10 +58,13 @@ class FakeMessages:
 		self.channels: dict[str, dict] = {}  # GET channels/{id} (HR-409)
 		self.channel_errors: list[Exception] = []  # raised, one per call, before answering
 		self.msgs: dict[str, list] = {}  # GET message_threads/{id}/messages; without any, the list's last one
+		self.live_feed: dict[str, dict] = {}  # GET live_feed/{id}: the event's payload (HR-475)
+		self.live_feed_errors: list[Exception] = []  # raised, one per call, before answering
 
 	def channel(self, cid, listings, *, kind="AirBNB", props=("prop-ut",)) -> None:
 		"""A Channex channel mapping `listings` to `props`; plus one rate plan
-		with no rate_plan_id (an unmapped listing), which never counts."""
+		with no rate_plan_id (an unmapped listing), which never counts. Each
+		listing's rate plan is f"rp-{listing}" (HR-475)."""
 		self.channels[cid] = {"channel": kind, "properties": list(props), "rate_plans": [
 			*({"rate_plan_id": f"rp-{lid}", "settings": {"listing_id": lid}} for lid in listings),
 			{"rate_plan_id": None, "settings": {"listing_id": "casa-sin-mapear"}}]}
@@ -85,6 +117,14 @@ class FakeMessages:
 				raise self.channel_errors.pop(0)
 			cid = path.split("/", 1)[1]
 			return {"data": {"type": "channel", "id": cid, "attributes": copy.deepcopy(self.channels[cid])}}
+		if method == "GET" and path.startswith("live_feed/"):
+			if self.live_feed_errors:
+				raise self.live_feed_errors.pop(0)
+			eid = path.split("/", 1)[1]
+			if eid not in self.live_feed:
+				raise channex.ChannexError(404, "not found")
+			return {"data": {"type": "live_feed_event", "id": eid, "attributes": {
+				"event": "inquiry", "payload": copy.deepcopy(self.live_feed[eid])}}}
 		if method == "POST" and path.endswith("/messages"):
 			return {"data": {"type": "message", "id": "msg-new", "attributes": {
 				"message": payload["message"]["message"], "sender": "property",
@@ -362,7 +402,7 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertLessEqual({(c[0], c[1]) for c in self.fake.calls[calls:]}, allowed)
 		# the listings cache holds only the hotel's mapped listings
 		self.assertEqual(frappe.cache.get_value(cmsg._LISTINGS.format(
-			connection=self.conn.name, channel=self.ch())), ["hotel-1"])
+			connection=self.conn.name, channel=self.ch())), {"hotel-1": "rp-hotel-1"})  # HR-475: with its plan
 		# the desk lists and caches only the hotel's thread
 		with patch.object(channex, "_request", side_effect=self.fake):
 			out = cmsg.threads(property=self.property)
@@ -448,6 +488,100 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		for n in ("otro", "ajeno"):
 			self.assertFalse(frappe.db.exists(cmsg.DT, self.th(n)), n)
 			self.no_error_log_names(self.th(n))
+
+	# ── HR-475: an inquiry keeps its listing's room type and what the guest picked ──
+
+	def inquiry(self, tid: str) -> dict | None:
+		return cmsg.inquiry_of(frappe.db.get_value(cmsg.DT, tid, "airbnb_inquiry"))
+
+	def live_feed_calls(self, since: int = 0) -> list:
+		return [c for c in self.fake.calls[since:] if c[1].startswith("live_feed/")]
+
+	def test_an_inquiry_keeps_its_listing_room_type_and_what_the_guest_picked(self):  # (m5)
+		self.fake.thread(self.th("bdc"), count=1)
+		self.pull()
+		types = listed_on_airbnb(self, self.fake, self.ch())
+		apt = LISTED[3][3]
+		meta = {"listing_id": apt, "reservation_live_feed_event_id": "lf-apt"}
+		self.fake.live_feed["lf-apt"] = inquiry_event(self.th("inq"), "rt-APT")
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB", meta=meta, channel=self.ch())
+		self.pull()
+		expected = {"adults": 3, "channel": self.ch(), "check_in": "2026-12-31", "check_out": "2027-01-05",
+		            "children": 0, "infants": 0, "listing_id": apt, "read": True, "room_type": types["APT"]}
+		self.assertEqual(self.inquiry(self.th("inq")), expected)  # nothing else of the inquiry
+		self.assertEqual(len(self.live_feed_calls()), 1)
+		# a pass without the listing never clears it
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB", channel=self.ch())
+		self.pull()
+		self.assertEqual(self.inquiry(self.th("inq")), expected)
+		# the same listing again: already read, Channex's live feed is not asked twice
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB", meta=meta, channel=self.ch())
+		calls = len(self.fake.calls)
+		self.pull()
+		self.assertEqual(self.live_feed_calls(calls), [])
+		self.assertEqual(self.inquiry(self.th("inq")), expected)
+
+	def test_an_unreadable_inquiry_pauses_on_429_and_is_given_up_after_three_tries(self):  # (m6)
+		self.fake.thread(self.th("bdc"), count=1)
+		self.pull()
+		types = listed_on_airbnb(self, self.fake, self.ch())
+		apt = LISTED[3][3]
+		unread = {"adults": None, "channel": self.ch(), "check_in": None, "check_out": None, "children": None,
+		          "infants": None, "listing_id": apt, "read": False, "room_type": types["APT"]}  # by its plan
+		self.fake.live_feed["lf-apt"] = inquiry_event(self.th("inq"), "rt-APT")
+		self.fake.live_feed_errors = [channex.ChannexRateLimited(429, "slow down", 60),
+		                              channex.ChannexError(500, "boom")]
+		self.fake.thread(self.th("inq"), count=1, provider="AirBNB", channel=self.ch(),
+		                 meta={"listing_id": apt, "reservation_live_feed_event_id": "lf-apt"})
+		# a 429 stops the pass, as for the messages: Channex is not asked again thread after thread
+		self.assertEqual(self.pull(), {"paused": 60})
+		self.assertFalse(frappe.db.exists(cmsg.DT, self.th("inq")))
+		frappe.cache.delete_value(cmsg._OFF.format(connection=self.conn.name))
+		out = self.pull()  # a 500: a failed try, no pause
+		self.assertNotIn("paused", out)
+		self.assertIsNone(frappe.cache.get_value(cmsg._OFF.format(connection=self.conn.name)))
+		self.assertEqual(self.inquiry(self.th("inq")), dict(unread, tries=1))
+		self.assertEqual(self.fake.live_feed_errors, [])  # both failures were met
+		self.no_error_log_names(self.th("inq"))
+		self.pull()  # Channex answers again
+		self.assertEqual(self.inquiry(self.th("inq")), {
+			"adults": 3, "channel": self.ch(), "check_in": "2026-12-31", "check_out": "2027-01-05",
+			"children": 0, "infants": 0, "listing_id": apt, "read": True, "room_type": types["APT"]})
+
+		# an event that never reads (another thread's): three tries, then never asked again
+		self.fake.live_feed["lf-otro"] = inquiry_event(self.th("otro-hilo"), "rt-APT")
+		self.fake.thread(self.th("mal"), count=1, provider="AirBNB", channel=self.ch(),
+		                 meta={"listing_id": apt, "reservation_live_feed_event_id": "lf-otro"})
+		for tries in (1, 2, 3):
+			self.pull()
+			self.assertEqual(self.inquiry(self.th("mal")), dict(unread, tries=tries))
+		calls = len(self.fake.calls)
+		self.pull()
+		self.pull()
+		self.assertEqual(self.live_feed_calls(calls), [])
+		self.assertEqual(self.inquiry(self.th("mal")), dict(unread, tries=3))
+		self.no_error_log_names(self.th("mal"))
+
+	def test_an_unmapped_hotel_listing_has_no_room_type_and_a_host_listing_no_row(self):  # (m7)
+		self.fake.thread(self.th("bdc"), count=1)
+		self.pull()
+		listed_on_airbnb(self, self.fake, self.ch())
+		unmapped = "1000000000000000009"  # the hotel's on Channex, its plan in no Channel Room Mapping
+		self.fake.channels[self.ch()]["rate_plans"].append(
+			{"rate_plan_id": f"rp-{unmapped}", "settings": {"listing_id": unmapped}})
+		self.fake.live_feed["lf-sin"] = inquiry_event(self.th("sin"), "rt-ninguno")
+		self.fake.thread(self.th("sin"), count=1, provider="AirBNB", channel=self.ch(),
+		                 meta={"listing_id": unmapped, "reservation_live_feed_event_id": "lf-sin"})
+		self.fake.live_feed["lf-casa"] = inquiry_event(self.th("casa"), "rt-APT")
+		self.fake.thread(self.th("casa"), count=1, provider="AirBNB", channel=self.ch(),
+		                 meta={"listing_id": "2000000000000000001", "reservation_live_feed_event_id": "lf-casa"})
+		self.pull()
+		self.assertEqual(self.inquiry(self.th("sin")), {
+			"adults": 3, "channel": self.ch(), "check_in": "2026-12-31", "check_out": "2027-01-05",
+			"children": 0, "infants": 0, "listing_id": unmapped, "read": True, "room_type": None})
+		self.assertFalse(frappe.db.exists(cmsg.DT, self.th("casa")))
+		self.assertEqual([c[1] for c in self.live_feed_calls()], ["live_feed/lf-sin"])
+		self.no_error_log_names(self.th("casa"))
 
 	def test_message_webhook_without_data_queues_the_pull(self):
 		from kamra.tests.test_channex_feed import ChannexWebhookTestCase

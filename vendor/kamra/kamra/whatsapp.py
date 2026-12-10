@@ -242,6 +242,17 @@ def _media_too_large():
 	frappe.throw(_("The audio is over 16 MB: listen to it on the phone."), MediaTooLarge)
 
 
+def _is_meta_url(url) -> bool:
+	"""An https address of Meta's: the download carries the hotel's token."""
+	from urllib.parse import urlsplit
+	try:
+		parts = urlsplit(str(url or ""))
+		host = (parts.hostname or "").lower()
+	except ValueError:
+		return False
+	return parts.scheme == "https" and host.endswith((".fbsbx.com", ".facebook.com", ".whatsapp.net"))
+
+
 def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 	"""A received media's bytes and mime, from Meta, on the fly (nothing is
 	stored): its details (the download URL lives 5 minutes), then the file,
@@ -252,6 +263,8 @@ def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 	from kamra.assistant_conversations import AssistantChannelError
 	if not (conn and media_id and conn.get_password("credentials", raise_exception=False)):
 		_unreachable()
+	if not re.fullmatch(r"[0-9]+", str(media_id)):
+		_media_gone()  # not one of Meta's ids: never part of the address the token goes to
 	try:
 		res = _get_graph(conn, f"{GRAPH_BASE}/{media_id}")
 	except requests.RequestException:
@@ -264,7 +277,7 @@ def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 		info = res.json()
 	except ValueError:
 		info = None
-	if not isinstance(info, dict) or not info.get("url"):
+	if not isinstance(info, dict) or not _is_meta_url(info.get("url")):
 		frappe.throw(_("WhatsApp did not accept the message (HTTP {0}).").format(res.status_code),
 		             AssistantChannelError)
 	try:
@@ -318,6 +331,12 @@ def _serve_media(row) -> None:
 	})
 
 
+def without_checkin_link(text: str | None) -> str:
+	"""The message as it is kept: the pre-check-in link opens the booking without
+	a login and more people read the messages than may send it."""
+	return re.sub(r"(/checkin/)[\w-]{16,}", r"\1…", text or "")
+
+
 def _log(property, conn, direction, to_number, from_number, message_type,
          content, template_name=None, guest=None, reservation=None,
          status="Queued", meta_message_id=None, error=None, at=None,
@@ -331,7 +350,7 @@ def _log(property, conn, direction, to_number, from_number, message_type,
 		"from_number": from_number,
 		"message_type": message_type,
 		"template_name": template_name,
-		"content": (content or "")[:MAX_CONTENT],
+		"content": without_checkin_link(content)[:MAX_CONTENT],
 		"guest": guest,
 		"reservation": reservation,
 		"status": status,

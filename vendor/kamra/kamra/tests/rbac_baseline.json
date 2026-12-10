@@ -148,6 +148,7 @@
 "Front Desk",
 "Hotel Admin",
 "Kamra Agent",
+"Kamra Service Account",
 "System Manager"
 ],
 "api.cancel_invoice": [
@@ -440,6 +441,7 @@
 "Front Desk",
 "Hotel Admin",
 "Kamra Agent",
+"Kamra Service Account",
 "System Manager"
 ],
 "api.group_amend_dates": [
@@ -687,9 +689,8 @@
 "Finance",
 "Front Desk",
 "Hotel Admin",
-"Housekeeping",
-"Housekeeping Supervisor",
-"Revenue Manager",
+"Kamra Agent",
+"Night Auditor",
 "System Manager"
 ],
 "api.merge_guests": [

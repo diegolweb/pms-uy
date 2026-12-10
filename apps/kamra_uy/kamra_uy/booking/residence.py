@@ -37,6 +37,7 @@ from decimal import Decimal
 import frappe
 from frappe.utils import flt, fmt_money, getdate
 
+from kamra_uy.booking import bloqueo
 from kamra_uy.fiscal import agency, connector, model
 from kamra_uy.notifications import confirmation
 from kamra_uy.pure import uy_tax
@@ -139,6 +140,8 @@ def book(property: str, uy_resident=None, **kwargs):
 		from kamra_uy.notifications import confirmation
 
 		confirmation.tras_reservar(data.get("reservation"), repetida=bool(data.get("idempotent_replay")))
+		if data.get("status") == "Pending Payment" and not data.get("idempotent_replay"):
+			bloqueo.tras_reservar(property, data.get("reservation"))  # HR-469: muchas sin pagar a la vez, a la campana
 	return with_breakdown(data)
 
 
@@ -395,13 +398,13 @@ def declare(reservation: str, resident: bool) -> None:
 	"""Recepción declara la residencia de una reserva antes del check-in (la del teléfono o la de una plataforma): la
 	reserva lleva desde ahí el IVA de cada noche (on_reservation_validate), y el enlace de pago, lo que falta con él."""
 	doc = frappe.get_doc("Reservation", reservation)
-	doc.check_permission("write")
+	frappe.has_permission("Reservation", "handle_stays", throw=True)
 	if not applies(doc.property):
 		frappe.throw("Esta propiedad no pregunta la residencia.")
 	if doc.status in AT_HOME:
 		frappe.throw(AT_HOME_DECLARED)
 	doc.set(FIELD, uy_tax.RESIDENT if resident else uy_tax.NON_RESIDENT)
-	doc.save()
+	doc.save(ignore_permissions=True)  # HR-470: recepción no escribe la tabla; la función ya miró el permiso
 
 
 def by_document(reservation: str) -> None:
@@ -435,7 +438,10 @@ def on_new_booking(doc, resident: bool) -> None:
 def quote_for(quote: dict, resident: bool, inputs: dict) -> dict:
 	"""La cotización de recepción (kamra.api.get_quote) con el IVA de cada noche de lo declarado, como la reserva que
 	se va a crear con ella y como la reserva en línea: el 10 % del residente en alta temporada (D-HR-40, D-HR-47).
-	Fuera de Uruguay, con precios con IVA incluido o sin noches, la de Kamra tal cual. Lleva `residence`."""
+	Fuera de Uruguay, con precios con IVA incluido o sin noches, la de Kamra tal cual. Lleva `residence` y
+	`account_tax_rate`: el IVA con que la cuenta cobrará lo que se le cargue al llegar, como una experiencia elegida al
+	reservar (el de la noche de ese día, la primera: fiscal.connector.charge_rate), para que lo que enseña el diálogo
+	sea lo que cobra la cuenta."""
 	property = inputs.get("property")
 	if not isinstance(quote, dict) or not applies(property):
 		return quote
@@ -446,6 +452,9 @@ def quote_for(quote: dict, resident: bool, inputs: dict) -> dict:
 		if rates is not None:
 			out = uy_tax.quote_with_rates(quote, rates)
 	out["residence"] = "resident" if resident else "non_resident"
+	if out.get("nightly"):
+		first = min(out["nightly"], key=lambda n: str(n.get("date")))
+		out["account_tax_rate"] = float(first.get("gst_rate") or 0)
 	return out
 
 
@@ -490,7 +499,7 @@ def save_country(guest: str, country: str) -> None:
 	nationality = doc.nationality or model.DEMONYM_OF.get(connector._iso(name))  # sin escribir, la del documento (HR-458)
 	if doc.get("uy_document_country") != name or doc.nationality != nationality:
 		doc.uy_document_country, doc.nationality = name, nationality
-		doc.save()
+		doc.save(ignore_permissions=True)  # HR-470: quien llama (el check-in de Kamra) ya miró el permiso
 
 
 def require_at_check_in(doc, method=None) -> None:

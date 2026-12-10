@@ -43,11 +43,14 @@ export default function LinkedRecords({
   doctype,
   name,
   exclude = [],
+  refresh,
 }: {
   doctype: string
   name: string
   /** hide chip kinds that would link back to the current screen */
   exclude?: ("guest" | "folio" | "company" | "group" | "event")[]
+  /** a new value asks again: the screen changed the money the chips show */
+  refresh?: unknown
 }) {
   useUILanguage()
   const [links, setLinks] = useState<Links | null>(null)
@@ -57,7 +60,7 @@ export default function LinkedRecords({
     call<Links>("kamra.api.linked_records", { doctype, name })
       .then(setLinks)
       .catch(() => setLinks(null))
-  }, [doctype, name])
+  }, [doctype, name, refresh])
 
   if (!links) return null
   const inr = (n: number) =>

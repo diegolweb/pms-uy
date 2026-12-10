@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react"
-import { updateResource, serverError } from "../lib/resource"
+import { saveGuestProfile } from "../lib/api"
+import { serverError } from "../lib/resource"
 import { Button } from "./ui/button"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { nationalityName, normalizeNationality } from "../lib/nationalities"
@@ -37,7 +38,7 @@ export default function EditableNationality(props: {
     setBusy(true)
     setError(null)
     try {
-      await updateResource("Guest", props.guestId, { nationality: next })
+      await saveGuestProfile(props.guestId, { nationality: next })
       props.onSaved?.(next)
       setEditing(false)
     } catch (e) {

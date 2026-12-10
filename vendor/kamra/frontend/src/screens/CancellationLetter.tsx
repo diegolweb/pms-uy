@@ -91,7 +91,7 @@ export default function CancellationLetter() {
           <br />{translate("This confirms that your reservation")}{" "}
           <span className="font-medium">{r.name}</span> - {r.room_type},{" "}
           {r.check_in_date}{translate(" to ")}{r.check_out_date} ({r.nights}{translate(" night")}{r.nights === 1 ? "" : translate("s")}{translate(") - has been cancelled")}{r.cancellation_reason
-            ? ` (${r.cancellation_reason.toLowerCase()})`
+            ? ` (${translate(r.cancellation_reason).toLowerCase()})`
             : ""}
           .
         </p>

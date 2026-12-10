@@ -81,7 +81,8 @@ class TestForfeit(FiscalCase):
 
 	def cancel_late(self, res):
 		"""Lo que hace kamra.api._do_cancel dentro del plazo: el cargo de la política y la reserva «Cancelled»."""
-		folio_mod.post_policy_fee(res, "Full Stay", "Cancellation fee (Full Stay)")
+		folio_mod.post_policy_fee(res, "Full Stay",
+		                          folio_mod.fee_label(res.property, folio_mod.CANCELLATION_FEE, "Full Stay"))
 		res = frappe.get_doc("Reservation", res.name)
 		res.status = "Cancelled"
 		frappe.flags.kamra_cancelling = True  # como _do_cancel: la guarda de Reservation exige pasar por ahí
@@ -156,7 +157,8 @@ class TestForfeit(FiscalCase):
 		# kamra.folio.apply_no_show: la reserva pasa a «No Show» sin sus ganchos y el cargo guarda el folio
 		frappe.db.set_value("Reservation", res.name, "status", "No Show")
 		res = frappe.get_doc("Reservation", res.name)
-		folio_mod.post_policy_fee(res, "First Night", "No-show charge (First Night)", posting_date=d(0))
+		folio_mod.post_policy_fee(res, "First Night", folio_mod.fee_label(res.property, folio_mod.NO_SHOW_FEE, "First Night"),
+		                          posting_date=d(0))
 		folio = frappe.get_doc("Folio", connector._guest_folio(res.name))
 		forfeit.on_folio_update(folio)
 		forfeit.on_folio_update(folio)
@@ -180,7 +182,7 @@ class TestForfeit(FiscalCase):
 	def test_a_waived_fee_bills_nothing_and_a_refund_afterwards_is_a_credit_note(self):
 		waived = self.cancel_late(self.booked())
 		folio = connector._guest_folio(waived.name)
-		[fee] = [c.name for c in frappe.get_doc("Folio", folio).charges if c.description.startswith("Cancellation")]
+		[fee] = [c.name for c in frappe.get_doc("Folio", folio).charges if forfeit.is_forfeit_charge(c.as_dict())]
 		folio_mod.void_charge(folio, fee, "Exonerado por el Gerente")
 		forfeit.process(waived.name)
 		self.assertEqual(self.forfeits(waived), [])

@@ -40,6 +40,7 @@ from frappe.utils import date_diff, get_system_timezone
 from kamra import sold_terms
 from kamra.guest_email import is_relay, of_booking
 from kamra.public_api import GUEST_AGENT, _hold_is_live
+from kamra.token_limit import rate_limit_token
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import card, mercadopago
 from kamra_uy.pure import link_page as rules
@@ -350,7 +351,8 @@ def _http_url(value) -> str | None:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=240, seconds=3600)
+@rate_limit(limit=1200, seconds=3600)
+@rate_limit_token(240)
 def view(token: str) -> dict:
 	"""Lo que enseña la página. Abrir el enlace no cobra, ni pide nada nuevo a core salvo otro enlace si venció con la
 	habitación aún guardada (`_renew`).
@@ -396,7 +398,7 @@ def _view_of(link: _Link) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=20, seconds=3600)
+@rate_limit(limit=40, seconds=3600)
 def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = "", payer_email: str = "",
         identification_type: str = "", identification_number: str = "", device_id: str = "",
         charge_amount: str = "", charge_currency: str = "") -> dict:
@@ -447,7 +449,7 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=10, seconds=3600)
+@rate_limit(limit=20, seconds=3600)
 def wallet(token: str) -> dict:
 	"""La dirección de Mercado Pago para pagar este enlace con el saldo de la cuenta: {url, code}. Vuelve a la vuelta del
 	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid`, `replaced`,

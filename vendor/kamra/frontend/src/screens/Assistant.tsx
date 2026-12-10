@@ -460,6 +460,22 @@ export default function Assistant() {
     if (activeId === name) newChat()
   }
 
+  /** A change was confirmed: its card says so, and the chat (what the AI
+   *  reads next) says what was done. */
+  function confirmed(proposal: string, out: { tool: string; refs: string[]; cards: AgentCard[] }) {
+    const marked = msgsRef.current.map((m) => !m.cards ? m : {
+      ...m, cards: m.cards.map((c) => c.type === "confirm" && c.proposal === proposal ? { ...c, done: true } : c),
+    })
+    const label = translate(toolLabel(out.tool))
+    const next: ChatMsg[] = [...marked, {
+      role: "assistant",
+      content: `${translate("Done")}: ${label}${out.refs.length ? ` (${out.refs.join(", ")})` : ""}`,
+      cards: out.cards,
+    }]
+    setAll(next)
+    if (activeId) saveConversation(activeId, next).catch(() => {})
+  }
+
   async function send(text: string) {
     const q = text.trim()
     if (!q || busy) return
@@ -779,7 +795,8 @@ export default function Assistant() {
             </div>
             {m.role === "assistant" && m.cards && m.cards.length > 0 && (
               <div className="ms-9 max-w-[75%]">
-                <AgentCards cards={m.cards} />
+                <AgentCards cards={m.cards}
+                  confirm={{ property: chatProperty, onConfirmed: confirmed }} />
               </div>
             )}
             {m.role === "assistant" && choices.length > 0 && (

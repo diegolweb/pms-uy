@@ -492,5 +492,7 @@
   "The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.": "Falta la foto del documento: sin ella se suman {amount} de IVA a la estadía. Súbala y no se cobran.",
   "GRC": "Ficha de registro",
   " Registration card": " Ficha de registro",
-  "Click a folio to post charges, settle and print the GST invoice": "Abra un folio para registrar cargos, liquidar el saldo e imprimir la factura"
+  "Click a folio to post charges, settle and print the GST invoice": "Abra un folio para registrar cargos, liquidar el saldo e imprimir la factura",
+  "Send booking details": "Enviar información de la reserva",
+  "Resend payment confirmation": "Reenviar confirmación de pago"
 }

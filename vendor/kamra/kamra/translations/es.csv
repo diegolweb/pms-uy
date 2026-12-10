@@ -293,6 +293,14 @@ Room charges allowed,Cargos a la habitación permitidos
 Room charges blocked,Cargos a la habitación bloqueados
 {0} more adults,{0} adultos más
 Room {0},Habitación {0}
+Cancellation fee ({0}),Cargo por cancelación ({0})
+No-show charge ({0}),Cargo por no presentación ({0})
+{0}% of stay,{0} % de la estadía
+First Night,primera noche,fee basis
+Full Stay,toda la estadía,fee basis
+Complimentary adjustment,Ajuste de cortesía
+Rate correction,Corrección de tarifa
+Bad debt - the company will not pay,Incobrable: la empresa no pagará
 This stay is not leaving before its booked date.,Esta estadía no se va antes de la fecha reservada.
 Give a reason for the early departure.,Indique un motivo para la salida anticipada.
 "Pickup requested, nothing collected yet: there is nothing to bill.","Retiro solicitado, todavía no se retiró nada: no hay nada que facturar."
@@ -1257,6 +1265,9 @@ A {0} line can't be corrected here. Room nights change through the stay's rate; 
 This idempotency_key was already used for another correction.,Esta idempotency_key ya se usó para otra corrección.
 The lock system did not answer. Cancel the keys at the encoder.,El sistema de cerraduras no respondió. Anule las llaves en el codificador.
 This payment is already refunded in full.,Este pago ya se devolvió por completo.
+This is no longer waiting. Ask for it again.,Esto ya no está pendiente. Pídalo de nuevo.
+This can't be changed from the guest profile: {0}.,Esto no se cambia desde la ficha del huésped: {0}.
+Supervisor role required for this reason.,Este motivo lo tiene que autorizar un encargado.
 Foreign currency is given back as Cash or Bank Transfer only.,Otra moneda se devuelve solo en efectivo o por transferencia.
 "A security deposit is refunded from the stay's deposit (refund_deposit), not from the bill.","Un depósito de garantía se devuelve desde el depósito de la estadía (refund_deposit), no desde la cuenta."
 That payment is not on this folio.,Ese pago no está en este folio.
@@ -1883,3 +1894,19 @@ The property can't be renamed while there are live bookings: the systems connect
 "To free the room of a guest who leaves early, use Check out.","Para dejar libre la habitación de un huésped que se va antes, use «Hacer el check-out»."
 "The last room of the group: the group's bill is settled here.","Es la última habitación del grupo: la cuenta del grupo se liquida aquí."
 "The group's bill pays this room. It is settled when its last room leaves.","La cuenta del grupo paga esta habitación. Se liquida cuando sale la última."
+"Airbnb inquiry","Consulta de Airbnb"
+"Airbnb inquiry","Consulta de Airbnb"
+"Blacklisted","En la lista negra"
+"Blacklist Reason","Motivo de la lista negra"
+"ID Document","Documento de identidad"
+"Address Proof","Comprobante de domicilio"
+"Photo","Foto"
+"Visa Type","Tipo de visado"
+"Visa Number","Número de visado"
+"Visa Valid Until","Visado válido hasta"
+"Visa Document","Documento del visado"
+"Guest Category","Categoría del huésped"
+"Date of Birth","Fecha de nacimiento"
+"Marketing consent","Consentimiento de marketing"
+"Consent changed on","Consentimiento cambiado el"
+"Consent source","Origen del consentimiento"

@@ -20,7 +20,7 @@ from kamra import whatsapp
 from kamra.channels import channex
 from kamra.mcp_tools import BY_NAME
 from kamra.tests.test_channex_feed import _ChannexConnectionMixin
-from kamra.tests.test_channex_messages import SECRET, FakeMessages
+from kamra.tests.test_channex_messages import LISTED, SECRET, FakeMessages, inquiry_event, listed_on_airbnb
 
 NOTICES: list[dict] = []
 NUMBER = "59899000384"
@@ -287,6 +287,40 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 				ac.context(property=other, channel="ota", conversation=self.th("otro"))
 			with self.assertRaises(frappe.PermissionError):  # another hotel's thread under ours
 				ac.context(property=self.property, channel="ota", conversation=self.th("otro"))
+
+	def test_context_of_an_airbnb_inquiry_names_its_listing_and_the_hotel_listings(self):  # HR-475
+		self.settings(airbnb="Draft", booking="Draft", whatsapp="Draft")
+		self.thread(self.th("0"), count=1)
+		self.pull()
+		ch = f"ch-ia-{self.tag}"
+		types = listed_on_airbnb(self, self.fake, ch)
+		tid = self.th("inq")
+		self.fake.live_feed["lf-apt"] = inquiry_event(tid, "rt-APT")
+		self.fake.thread(tid, count=1, provider="AirBNB", channel=ch,
+		                 meta={"listing_id": LISTED[3][3], "reservation_live_feed_event_id": "lf-apt"})
+		self.pull()
+		with self.channex():
+			conv = ac.context(property=self.property, channel="ota", conversation=tid)["conversation"]
+		self.assertEqual(conv["listing"], {"room_type": types["APT"], "room_type_name": "Apartamento",
+		                                   "check_in": "2026-12-31", "check_out": "2027-01-05",
+		                                   "adults": 3, "children": 0, "infants": 0})
+		self.assertEqual(conv["platform_room_types"], [  # cheapest first, then by name
+			{"room_type": types[code], "room_type_name": name, "url": f"https://www.airbnb.com/rooms/{lid}"}
+			for code, name, _price, lid in (LISTED[0], LISTED[1], LISTED[2], LISTED[3])])
+
+		# the same thread once booked, a Booking.com thread and a WhatsApp conversation: as before
+		res = self.stay(booking_id=self.th("bk"))
+		self.fake.thread(tid, count=1, provider="AirBNB", channel=ch, booking=self.th("bk"))
+		self.thread(self.th("bdc"), count=1)
+		self.pull()
+		self.assertEqual(frappe.db.get_value(cmsg.DT, tid, "reservation"), res)
+		self.meta_line()
+		self.inbound("Hola, ¿tienen lugar?")
+		for args in ({"channel": "ota", "conversation": tid}, {"channel": "ota", "conversation": self.th("bdc")},
+		             {"channel": "whatsapp", "conversation": f"+{NUMBER}"}):
+			with self.channex():
+				conv = ac.context(property=self.property, **args)["conversation"]
+			self.assertTrue("listing" not in conv and "platform_room_types" not in conv, args)
 
 	# --- (3) send: the mode is Kamra's ------------------------------------------
 

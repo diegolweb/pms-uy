@@ -15,6 +15,8 @@ import type { ShellContext } from "../AppShell"
 /** What a Kamra Agent turn hands the chat (kamra.assistant._turn_cards). */
 export type AgentCard =
   | { type: "stay"; reservation: string }
+  /** a change waiting for this person's Confirm (kamra.assistant.confirm_action) */
+  | { type: "confirm"; proposal: string; tool: string; details: [string, string | number][]; done?: boolean }
   | {
       type: "quote"
       room_type?: string
@@ -259,13 +261,88 @@ function QuoteCard({ card }: { card: Extract<AgentCard, { type: "quote" }> }) {
   )
 }
 
-export default function AgentCards({ cards }: { cards: AgentCard[] }) {
+/** what each change is called before it is done (the chat's chips say it in the past) */
+const TO_DO: Record<string, string> = {
+  create_booking: "New booking",
+  check_in: "Check in",
+  check_out: "Check out",
+  record_payment: "Record payment",
+  record_advance: "Record payment",
+  post_charge: "Post charge",
+  amend_stay: "Change dates",
+  move_room: "Change room",
+  collect_security_deposit: "Collect deposit",
+  waive_security_deposit: "Waive deposit",
+  raise_ticket: "New ticket",
+  apply_allowance: "Allowance",
+  run_night_audit: "Run night audit",
+}
+
+type ConfirmProps = {
+  property: string
+  onConfirmed: (proposal: string, out: { tool: string; refs: string[]; cards: AgentCard[] }) => void
+}
+
+/** What the agent wants to change. Nothing happens until this button. */
+function ConfirmCard({ card, confirm }: { card: Extract<AgentCard, { type: "confirm" }>; confirm: ConfirmProps }) {
+  const { t } = useT()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function go() {
+    setBusy(true)
+    setError(null)
+    try {
+      confirm.onConfirmed(card.proposal, await call("kamra.assistant.confirm_action", {
+        property: confirm.property, proposal: card.proposal,
+      }))
+    } catch (e) {
+      setError(serverError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="rounded-xl border border-amber-300 bg-white p-3 shadow-sm">
+      <div className="text-sm font-semibold text-zinc-900">{t(TO_DO[card.tool] ?? fieldLabel(card.tool))}</div>
+      <dl className="mt-1 grid gap-0.5 text-xs text-zinc-600">
+        {card.details.map(([k, v]) => (
+          <div key={k} className="flex gap-2">
+            <dt className="shrink-0 text-zinc-400">{t(fieldLabel(k))}</dt>
+            <dd className="min-w-0 break-words">{String(v)}</dd>
+          </div>
+        ))}
+      </dl>
+      {error && <p role="alert" className="mt-2 text-xs text-rose-600">{error}</p>}
+      <div className="mt-3">
+        {card.done ? (
+          <Badge tone="green">{t("Done")}</Badge>
+        ) : (
+          <Button className="px-2.5 py-1 text-xs" disabled={busy} onClick={go}>{t("Confirm")}</Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** guest_name -> "Guest name": the panel's own labels translate it */
+const FIELD: Record<string, string> = {
+  check_in_date: "Arrival", check_out_date: "Departure", new_room: "Room", charge_type: "Type",
+}
+const fieldLabel = (k: string) => {
+  if (FIELD[k]) return FIELD[k]
+  const s = k.replace(/_/g, " ")
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+export default function AgentCards({ cards, confirm }: { cards: AgentCard[]; confirm: ConfirmProps }) {
   if (!cards.length) return null
   return (
     <div className="grid gap-2">
       {cards.map((c, i) =>
         c.type === "stay" ? (
           <StayCard key={c.reservation} reservation={c.reservation} />
+        ) : c.type === "confirm" ? (
+          <ConfirmCard key={c.proposal} card={c} confirm={confirm} />
         ) : (
           <QuoteCard key={`q${i}`} card={c} />
         ),

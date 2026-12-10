@@ -223,7 +223,7 @@ class TestResidence(AuditTestCase):
 		self.assertFalse(frappe.flags.get(residence.FLAG))  # la declaración no se queda para la siguiente petición
 
 	def test_el_limite_de_book_cuenta_la_reserva_de_la_residencia(self):
-		"""El rate_limit de kamra.public_api.book (10 por hora y por IP) sigue contando por la ruta de kamra_uy, con su
+		"""El rate_limit de kamra.public_api.book (20 por hora y por IP) sigue contando por la ruta de kamra_uy, con su
 		mismo contador: la reserva lo sube en uno y, con el cupo lleno, no se crea ninguna."""
 		start = _future(11, 13)
 		form = {"property": PROP, "room_type": self.rt, "check_in_date": str(start),
@@ -233,7 +233,7 @@ class TestResidence(AuditTestCase):
 		self.assertEqual(int(frappe.cache.get(key) or 0), 0)
 		self.dispatch("kamra.public_api.book", **form)
 		self.assertEqual(int(frappe.cache.get(key)), 1)
-		frappe.cache.setex(key, 3600, 10)
+		frappe.cache.setex(key, 3600, 20)
 		before = self.reservations()
 		with self.assertRaises(frappe.RateLimitExceededError):
 			self.dispatch("kamra.public_api.book", **form)

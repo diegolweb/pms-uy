@@ -84,3 +84,13 @@ class TestVoucher(AuditTestCase):
 		name = self.make_voucher("  prueba5 ")
 		self.assertEqual(frappe.db.get_value("Discount Voucher", name, "voucher_code"), "PRUEBA5")
 		self.assertEqual(frappe.db.get_value("Discount Voucher", self.voucher, "voucher_code"), "PRUEBA10")
+
+	def test_un_codigo_vencido_contesta_lo_mismo_que_uno_inventado(self):
+		"""HR-469: probando códigos no se averigua cuáles existieron."""
+		from kamra_uy.booking.voucher import check_voucher
+
+		frappe.db.set_value("Discount Voucher", self.voucher, "valid_to", "2020-01-01")
+		expired, invented = check_voucher(PROP, "PRUEBA10"), check_voucher(PROP, "PRUEBA11")
+		self.assertEqual({**expired, "message": expired["message"].replace("PRUEBA10", "X")},
+		                 {**invented, "message": invented["message"].replace("PRUEBA11", "X")})
+		self.assertEqual(invented["reason"], "no-existe")

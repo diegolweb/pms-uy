@@ -401,8 +401,11 @@ def build_context(res, room_override: str | None = None) -> dict:
 	records = _records(res)
 	payer = (records.get("billing_check") or {}).get("payer") or billing["payer"]
 	held = flt(deposit["security"].get("held"))
+	from kamra.localization import money_locale
+
 	return {
 		"currency_symbol": _symbol(res.property),
+		"money_locale": money_locale(res.property),
 		"records": records,
 		"ids": _ids(res, guest),
 		"billing": billing,
@@ -976,7 +979,7 @@ def log_checkin_requests(reservation: str, requests=None, note: str | None = Non
 	# charges do, and the step record below keeps who did it
 	from kamra.authz import act_as
 	from kamra.install import AGENT_EMAIL
-	can_bill = frappe.has_permission("Folio", "write")
+	can_bill = frappe.has_permission("Folio", "bill")
 	can_ticket = frappe.has_permission("Service Ticket", "create")
 	as_agent = not (can_bill and can_ticket)
 	with act_as(AGENT_EMAIL) if as_agent else nullcontext():

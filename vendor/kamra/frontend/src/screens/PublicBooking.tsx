@@ -52,6 +52,9 @@ const money = (n: number) => `${cur()}${inr(n)}`
 interface Photo { url: string; caption: string | null }
 
 interface Showcase {
+  /** tax_by_guest: the country taxes what is charged to a stay by the guest,
+   *  so an add-on's tax is only known at the hotel (kamra.public_api._public_locale) */
+  ui_locale?: { tax_by_guest?: boolean; tax_label?: string }
   property: {
     name: string
     property_name: string
@@ -1074,6 +1077,11 @@ function BookingPage() {
 
   const p = data.property
   const minNights = p.minimum_nights || 1
+  // an experience goes on the bill at the hotel with its tax: shown with it, or - where the tax
+  // depends on the guest - before it, saying so
+  const taxByGuest = Boolean(data.ui_locale?.tax_by_guest)
+  const experiencePrice = (e: { price: number; gst_rate: number }) =>
+    taxByGuest ? e.price : e.price * (1 + (e.gst_rate || 0) / 100)
   const isStr = p.property_kind === "Short Term Rental"
   const bookCta =
     p.booking_mode === "Request to Book"
@@ -2101,7 +2109,7 @@ function BookingPage() {
                               )}
                             </div>
                             <div className="truncate text-xs text-zinc-500">
-                              {money(exp.price)}
+                              {money(experiencePrice(exp))}
                               {exp.duration ? `, ${exp.duration}` : ""}
                             </div>
                           </div>
@@ -2131,10 +2139,13 @@ function BookingPage() {
                     })}
                   </div>
                   {(() => {
-                    const addonTotal = data.experiences.reduce((s, e) => s + (addons[e.name] || 0) * e.price, 0)
+                    const addonTotal = data.experiences.reduce((s, e) => s + (addons[e.name] || 0) * experiencePrice(e), 0)
                     return addonTotal > 0 ? (
                       <p className="mt-2 text-end text-xs text-zinc-500">
-                        {t("Experiences: +{amount} · added to your bill at the hotel", { amount: money(addonTotal) })}
+                        {taxByGuest
+                          ? t("Experiences: +{amount} plus the {tax} that applies to you · added to your bill at the hotel", {
+                              amount: money(addonTotal), tax: data.ui_locale?.tax_label || "" })
+                          : t("Experiences: +{amount} · added to your bill at the hotel", { amount: money(addonTotal) })}
                       </p>
                     ) : null
                   })()}

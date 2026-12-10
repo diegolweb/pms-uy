@@ -218,7 +218,7 @@ def request_pickup(property: str, room: str | None = None,
 		"house_label": (house_label or "").strip()[:80] or None,
 		"notes": (notes or "").strip()[:200] or None,
 	})
-	doc.insert()
+	doc.insert(ignore_permissions=True)
 	return {"ok": True, "order": doc.name}
 
 
@@ -263,7 +263,7 @@ def collect_laundry(property: str, room: str | None = None, items=None,
 	doc.collected_by = frappe.session.user
 	doc.collected_at = now_datetime()
 	doc.ready_by = _ready_by(bool(doc.express))
-	doc.save() if order else doc.insert()
+	doc.save(ignore_permissions=True) if order else doc.insert(ignore_permissions=True)
 	return {"ok": True, "order": doc.name, "total": doc.total,
 	        "pieces": sum(int(i.qty) for i in doc.items)}
 
@@ -278,7 +278,7 @@ def laundry_status(order: str, status: str):
 		frappe.throw(_("A {0} bag can't move to {1}.").format(
 			doc.status, status))
 	doc.status = status
-	doc.save()
+	doc.save(ignore_permissions=True)
 	return {"ok": True, "status": doc.status}
 
 
@@ -299,7 +299,7 @@ def return_items(order: str, rows):
 				frappe.throw(_("{0}: returned count must be between 0 and "
 				              "{1}.").format(it.item_name, int(it.qty)))
 			it.returned_qty = back
-	doc.save()
+	doc.save(ignore_permissions=True)
 	pending = sum(int(i.qty) - int(i.returned_qty or 0) for i in doc.items)
 	return {"ok": True, "pending_pieces": pending}
 
@@ -350,7 +350,7 @@ def deliver_laundry(order: str, shortage_note: str | None = None):
 				float(doc.total), gst_rate=rate)
 			posted = True
 	doc.posted_to_folio = 1 if posted else 0
-	doc.save()
+	doc.save(ignore_permissions=True)
 	if posted:
 		from kamra.savings import log_action
 		from kamra.localization import money_text
@@ -372,7 +372,7 @@ def cancel_laundry(order: str, reason: str):
 	doc.status = "Cancelled"
 	doc.notes = ((f"{doc.notes}\n" if doc.notes else "")
 	             + f"Cancelled: {reason.strip()[:150]}")
-	doc.save()
+	doc.save(ignore_permissions=True)
 	return {"ok": True, "status": "Cancelled"}
 
 

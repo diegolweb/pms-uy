@@ -2674,11 +2674,20 @@ def list_reason_codes(category: str | None = None):
 
 def require_reason(category: str, reason_code: str | None, free_text: str = "",
                    supervisor_pin: str | None = None, property: str | None = None):
-	"""Validate a reason code; if it requires supervisor, check supervisor PIN."""
+	"""Validate a reason code; if it requires supervisor, check supervisor PIN.
+	A reason typed by hand (or a code that isn't one) does where no code of the
+	category asks for a supervisor; where one does, typing it would walk round
+	the approval, so only a supervisor may. Agents answer to the action log."""
 	ensure_default_reason_codes()
 	if not reason_code and not (free_text or "").strip():
 		frappe.throw("A reason code or reason text is required.")
-	if reason_code and frappe.db.exists("Reason Code", reason_code):
+	known = reason_code and frappe.db.exists("Reason Code", reason_code)
+	if not known and frappe.db.exists("Reason Code", {
+			"category": category, "requires_supervisor": 1, "disabled": 0}):
+		from kamra.authz import is_agent_identity, is_supervisor
+		if not is_agent_identity() and not is_supervisor():
+			frappe.throw(_("Supervisor role required for this reason."), frappe.PermissionError)
+	if known:
 		row = frappe.db.get_value(
 			"Reason Code", reason_code,
 			["category", "requires_supervisor", "disabled"], as_dict=True)

@@ -80,8 +80,13 @@ class SecurityAuditApiTestCase(AuditTestCase):
 		only_b = make_guest("UT Only B")
 		self.stay(PROP_B, only_b, room=1)
 		ensure_user(HK, ["Housekeeping"])
-		self.limit_to_a(HK)
-		frappe.set_user(HK)  # nosemgrep: frappe-setuser -- the user under test
+		frappe.set_user(HK)  # nosemgrep: frappe-setuser -- the bill's permission, which housekeeping has not
+		with self.assertRaises(frappe.PermissionError):
+			api.linked_records("Guest", guest)
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- fixture
+		ensure_user(DESK, ["Front Desk"])
+		self.limit_to_a(DESK)
+		frappe.set_user(DESK)  # nosemgrep: frappe-setuser -- the user under test
 		out = api.linked_records("Guest", guest)
 		self.assertEqual([r.name for r in out["reservations"]], [res_a.name])
 		self.assertNotIn(folio_b, [f.name for f in out["folios"]])

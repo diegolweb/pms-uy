@@ -737,7 +737,9 @@ export function ResourceScreen({
           if (c.statusCheck) return t(v ? "Disabled" : "Active")
           const text = cellText(c, v)
           if (text !== null) return text
-          return c.badge && typeof v === "string" && v ? t(v) : v
+          // a word the list shows translated (a badge, a source, a status) goes out as the list shows it;
+          // numbers stay numbers for the spreadsheet
+          return typeof v === "string" && v ? t(v) : v
         }),
       ),
     )

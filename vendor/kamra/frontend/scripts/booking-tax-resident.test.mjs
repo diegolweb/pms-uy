@@ -90,18 +90,21 @@ const OPTIONS = {
   },
 }
 
-/** 7 nights at 160, plus the 10% of a guest with a document from here. */
+/** 7 nights at 160, plus the 10% of a guest with a document from here; what the bill charges an
+ *  add-on at, the stay's rate, once the document is known (kamra_uy residence.quote_for). */
 function quote(asked) {
   const tax = asked.tax_resident === "1" ? 112 : 0
   return {
     nights: 7, nightly: [{ date: ARRIVAL, rate: 160 }], room_total: 1120, meal_total: 0, discount: 0,
     amount_before_tax: 1120, tax_percent: tax ? 10 : 0, tax_amount: tax, amount_after_tax: 1120 + tax,
+    ...(asked.tax_resident ? { account_tax_rate: tax ? 10 : 0 } : {}),
   }
 }
 
 class Server {
-  constructor(asks) {
+  constructor(asks, experiences = []) {
     this.asks = asks
+    this.experiences = experiences
     this.created = []
     this.unknown = []
     this.hits = []
@@ -135,7 +138,7 @@ class Server {
           default_nationality: "Uruguayan", ...(this.asks ? { asks_residence: true, residence_basis: "document" } : {}),
         })
       case "kamra.api.booking_options":
-        return reply(OPTIONS)
+        return reply({ ...OPTIONS, experiences: this.experiences })
       case "kamra.api.rooms_to_sell":
         return reply({ "RT-1": { free: 5, without_room: false } })
       case "kamra.api.guest_search":
@@ -168,8 +171,8 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened({ asks = true } = {}) {
-  const server = new Server(asks)
+async function opened({ asks = true, experiences = [] } = {}) {
+  const server = new Server(asks, experiences)
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -295,4 +298,24 @@ describe("What was booked, and for whom, is what the form says (HR-450)", () => 
     await guestName(page).fill("Bruno Dos")
     assert.match((await book(page)).phone, /99111222$/)
   })
+})
+
+describe("An add-on chosen when booking (HR, revision 2f F-1)", () => {
+  // the experience's own tax is 22%; the bill charges it at the stay's rate for this guest
+  const SUNSET = [{ name: "EXP-1", experience_name: "Sunset walk", category: null, price: 10, gst_rate: 22,
+    duration: null, description: null, image_url: null }]
+  for (const [name, value, total] of [["Document from Uruguay", "1", /1,243/], ["Foreign document", "0", /1,130/]]) {
+    test(`"${name}": the total adds it with the tax the bill will charge it`, async () => {
+      const page = await opened({ experiences: SUNSET })
+      const requoted = page.waitForRequest((r) =>
+        r.url().endsWith("/kamra.api.get_quote") && r.postDataJSON().tax_resident === value)
+      await pickDocument(page, name)
+      await requoted
+      await page.getByRole("button", { name: "Company, add-ons & arrival details" }).click()
+      await page.getByRole("button", { name: /Sunset walk/ }).click()
+      // 1,232 + 11 or 1,120 + 10: never the 22% the experience carries (1,244.20 or 1,132.20)
+      await page.waitForFunction((re) => new RegExp(re).test(document.querySelector("aside")?.innerText ?? ""), total.source)
+      assert.doesNotMatch(await page.locator("aside").innerText(), /1,244\.2|1,132\.2/)
+    })
+  }
 })

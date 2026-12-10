@@ -157,7 +157,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-31 12:00:00.000000",
+ "modified": "2026-12-09 06:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Group Booking",
@@ -196,13 +196,11 @@
    "rooming_template": 1
   },
   {
-   "create": 1,
    "email": 1,
    "print": 1,
    "read": 1,
    "report": 1,
    "role": "Front Desk",
-   "write": 1,
    "bill_group": 1,
    "book_group": 1,
    "manage_group": 1,
@@ -217,13 +215,11 @@
    "bill_group": 1
   },
   {
-   "create": 1,
    "email": 1,
    "print": 1,
    "read": 1,
    "report": 1,
    "role": "Kamra Agent",
-   "write": 1,
    "bill_group": 1,
    "book_group": 1,
    "manage_group": 1

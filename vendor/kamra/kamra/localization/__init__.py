@@ -145,6 +145,46 @@ def money_text(property: str | None, amount) -> str:
 	return f"{'-' if value < 0 else ''}{symbol}{group_digits(abs(value), currency == 'INR')}"
 
 
+def money_locale(property: str | None) -> str | None:
+	"""The locale the property's money is written in ("es-UY"), as the desk's
+	screens use it; None when its pack names none."""
+	try:
+		prop = frappe.get_cached_doc("Property", property)
+		return pack_for(property).locale(prop).get("locale") or None
+	except Exception:
+		return None
+
+
+def format_amount(value, locale: str | None = None) -> str:
+	"""An amount with two decimals and the separators of `locale`, as the
+	desk's screens write money: 1.234,56 in "es-UY", 1,234.56 in "en-IN" or
+	with no locale."""
+	value = float(value or 0)
+	if locale:
+		try:
+			from babel.numbers import format_decimal
+
+			return format_decimal(round(value, 2), format="#,##0.00", locale=locale.replace("-", "_"))
+		except Exception:
+			pass
+	return f"{value:,.2f}"
+
+
+class Amount(float):
+	"""An amount a translated sentence writes with a number format
+	("Collect {0}{1:,.2f} before departure."): it prints itself with
+	format_amount in its locale, so the sentence and its translations stay as
+	they are and read the money as the screen around them does."""
+
+	def __new__(cls, value, locale: str | None = None):
+		amount = super().__new__(cls, float(value or 0))
+		amount.locale = locale
+		return amount
+
+	def __format__(self, spec: str) -> str:
+		return format_amount(float(self), self.locale)
+
+
 def group_digits(value: float, lakh: bool = False) -> str:
 	"""11025 -> 11,025 and 28360.4 -> 28,360.40; with lakh, 120000 -> 1,20,000
 	as the desk shows rupees."""

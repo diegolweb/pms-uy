@@ -249,6 +249,17 @@ class GroupBillPaysRoomsTestCase(AuditTestCase):
 		self.leave(self.stays[2], collect=max(0.0, bill["balance"]), refund=max(0.0, -bill["balance"]))
 		self.even(bill["grand_total"])
 
+	def test_what_the_desk_is_answered_asks_the_room_for_nothing_as_its_page(self):
+		"""Revision 2f, F-4: after an action on a room the group's bill pays, the answer's advance box is the
+		reservation page's (group_deposit.deposit_state), not the room's own «paid 0, due 2,000»."""
+		self.group()
+		api.add_folio_payment(self.bill, "Card", self.cost(), kind="Advance")
+		name = self.stays[0]
+		self.assertGreater(api._deposit_state(frappe.get_doc("Reservation", name))["due"], 0)
+		self.assertEqual(api.reservation_detail(name)["deposit"]["due"], 0.0)
+		total = flt(self.field(name))
+		self.assertEqual(api.set_stay_total(name, total=total, seen_total=total)["deposit"]["due"], 0.0)
+
 	def test_given_back_before_arriving_each_room_pays_its_own_again(self):
 		self.group()
 		total = self.cost()

@@ -61,3 +61,19 @@ class TestPrecheckinLink(AuditTestCase):
 		           return_value={"sent": True, "provider": "Custom"}):
 			run_prearrival_outreach(horizon_days=2)
 		self.assertIsNotNone(self._marked())
+
+	def test_the_stored_whatsapp_does_not_hold_the_link(self):
+		from kamra import whatsapp
+		from kamra.patches.v48.checkin_links_out_of_whatsapp_messages import execute
+		link = send_precheckin_link(self.res)["link"]
+		conn = frappe._dict(name=None, phone_number="1")
+		with patch.object(whatsapp, "_conn", return_value=conn), \
+		     patch.object(whatsapp, "_post_graph", return_value=(True, "wamid.ut")) as sent:
+			whatsapp.send_text(PROP_A, "2", f"Check in early: {link}", reservation=self.res)
+		self.assertIn(link, sent.call_args.args[1]["text"]["body"])
+		name = frappe.db.get_value("WhatsApp Message", {"reservation": self.res})
+		kept = f"Check in early: {link.rpartition('/')[0]}/…"
+		self.assertEqual(frappe.db.get_value("WhatsApp Message", name, "content"), kept)
+		frappe.db.set_value("WhatsApp Message", name, "content", f"Check in early: {link}")  # sent before the patch
+		execute()
+		self.assertEqual(frappe.db.get_value("WhatsApp Message", name, "content"), kept)

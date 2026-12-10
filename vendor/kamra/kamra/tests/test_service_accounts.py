@@ -78,6 +78,43 @@ class ServiceAccountTestCase(IntegrationTestCase):
 			frappe.local.request = None
 			frappe.local.flags.kamra_service_refusal = None
 
+	def test_a_key_never_passes_with_cmd(self):
+		"""Frappe runs `cmd` before it looks at the address, so an address in
+		the scope would open any other endpoint."""
+		self._as_account()
+		form = frappe.local.form_dict
+		try:
+			for path in ("/api/method/frappe.auth.get_logged_user", "/mcp",
+			             "/api/method/kamra.reports.manager_flash"):
+				frappe.local.request = _request(path)
+				frappe.local.form_dict = frappe._dict(cmd="frappe.client.get_list", doctype="Guest")
+				with self.subTest(path), self.assertRaises(frappe.PermissionError):
+					sa.enforce_scope()
+				self.assertIn("frappe.client.get_list", frappe.local.flags.kamra_service_refusal)
+				frappe.local.form_dict = frappe._dict(doctype="Guest")
+				sa.enforce_scope()
+		finally:
+			frappe.local.request = None
+			frappe.local.form_dict = form
+			frappe.local.flags.kamra_service_refusal = None
+
+	def test_a_guest_messages_key_is_not_the_front_desk(self):
+		from kamra import api
+
+		scopes = ["guest.booking", "guest.changes", "guest.messages"]
+		self.assertFalse(sa.scope_roles(scopes) & {"Front Desk", "Finance", "Revenue Manager"})
+		self.acct = sa.create_service_account("TEST guest app", scopes, [HOME])
+		user = frappe.get_doc("User", self.acct["user"])
+		user.append("roles", {"role": "Front Desk"})  # a key made before
+		user.save(ignore_permissions=True)
+		sa.keep_only_scope_roles()
+		self.assertNotIn("Front Desk", frappe.get_roles(self.acct["user"]))
+		self.assertIn(sa.ROLE, frappe.get_roles(self.acct["user"]))
+		self._as_account()
+		self.assertIn("room_types", api.booking_options(HOME))
+		self.assertFalse(frappe.has_permission("Guest", "read"))
+		self.assertFalse(frappe.has_permission("Reservation", "read"))
+
 	def test_limited_to_its_properties(self):
 		from kamra.authz import assert_property_access, restricted_properties
 

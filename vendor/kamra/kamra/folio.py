@@ -928,6 +928,55 @@ def nights_to_post(property: str, date) -> tuple[int, float]:
 	return len(names), revenue
 
 
+def night_text(reservation) -> str:
+	"""What a night's line says on the bill, in the bill's language, with the
+	room type as the desk names it: «Habitación 107 · Triple»."""
+	from kamra.notifications import in_desk_language
+
+	room_no = (reservation.room or "").split("-")[-1]
+	kind = (frappe.get_cached_value("Room Type", reservation.room_type, "room_type_name")
+	        or (reservation.room_type or "").split("-")[-1])
+	return in_desk_language(reservation.property,
+	                        lambda: f"{frappe._('Room {0}').format(room_no)} · {kind}")
+
+
+# the lines of the policy fees (post_policy_fee), written in the bill's
+# language (fee_label): a country's app that finds them by how they start
+# knows the English and its own desk language
+CANCELLATION_FEE = "Cancellation fee ({0})"
+NO_SHOW_FEE = "No-show charge ({0})"
+
+
+def fee_label(property: str, label: str, basis: str) -> str:
+	"""A policy fee's line in the bill's language: «Cargo por cancelación
+	(toda la estadía)». `label` is CANCELLATION_FEE or NO_SHOW_FEE; `basis`
+	the policy's ("First Night", "Full Stay", "50% of stay")."""
+	import re
+
+	from kamra.notifications import in_desk_language
+
+	def say():
+		share = re.fullmatch(r"([\d.]+)% of stay", basis or "")
+		if share:
+			what = frappe._("{0}% of stay").format(_share_text(property, share.group(1)))
+		else:  # inside the line, as a basis: «(toda la estadía)»; in English as the policy says it
+			what = frappe._(basis, context="fee basis")
+		return frappe._(label).format(what)
+	return in_desk_language(property, say)
+
+
+def _share_text(property: str, number: str) -> str:
+	"""A policy's share of the stay with the property's decimal mark: 33,33."""
+	from kamra.localization import money_locale
+
+	try:
+		from babel.numbers import format_decimal
+
+		return format_decimal(float(number), locale=(money_locale(property) or "en").replace("-", "_"))
+	except Exception:
+		return number
+
+
 def post_room_night(reservation, date, folios=None) -> bool:
 	"""Post one night's room (and meal plan) charge, routed by the
 	company's billing rules. Skips dates already posted - safe to call
@@ -941,16 +990,14 @@ def post_room_night(reservation, date, folios=None) -> bool:
 	posted = False
 
 	if not _charge_posted(reservation.name, "Room", date):
-		room_no = (reservation.room or "").split("-")[-1]
 		day_use = _day_use_room_charge(reservation, date)
 		if day_use:
 			night_rate, gst_rate, du_label = day_use
-			desc = (f"Room {room_no} · {reservation.room_type.split('-')[-1]}"
-			        f" · {du_label}")
+			desc = f"{night_text(reservation)} · {du_label}"
 		else:
 			night_rate = _nightly_room_rate(reservation, date)
 			gst_rate = _nightly_gst(reservation, date)
-			desc = (f"Room {room_no} · {reservation.room_type.split('-')[-1]}"
+			desc = (night_text(reservation)
 			        + (" · day use" if getattr(reservation, "is_day_use", 0) else ""))
 		_append_charge(folios, reservation, "Room", {
 			"posting_date": date,
@@ -2047,7 +2094,7 @@ def apply_no_show(res, pol, decision, business_date) -> dict:
 		ns["outcome"] = f"No show - fee waived ({decision.reason})"
 	elif decision.fee == "charge":
 		fee = post_policy_fee(res, pol.charge,
-		                      f"No-show charge ({pol.charge})",
+		                      fee_label(res.property, NO_SHOW_FEE, pol.charge),
 		                      posting_date=business_date)
 		ns["fee_amount"] = round(float(fee or 0), 2)
 		ns["outcome"] = f"No show - {pol.charge.lower()} fee posted"

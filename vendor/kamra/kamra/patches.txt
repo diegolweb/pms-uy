@@ -52,3 +52,8 @@ kamra.patches.v48.keep_infants_already_sold
 kamra.patches.v48.keep_the_terms_each_booking_was_sold_on
 kamra.patches.v48.group_bills_already_paid_pay_the_rooms #2026-12-09
 kamra.patches.v48.drop_the_indian_nationality_nobody_entered
+kamra.patches.v48.service_accounts_keep_only_their_roles
+kamra.patches.v48.housekeeping_photos_are_private
+kamra.patches.v48.restricted_fields_out_of_booking_history
+kamra.patches.v48.checkin_links_out_of_whatsapp_messages
+kamra.patches.v48.align_guest_names_on_open_stays

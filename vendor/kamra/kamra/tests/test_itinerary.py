@@ -174,7 +174,7 @@ class ItineraryTestCase(_TripBase):
 		first = frappe.get_doc("Reservation", itn["legs"][0]["reservation"])
 		first.check_out_date = d(4)
 		with self.assertRaisesRegex(frappe.ValidationError, "another stay on this trip") as cm:
-			first.save()
+			first.save(ignore_permissions=True)  # as amend_stay does: the desk has no write on the table
 		self.assertNotIn(d(6), str(cm.exception))
 		self.assertNotIn(PROP_B, str(cm.exception))
 

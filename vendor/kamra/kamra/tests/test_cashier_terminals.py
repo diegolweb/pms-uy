@@ -348,7 +348,7 @@ class PrinterRolesTestCase(TillTestCase):
 
 
 class SiteInfoVersionTestCase(TillTestCase):
-	"""The login screen and the nav footer quote what site_info says."""
+	"""The nav footer quotes what site_info says, to whoever signed in."""
 
 	def test_site_info_carries_the_running_version(self):
 		from kamra import __version__
@@ -361,4 +361,10 @@ class SiteInfoVersionTestCase(TillTestCase):
 		from kamra.public_api import site_info
 		with patch.dict(frappe.conf, {"kamra_channel": "nightly", "kamra_build": "8f32098abcdef0"}):
 			info = site_info()
-		self.assertEqual((info["channel"], info["build"]), ("nightly", "8f32098abcde"))
+			self.assertEqual((info["channel"], info["build"]), ("nightly", "8f32098abcde"))
+			frappe.set_user("Guest")  # nosemgrep: frappe-setuser -- a visitor, not signed in
+			try:
+				info = site_info()
+			finally:
+				frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test teardown
+		self.assertEqual((info["version"], info["channel"], info["build"]), (None, None, None))

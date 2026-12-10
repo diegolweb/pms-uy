@@ -53,6 +53,7 @@ ANSWER_GAP = timedelta(seconds=10)
 RECHECKS_PER_PASS = 10
 # such a thread with no booking counts as open while its guest wrote in these days
 RECHECK_DAYS = 30
+INQUIRY_TRIES = 3  # failed live feed reads of an Airbnb inquiry before giving up (HR-475)
 READ_MESSAGES = 100
 _SCOPE = {"thread": DT}
 # what a browser may show from Kamra's own origin: raster images; anything
@@ -61,7 +62,7 @@ _INLINE = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "imag
 _EXTENSIONS = dict(_INLINE, **{"application/pdf": ".pdf"})
 _FIELDS = ["name", "provider", "reservation", "channex_booking_id", "message_count",
            "last_message_at", "last_sender", "is_closed", "no_reply_needed", "notified_guest_at",
-           "answered_guest_at"]
+           "answered_guest_at", "airbnb_inquiry"]
 
 
 def platform(provider: str | None) -> str:
@@ -303,20 +304,21 @@ def _bell_guest(reservation: str | None, provider: str | None, inquiry: bool = F
 	return _guest_name(reservation, provider, inquiry)
 
 
-def _hotel_listings(conn, channel_id: str) -> frozenset | None:
-	"""The Airbnb listing ids Channex maps to this hotel on that channel,
-	cached LISTINGS_TTL s; None when Channex could not say (an error, a 429,
-	an odd answer). Never logs, never pauses the pull, never raises: the ids
-	of a host's own threads must not reach a log."""
+def _hotel_listings(conn, channel_id: str) -> dict[str, str] | None:
+	"""The Airbnb listings Channex maps to this hotel on that channel,
+	{listing_id: rate_plan_id}, cached LISTINGS_TTL s; None when Channex
+	could not say (an error, a 429, an odd answer). Never logs, never pauses
+	the pull, never raises: the ids of a host's own threads must not reach a
+	log. A cached list (the ids only, before HR-475) is asked for again."""
 	try:
 		from kamra.channels import channex
 		key = _LISTINGS.format(connection=conn.name, channel=channel_id)
 		cached = frappe.cache.get_value(key)
-		if isinstance(cached, list):
-			return frozenset(str(x) for x in cached)
+		if isinstance(cached, dict):
+			return {str(k): str(v) for k, v in cached.items()}
 		listings = channex.fetch_channel_listings(conn, channel_id)
-		frappe.cache.set_value(key, sorted(listings), expires_in_sec=LISTINGS_TTL)
-		return frozenset(listings)
+		frappe.cache.set_value(key, dict(listings), expires_in_sec=LISTINGS_TTL)
+		return dict(listings)
 	except Exception:
 		return None  # not this pass: the next one asks again
 
@@ -338,9 +340,108 @@ def _airbnb_hotel_thread(conn, item: dict, booking_id: str, existing) -> bool:
 		channel = channex._related_id(item, "channel")
 		if not lid or not channel:
 			return False
-		return lid in (_hotel_listings(conn, channel) or ())
+		return lid in (_hotel_listings(conn, channel) or {})
 	except Exception:
 		return False
+
+
+def _mapped_room_type(conn, field: str, value: str | None) -> str | None:
+	"""The one room type this connection maps `field` (external_room_id or
+	external_rate_id) == value to; None when none or more than one."""
+	if not value:
+		return None
+	found = set(frappe.get_all("Channel Room Mapping",
+	                           filters={"connection": conn.name, field: str(value)}, pluck="room_type"))
+	return found.pop() if len(found) == 1 else None
+
+
+def inquiry_of(raw) -> dict | None:
+	"""The stored airbnb_inquiry, read; None when empty or not a JSON object."""
+	try:
+		value = json.loads(raw) if raw else None
+	except (TypeError, ValueError):
+		return None
+	return value if isinstance(value, dict) else None
+
+
+def _inquiry_values(conn, item: dict, existing) -> str | None:
+	"""The airbnb_inquiry of an Airbnb thread with no booking (HR-475): the
+	listing it is written from, that listing's room type and what the guest
+	picked on Airbnb (dates and guests, from Channex's live feed; nothing
+	else of it). None when there is nothing new to store: not an inquiry on
+	one of the hotel's listings, already read for this listing, or given up
+	on. When the live feed cannot be read it stores what it has with "read":
+	false and the failed "tries"; the next pass tries again, INQUIRY_TRIES
+	times at most (the Channex account is the one that pushes rates and
+	availability). A 429 stops the pass, as for the messages; anything else
+	never raises, never logs, never pauses."""
+	from kamra.channels import channex
+	try:
+		attrs = item.get("attributes") or {}
+		if str(attrs.get("provider") or "") != "AirBNB" or channex._related_id(item, "booking"):
+			return None
+		meta = attrs.get("meta") if isinstance(attrs.get("meta"), dict) else {}
+		lid = str(meta.get("listing_id") or "")
+		channel = channex._related_id(item, "channel")
+		if not lid or not channel:
+			return None
+		known = inquiry_of(existing.get("airbnb_inquiry")) if existing else None
+		same = known if known and known.get("listing_id") == lid else None
+		tries = cint(same.get("tries")) if same else 0
+		if same and (same.get("read") is True or tries >= INQUIRY_TRIES):
+			return None
+		rate = (_hotel_listings(conn, channel) or {}).get(lid)
+		if not rate:
+			return None
+		bd, read = {}, False
+		try:
+			payload = channex.fetch_live_feed_event(conn, meta.get("reservation_live_feed_event_id"))
+			details = payload.get("booking_details")
+			if str(payload.get("message_thread_id") or "") == str(item.get("id") or "") \
+					and isinstance(details, dict):
+				bd, read = details, True
+		except channex.ChannexRateLimited:
+			raise
+		except Exception:
+			pass  # an error, another thread's event, no event id: a failed try
+		room_type = _mapped_room_type(conn, "external_room_id", bd.get("room_type_id")) \
+			or _mapped_room_type(conn, "external_rate_id", rate)
+		value = {
+			"listing_id": lid, "channel": channel, "room_type": room_type,
+			"check_in": bd.get("checkin_date"), "check_out": bd.get("checkout_date"),
+			"adults": bd.get("number_of_adults"), "children": bd.get("number_of_children"),
+			"infants": bd.get("number_of_infants"), "read": read}
+		if not read:
+			value["tries"] = tries + 1
+		return json.dumps(value, sort_keys=True)
+	except channex.ChannexRateLimited:
+		raise  # the whole pass stops (pull_messages pauses it)
+	except Exception:
+		return None
+
+
+def platform_room_types(conn, channel_id: str) -> list[dict] | None:
+	"""The room types the hotel has listed on that Airbnb channel, cheapest
+	first: [{room_type, room_type_name, url}], only active room types of the
+	property whose listing maps (by its rate plan) to exactly one of them.
+	None when Channex could not say."""
+	listings = _hotel_listings(conn, channel_id)
+	if listings is None:
+		return None
+	urls = {}
+	for lid, rate in listings.items():
+		if not lid.isdigit():
+			continue
+		room_type = _mapped_room_type(conn, "external_rate_id", rate)
+		if room_type and room_type not in urls:
+			urls[room_type] = f"https://www.airbnb.com/rooms/{lid}"
+	if not urls:
+		return []
+	rows = frappe.get_all("Room Type", filters={"name": ("in", list(urls)), "property": conn.property,
+	                                            "disabled": 0},
+	                      fields=["name", "room_type_name", "base_price"])
+	rows.sort(key=lambda r: (float(r.base_price or 0), r.room_type_name or "", r.name))
+	return [{"room_type": r.name, "room_type_name": r.room_type_name, "url": urls[r.name]} for r in rows]
 
 
 def _stay_is_over(reservation: str | None, guest_at: datetime) -> bool:
@@ -389,6 +490,7 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 		return False  # not positively the hotel's (a host's own listing): never indexed
 	if existing and existing.property != conn.property:
 		return False  # another hotel's thread id: never moved across properties
+	inquiry = _inquiry_values(conn, item, existing)
 
 	reservation = existing.reservation if existing else None
 	if booking_id and (not reservation or booking_id != existing.channex_booking_id):
@@ -446,6 +548,8 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 		"no_reply_needed": no_reply, "notified_count": count if quiet else max(notified, count),
 		"notified_guest_at": told_at, "answered_guest_at": answered,
 	}
+	if inquiry is not None:  # a pass without the listing (a booked thread's meta is null) never clears it
+		values["airbnb_inquiry"] = inquiry
 	if not existing:
 		frappe.get_doc(dict(values, doctype=DT, thread_id=tid, property=conn.property)).insert(
 			ignore_permissions=True)

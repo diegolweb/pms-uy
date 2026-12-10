@@ -160,6 +160,33 @@ def _drop(guest: str, field: str) -> None:
 		_delete_files("Guest", guest, url=url)
 
 
+# what the desk writes on a profile. Not the name, the contact or the
+# blacklist: those have their own functions (change of guest, set_guest_blacklist)
+PROFILE_FIELDS = ("guest_notes", "vip", "nationality", "id_type", "id_number",
+                  "id_place_of_issue", "id_issue_date", "id_expiry_date")
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Guest", "handle_guests", scope={"guest": "Guest"})
+def save_guest_profile(guest: str, values) -> dict:
+	"""Save what the desk edits on a guest's profile: `values` is
+	{field: value} of PROFILE_FIELDS and, where the country's pack taxes by the
+	document, of the field with the country that issued it."""
+	from kamra.api import _property_scope
+	values = frappe.parse_json(values) or {}
+	country = guest_documents(guest, _property_scope())["id"]["country_field"]
+	other = set(values) - {*PROFILE_FIELDS, country}
+	if other:
+		meta = frappe.get_meta("Guest")  # the field's label, as the desk reads it - not its internal name
+		labels = [(df.label if (df := meta.get_field(f)) and df.label else f) for f in other]
+		frappe.throw(_("This can't be changed from the guest profile: {0}.").format(
+			", ".join(sorted(_(label) for label in labels))), frappe.PermissionError)
+	doc = frappe.get_doc("Guest", guest)
+	doc.update(values)
+	doc.save(ignore_permissions=True)
+	return {"ok": True}
+
+
 def _field(kind: str) -> str:
 	if kind not in GUEST_FILES:
 		frappe.throw(_("Unknown document."))

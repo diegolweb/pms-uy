@@ -118,7 +118,7 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 
 	def test_a_voice_note_and_a_photo_come_in_with_their_type(self):
 		self.settings("Draft")
-		voice = self.message(NUMBER, "audio", audio={"id": "media-1", "mime_type": "audio/ogg"})
+		voice = self.message(NUMBER, "audio", audio={"id": "1234567890", "mime_type": "audio/ogg"})
 		photo = self.message(NUMBER, "image", image={"id": "media-2", "mime_type": "image/jpeg",
 		                                             "caption": "La mancha de la alfombra"})
 		got = {r.meta_message_id: (r.message_type, r.content) for r in self.rows()}
@@ -230,8 +230,8 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 			self.media_calls.append(url)
 			if not stream:  # the details; the file comes streamed
 				return MagicMock(status_code=200, text="", json=lambda: {
-					"url": "https://lookaside.fbsbx.com/ut/media-1", "mime_type": mime,
-					"file_size": size, "id": "media-1", "messaging_product": "whatsapp"})
+					"url": "https://lookaside.fbsbx.com/ut/1234567890", "mime_type": mime,
+					"file_size": size, "id": "1234567890", "messaging_product": "whatsapp"})
 			return MagicMock(status_code=200, iter_content=lambda chunk_size=None: iter([b"OggS", b"-ut-391"]))
 		return patch.object(whatsapp, "_get_graph", side_effect=get)
 
@@ -240,10 +240,10 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 		guest = frappe.get_doc({"doctype": "Guest", "first_name": "Lucía", "last_name": "Inventada",
 		                        "phone": f"+{NUMBER}"}).insert(ignore_permissions=True).name
 		self.message(OTHER, text={"body": "Hola"})  # another guest of the hotel, known
-		voice = self.message(NUMBER, "audio", audio={"id": "media-1", "mime_type": "audio/ogg; codecs=opus"})
+		voice = self.message(NUMBER, "audio", audio={"id": "1234567890", "mime_type": "audio/ogg; codecs=opus"})
 		row = frappe.db.get_value("WhatsApp Message", {"meta_message_id": voice["id"]},
 		                          ["name", "media_id", "media_mime", "guest"], as_dict=True)
-		self.assertEqual((row.media_id, row.media_mime, row.guest), ("media-1", "audio/ogg; codecs=opus", guest))
+		self.assertEqual((row.media_id, row.media_mime, row.guest), ("1234567890", "audio/ogg; codecs=opus", guest))
 		mine = {"property": self.property, "channel": "whatsapp", "conversation": f"+{NUMBER}"}
 
 		def audio():
@@ -276,8 +276,8 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 		served = frappe.local.response
 		self.assertEqual((served["type"], served["content_type"], served["filecontent"], served["filename"]),
 		                 ("download", "audio/ogg", b"OggS-ut-391", f"audio-{row.name}.ogg"))
-		self.assertEqual(self.media_calls, [f"{whatsapp.GRAPH_BASE}/media-1",
-		                                    "https://lookaside.fbsbx.com/ut/media-1"])
+		self.assertEqual(self.media_calls, [f"{whatsapp.GRAPH_BASE}/1234567890",
+		                                    "https://lookaside.fbsbx.com/ut/1234567890"])
 		self.assertEqual(ac.transcript(**mine, message_id=row.name, **said), {"message_id": row.name})
 		self.assertEqual([(m["text"], m["media"]) for m in audio()], [(said["text"], True)])
 
@@ -303,7 +303,7 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 	def test_the_desk_plays_only_an_audio_inline_anything_else_downloads(self):
 		"""HR-394: media_file opens on Kamra's origin, so only an audio mime
 		plays inline; whatever else Meta names goes as a plain download."""
-		voice = self.message(NUMBER, "audio", audio={"id": "media-1", "mime_type": "audio/ogg"})
+		voice = self.message(NUMBER, "audio", audio={"id": "1234567890", "mime_type": "audio/ogg"})
 		name = frappe.db.get_value("WhatsApp Message", {"meta_message_id": voice["id"]})
 		served = {}
 		for mime in ("audio/ogg; codecs=opus", "text/html"):

@@ -34,8 +34,9 @@ STATUSES = ("Cancelled", "No Show")
 PURPOSE = "Forfeit"
 QUEUED = "Queued"
 # las descripciones con que Kamra asienta los cargos de política (kamra.folio.post_policy_fee, apply_no_show y
-# NO_SHOW_FORFEIT de settle_no_show_credit; kamra.api._do_cancel)
-FEE_PREFIXES = ("Cancellation fee (", "No-show charge (")
+# NO_SHOW_FORFEIT de settle_no_show_credit; kamra.api._do_cancel): en inglés hasta el LOTE 34 y desde él en el idioma de
+# recepción (kamra.folio.fee_label, DESK_LANGUAGE «es»: las de kamra/translations/es.csv)
+FEE_PREFIXES = ("Cancellation fee (", "No-show charge (", "Cargo por cancelación (", "Cargo por no presentación (")
 FORFEITED_ADVANCE = "Forfeited advance (no-show)"
 PAID_KINDS = ("Payment", "Advance")
 # lo que cuenta como ya cubierto: también lo que espera a una persona («Needs attention»), para no emitirlo dos veces

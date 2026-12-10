@@ -106,7 +106,8 @@ def chat(*turns):
 
 	frappe.set_user(FD_USER)  # nosemgrep: frappe-setuser -- eval runs the agent as a scoped Front Desk persona
 	try:
-		with patch.object(assistant, "_run_tool", side_effect=spy):
+		# the eval presses Confirm on everything the agent prepares
+		with patch.object(assistant, "_ask_tool", side_effect=spy):
 			for turn in turns:
 				messages.append({"role": "user", "content": turn})
 				out = ask(P, messages)

@@ -367,12 +367,23 @@ def _is_voucher(c) -> bool:
 		c.get("stay_date") or (c.get("auto_posted") and (c.description or "").startswith(VOUCHER_LINE)))
 
 
+def _from_addon(c) -> bool:
+	"""Si un cargo es una experiencia elegida al reservar (kamra.folio._post_addons): un «Misc» que Kamra asienta solo,
+	con el nombre de un «Stay Addon» de su reserva. Sale con ese nombre, no como «Varios»: lo escribió el hotel."""
+	written = (c.description or "").strip()
+	if c.charge_type != "Misc" or not written or not c.get("reservation"):
+		return False
+	return any(frappe.db.exists("Stay Addon", {"parenttype": "Reservation", "parent": c.reservation, field: written})
+	           for field in ("description", "experience"))
+
+
 def _charge_line(c) -> dict:
 	night = _adjusted_night(c)
 	day = night or str(c.posting_date)
+	by_kamra = bool(c.get("auto_posted")) and not _from_addon(c)
 	return {"line_id": c.name, "kind": "room" if night else model.kind_for(c.charge_type), "date": day,
 	        "amount": model.money(c.amount),
-	        "description": model.charge_text(c.charge_type, c.description, day, bool(c.get("auto_posted")))}
+	        "description": model.charge_text(c.charge_type, c.description, day, by_kamra)}
 
 
 def _live(reservation: str | None) -> bool:
@@ -853,6 +864,19 @@ def _needs_number(supplement: list[dict], inputs: dict) -> bool:
 		ln.get("tax_category") == model.EXPORT_CATEGORY for ln in supplement)
 
 
+def _insert(values: dict) -> None:
+	"""Crea una fila de comprobante, a nombre de quien la pide. La inserta el sistema: Frappe une la copia del documento
+	(`document_copy`) con otra fila `File`, y con la sesión de quien no puede bajar la foto (finanzas, la auditoría
+	nocturna, la cola que lanzó un huésped) no la crea y sigue. Sin ella, al cambiar recepción la foto, se borra del
+	disco la prueba del 0 % (D-HR-74)."""
+	from kamra.authz import act_as
+
+	user = frappe.session.user
+	with act_as("Administrator"):
+		row = frappe.get_doc({"doctype": DOCTYPE, **values}).insert(ignore_permissions=True)
+	row.db_set({"owner": user, "modified_by": user}, update_modified=False)
+
+
 def _run_task(task, res, client, core_property) -> None:
 	home = _currency(res.property)
 	invoiced_in = (task.currency or invoice_currency(res)).strip().upper()
@@ -911,9 +935,8 @@ def _run_task(task, res, client, core_property) -> None:
 	# las notas de crédito antes que el CFE nuevo: si la anulación se queda a medias, no hay nada facturado dos veces
 	created.sort(key=lambda c: c["kind"] != "Credit note")
 	for c in created:
-		frappe.get_doc({"doctype": DOCTYPE, "status": "Pending", "property": res.property, "reservation": res.name,
-		                "folio": task.folio, "task": task.name, "purpose": task.purpose, **c}
-		               ).insert(ignore_permissions=True)
+		_insert({"status": "Pending", "property": res.property, "reservation": res.name,
+		         "folio": task.folio, "task": task.name, "purpose": task.purpose, **c})
 	other = _posted_at_other_rate(folios, desired)
 	frappe.db.set_value(DOCTYPE, task.name, {
 		"status": "Done" if created else "Not needed",
@@ -949,13 +972,12 @@ def split(row, parts: list[dict]) -> int:
 	for piece in pieces:
 		n += 1
 		number = model.reference(row.reservation, n)
-		frappe.get_doc({"doctype": DOCTYPE, "kind": "Original", "status": "Pending", "property": row.property,
-		                "reservation": row.reservation, "folio": row.folio, "task": row.task, "purpose": row.purpose,
-		                "reference_number": number, "currency": row.currency, "source_currency": row.source_currency,
-		                "source_fx_rate": row.source_fx_rate, "document_copy": row.get("document_copy"),
-		                "lines_json": json.dumps(piece["lines"]),
-		                "request_json": json.dumps({**piece["body"], "invoice_number": number})}
-		               ).insert(ignore_permissions=True)
+		_insert({"kind": "Original", "status": "Pending", "property": row.property,
+		         "reservation": row.reservation, "folio": row.folio, "task": row.task, "purpose": row.purpose,
+		         "reference_number": number, "currency": row.currency, "source_currency": row.source_currency,
+		         "source_fx_rate": row.source_fx_rate, "document_copy": row.get("document_copy"),
+		         "lines_json": json.dumps(piece["lines"]),
+		         "request_json": json.dumps({**piece["body"], "invoice_number": number})})
 	titles = ", ".join(model.TYPE_TITLES.get(p["type"] or "", p["type"] or "") for p in parts)
 	frappe.db.set_value(DOCTYPE, row.name, {"status": "Not needed",
 	                                        "error": texts.SPLIT_INTO.format(count=len(parts), types=titles)})

@@ -154,12 +154,64 @@ export function serverError(e: unknown): string {
   return translate("Something unexpected went wrong. Try again - if it keeps happening, let your admin know.")
 }
 
-export async function login(usr: string, pwd: string) {
-  await doFetch("/api/method/login", {
-    method: "POST",
-    body: JSON.stringify({ usr, pwd }),
-  })
+/** The second step of a sign-in: the password was right and Frappe holds it
+ *  under `tmpId` until the code arrives, for `CODE_SECONDS` from `since`.
+ *  `emailed`: the account has no app yet and its QR link went by email. */
+export interface SecondStep {
+  tmpId: string
+  since: number
+  emailed: boolean
+}
+
+/** Frappe keeps it 180 s (frappe.twofactor.cache_2fa_data); a little less here,
+ *  for the time the answer took to arrive. */
+const CODE_SECONDS = 170
+
+async function signIn(body: Record<string, string>): Promise<SecondStep | null> {
+  const r = (await doFetch("/api/method/login", { method: "POST", body: JSON.stringify(body) })) as {
+    tmp_id?: string
+    verification?: { method?: string }
+  }
+  // two-factor accounts get a 200 that opens no session: it asks for the code
+  if (r.tmp_id && r.verification)
+    return { tmpId: r.tmp_id, since: Date.now(), emailed: r.verification.method !== "OTP App" }
   announceSessionChange()
+  return null
+}
+
+/** Open a session. Resolves to null when it is open, or to the second step
+ *  the account asks for (then call loginCode). */
+export const login = (usr: string, pwd: string) => signIn({ usr, pwd })
+
+/** The second step: the code of the authenticator app. */
+export const loginCode = (step: SecondStep, otp: string) => signIn({ tmp_id: step.tmpId, otp })
+
+/** Why a sign-in was refused, in words, and whether it starts over from the
+ *  password. Frappe answers 401 to a wrong password, a wrong code and a step
+ *  that ran out, and 500 to a locked account. */
+export function signInError(e: unknown, step: SecondStep | null): { text: string; startOver: boolean } {
+  const { status, body } = e as { status?: number; body?: string }
+  let parsed: { exc_type?: string; message?: string; _server_messages?: string } = {}
+  try {
+    parsed = body ? JSON.parse(body) : {}
+  } catch {
+    /* not JSON (the proxy's 429) */
+  }
+  if (parsed.exc_type === "SecurityException") {
+    // "Your account has been locked and will resume after 300 seconds"
+    const seconds = Number(/(\d+)/.exec(parsed._server_messages ?? "")?.[1] ?? 0)
+    return {
+      text: seconds
+        ? translate("Too many failed attempts. Wait {n} min and try again.", { n: Math.ceil(seconds / 60) })
+        : translate("Too many failed attempts. Wait a few minutes and try again."),
+      startOver: true,
+    }
+  }
+  if (status !== 401) return { text: serverError(e), startOver: false }
+  if (!step) return { text: translate("Wrong email, username, or password."), startOver: true }
+  if (Date.now() - step.since >= CODE_SECONDS * 1000 || parsed.message === "Incomplete login details")
+    return { text: translate("The time to enter the code ran out. Sign in again."), startOver: true }
+  return { text: translate("That code is not right. Enter the one your app shows now."), startOver: false }
 }
 
 export async function logout() {
@@ -553,6 +605,10 @@ export interface Quote {
   /** what cancelling would cost, judged from today by the same rules as
    * cancellation_preview - free_until is never in the past */
   cancellation?: CancellationOutlook
+  /** where the country taxes what is charged to the stay's account by the
+   * stay (Uruguay), the rate the bill will charge an add-on at; else each
+   * add-on's own */
+  account_tax_rate?: number | null
 }
 
 export interface CancellationOutlook {
@@ -2155,6 +2211,9 @@ export const guestFile = (guest: string, kind: GuestFileKind) =>
   call<{ data: string; is_image: boolean }>("kamra.guest_documents.guest_file", { guest, kind })
 export const saveGuestFile = (guest: string, kind: GuestFileKind, data: string) =>
   call<{ ok: boolean }>("kamra.guest_documents.save_guest_file", { guest, kind, data })
+/** What the desk edits on a guest's profile: notes, VIP, nationality and the ID's data. */
+export const saveGuestProfile = (guest: string, values: Record<string, unknown>) =>
+  call<{ ok: boolean }>("kamra.guest_documents.save_guest_profile", { guest, values })
 export const removeGuestFile = (guest: string, kind: GuestFileKind) =>
   call<{ ok: boolean }>("kamra.guest_documents.remove_guest_file", { guest, kind })
 
@@ -2234,6 +2293,14 @@ export const setLateArrival = (reservation: string, late_arrival: boolean, eta?:
     late_arrival: late_arrival ? 1 : 0,
     ...(eta !== undefined ? { eta } : {}),
   })
+
+/** Where "Send booking details" goes: the guest's email, or null and the reason the button is off. */
+export const bookingSummaryRecipient = (reservation: string) =>
+  call<{ email: string | null; reason: string | null }>("kamra.api.booking_summary_recipient", { reservation })
+
+/** Email the guest the booking's details as the drawer shows them now (state, dates, money). */
+export const emailBookingSummary = (reservation: string) =>
+  call<{ sent_to: string }>("kamra.api.email_booking_summary", { reservation })
 
 
 // --- who collects a channel booking (HR-380, kamra.channel_payments) ---------------------------

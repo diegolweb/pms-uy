@@ -21,7 +21,7 @@ from kamra.tests.audit_fixtures import (AuditTestCase, guest_folio, make_propert
                                         make_room_type)
 
 from kamra_uy.booking import residence
-from kamra_uy.fiscal import connector
+from kamra_uy.fiscal import connector, forfeit
 
 PROP = "UT Vista Previa UY"
 
@@ -278,7 +278,7 @@ class TestVistaPrevia(AuditTestCase):
 		"""(sin IVA, tasa) de las líneas del cargo."""
 		return [(round(float(c.amount), 2), float(c.gst_rate))
 		        for c in frappe.get_doc("Folio", guest_folio(name)).charges
-		        if c.description.startswith(("Cancellation fee (", "No-show charge ("))]
+		        if forfeit.is_forfeit_charge(c.as_dict())]
 
 	def test_cancelar_tarde_cuesta_el_total_con_el_cupon_una_vez(self):
 		self.politica("Full Stay")

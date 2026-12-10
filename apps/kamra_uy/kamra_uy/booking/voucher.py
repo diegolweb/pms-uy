@@ -4,7 +4,9 @@ Kamra ya aplica el vale en la cotización (search_stay) y en la reserva (book, q
 bajo cerrojo: kamra.pricing.consume_voucher_use). Aquí, lo que le faltaba a la web del hotel:
   · check_voucher sustituye a kamra.public_api.check_voucher (hooks.override_whitelisted_methods) y contesta un MOTIVO
     (kamra_uy/pure/voucher.py), no una frase en inglés: la web lo dice con sus textos (`vale.error.*`). Tope de Frappe
-    por IP, 30 por hora (la web la llama al pulsar «Aplicar» y al volver al paso 2 con un cupón puesto).
+    por IP, 60 por hora: la web la llama al pulsar «Aplicar» y cada vez que se vuelve al paso 2 con un cupón puesto, y los
+    huéspedes de una misma wifi comparten IP. Un código vencido contesta lo mismo que uno inventado (HR-469): probando
+    códigos no se averigua cuáles ha usado el hotel.
   · normalize: el código se guarda en mayúsculas y sin espacios. Kamra lo busca así (voucher_code.strip().upper()) y
     nada lo normalizaba al guardarlo: un vale escrito «verano10» en «Ingresos → Vales» no casaba nunca.
   · on_reservation_update: la reserva web que caduca sin pagar (kamra.reservation_state.expire_holds) devuelve el uso
@@ -23,12 +25,11 @@ FIELDS = ["disabled", "valid_from", "valid_to", "max_uses", "times_used", "min_n
 
 
 @frappe.whitelist(allow_guest=True)
-@rate_limit(limit=30, seconds=3600)
+@rate_limit(limit=60, seconds=3600)
 def check_voucher(property: str, code: str = "", check_in_date: str | None = None,
                   check_out_date: str | None = None, **kwargs) -> dict:
-	"""{"ok": true, "code": "VERANO10"} | {"ok": false, "reason": "vacio" | "no-existe" | "inactivo" | "aun-no" |
-	"vencido" | "agotado" | "noches"} (+ "date" en aun-no y vencido, + "min_nights" en noches). La web traduce el
-	motivo. Lleva también el "message" de Kamra: la página /book de Kamra (PublicBooking.tsx) llama a esta misma ruta con
+	"""{"ok": true, "code": "VERANO10"} | {"ok": false, "reason": "vacio" | "no-existe" (no existe o ya venció) |
+	"inactivo" | "aun-no" | "agotado" | "noches"} (+ "date" en aun-no, + "min_nights" en noches). La web traduce el motivo. Lleva también el "message" de Kamra: la página /book de Kamra (PublicBooking.tsx) llama a esta misma ruta con
 	`nights` y enseña esa frase; sin fechas, cuenta `nights` (o una noche)."""
 	from kamra import public_api
 
@@ -47,6 +48,8 @@ def check_voucher(property: str, code: str = "", check_in_date: str | None = Non
 	if v and v.name == suyo:
 		v.times_used = (v.times_used or 0) - 1
 	why = motivo(dict(v) if v else None, getdate(nowdate()), noches)
+	if why and why["reason"] in ("no-existe", "vencido"):
+		return {"ok": False, "reason": "no-existe", "message": f"Voucher '{code}' does not exist."}
 	if why:
 		return {"ok": False, **why, "message": message}
 	return {"ok": True, "code": code, "message": message}

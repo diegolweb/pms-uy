@@ -43,7 +43,7 @@ function when(s: string | null): string {
 /** An open link still takes money: the gateway has not called it paid or expired. */
 export function isLive(row: PaymentLinkRow): boolean {
   if (row.state !== "Open" || row.status === "paid") return false
-  if (row.status === "expired" || row.status === "cancelled") return false
+  if (row.status === "expired" || row.status === "cancelled" || row.status === "closed") return false
   return !(row.expires_at && new Date(row.expires_at).getTime() < Date.now())
 }
 
@@ -131,6 +131,8 @@ export default function PaymentLinks(props: {
       return t("Annulled by {who} on {when}", { who: row.annulled_by || "-", when: when(row.annulled_at) })
     if (row.state === "Replaced") return t("Replaced by a newer link")
     if (row.status === "paid") return t("Paid")
+    // its bill is closed: nothing is owed on it and its page takes no money
+    if (row.status === "closed") return t("Closed")
     if (!isLive(row)) return t("Expired")
     return row.expires_at ? t("Pending · expires {when}", { when: when(row.expires_at) }) : t("Pending")
   }
@@ -159,7 +161,7 @@ export default function PaymentLinks(props: {
               >
                 {stateText(row)}
               </span>
-              {row.state === "Open" && row.status !== "paid" && (
+              {row.state === "Open" && row.status !== "paid" && row.status !== "closed" && (
                 <Button
                   variant="ghost"
                   className="ml-auto h-7 px-2 text-xs text-rose-700"

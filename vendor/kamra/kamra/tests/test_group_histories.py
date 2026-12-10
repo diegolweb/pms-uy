@@ -90,9 +90,12 @@ class Story:
 			if self.of(x) in TO_COME[1:] and not waits:
 				api.confirm_pending_reservation(x)
 			if r.random() < 0.2 and not self.cents:
+				# the voucher is the booking's `voucher` (a link to it): it prices the nights and is taken off
 				res = frappe.get_doc("Reservation", x)
-				res.voucher_code = case.voucher
+				res.voucher = case.voucher
 				res.save(ignore_permissions=True)
+				if not flt(self.of(x, "discount_amount")) > 0:
+					raise AssertionError(f"the voucher took nothing off room {self.stays.index(x)}")
 		main = self.main()
 		others = [x for x in self.stays if x != main]
 		self.own, self.platform = set(), set()
@@ -716,9 +719,10 @@ class GroupHistoriesTestCase(AuditTestCase):
 			frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay",
 			                "enabled": 1, "test_mode": 1}).insert(ignore_permissions=True)
 		self.plain, self.credit = _corp("UT Stories Plain", 0), _corp("UT Stories Credit", 1)
+		# valid since before the real today: the booking checks it against the real date, not the story's
 		self.voucher = frappe.get_doc({
 			"doctype": "Discount Voucher", "property": PROP, "voucher_code": "UTSTORY7", "discount_type": "Percent",
-			"value": 7, "valid_from": d(-1), "valid_to": d(30), "max_uses": 0}).insert(ignore_permissions=True).voucher_code
+			"value": 7, "valid_from": "2020-01-01", "valid_to": d(30), "max_uses": 0}).insert(ignore_permissions=True).name
 
 	def day(self, n):
 		self.now = n

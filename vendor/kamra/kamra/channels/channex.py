@@ -198,10 +198,11 @@ def fetch_message_threads(conn, page: int = 1,
 	return rows, body.get("meta") or {}
 
 
-def fetch_channel_listings(conn, channel_id: str) -> set[str]:
-	"""The Airbnb listing ids this Channex channel maps to the connection's
-	property (rate_plans[].settings.listing_id with a rate_plan_id). Empty
-	when the channel is not AirBNB or not linked to conn.external_property_id."""
+def fetch_channel_listings(conn, channel_id: str) -> dict[str, str]:
+	"""{listing_id: rate_plan_id} of the Airbnb listings this Channex channel
+	maps to the connection's property (rate_plans[].settings.listing_id with
+	a rate_plan_id). Empty when the channel is not AirBNB or not linked to
+	conn.external_property_id."""
 	cid = str(channel_id or "")
 	if not cid or not all(c.isalnum() or c == "-" for c in cid):
 		raise ValueError("Not a Channex channel id.")
@@ -209,10 +210,22 @@ def fetch_channel_listings(conn, channel_id: str) -> set[str]:
 	attrs = _attributes(body.get("data") or {})
 	if attrs.get("channel") != "AirBNB" or \
 			str(conn.external_property_id) not in [str(p) for p in attrs.get("properties") or []]:
-		return set()
-	return {str(rp["settings"]["listing_id"]) for rp in attrs.get("rate_plans") or []
+		return {}
+	return {str(rp["settings"]["listing_id"]): str(rp["rate_plan_id"]) for rp in attrs.get("rate_plans") or []
 	        if isinstance(rp, dict) and rp.get("rate_plan_id")
 	        and isinstance(rp.get("settings"), dict) and rp["settings"].get("listing_id")}
+
+
+def fetch_live_feed_event(conn, event_id: str) -> dict:
+	"""GET live_feed/{id}: the event's attributes.payload ({} if none), e.g.
+	an Airbnb inquiry's message_thread_id and booking_details. ValueError on
+	an id that is not [A-Za-z0-9-]+."""
+	eid = str(event_id or "")
+	if not eid or not all(c.isalnum() or c == "-" for c in eid):
+		raise ValueError("Not a Channex live feed event id.")
+	body = _request(conn, "GET", f"live_feed/{eid}")
+	payload = _attributes(body.get("data") or {}).get("payload")
+	return payload if isinstance(payload, dict) else {}
 
 
 def fetch_thread_messages(conn, thread_id: str, limit: int = MESSAGE_PAGE_LIMIT) -> list[dict]:

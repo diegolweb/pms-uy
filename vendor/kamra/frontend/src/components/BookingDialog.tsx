@@ -998,6 +998,10 @@ export function BookingDialog(props: {
     : []
   const advancePercents = new Set(advanceRooms.map((r) => r.percent))
 
+  // an add-on is charged on the bill at the rate the bill gives it: the stay's, where the
+  // country taxes it by the stay (quote.account_tax_rate); else the experience's own
+  const addonTaxRate = (x: { gst_rate: number }) => quote?.account_tax_rate ?? x.gst_rate
+
   // the site sold it without the tax a guest who lives here pays: it is added to the booking
   const otaTax = otaTotal > 0 && loc.asks_residence && form.tax_resident === "1" && quote && quote.amount_before_tax > 0
     ? Math.round(otaTotal * (quote.tax_amount / quote.amount_before_tax) * 100) / 100
@@ -1006,7 +1010,7 @@ export function BookingDialog(props: {
     if (!quote) return 0
     const addonsGross = Object.entries(addonQty).reduce((s, [n, q]) => {
       const x = options?.experiences.find((e) => e.name === n)
-      return x && q > 0 ? s + q * x.price * (1 + x.gst_rate / 100) : s
+      return x && q > 0 ? s + q * x.price * (1 + addonTaxRate(x) / 100) : s
     }, 0)
     // the OTA's sold price covers every room of the booking
     return (
@@ -1073,7 +1077,7 @@ export function BookingDialog(props: {
 
   const addonsGross = Object.entries(addonQty).reduce((s, [n, q]) => {
     const x = options?.experiences.find((e) => e.name === n)
-    return x && q > 0 ? s + q * x.price * (1 + x.gst_rate / 100) : s
+    return x && q > 0 ? s + q * x.price * (1 + addonTaxRate(x) / 100) : s
   }, 0)
 
   return (

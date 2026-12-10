@@ -191,6 +191,11 @@ before_request = ["kamra_uy.health.sentry.setup"]
 before_job = ["kamra_uy.health.sentry.setup"]
 extend_bootinfo = ["kamra_uy.health.sentry.extend_bootinfo"]
 
+# La puerta de entrada (HR-469, kamra_uy/puerta.py): el `cmd` solo si es el de su dirección, nada de Kamra por GET con la
+# sesión abierta y ningún texto que cuelgue el saneado. La entrada ocurre antes que los auth_hooks: por eso va aparte.
+auth_hooks = ["kamra_uy.puerta.guard"]
+before_login = ["kamra_uy.puerta.login"]
+
 # Los campos de la Reservation del correo de confirmación (HR-227): el idioma de la reserva web y cuándo salió el correo.
 # Y la residencia declarada al reservar (HR-266, `uy_declared_residence`). Van por código y no en
 # fixtures/custom_field.json, y se ponen al día al instalar y en cada migrate (idempotente).
@@ -223,6 +228,8 @@ override_whitelisted_methods = {
 	"kamra.public_api.search_stay": "kamra_uy.booking.stay_search.search_stay",
 	# HR-374: el formulario comercial de la empresa de Kamra, cerrado (kamra_uy/closed.py: sin lista blanca, 403)
 	"kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",
+	# HR-470: la clave personal que no caduca, cerrada (kamra_uy/closed.py): el MCP no está publicado y ninguna pantalla la usa
+	"kamra.api.my_connector_credentials": "kamra_uy.closed.my_connector_credentials",
 	# HR-377: el código de descuento de la web, con su motivo (no una frase en inglés) y un tope por IP
 	"kamra.public_api.check_voucher": "kamra_uy.booking.voucher.check_voucher",
 	# HR-413: el pago que registra recepción (el panel «Pago de la reserva» y «Añadir pago») pasa por el de Kamra tal cual
@@ -234,9 +241,15 @@ override_whitelisted_methods = {
 	# HR-419: «Enviar por correo» del enlace de pago (el panel de la reserva y el folio), con la marca y en el idioma de
 	# la reserva (kamra_uy/notifications/enlace.py); la comprobación del enlace es la de Kamra
 	"kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",
+	# HR-473: «Enviar información de la reserva» (el panel de la reserva), con la marca, en el idioma de la reserva y con
+	# las cifras de la cuenta (kamra_uy/notifications/resumen.py); la comprobación de la reserva es la de Kamra
+	"kamra.api.email_booking_summary": "kamra_uy.notifications.resumen.email_booking_summary",
 	# HR-430: el correo con que recepción inicia una conversación (el cuadro «Iniciar conversación» de la reserva y de la
 	# ficha), con la marca, en el idioma de la reserva y con las respuestas a reservas@ (kamra_uy/notifications/contacto.py)
 	"kamra.guest_contact.start_email": "kamra_uy.notifications.contacto.start_email",
+	# HR-476: «Reenviar confirmación de pago» (el panel de la reserva): el correo «pago» de su último cobro, tal cual
+	# (kamra_uy/notifications/reenvio.py); cuándo se puede, la comprobación de Kamra (kamra/payment_receipt.py)
+	"kamra.payment_receipt.email_payment_receipt": "kamra_uy.notifications.reenvio.email_payment_receipt",
 }
 
 # HR-430: el idioma de una reserva para Kamra (la plantilla de WhatsApp con que se inicia una conversación): el de la
@@ -245,3 +258,7 @@ kamra_reservation_language = ["kamra_uy.notifications.contacto.reservation_langu
 
 # HR-349: los recibos de la reserva, en sus conexiones del escritorio (kamra_uy/receipts/issue.py)
 override_doctype_dashboards = {"Reservation": ["kamra_uy.receipts.issue.reservation_dashboard"]}
+
+# L34-web-1: el silencio de 2 h de la campana de reservas sin pagar y las huellas de conexión de cada reserva
+# (kamra_uy/booking/bloqueo.py) sobreviven al frappe.clear_cache() de cada despliegue, como los contadores `rl:*`
+persistent_cache_keys = ["uy_bloqueo:*"]

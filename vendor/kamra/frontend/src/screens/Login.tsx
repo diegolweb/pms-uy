@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-import { login, requestPasswordReset, serverError } from "../lib/api"
+import { login, loginCode, requestPasswordReset, serverError, signInError, type SecondStep } from "../lib/api"
 import { asset } from "../lib/asset"
 import { Button } from "../components/ui/button"
 import { SourceCodeLink } from "../components/SourceCodeLink"
@@ -32,6 +32,9 @@ export default function Login(props: { onSuccess: () => void }) {
   const [busy, setBusy] = useState(false)
   const [mode, setMode] = useState<"sign-in" | "forgot">("sign-in")
   const [resetSent, setResetSent] = useState(false)
+  // Two-factor accounts: the password was right and the code is missing.
+  const [step, setStep] = useState<SecondStep | null>(null)
+  const [code, setCode] = useState("")
   // Demo accounts only exist on the seeded demo site; hide them elsewhere.
   const [demoMode, setDemoMode] = useState(false)
   const [version, setVersion] = useState<string | null>(null)
@@ -48,21 +51,31 @@ export default function Login(props: { onSuccess: () => void }) {
     })
   }, [])
 
-  async function submit(u = usr, p = pwd) {
+  async function enter(attempt: Promise<SecondStep | null>) {
     setBusy(true)
     setError(null)
     try {
-      await login(u, p)
+      const next = await attempt
+      if (next) {
+        setStep(next)
+        setCode("")
+        return
+      }
       // Navigation + the production CSRF re-boot are handled by the /login
       // route (LoginPage.onSuccess).
       sessionStorage.removeItem("kamra_session_ended")
       props.onSuccess()
-    } catch {
-      setError(t("Wrong email, username, or password."))
+    } catch (e) {
+      const why = signInError(e, step)
+      setError(why.text)
+      setCode("")
+      if (why.startOver) setStep(null)
     } finally {
       setBusy(false)
     }
   }
+
+  const submit = (u = usr, p = pwd) => enter(login(u, p))
 
   async function sendReset() {
     if (!usr.trim()) return
@@ -124,7 +137,58 @@ export default function Login(props: { onSuccess: () => void }) {
           </label>
         </div>
 
-        {mode === "sign-in" ? (
+        {step ? (
+        <form
+          className="space-y-3 rounded border border-[#E2E8F0] bg-[#ffffff] p-6"
+          onSubmit={(e) => {
+            e.preventDefault()
+            enter(loginCode(step, code))
+          }}
+        >
+          <h1 className="text-base font-semibold text-[#1C3F38]">{t("Two-step sign-in")}</h1>
+          <p className="text-sm text-[#6f7a71]">
+            {step.emailed
+              ? t("First time? We emailed you a link to add this account to your authenticator app. Keep this page open.")
+              : t("Enter the 6-digit code from your authenticator app.")}
+          </p>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-[#3f4941]">{t("6-digit code")}</span>
+            <input
+              className={inputCls + " text-center text-lg tracking-[0.4em] tabular-nums"}
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            />
+          </label>
+
+          {error && (
+            <div role="alert" className="rounded border border-[#ffdad6] bg-[#fff8f7] px-3 py-2 text-sm text-[#93000a]">
+              {error}
+            </div>
+          )}
+
+          <Button
+            className="w-full justify-center rounded bg-[#1E7B4F] py-2 text-white hover:bg-[#00613a] focus-visible:outline-[#1E7B4F]"
+            disabled={busy || code.length !== 6}
+            type="submit"
+          >
+            {busy ? t("Signing in...") : t("Sign in")}
+          </Button>
+          <button
+            type="button"
+            className="w-full text-center text-sm text-[#6f7a71] hover:text-[#1E7B4F]"
+            onClick={() => {
+              setStep(null)
+              setError(null)
+            }}
+          >
+            {t("Back to sign in")}
+          </button>
+        </form>
+        ) : mode === "sign-in" ? (
         <form
           className="space-y-3 rounded border border-[#E2E8F0] bg-[#ffffff] p-6"
           onSubmit={(e) => {
@@ -248,7 +312,7 @@ export default function Login(props: { onSuccess: () => void }) {
         </form>
         )}
 
-        {demoMode && mode === "sign-in" && (
+        {demoMode && mode === "sign-in" && !step && (
         <div className="mt-4 rounded border border-dashed border-[#bec9bf] p-4">
           <p className="mb-3 rounded bg-[#fffbeb] px-3 py-2 text-center text-xs leading-relaxed text-[#92400e]">
             {t("Shared playground, not a live hotel. Play data is wiped every night and the sample hotel is seeded again. Don't put real guests, payments or API keys here.")}

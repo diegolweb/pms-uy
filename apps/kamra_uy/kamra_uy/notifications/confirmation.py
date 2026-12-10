@@ -759,6 +759,8 @@ def _cancelacion(res) -> dict:
 
 def _entrada(datos: dict, idioma: str) -> str:
 	"""La frase de entrada: la del correo «pago» (HR-413), la de las de recepción (HR-374) o «Recibimos tu pago…»."""
+	if datos.get("intro"):  # HR-473: la del resumen
+		return datos["intro"]
 	if datos.get("intro_pago"):
 		return datos["intro_pago"]
 	return texts.BORRADORES[idioma]["intro_recepcion"] if datos.get("recepcion") else TEXTOS[idioma]["intro"]
@@ -782,22 +784,33 @@ def _con_importes(frase: str) -> str:
 
 
 def render(datos: dict, idioma: str) -> tuple[str, str]:
-	"""(asunto, cuerpo HTML) en `idioma` (es, pt o en). Todo lo que viene de la reserva va escapado."""
+	"""(asunto, cuerpo HTML) en `idioma` (es, pt o en). Todo lo que viene de la reserva va escapado.
+
+	HR-473: el resumen de la reserva (kamra_uy.notifications.resumen) pasa además `titulo`, `intro` (la frase de
+	entrada), `estado` y `estadia` (filas antes y después de las de la estadía), `filas_dinero` (las cifras, ya
+	escritas: sin ellas, el total y lo pagado de la confirmación), `nota` (frases bajo la tabla) y
+	`sin_aviso_iva`. Sin esas claves, el cuerpo es el de siempre."""
 	t = TEXTOS[idioma]
-	total = formato.importe(datos["total"], datos["moneda"], idioma)
 	filas = [
+		*datos.get("estado", ()),
 		(t["referencia"], datos["referencia"]),
 		(t["llegada"], formato.fecha_corta(datos["llegada"], idioma)),
 		(t["salida"], formato.fecha_corta(datos["salida"], idioma)),
 		(t["noches"], str(datos["noches"])),
 		(t["habitacion"], datos["habitacion"]),
 		(t["huespedes"], str(datos["huespedes"])),
+		*datos.get("estadia", ()),
 	]
 	# como la página de confirmada: «Total US$ 390 · Pagado», o el total y lo pagado si no se pagó todo
 	# HR-408: la copia de una de plataforma no dice nada del pago (ni con un total de 0)
 	# HR-454: la de un pago en la cuenta de un grupo, ni el total: lo pagado es de varias habitaciones
-	pagado_todo = not datos.get("sin_pago") and not datos.get("de_grupo") and datos["pagado"] >= datos["total"] - 0.005
-	if datos.get("de_grupo"):
+	resumen = "filas_dinero" in datos  # HR-473: las cifras vienen dadas, de la cuenta
+	pagado_todo = (not resumen and not datos.get("sin_pago") and not datos.get("de_grupo")
+	               and datos["pagado"] >= datos["total"] - 0.005)
+	total = "" if resumen else formato.importe(datos["total"], datos["moneda"], idioma)
+	if resumen:
+		filas += datos["filas_dinero"]
+	elif datos.get("de_grupo"):
 		pass
 	elif pagado_todo:
 		filas.append((t["total"], f"{total} · {t['pagado']}"))
@@ -849,7 +862,7 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 	alojado = bool(datos.get("alojado"))
 	al_huesped = not datos.get("cancelada") and not datos.get("retenida") and not cambio
 	if al_huesped:
-		titulo = texts.ALOJADO[idioma]["titulo_alojado"] if alojado else t["confirmada"]
+		titulo = datos.get("titulo") or (texts.ALOJADO[idioma]["titulo_alojado"] if alojado else t["confirmada"])
 		partes += [
 			f'<h1 style="margin:0 0 16px 0;font-size:24px;line-height:32px;">{escape(titulo)}</h1>',
 			f"<p>{escape(t['saludo'].format(nombre=datos['nombre']))}</p>" if datos["nombre"] else "",
@@ -862,7 +875,11 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 	# el correo es el aviso del pago, no un comprobante fiscal (23-11, el fundador): la factura, siempre en el check-in;
 	# que lo pagado es el total, solo si se pagó todo (la misma condición que la fila «Total · Pagado»)
 	pago = [t["pagado_total"]] if pagado_todo else []
-	if al_huesped and not alojado:
+	for frase in datos.get("nota") or ():  # HR-473: quién cobra, y que el enlace se pide
+		partes.append(f"<p data-nota>{_con_importes(frase)}</p>")
+	if resumen:  # el resumen no es el aviso de un pago: sin la línea de la factura
+		pass
+	elif al_huesped and not alojado:
 		partes.append(f"<p data-factura>{escape(' '.join([*pago, t['factura']]))}</p>")
 	elif alojado and pago:
 		partes.append(f"<p>{escape(pago[0])}</p>")
@@ -871,7 +888,8 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		antes, _, despues = t["recibo"].partition("{numero}")
 		enlace = correo.enlace(datos["recibo"]["numero"], datos["recibo"]["url"])
 		partes.append(f"<p data-recibo>{escape(antes)}{enlace}{escape(despues)}</p>")
-	if aviso_iva_residentes(datos["llegada"], datos["salida"]) and not alojado and not datos.get("con_iva") and not cambio:
+	if aviso_iva_residentes(datos["llegada"], datos["salida"]) and not alojado and not datos.get("con_iva") and not cambio \
+			and not datos.get("sin_aviso_iva"):
 		partes.append(f'<p data-aviso="iva">{escape(t["iva"])}</p>')
 	if datos["entrada"] and datos["salida_hora"]:
 		horario = t["horario"].format(entrada=datos["entrada"], salida=datos["salida_hora"])

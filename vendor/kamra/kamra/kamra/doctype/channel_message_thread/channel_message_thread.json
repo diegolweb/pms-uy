@@ -23,7 +23,8 @@
   "no_reply_needed",
   "notified_count",
   "notified_guest_at",
-  "answered_guest_at"
+  "answered_guest_at",
+  "airbnb_inquiry"
  ],
  "fields": [
   {
@@ -136,6 +137,15 @@
    "read_only": 1,
    "hidden": 1,
    "description": "The guest messages up to this time (Channex's, UTC) are answered; a later one waits for the hotel. Empty until a message of the hotel has been read or sent here (HR-453)."
+  },
+  {
+   "fieldname": "airbnb_inquiry",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "label": "Airbnb inquiry",
+   "read_only": 1,
+   "hidden": 1,
+   "description": "An Airbnb inquiry with no booking yet: the listing it was sent from, its room type and what the guest picked (dates, guests), as Channex gave them (HR-475)."
   }
  ],
  "permissions": [
@@ -176,7 +186,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-11-26 22:00:00.000000",
- "modified": "2026-12-08 22:00:00.000000",
+ "modified": "2026-12-10 03:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

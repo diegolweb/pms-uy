@@ -182,6 +182,26 @@ def scope_roles(scopes) -> set[str]:
 	return roles
 
 
+def keep_only_scope_roles() -> None:
+	"""Take from each account the roles its scopes no longer ask for (an
+	endpoint that now takes the service account role itself). Never adds one,
+	and leaves alone an account whose scopes can't be resolved."""
+	for row in frappe.get_all("Kamra Service Account", fields=["name", "user", "scopes"]):
+		if not _parse(row.scopes) or not frappe.db.exists("User", row.user):
+			continue
+		user = frappe.get_doc("User", row.user)
+		try:
+			needed = scope_roles(row.scopes)
+		except frappe.ValidationError:
+			continue
+		extra = [r for r in user.get("roles") if r.role not in needed]
+		if not extra:
+			continue
+		for r in extra:
+			user.remove(r)
+		user.save(ignore_permissions=True)
+
+
 # --- who is calling ------------------------------------------------------------
 
 
@@ -233,7 +253,11 @@ def enforce_scope():
 	account = account_for()
 	if not account:
 		return
-	why = refusal(account, request.path)
+	# Frappe runs the `cmd` of the query or the body before it looks at the
+	# address, so a key sending one would leave the scope checked below
+	cmd = frappe.form_dict.get("cmd")
+	why = (f"A service account calls the endpoint's address, never cmd: {str(cmd)[:140]}"
+	       if cmd else refusal(account, request.path))
 	if why:
 		frappe.local.flags.kamra_service_refusal = why
 		raise frappe.PermissionError(why)

@@ -249,6 +249,9 @@ A {0} line can't be corrected here. Room nights change through the stay's rate; 
 This idempotency_key was already used for another correction.,Esta idempotency_key já foi usada em outra correção.
 The lock system did not answer. Cancel the keys at the encoder.,O sistema de fechaduras não respondeu. Cancele as chaves no codificador.
 This payment is already refunded in full.,Este pagamento já foi reembolsado integralmente.
+This is no longer waiting. Ask for it again.,Isto já não está pendente. Peça novamente.
+This can't be changed from the guest profile: {0}.,Isto não pode ser alterado na ficha do hóspede: {0}.
+Supervisor role required for this reason.,Este motivo precisa ser autorizado por um responsável.
 Foreign currency is given back as Cash or Bank Transfer only.,Outra moeda só é devolvida em dinheiro ou por transferência.
 "A security deposit is refunded from the stay's deposit (refund_deposit), not from the bill.","O depósito caução é devolvido pelo depósito da estadia (refund_deposit), não pela conta."
 That payment is not on this folio.,Esse pagamento não está neste fólio.
@@ -341,6 +344,14 @@ The price for {0} is above the highest price Kamra accepts ({1}).,O preço de {0
 The price for {0} can have at most 2 decimals.,O preço de {0} pode ter no máximo 2 casas decimais.
 The end date is before the start date.,A data final é anterior à data inicial.
 Room {0},Quarto {0}
+Cancellation fee ({0}),Taxa de cancelamento ({0})
+No-show charge ({0}),Taxa de não comparecimento ({0})
+{0}% of stay,{0}% da estadia
+First Night,primeira noite,fee basis
+Full Stay,estadia completa,fee basis
+Complimentary adjustment,Ajuste de cortesia
+Rate correction,Correção de tarifa
+Bad debt - the company will not pay,Dívida incobrável: a empresa não vai pagar
 Unknown property.,Acomodação desconhecida.
 {0}: pick one of {1}.,{0}: escolha um destes valores: {1}.
 Unknown settings page: {0},Página de configurações desconhecida: {0}
@@ -739,3 +750,21 @@ The property can't be renamed while there are live bookings: the systems connect
 "To free the room of a guest who leaves early, use Check out.","Para liberar o quarto de um hóspede que sai antes, use «Check-out»."
 "The last room of the group: the group's bill is settled here.","É o último quarto do grupo: a fatura do grupo é quitada aqui."
 "The group's bill pays this room. It is settled when its last room leaves.","A fatura do grupo paga este quarto. É quitada quando sai o último."
+"Airbnb inquiry","Consulta do Airbnb"
+"Airbnb inquiry","Consulta do Airbnb"
+"Blacklisted","Na lista negra"
+"Blacklist Reason","Motivo da lista negra"
+"ID Document","Documento de identidade"
+"Address Proof","Comprovante de endereço"
+"Photo","Foto"
+"Visa Type","Tipo de visto"
+"Visa Number","Número do visto"
+"Visa Valid Until","Visto válido até"
+"Visa Document","Documento do visto"
+"Guest Category","Categoria do hóspede"
+"Date of Birth","Data de nascimento"
+"Marketing consent","Consentimento de marketing"
+"Consent changed on","Consentimento alterado em"
+"Consent source","Origem do consentimento"
+"País de residencia","País de residência"
+"País del documento","País do documento"

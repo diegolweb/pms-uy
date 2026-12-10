@@ -3,7 +3,10 @@ no residente con la copia del documento, core caído sin parar a recepción, aju
 aviso cfe.updated, bloque CFE del folio, el descuento de la estancia repartido por noches (HR-235) y la seña cobrada
 antes de la llegada, con su recibo y sin CFE hasta el check-in (HR-125)."""
 
+import base64
+import io
 import json
+import os
 import uuid
 from decimal import Decimal
 from unittest.mock import patch
@@ -13,6 +16,7 @@ import frappe
 from frappe.utils import add_days
 from kamra import api as kamra_api
 from kamra import checkin as kamra_checkin
+from kamra.authz import act_as
 from kamra.tests.audit_fixtures import (
 	AuditTestCase,
 	d,
@@ -22,6 +26,7 @@ from kamra.tests.audit_fixtures import (
 	make_room,
 	make_room_type,
 )
+from PIL import Image
 
 from kamra_uy.fiscal import api, connector, forfeit, fx, model, sync, texts, webhook
 from kamra_uy.payments.tests.fixtures import CODE, PROP, SECRET, gateway_settings, make_uy_property, signed
@@ -584,6 +589,59 @@ class TestTheCopyAndTheInvoice(FiscalCase):
 		self.assertEqual(len(self.documents(res)), 3)
 		[close] = [t for t in self.documents(res, kind="Reconcile") if t.purpose == "Close"]
 		self.assertEqual((close.status, close.error or ""), ("Not needed", ""))
+
+	def photographed(self):
+		"""Un no residente en casa con la foto de su documento, sacada en recepción, y la dirección de la foto."""
+		res = self.stay(copy=False)
+		return res, self.photograph(res)
+
+	def photograph(self, res) -> str:
+		out = io.BytesIO()
+		Image.new("RGB", (60, 40), tuple(os.urandom(3))).save(out, "PNG")  # cada foto, distinta
+		with act_as(self.staff("Front Desk")):
+			kamra_api.upload_id_document(res.name, "data:image/png;base64," + base64.b64encode(out.getvalue()).decode())
+		url = frappe.db.get_value("Reservation", res.name, "id_document")
+		self.addCleanup(lambda path: os.path.exists(path) and os.remove(path), frappe.get_site_path(url.lstrip("/")))
+		return url
+
+	@staticmethod
+	def staff(role: str) -> str:
+		return ensure_user(f"ut.copia.{role.lower().replace(' ', '')}@example.com", [role])
+
+	def test_the_copy_stays_with_the_invoice_whoever_issues_it(self):
+		# HR-470c: finanzas no baja la foto de la reserva, pero la factura que reintenta se queda con su copia
+		res, url = self.photographed()
+		[task, *_] = frappe.get_all(connector.DOCTYPE, {"reservation": res.name, "kind": "Reconcile"}, pluck="name")
+		frappe.db.set_value(connector.DOCTYPE, task, "status", "Needs attention")
+		finance = self.staff("Finance")
+		with act_as(finance):
+			api.retry(task)
+			self.assertEqual(frappe.session.user, finance)
+		[cfe] = [c for c in self.documents(res) if c.document_copy]
+		self.assertEqual((cfe.document_copy, cfe.owner), (url, finance))
+		self.assertTrue(frappe.db.exists("File", {"file_url": url, "attached_to_doctype": connector.DOCTYPE,
+		                                          "attached_to_name": cfe.name}))
+
+		self.assertNotEqual(self.photograph(res), url)
+		frappe.db.after_commit.run()  # ahí borra Frappe del disco lo que ya no cuelga de nada
+		self.assertTrue(os.path.exists(frappe.get_site_path(url.lstrip("/"))))
+
+	def test_finance_sees_the_copy_of_an_invoice_and_the_other_roles_do_not(self):
+		from frappe.core.doctype.file.utils import find_file_by_url
+
+		def who(url):
+			seen = set()
+			for role in ("Front Desk", "Finance", "Night Auditor", "Revenue Manager", "Housekeeping"):
+				with act_as(self.staff(role)):
+					if find_file_by_url(url):
+						seen.add(role)
+			return seen
+
+		res, url = self.photographed()
+		self.assertEqual(who(url), {"Front Desk"})
+		connector.process_reservation(res.name)
+		self.assertEqual([c.document_copy for c in self.documents(res) if c.document_copy], [url])
+		self.assertEqual(who(url), {"Front Desk", "Finance"})
 
 	def leave_with_the_copy_kept(self, res) -> None:
 		frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)

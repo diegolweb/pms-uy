@@ -15,6 +15,7 @@ from frappe.utils import cint, date_diff
 from kamra.authz import act_as
 from kamra.booking_slugs import resolve_public_slug, slugify
 from kamra.install import AGENT_EMAIL
+from kamra.token_limit import rate_limit_token
 
 
 def _room_type_filters(property: str, listing_slug: str | None = None,
@@ -252,19 +253,21 @@ def site_info():
 
 	demo_mode is true only on the seeded demo site (seed_demo sets the
 	`kamra_demo_mode` default), so a real install never advertises the
-	demo login accounts. The running version is public on purpose: it is
-	what a bug report and the login screen quote.
+	demo login accounts. The running version is for whoever signed in (the
+	nav footer, a bug report): to anyone else it only says which known holes to
+	try.
 	"""
 	from kamra import __version__
+	signed_in = frappe.session.user != "Guest"
 	return {
 		"demo_mode": frappe.db.get_default("kamra_demo_mode") == "1",
 		"app": "kamra",
-		"version": __version__,
+		"version": __version__ if signed_in else None,
 		# `bench --site <site> set-config kamra_channel nightly` labels a
 		# channel build so it isn't mistaken for the last stable release;
 		# kamra_build (a short commit id) is optional.
-		"channel": (frappe.conf.get("kamra_channel") or "")[:20] or None,
-		"build": (frappe.conf.get("kamra_build") or "")[:12] or None,
+		"channel": (signed_in and frappe.conf.get("kamra_channel") or "")[:20] or None,
+		"build": (signed_in and frappe.conf.get("kamra_build") or "")[:12] or None,
 		**_brand(),
 		# AGPL §13: the screens link to the corresponding source once the
 		# deployment points them at its published copy with
@@ -336,8 +339,11 @@ def default_property():
 
 
 def _public_locale(property: str) -> dict:
+	"""How the public pages write the property's money. `tax_by_guest`: its
+	country taxes what is charged to a stay by the guest (Uruguay: by their
+	document), so an add-on's tax is only known at the hotel."""
 	from kamra.languages import enabled_codes, public_booking_language
-	from kamra.localization import pack_for, privacy_terms
+	from kamra.localization import asks_residence, pack_for, privacy_terms
 	prop = frappe.get_cached_doc("Property", property)
 	pack = pack_for(property)
 	loc = pack.locale(prop)
@@ -347,6 +353,8 @@ def _public_locale(property: str) -> dict:
 	        "currency": loc.get("currency") or "",
 	        "default_language": public_booking_language(prop.get("booking_language")),
 	        "enabled_languages": enabled_codes(),
+	        "tax_by_guest": asks_residence(pack),
+	        "tax_label": loc.get("tax_label") or "",
 	        **privacy_terms(pack)}
 
 
@@ -742,7 +750,7 @@ def _save_id_image(guest: str, data_url: str,
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=20, seconds=3600)
+@rate_limit(limit=60, seconds=3600)
 def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
                       email: str = "", nationality: str = "",
                       address_line: str = "", city: str = "",
@@ -828,7 +836,8 @@ def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=10, seconds=3600)
+@rate_limit(limit=60, seconds=3600)
+@rate_limit_token(10)
 def precheckin_upload_id(token: str, data: str):
 	"""The guest photographs their ID during pre-arrival check-in.
 
@@ -936,7 +945,7 @@ def request_guest_laundry(token: str, notes: str = "", express: int = 0):
 			"express": 1 if int(express or 0) else 0,
 			"notes": (notes or "").strip()[:200] or None,
 		})
-		doc.insert()
+		doc.insert(ignore_permissions=True)
 
 	from kamra.savings import log_action
 	log_action(
@@ -1285,7 +1294,7 @@ def _kept_booking(res) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=10, seconds=3600)
+@rate_limit(limit=20, seconds=3600)
 @_retry_lost_race
 def book(property: str, room_type: str, check_in_date: str,
          check_out_date: str, guest_name: str, phone: str,
@@ -1544,7 +1553,8 @@ def book(property: str, room_type: str, check_in_date: str,
 
 
 @frappe.whitelist(allow_guest=True)
-@rate_limit(limit=240, seconds=3600)
+@rate_limit(limit=1200, seconds=3600)
+@rate_limit_token(240)
 def booking_status(token: str) -> dict:
 	"""What the booking page shows a guest back from paying: the state of
 	their booking and, while it is still held, the link to pay its deposit.
@@ -1588,7 +1598,7 @@ def booking_status(token: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=10, seconds=3600)
+@rate_limit(limit=20, seconds=3600)
 def booking_payment_link(token: str, return_url: str = "") -> dict:
 	"""A link to pay the deposit of a booking still held for it: the folio's
 	own link when it is for what is left of the deposit, else a new one."""

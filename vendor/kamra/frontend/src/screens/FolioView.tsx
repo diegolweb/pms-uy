@@ -414,8 +414,9 @@ export default function FolioView() {
       call<InvoiceData>("kamra.api.folio_invoice", { folio: name })
         .then((d) => {
           setData(d)
-          // the balance prefill is home money; a foreign amount is typed in
-          setPayment((p) => ({ ...p, amount: p.currency ? "" : String(d.folio.balance || "") }))
+          // the balance prefill is home money; a foreign amount is typed in. Money in the
+          // guest's favour is not a payment: the amount is left for the desk to type
+          setPayment((p) => ({ ...p, amount: p.currency || !(d.folio.balance > 0) ? "" : String(d.folio.balance) }))
           return d.stay.reservation
             ? call<SiblingFolio[]>("kamra.api.reservation_folios", {
                 reservation: d.stay.reservation,
@@ -620,7 +621,7 @@ export default function FolioView() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between print:hidden">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden">
         <Link
           to="/billing"
           className="inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-800"
@@ -628,7 +629,7 @@ export default function FolioView() {
           <ArrowLeft className="size-4" aria-hidden />
           {t("Billing")}
         </Link>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {siblings.length > 1 && (
             <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-100 p-1">
               {siblings.map((s) => {
@@ -959,7 +960,7 @@ export default function FolioView() {
 
       {stay.reservation && (
         <div className="mb-4 print:hidden">
-          <LinkedRecords doctype="Reservation" name={stay.reservation} />
+          <LinkedRecords doctype="Reservation" name={stay.reservation} refresh={data} />
         </div>
       )}
 
@@ -1362,7 +1363,9 @@ export default function FolioView() {
                     </div>
                   )
                 })()}
-                <table className="mb-5 w-full text-sm">
+                {/* narrow screens scroll the lines sideways under their Void and Move, which stay in view */}
+                <div className="mb-5 overflow-x-auto print:overflow-visible">
+                <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-zinc-200 text-left text-xs font-medium uppercase tracking-wider text-zinc-500">
                       {open && (
@@ -1380,7 +1383,7 @@ export default function FolioView() {
                       {taxed && <th className="py-2 pr-3 text-right">{taxLabel()} {cur()}</th>}
                       <th className="py-2 text-right">{t("Total {cur}", { cur: cur() })}</th>
                       {editable && (
-                        <th className="py-2 pl-3 print:hidden" aria-label={t("Actions")} />
+                        <th className="sticky right-0 bg-white py-2 pl-3 print:hidden" aria-label={t("Actions")} />
                       )}
                     </tr>
                   </thead>
@@ -1437,7 +1440,7 @@ export default function FolioView() {
                           {taxed && <td className="py-2 pr-3 text-right">{inr(c.gst_amount)}</td>}
                           <td className="py-2 text-right font-medium">{inr(c.total)}</td>
                           {editable && (
-                            <td className="relative whitespace-nowrap py-2 pl-3 text-right print:hidden">
+                            <td className="sticky right-0 bg-white py-2 pl-3 text-right print:hidden sm:whitespace-nowrap">
                               {c.charge_type !== "Allowance" && !voided &&
                                 (voidFor === c.name ? (
                                   <span className="mr-1.5 inline-flex items-center gap-1">
@@ -1508,6 +1511,7 @@ export default function FolioView() {
                     })}
                   </tbody>
                 </table>
+                </div>
               </>
             )
           })()}

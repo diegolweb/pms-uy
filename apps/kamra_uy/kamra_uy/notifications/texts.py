@@ -544,3 +544,71 @@ MODIFICADA = {
 	"ahora": "Ahora",
 	"queda": "Cómo queda",
 }
+
+
+# HR-473 (la dirección, 10-12: «1: los totales · 2: También a las OTAs»), los textos NUEVOS del correo «Información de tu
+# reserva» (el botón «Enviar información de la reserva» del panel: kamra_uy.notifications.resumen). Como PAGO, aparte de
+# los aprobados (TEXTOS): fuente «HR-473», D-HR-48 (no esperan su OK; se listan para su tanda de textos). «{hotel}», el
+# nombre de la Property; «{canal}», la plataforma de la reserva (o «plataforma»). El hotel solo ofrece desayuno, gratis en
+# todas las habitaciones: «desayuno» se dice siempre y nunca otro régimen. El resto (referencia, llegada, salida, noches,
+# habitación, huéspedes, total, pagado, pendiente, horario, cancelación, contacto, ayuda, despedida), el de TEXTOS y PAGO.
+RESUMEN_FUENTE = "HR-473"
+RESUMEN = {
+	"es": {
+		"asunto": "Información de tu reserva en {hotel}",
+		"titulo": "Información de tu reserva",
+		"intro": "Te enviamos la información actualizada de tu reserva. Estos son los datos de tu estadía.",
+		"estado": "Estado",
+		"estados": {"Pending Payment": "Pendiente de pago", "Confirmed": "Confirmada", "Checked In": "En curso",
+		            "Checked Out": "Finalizada", "Cancelled": "Cancelada", "No Show": "No presentada"},
+		"guardada": "Guardada hasta",
+		"guardada_hasta": "{fecha} a las {hora}",
+		"comidas": "Comidas",
+		"desayuno": "Desayuno incluido",
+		"llegada_estimada": "Hora estimada de llegada",
+		"pendiente_hotel": "Pendiente en el hotel",
+		"a_favor": "A tu favor",
+		"nota_grupo": "La estadía se factura a la cuenta del grupo.",
+		"nota_plataforma": "La estadía la cobró {canal}.",
+		"plataforma": "la plataforma",
+		"pedir_enlace": "Si quieres pagarlo ahora, pídenos el enlace.",
+	},
+	"pt": {
+		"asunto": "Informações da sua reserva no {hotel}",
+		"titulo": "Informações da sua reserva",
+		"intro": "Enviamos as informações atualizadas da sua reserva. Estes são os dados da sua estadia.",
+		"estado": "Situação",
+		"estados": {"Pending Payment": "Pagamento pendente", "Confirmed": "Confirmada", "Checked In": "Em andamento",
+		            "Checked Out": "Concluída", "Cancelled": "Cancelada", "No Show": "Não comparecimento"},
+		"guardada": "Reservada até",
+		"guardada_hasta": "{fecha} às {hora}",
+		"comidas": "Refeições",
+		"desayuno": "Café da manhã incluído",
+		"llegada_estimada": "Horário previsto de chegada",
+		"pendiente_hotel": "A pagar no hotel",
+		"a_favor": "A seu favor",
+		"nota_grupo": "A estadia é faturada na conta do grupo.",
+		"nota_plataforma": "Quem cobrou a estadia foi {canal}.",
+		"plataforma": "a plataforma",
+		"pedir_enlace": "Se quiser pagar agora, é só pedir o link para nós.",
+	},
+	"en": {
+		"asunto": "Your booking details at {hotel}",
+		"titulo": "Your booking details",
+		"intro": "Here is the latest information about your booking. These are the details of your stay.",
+		"estado": "Status",
+		"estados": {"Pending Payment": "Awaiting payment", "Confirmed": "Confirmed", "Checked In": "In progress",
+		            "Checked Out": "Completed", "Cancelled": "Cancelled", "No Show": "No-show"},
+		"guardada": "Held until",
+		"guardada_hasta": "{fecha} at {hora}",
+		"comidas": "Meals",
+		"desayuno": "Breakfast included",
+		"llegada_estimada": "Estimated arrival time",
+		"pendiente_hotel": "To pay at the hotel",
+		"a_favor": "In your favour",
+		"nota_grupo": "The stay is billed to the group's account.",
+		"nota_plataforma": "The stay was charged by {canal}.",
+		"plataforma": "the platform",
+		"pedir_enlace": "If you would like to pay it now, ask us for the link.",
+	},
+}

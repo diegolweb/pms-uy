@@ -12,6 +12,8 @@ import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
 PACKAGE = Path(__file__).resolve().parents[2] / "kamra_uy"
 REPO = PACKAGE.parents[2]
 PATCH = "kamra_uy.patches.v1_0.quita_apertura"
@@ -43,6 +45,8 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         "kamra.public_api.booking_status": "kamra_uy.booking.residence.booking_status",
         "kamra.public_api.search_stay": "kamra_uy.booking.stay_search.search_stay",
         "kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",
+        # HR-470: la clave de API personal que no caduca, cerrada.
+        "kamra.api.my_connector_credentials": "kamra_uy.closed.my_connector_credentials",
         # HR-377: la web comprueba un vale (cupón) antes de reservar.
         "kamra.public_api.check_voucher": "kamra_uy.booking.voucher.check_voucher",
         # HR-413: el pago que registra recepción, y su correo al huésped.
@@ -54,13 +58,18 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         "kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",
         # HR-430: el correo con que recepción inicia una conversación, con la marca.
         "kamra.guest_contact.start_email": "kamra_uy.notifications.contacto.start_email",
+        # HR-473: «Enviar información de la reserva», con la marca y las cifras de la cuenta.
+        "kamra.api.email_booking_summary": "kamra_uy.notifications.resumen.email_booking_summary",
+        # HR-476: «Reenviar confirmación de pago», el correo «pago» de su último cobro, con la marca.
+        "kamra.payment_receipt.email_payment_receipt": "kamra_uy.notifications.reenvio.email_payment_receipt",
     }
 
 
-def test_el_formulario_de_alojamiento_de_kamra_queda_cerrado_por_todas_las_vias() -> None:
+@pytest.mark.parametrize("cerrada", ["kamra.public_api.hosting_enquiry", "kamra.api.my_connector_credentials"])
+def test_lo_que_el_hotel_cierra_queda_cerrado_por_todas_las_vias(cerrada: str) -> None:
     # HR-374: el borde niega su ruta, pero el `cmd` de Frappe la alcanza por cualquier ruta; su sustituta existe y NO
     # está en la lista blanca, así que Frappe contesta 403 sin ejecutarla.
-    target = _hooks()["override_whitelisted_methods"]["kamra.public_api.hosting_enquiry"]
+    target = _hooks()["override_whitelisted_methods"][cerrada]
     module, name = target.rsplit(".", 1)
     tree = ast.parse((PACKAGE.parent / Path(*module.split("."))).with_suffix(".py").read_text())
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}

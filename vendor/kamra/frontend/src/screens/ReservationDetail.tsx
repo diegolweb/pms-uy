@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { photoMissingNotice } from "../lib/groupCheckIn"
 import { useRealtime } from "../lib/realtime"
 import {
   BedDouble,
   CalendarDays,
+  Check,
   CircleCheck,
   Clock,
   CreditCard,
@@ -12,6 +13,7 @@ import {
   FileText,
   LogIn,
   LogOut,
+  Mail,
   RotateCcw,
   ShieldCheck,
   Star,
@@ -24,8 +26,10 @@ import {
   acceptBookingRequest,
   confirmPendingReservation,
   amendStayConfirmed,
+  bookingSummaryRecipient,
   call,
   declineBookingRequest,
+  emailBookingSummary,
   idDocumentImage,
   promoteWaitlist,
   reservationDetail,
@@ -34,7 +38,7 @@ import {
   type ReservationDetail as Detail,
 } from "../lib/api"
 import { IdDocumentField } from "../components/IdDocumentField"
-import { serverError, updateResource, type Row } from "../lib/resource"
+import { serverError, type Row } from "../lib/resource"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import CancelPanel from "../components/CancelPanel"
@@ -166,6 +170,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
   const [img, setImg] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     setImg(null)
@@ -204,7 +209,45 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
       }
     >
       <dl className="mb-3 grid grid-cols-2 gap-3">
-        <Field label={translate("Pre-check-in")} value={d.precheckin_status && translate(d.precheckin_status)} />
+        <Field
+          label={translate("Pre-check-in")}
+          value={
+            <>
+              {(d.precheckin_status && translate(d.precheckin_status)) || "-"}
+              {/* the same link, for the same people and stays, as on Today; the
+                  server only sends the token to who may send it */}
+              {d.status === "Confirmed" && d.precheckin_status !== "Submitted" && d.precheckin_token && (
+                <button
+                  type="button"
+                  className="ml-2 font-medium text-brand-700 hover:underline"
+                  onClick={() => {
+                    navigator.clipboard
+                      .writeText(`${window.location.origin}/checkin/${d.precheckin_token}`)
+                      .then(() => {
+                        setCopied(true)
+                        setTimeout(() => setCopied(false), 2500)
+                      })
+                      .catch(() => {})
+                  }}
+                  title={
+                    d.booker?.contact_preference === "Booker" && d.booker.name
+                      ? translate("Copy the self check-in link - send to the booker, {name}{phone}", {
+                          name: d.booker.name,
+                          phone: d.booker.phone ? ` (${d.booker.phone})` : "",
+                        })
+                      : d.booker?.contact_preference === "Both" && d.booker.name
+                        ? translate("Copy the self check-in link - send to the guest and the booker ({name})", {
+                            name: d.booker.name,
+                          })
+                        : translate("Copy the self check-in link - send to the guest")
+                  }
+                >
+                  {copied ? translate("Copied") : translate("copy check-in link")}
+                </button>
+              )}
+            </>
+          }
+        />
         <Field label={translate("ID captured by")} value={d.id_document_source} />
       </dl>
 
@@ -246,6 +289,92 @@ function todayLocal() {
   const m = String(d.getMonth() + 1).padStart(2, "0")
   const day = String(d.getDate()).padStart(2, "0")
   return `${y}-${m}-${day}`
+}
+
+/*  "Send booking details" (HR-473): one email to the guest on the booking with
+    its state, dates and money as this drawer shows them now
+    (kamra.api.email_booking_summary). Never sent on opening the booking: only
+    on a click. Enabled only when the booking can be sent - its state and the
+    guest's email (kamra.api.booking_summary_recipient) - with the reason in
+    view when not; once sent it says where. `version` re-asks when the state
+    or the guest changes. Its note takes a line of its own at the row's end. */
+export function SendBookingDetails(props: { reservation: string; version: string }) {
+  const [to, setTo] = useState<string | null | undefined>(undefined)
+  const [reason, setReason] = useState<string | null>(null)
+  const [sentTo, setSentTo] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const sending = useRef(false)
+
+  useEffect(() => {
+    let live = true
+    setSentTo(null)
+    setError(null)
+    bookingSummaryRecipient(props.reservation).then(
+      (r) => {
+        if (!live) return
+        setTo(r.email || null)
+        setReason(r.reason || null)
+      },
+      (e) => {
+        if (!live) return
+        setTo(null)
+        setReason(null)
+        setError(serverError(e))
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [props.reservation, props.version])
+
+  async function send() {
+    if (sending.current) return // a second click while it sends never sends it twice
+    sending.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      const r = await emailBookingSummary(props.reservation)
+      setSentTo(r.sent_to)
+    } catch (e) {
+      setError(serverError(e))
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
+  }
+
+  const note = error
+    ? translate(error)
+    : sentTo
+      ? translate("Sent to {email}", { email: sentTo })
+      : reason
+        ? translate(reason)
+        : null
+  return (
+    <>
+      <Button
+        variant="outline"
+        data-testid="send-booking-details"
+        disabled={busy || !to}
+        title={to ? translate("Send to {email}", { email: to }) : (note ?? undefined)}
+        onClick={send}
+      >
+        {sentTo ? <Check className="size-4" aria-hidden /> : <Mail className="size-4" aria-hidden />}
+        {busy ? translate("Sending…") : translate("Send booking details")}
+      </Button>
+      {note && (
+        <p
+          role={error ? "alert" : "status"}
+          className={
+            "order-last basis-full text-xs " + (error ? "text-rose-700" : sentTo ? "text-emerald-700" : "text-zinc-500")
+          }
+        >
+          {note}
+        </p>
+      )}
+    </>
+  )
 }
 
 export default function ReservationDetail({
@@ -483,6 +612,7 @@ export default function ReservationDetail({
           deposit={d.deposit}
           guestPhone={d.guest?.phone}
           virtualCard={d.collection?.collector === "Virtual card" ? d.collection.channel || translate("The OTA") : null}
+          paymentReceipt
           onChanged={() => {
             refresh()
             reload()
@@ -640,7 +770,7 @@ export default function ReservationDetail({
         >
           <dl className="grid grid-cols-2 gap-3">
             <Field label={translate("Room type")} value={d.room_type_name ?? d.room_type} />
-            <Field label={translate("Room")} value={d.room_number ?? d.room ?? "Unassigned"} />
+            <Field label={translate("Room")} value={d.room_number ?? d.room ?? translate("Unassigned")} />
             {d.meal_plan && <Field label={translate("Meal plan")} value={d.meal_plan_name || d.meal_plan} />}
             {d.rate_plan && <Field label={translate("Rate plan")} value={d.rate_plan} />}
           </dl>
@@ -745,8 +875,8 @@ export default function ReservationDetail({
             disabled={busy}
             onClick={() =>
               act(() =>
-                updateResource("Reservation", name, {
-                  special_requests: req,
+                call("kamra.api.save_special_requests", {
+                  reservation: name, special_requests: req,
                 }),
               )
             }
@@ -839,13 +969,15 @@ export default function ReservationDetail({
           <p className="font-semibold">{translate("Cancelled - ")}{d.cancellation.number}
           </p>
           <p className="mt-0.5">
-            {d.cancellation.reason}
+            {/* the reason is one of the cancel form's choices; the moment, as every date of the desk */}
+            {d.cancellation.reason ? translate(d.cancellation.reason) : ""}
             {d.cancellation.fee > 0
               ? translate(" · fee {v0}", { v0: String(inr(d.cancellation.fee)) })
               : translate(" · no fee")}
-            {d.cancellation.cancelled_on
-              ? ` · ${d.cancellation.cancelled_on}`
-              : ""}
+            {(() => {
+              const at = momentParts(d.cancellation.cancelled_on, lang)
+              return at ? ` · ${translate("{date} at {time}", at)}` : ""
+            })()}
           </p>
           <Link
             to={`/cancelled/${encodeURIComponent(name)}`}
@@ -967,6 +1099,10 @@ export default function ReservationDetail({
             {reinstated.map((w) => <p key={w}>{w}</p>)}
           </div>
         )}
+        <SendBookingDetails
+          reservation={name}
+          version={`${d.status}|${d.guest?.name ?? ""}|${d.guest?.email ?? ""}`}
+        />
         <Link
           to={`/grc/${encodeURIComponent(name)}`}
           onClick={onClose}

@@ -18,10 +18,10 @@ import { Download,
   XCircle,
 } from "lucide-react"
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom"
-import { call, guestSearch, setGuestBlacklist, type GuestHit } from "../lib/api"
+import { call, guestSearch, saveGuestProfile, setGuestBlacklist, type GuestHit } from "../lib/api"
 import { reservationPath } from "../lib/routing"
 import { useAuth } from "../lib/auth"
-import { serverError, updateResource } from "../lib/resource"
+import { serverError } from "../lib/resource"
 import type { ShellContext } from "../AppShell"
 import EditableNationality from "../components/EditableNationality"
 import StartConversationDialog from "../components/StartConversationDialog"
@@ -424,7 +424,7 @@ export default function GuestJourney() {
   async function saveField(patch: Record<string, unknown>) {
     setBusy(true)
     try {
-      await updateResource("Guest", guest.name, patch)
+      await saveGuestProfile(guest.name, patch)
       load()
     } finally {
       setBusy(false)

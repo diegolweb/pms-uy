@@ -434,3 +434,18 @@ describe("Refund through the gateway on the folio", () => {
     assert.equal(server.refundAsks.length, 1)
   })
 })
+
+describe("Record a payment (HR, J2-2)", () => {
+  const amountOf = (page) =>
+    page.getByText("Record a payment", { exact: true })
+      .locator("xpath=ancestor::*[.//input[@type='number']][1]").locator("input[type=number]").first()
+
+  test("it proposes what is owed, and nothing when the guest has money in their favour", async () => {
+    const owes = new Server()  // 2,000 charged, 1,650.50 paid
+    assert.equal(await amountOf(await opened(owes)).inputValue(), "349.5")
+    const credit = new Server()
+    credit.payments = [{ payment_kind: "Payment", posting_date: "2026-11-18", mode: "Cash", amount: 2050, reference: null }]
+    // -50 typed in made «Record» refuse it: "The amount must be positive."
+    assert.equal(await amountOf(await opened(credit)).inputValue(), "")
+  })
+})

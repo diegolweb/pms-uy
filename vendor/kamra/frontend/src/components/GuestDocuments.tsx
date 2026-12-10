@@ -7,8 +7,8 @@
 
 import { useEffect, useRef, useState } from "react"
 import { Camera, FileX2, ImageOff, ShieldCheck, Trash2, Upload, UserRound } from "lucide-react"
-import { guestFile, idDocumentImage, removeGuestFile, saveGuestFile, type GuestFileKind } from "../lib/api"
-import { serverError, updateResource } from "../lib/resource"
+import { guestFile, idDocumentImage, removeGuestFile, saveGuestFile, saveGuestProfile, type GuestFileKind } from "../lib/api"
+import { serverError } from "../lib/resource"
 import { findCountry, useCountries } from "../lib/countries"
 import { useT, t as translate } from "../lib/i18n"
 import { useLocale } from "../lib/money"
@@ -84,7 +84,7 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
     }
     setBusy(true)
     try {
-      await updateResource("Guest", guestId, {
+      await saveGuestProfile(guestId, {
         id_type: type, id_number: number, id_place_of_issue: place,
         id_issue_date: issued || null, id_expiry_date: expires || null,
         ...(countryField ? { [countryField]: picked || null } : {}),

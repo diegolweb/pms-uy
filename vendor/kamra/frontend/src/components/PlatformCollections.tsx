@@ -10,7 +10,7 @@ import {
 } from "../lib/api"
 import { reservationPath } from "../lib/routing"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
-import { cur, moneyLocale } from "../lib/money"
+import { cur, fmtAmount } from "../lib/money"
 import { momentParts } from "../lib/localDates"
 import { useT } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
@@ -21,9 +21,8 @@ import { cn } from "../lib/utils"
 const LIST_ROLES = ["Front Desk", "Hotel Admin", "System Manager", "Administrator", "Kamra Agent"]
 const SHOWN = 8
 
-// whole amounts, as the drawer and the requests inbox show them
-const money = (n: number) =>
-  cur() + Number(n || 0).toLocaleString(moneyLocale(), { maximumFractionDigits: 0 })
+// money owed or owed back, to the cent, as the booking, the folio and check-out say it
+const money = (n: number) => cur() + fmtAmount(n || 0)
 
 const PILL: Record<PlatformCollectionState, string> = {
   // a refund is owed to someone, not a debt: the information blue

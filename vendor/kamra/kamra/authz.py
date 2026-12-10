@@ -5,6 +5,8 @@ for staff restricted to some properties, which properties it may touch."""
 
 import inspect
 import json
+import posixpath
+import re
 from collections.abc import Set
 from contextlib import contextmanager
 from functools import wraps
@@ -117,10 +119,20 @@ def _strict_scope() -> bool:
 	return bool(cint(frappe.conf.get("kamra_strict_property_scope")))
 
 
+# Guests' stays, bills and tills. A role may act on them through one of
+# Kamra's functions (a Permission Type, whose DocPerm row Frappe only accepts
+# with `select`) without reading them: that `select` must list nothing, or it
+# names every guest and filters by any field.
+_NOT_LISTED_BY_SELECT = ("Reservation", "Folio", "Cashier Session")
+
+
 def property_query_conditions(user: str | None = None, doctype: str | None = None) -> str:
-	"""permission_query_conditions hook for property-linked doctypes. Only
-	under strict scope: a user without Property permissions then lists none,
-	not every hotel. Otherwise Frappe's own User Permissions apply as before."""
+	"""permission_query_conditions hook for property-linked doctypes. Under
+	strict scope a user without Property permissions lists none, not every
+	hotel; otherwise Frappe's own User Permissions apply as before. Whoever
+	holds only `select` on a stay, a bill or a till lists none either."""
+	if doctype in _NOT_LISTED_BY_SELECT and frappe.only_has_select_perm(doctype, user=user):
+		return "1=0"
 	if not _strict_scope() or not doctype:
 		return ""
 	allowed = restricted_properties(user)
@@ -299,6 +311,103 @@ def guest_has_permission(doc, ptype: str | None = None, user: str | None = None,
 	props = set(frappe.get_all("Reservation", filters={"guest": doc.name},
 	                           pluck="property", distinct=True))
 	return not props or bool(props & allowed)
+
+
+# The permission that opens a guest's private files on screen, by the record
+# they hang from (api.id_document_image, guest_documents.guest_file). A file
+# attached to another document follows that document: the copy of an ID kept
+# with an invoice, as its proof, is for who reads the invoice, finance included.
+_GUEST_FILES = {"Reservation": "handle_stays", "Guest": "handle_guests"}
+
+
+def file_has_permission(doc, ptype: str | None = None, user: str | None = None,
+                        debug: bool = False) -> bool:
+	"""has_permission hook for File, on top of Frappe's own: reading a stay or
+	a guest is not enough to download their ID scans, signatures and photos.
+	Frappe's download does not ask this hook: GuestFiles does."""
+	needs = _GUEST_FILES.get(doc.attached_to_doctype)
+	if not needs or not doc.is_private:
+		return True
+	return bool(frappe.has_permission(doc.attached_to_doctype, needs, user=user or frappe.session.user,
+	                                  ignore_share_permissions=True))
+
+
+class GuestFiles:
+	"""Mixed into Frappe's File (hooks.extend_doctype_class). /private/files/...
+	and download_file ask only is_downloadable, which goes by reading the record
+	the file hangs from. And whoever may not download a private file must not
+	reach it through a File row of their own (by its address, with or without
+	the site's, or only by its name) nor make it public."""
+
+	def is_downloadable(self):
+		return bool(super().is_downloadable() and file_has_permission(self, "read"))
+
+	def validate_private_file_access(self):  # on insert, and when the address changes
+		super().validate_private_file_access()
+		if self.file_url or not self.content:
+			self._refuse_unless_downloadable(self._private_url())
+
+	def validate(self):
+		if self.get_doc_before_save() and any(map(self.has_value_changed, ("file_url", "file_name", "is_private"))):
+			self._refuse_unless_downloadable(self._private_url())
+		super().validate()
+
+	def handle_is_private_changed(self):
+		# making it public moves whatever private file has that name
+		if self.get_doc_before_save() and not cint(self.is_private) and self.file_url:
+			self._refuse_unless_downloadable("/private/files/" + self.file_url.split("/")[-1])
+		super().handle_is_private_changed()
+
+	def _private_url(self) -> str | None:
+		"""The address of the private file this row opens (File.get_full_path)."""
+		url = self.file_url or (f"/private/files/{self.file_name}" if cint(self.is_private) else "")
+		if self.is_folder or "/files/" not in url:
+			return None
+		path = re.sub(r"^https?://[^/]*", "", url)
+		if ".." in path.split("/"):
+			raise frappe.PermissionError
+		path = re.sub("/+", "/", posixpath.normpath(path))
+		return path if path.startswith("/private/files/") else None
+
+	def _refuse_unless_downloadable(self, url: str | None):
+		rows = url and frappe.get_all("File", filters={"file_url": url, "is_private": 1}, pluck="name")
+		if rows and not any(frappe.get_doc("File", name).is_downloadable() for name in rows):
+			raise frappe.PermissionError
+
+
+@frappe.whitelist()
+def zip_files(files: str):
+	"""Frappe's zip of several files, with only the ones the user may download."""
+	from frappe.core.api.file import zip_files as zip_them
+	names = [f for f in frappe.parse_json(files) if isinstance(f, str)]
+	return zip_them(frappe.as_json([f for f in names if frappe.get_doc("File", f).is_downloadable()]))
+
+
+def restricted_out_of_history(doc, method: str | None = None) -> bool:
+	"""Version's before_insert: Frappe's form hands a booking's history to anyone
+	who reads the booking, so what only an administrator reads in it (permlevel:
+	the pre-check-in link, the signature, the key cards, the ID scan) is not
+	written there. True when something was taken out."""
+	if doc.ref_doctype != "Reservation":
+		return False
+	data = frappe.parse_json(doc.data or "{}")
+	hidden = {df.fieldname for df in frappe.get_meta(doc.ref_doctype).fields if df.permlevel}
+	kept = [c for c in data.get("changed") or [] if c[0] not in hidden]
+	if len(kept) == len(data.get("changed") or []):
+		return False
+	doc.data = frappe.as_json({**data, "changed": kept}, indent=None, separators=(",", ":"))
+	return True
+
+
+@frappe.whitelist(methods=["POST"])
+def make_communication(**kwargs):
+	"""Frappe's free email (any recipient, sender, subject and text, asking only
+	`email` on any one record) goes out from the hotel's own mailbox: only an
+	administrator may write one. Staff write to guests from Kamra's screens."""
+	frappe.only_for(ADMIN)
+	from frappe.core.doctype.communication.email import make
+	kwargs.pop("cmd", None)
+	return make(**kwargs)
 
 
 def itinerary_query_conditions(user: str | None = None, doctype: str | None = None) -> str:

@@ -717,22 +717,52 @@ def context(property: str, channel: str, conversation: str) -> dict:
 		messages, waiting = _ota_messages(facts, ids)
 	else:
 		messages, window, waiting = _wa_messages(facts, ids)
+	conversation = {
+		"channel": facts.channel, "provider": facts.provider,
+		"state": effective_state(row), "mode": mode_for(property, facts.provider),
+		"whatsapp_window_open": window,
+		# the guest's last message has no answer yet: an automatic one does not count (HR-453)
+		"guest_waiting": waiting,
+		"last_staff_reply_at": _iso_local(row.last_staff_reply_at) if row else None,
+		# what the assistant may propose here (kamra.assistant_changes)
+		"changes": assistant_changes().conversation_changes(property, facts),
+	}
+	conversation.update(_listing(facts))
 	return {
-		"conversation": {
-			"channel": facts.channel, "provider": facts.provider,
-			"state": effective_state(row), "mode": mode_for(property, facts.provider),
-			"whatsapp_window_open": window,
-			# the guest's last message has no answer yet: an automatic one does not count (HR-453)
-			"guest_waiting": waiting,
-			"last_staff_reply_at": _iso_local(row.last_staff_reply_at) if row else None,
-			# what the assistant may propose here (kamra.assistant_changes)
-			"changes": assistant_changes().conversation_changes(property, facts),
-		},
+		"conversation": conversation,
 		"messages": messages,
 		"reservation": _stay(property, facts.reservation),
 		# what it already asked the desk for this booking, so it does not ask twice (HR-453)
 		"requests": [r.subject for r in _open_requests(facts.reservation)],
 	}
+
+
+def _listing(facts) -> dict:
+	"""An Airbnb inquiry with no booking (HR-475): the listing the guest
+	writes from, as its room type, with what they picked there ("listing"),
+	and the room types the hotel has listed on that Airbnb channel, with
+	their listing links ("platform_room_types"; absent when Channex could not
+	say). Anything else (Booking.com, Expedia, WhatsApp, a booked Airbnb
+	thread, a listing with no room type): {}, the context as before."""
+	if facts.channel != "ota" or facts.provider != "AirBNB" or facts.reservation:
+		return {}
+	from kamra import channel_messages as cmsg
+	inquiry = cmsg.inquiry_of((facts.get("thread") or {}).get("airbnb_inquiry"))
+	room_type = (inquiry or {}).get("room_type")
+	if not room_type:
+		return {}
+	out = {"listing": {
+		"room_type": room_type,
+		"room_type_name": frappe.db.get_value("Room Type", room_type, "room_type_name") or room_type,
+		"check_in": inquiry.get("check_in"), "check_out": inquiry.get("check_out"),
+		"adults": inquiry.get("adults"), "children": inquiry.get("children"),
+		"infants": inquiry.get("infants"),
+	}}
+	conn = cmsg._connection(facts.property)
+	listed = cmsg.platform_room_types(conn, str(inquiry.get("channel") or "")) if conn else None
+	if listed is not None:
+		out["platform_room_types"] = listed
+	return out
 
 
 def _open_requests(reservation: str | None) -> list:

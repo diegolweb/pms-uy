@@ -14,6 +14,7 @@ import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCh
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
+import PaymentReceiptButton from "./PaymentReceiptButton"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 
 
@@ -43,6 +44,8 @@ export default function DepositPanel(props: {
   guestPhone?: string | null
   /** the channel, when its virtual card pays the stay (HR-461g): a card payment here is the card's unless unticked */
   virtualCard?: string | null
+  /** the booking's drawer: "Resend payment confirmation" next to "Send payment link" (HR-476) */
+  paymentReceipt?: boolean
   onChanged: (d: DepositState) => void
 }) {
   const { t } = useT()
@@ -244,16 +247,23 @@ export default function DepositPanel(props: {
         onSent={() => props.onChanged(deposit)}
       />
 
-      {deposit.can_take && !mode && (
+      {(deposit.can_take || props.paymentReceipt) && !mode && (
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => open("record")}>
-            {t("Record payment")}
-          </Button>
-          {loc.integrations.payment_gateways.length > 0 && (
-            <Button variant="outline" onClick={() => open("link")}>
-              <Link2 className="size-4" aria-hidden />
-              {t("Send payment link")}
-            </Button>
+          {deposit.can_take && (
+            <>
+              <Button variant="outline" onClick={() => open("record")}>
+                {t("Record payment")}
+              </Button>
+              {loc.integrations.payment_gateways.length > 0 && (
+                <Button variant="outline" onClick={() => open("link")}>
+                  <Link2 className="size-4" aria-hidden />
+                  {t("Send payment link")}
+                </Button>
+              )}
+            </>
+          )}
+          {props.paymentReceipt && (
+            <PaymentReceiptButton reservation={props.reservation} paid={deposit.paid} due={deposit.due} />
           )}
         </div>
       )}

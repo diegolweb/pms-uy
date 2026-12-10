@@ -24,6 +24,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils import get_datetime, get_system_timezone
 
 from kamra.public_api import _deposit_left, _deposit_link, _guest_folio, _hold_is_live, _res_by_status_token, _return_url
+from kamra.token_limit import rate_limit_token
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import mercadopago
 from kamra_uy.pure.payments import (
@@ -119,7 +120,8 @@ def _core_failed(res, link_id: str, error: CoreError) -> str:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=240, seconds=3600)
+@rate_limit(limit=1200, seconds=3600)
+@rate_limit_token(240)
 def checkout(token: str) -> dict:
 	"""Lo que el paso de pago necesita: si hay tarjeta (y su `public_key` de Mercado Pago), el importe, la moneda y
 	hasta cuándo se guarda la habitación. `code` solo si no se puede pagar (hold_expired, link_not_payable,
@@ -198,7 +200,7 @@ def _failed(code: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=20, seconds=3600)
+@rate_limit(limit=40, seconds=3600)
 def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = "", payer_email: str = "",
         identification_type: str = "", identification_number: str = "", device_id: str = "",
         charge_amount: str = "", charge_currency: str = "") -> dict:
@@ -245,7 +247,7 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=10, seconds=3600)
+@rate_limit(limit=20, seconds=3600)
 def wallet(token: str, return_url: str = "") -> dict:
 	"""La dirección de Mercado Pago para pagar con el saldo de la cuenta lo que falta de la reserva.
 

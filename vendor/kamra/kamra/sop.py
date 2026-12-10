@@ -467,8 +467,12 @@ def group_for_charge(charge_type: str, description: str = "") -> str:
 	return CHARGE_GROUPS.get(charge_type or "", "Extras")
 
 
-def format_money(symbol: str, amount: float) -> str:
-	return f"{symbol}{flt(amount):,.2f}"
+def format_money(symbol: str, amount: float, locale: str | None = None) -> str:
+	"""The symbol and the amount with the separators of the context's
+	money_locale, as the screen around the tip writes money."""
+	from kamra.localization import format_amount
+
+	return f"{symbol}{format_amount(flt(amount), locale)}"
 
 
 def evaluate_checkout_step(step: dict, context: dict) -> dict:
@@ -479,6 +483,7 @@ def evaluate_checkout_step(step: dict, context: dict) -> dict:
 	"""
 	key = (step.get("step_key") or "").strip()
 	symbol = context.get("currency_symbol") or ""
+	locale = context.get("money_locale")
 	blockers = context.get("blockers") or []
 	totals = context.get("totals") or {}
 	deposit = context.get("deposit") or {}
@@ -503,15 +508,15 @@ def evaluate_checkout_step(step: dict, context: dict) -> dict:
 		n_folios = len(context.get("folios") or [])
 		tip = _("Review {0} open folio(s). Total charges {1}, paid {2}.").format(
 			n_folios,
-			format_money(symbol, totals.get("charges") or 0),
-			format_money(symbol, totals.get("paid") or 0),
+			format_money(symbol, totals.get("charges") or 0, locale),
+			format_money(symbol, totals.get("paid") or 0, locale),
 		)
 		state = "done" if n_folios else "todo"
 
 	elif key == "verify_restaurant":
 		if restaurant:
 			tip = _("Confirm {0} in restaurant / minibar charges with the guest.").format(
-				format_money(symbol, restaurant))
+				format_money(symbol, restaurant, locale))
 			state = "todo"
 		else:
 			tip = _("No restaurant or minibar charges on this stay.")
@@ -520,11 +525,11 @@ def evaluate_checkout_step(step: dict, context: dict) -> dict:
 	elif key == "check_damages":
 		if damages:
 			tip = _("Damage / withhold of {0} is already on the bill: confirm with the guest.").format(
-				format_money(symbol, damages))
+				format_money(symbol, damages, locale))
 			state = "done"
 		elif dep_held > 0.009 and dep_bal > 0.009:
 			tip = _("Security deposit {0} is held ({1} refundable). Check the room; withhold damage or refund.").format(
-				format_money(symbol, dep_held), format_money(symbol, dep_bal))
+				format_money(symbol, dep_held, locale), format_money(symbol, dep_bal, locale))
 			state = "todo"
 		elif dep_held > 0.009 and dep_bal <= 0.009:
 			tip = _("Deposit is fully applied or refunded: nothing left to withhold.")
@@ -537,7 +542,7 @@ def evaluate_checkout_step(step: dict, context: dict) -> dict:
 		if discounts:
 			# discounts are negative amounts
 			tip = _("Confirm discount / voucher / allowance lines totaling {0}.").format(
-				format_money(symbol, discounts))
+				format_money(symbol, discounts, locale))
 			state = "todo"
 		else:
 			tip = _("No discount or voucher lines on the folio.")
@@ -561,15 +566,15 @@ def evaluate_checkout_step(step: dict, context: dict) -> dict:
 	elif key == "collect_settle":
 		city_amt = flt(totals.get("city_ledger_eligible") or 0)
 		if owed > 0.009:
-			tip = _("Collect {0} before departure.").format(format_money(symbol, owed))
+			tip = _("Collect {0} before departure.").format(format_money(symbol, owed, locale))
 			state = "blocked" if step.get("is_blocking") else "todo"
 		elif refund > 0.009:
-			tip = _("Refund {0} before departure.").format(format_money(symbol, refund))
+			tip = _("Refund {0} before departure.").format(format_money(symbol, refund, locale))
 			state = "blocked" if step.get("is_blocking") else "todo"
 		elif can_city and city_amt > 0.009:
 			# Credit company: check_out auto-transfers; tip asks the desk to confirm.
 			tip = _("{0} can move to the city ledger (company has credit). Confirm, then check out.").format(
-				format_money(symbol, city_amt))
+				format_money(symbol, city_amt, locale))
 			state = "todo"
 		elif can_checkout:
 			tip = _("Balances are clear: ready to check out.")
@@ -587,7 +592,7 @@ def evaluate_checkout_step(step: dict, context: dict) -> dict:
 	elif key == "farewell":
 		if dep_bal > 0.009:
 			tip = _("Wish farewell and return the remaining deposit of {0}.").format(
-				format_money(symbol, dep_bal))
+				format_money(symbol, dep_bal, locale))
 		else:
 			tip = step.get("prompt_to_guest") or tip
 		state = "todo"
@@ -611,6 +616,7 @@ def evaluate_checkin_step(step: dict, context: dict) -> dict:
 	they are done. Amounts come from the context only."""
 	key = (step.get("step_key") or "").strip()
 	symbol = context.get("currency_symbol") or ""
+	locale = context.get("money_locale")
 	records = context.get("records") or {}
 	rec = records.get(key) or {}
 	blocking = bool(step.get("is_blocking"))
@@ -634,7 +640,7 @@ def evaluate_checkin_step(step: dict, context: dict) -> dict:
 		label = billing.get("payer_label") or ""
 		due = flt(billing.get("balance_due") or 0)
 		if label and due > 0.009:
-			tip = _("{0}. Still to pay: {1}.").format(label, format_money(symbol, due))
+			tip = _("{0}. Still to pay: {1}.").format(label, format_money(symbol, due, locale))
 		elif label:
 			tip = _("{0}. Nothing to pay now.").format(label)
 
@@ -660,9 +666,9 @@ def evaluate_checkin_step(step: dict, context: dict) -> dict:
 		adv_due = flt(dep.get("advance_due") or 0)
 		parts = []
 		if sec_due > 0.009:
-			parts.append(_("security deposit {0}").format(format_money(symbol, sec_due)))
+			parts.append(_("security deposit {0}").format(format_money(symbol, sec_due, locale)))
 		if adv_due > 0.009:
-			parts.append(_("advance {0}").format(format_money(symbol, adv_due)))
+			parts.append(_("advance {0}").format(format_money(symbol, adv_due, locale)))
 		if parts:
 			tip = _("Still to take: {0}.").format(", ".join(parts))
 		else:
@@ -726,6 +732,7 @@ def evaluate_cancel_step(step: dict, context: dict) -> dict:
 	"""Evaluate one cancel-booking SOP step from cancellation_preview context."""
 	key = (step.get("step_key") or "").strip()
 	symbol = context.get("currency_symbol") or ""
+	locale = context.get("money_locale")
 	preview = context.get("preview") or {}
 	guest = (context.get("guest_name") or "").strip()
 	check_in = context.get("check_in_date") or ""
@@ -755,7 +762,7 @@ def evaluate_cancel_step(step: dict, context: dict) -> dict:
 			tip = _(
 				"{0} day(s) before arrival: inside the fee window. "
 				"Estimated fee {1} ({2})."
-			).format(days, format_money(symbol, fee), _(basis))
+			).format(days, format_money(symbol, fee, locale), _(basis))
 			state = "todo"
 		else:
 			tip = _(
@@ -769,12 +776,12 @@ def evaluate_cancel_step(step: dict, context: dict) -> dict:
 			tip = _(
 				"Fee of {0} will be WAIVED: manager call, logged on the stay. "
 				"Tell the guest cancellation is free."
-			).format(format_money(symbol, fee))
+			).format(format_money(symbol, fee, locale))
 			state = "todo"
 		elif inside and basis != "None" and fee > 0.009:
 			tip = _(
 				"Explain the {0} cancellation fee ({1}) before they confirm."
-			).format(format_money(symbol, fee), _(basis))
+			).format(format_money(symbol, fee, locale), _(basis))
 			state = "todo"
 		else:
 			tip = _("Tell the guest cancellation is free under the policy.")
@@ -806,6 +813,7 @@ def evaluate_walkin_step(step: dict, context: dict) -> dict:
 	"""Evaluate walk-in SOP tips from booking-dialog context."""
 	key = (step.get("step_key") or "").strip()
 	symbol = context.get("currency_symbol") or ""
+	locale = context.get("money_locale")
 	room = context.get("room") or {}
 	hk = room.get("housekeeping_status") or context.get("housekeeping_status") or ""
 	room_number = room.get("room_number") or context.get("room_number") or ""
@@ -844,7 +852,7 @@ def evaluate_walkin_step(step: dict, context: dict) -> dict:
 	elif key == "confirm_rate":
 		bits = []
 		if total > 0.009:
-			bits.append(format_money(symbol, total))
+			bits.append(format_money(symbol, total, locale))
 		if meal:
 			bits.append(meal)
 		if bits:
@@ -857,11 +865,11 @@ def evaluate_walkin_step(step: dict, context: dict) -> dict:
 	elif key == "collect_payment":
 		if paid > 0.009:
 			tip = _("Collecting {0} now, then check in and hand keys.").format(
-				format_money(symbol, paid))
+				format_money(symbol, paid, locale))
 			state = "todo"
 		elif total > 0.009:
 			tip = _("Collect {0} (or note company billing) before handing keys.").format(
-				format_money(symbol, total))
+				format_money(symbol, total, locale))
 			state = "todo"
 		else:
 			tip = _("Enter the amount to collect, then confirm the walk-in.")
@@ -884,6 +892,7 @@ def evaluate_deposit_step(step: dict, context: dict) -> dict:
 	"""Evaluate deposit SOP tips from DepositState context."""
 	key = (step.get("step_key") or "").strip()
 	symbol = context.get("currency_symbol") or ""
+	locale = context.get("money_locale")
 	deposit = context.get("deposit") or context
 	pct = flt(deposit.get("pct") or 0)
 	expected = flt(deposit.get("expected") or 0)
@@ -899,14 +908,14 @@ def evaluate_deposit_step(step: dict, context: dict) -> dict:
 		if expected > 0.009:
 			if pct > 0:
 				tip = _("Policy deposit {0} ({1}% of stay). Still due {2}.").format(
-					format_money(symbol, expected),
+					format_money(symbol, expected, locale),
 					int(pct) if pct == int(pct) else pct,
-					format_money(symbol, due),
+					format_money(symbol, due, locale),
 				)
 			else:
 				tip = _("Expected deposit {0}. Still due {1}.").format(
-					format_money(symbol, expected),
-					format_money(symbol, due),
+					format_money(symbol, expected, locale),
+					format_money(symbol, due, locale),
 				)
 			state = "done" if due <= 0.009 else "todo"
 		else:
@@ -915,15 +924,15 @@ def evaluate_deposit_step(step: dict, context: dict) -> dict:
 
 	elif key == "collect_or_link":
 		if due <= 0.009 and paid > 0.009:
-			tip = _("Deposit secured ({0} received).").format(format_money(symbol, paid))
+			tip = _("Deposit secured ({0} received).").format(format_money(symbol, paid, locale))
 			state = "done"
 		elif link_url and due > 0.009:
 			tip = _("Payment link already sent: follow up or record a desk payment of {0}.").format(
-				format_money(symbol, due))
+				format_money(symbol, due, locale))
 			state = "todo"
 		elif can_take and due > 0.009:
 			tip = _("Collect {0} at the desk or send a payment link.").format(
-				format_money(symbol, due))
+				format_money(symbol, due, locale))
 			state = "todo"
 		else:
 			tip = _("Deposit not open for collection on this booking.")
@@ -932,14 +941,14 @@ def evaluate_deposit_step(step: dict, context: dict) -> dict:
 	elif key == "confirm_receipt":
 		if due <= 0.009 and paid > 0.009:
 			tip = _("Confirm the guest has a receipt / link confirmation for {0}.").format(
-				format_money(symbol, paid))
+				format_money(symbol, paid, locale))
 			state = "done"
 		elif link_url:
 			tip = _("Confirm the payment link reached the guest.")
 			state = "todo"
 		elif paid > 0.009:
 			tip = _("Part paid {0}: give a receipt for what was taken.").format(
-				format_money(symbol, paid))
+				format_money(symbol, paid, locale))
 			state = "todo"
 		else:
 			tip = _("After collecting, give a receipt or confirm the link.")
@@ -949,7 +958,7 @@ def evaluate_deposit_step(step: dict, context: dict) -> dict:
 		if due > 0.009:
 			tip = _(
 				"Still due {0} before arrival (or at check-in). Tell the guest clearly."
-			).format(format_money(symbol, due))
+			).format(format_money(symbol, due, locale))
 			state = "todo"
 		else:
 			tip = step.get("prompt_to_guest") or _(
@@ -964,6 +973,7 @@ def evaluate_early_late_step(step: dict, context: dict) -> dict:
 	"""Shared tips for early check-in / late checkout fee walkthrough."""
 	key = (step.get("step_key") or "").strip()
 	symbol = context.get("currency_symbol") or ""
+	locale = context.get("money_locale")
 	kind = context.get("kind") or "late_checkout"
 	std = context.get("standard_time") or ""
 	until = context.get("until_time") or ""
@@ -999,14 +1009,14 @@ def evaluate_early_late_step(step: dict, context: dict) -> dict:
 			state = "todo"
 		elif amount_f is not None:
 			tip = _("Agreed fee {0} for {1}. Confirm with the guest before posting.").format(
-				format_money(symbol, amount_f), label)
+				format_money(symbol, amount_f, locale), label)
 			state = "todo"
 		elif nightly > 0.009:
 			tip = _(
 				"Quote free, half night ({0}), or full night ({1}) for {2}."
 			).format(
-				format_money(symbol, nightly * 0.5),
-				format_money(symbol, nightly),
+				format_money(symbol, nightly * 0.5, locale),
+				format_money(symbol, nightly, locale),
 				label,
 			)
 			state = "todo"
@@ -1021,7 +1031,7 @@ def evaluate_early_late_step(step: dict, context: dict) -> dict:
 			).format(
 				existing_n,
 				context.get("charge_type") or label,
-				format_money(symbol, existing_total),
+				format_money(symbol, existing_total, locale),
 			)
 			state = "todo"
 		elif amount_f is not None and amount_f <= 0.009:
@@ -1029,7 +1039,7 @@ def evaluate_early_late_step(step: dict, context: dict) -> dict:
 			state = "todo"
 		elif amount_f is not None:
 			tip = _("Post {0} as {1} on the folio.").format(
-				format_money(symbol, amount_f),
+				format_money(symbol, amount_f, locale),
 				context.get("charge_type") or label,
 			)
 			state = "todo"
@@ -1169,6 +1179,11 @@ def get_sop(property: str, key: str, context=None):
 	if isinstance(context, str):
 		context = frappe.parse_json(context) if context else {}
 	context = context or {}
+	if "money_locale" not in context:
+		# a context the screen built itself: its money as the property writes it
+		from kamra.localization import money_locale
+
+		context["money_locale"] = money_locale(property)
 	meta, steps = _template_steps(property, (key or "").strip().lower())
 	if not meta:
 		return {"key": key, "title": None, "steps": [], "next_tip": None}

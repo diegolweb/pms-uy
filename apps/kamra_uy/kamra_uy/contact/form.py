@@ -6,7 +6,7 @@ y no hace falta ningún manejador en el hosting de la web, que no está decidido
 
 - Valida todo en el servidor (kamra_uy.pure.contact) y devuelve códigos, no textos: la web los traduce.
 - Contra el spam, sin terceros ni cookies: el campo trampa (responde «ok» y no manda nada), 3 s desde la carga de la
-  página y el contador de Frappe por IP (`rate_limit`, 10 por hora, el mismo de `book`).
+  página y el contador de Frappe por IP (`rate_limit`, 10 por hora).
 - Encola UN correo, en español (es para recepción), al destinatario del ajuste de la Property de la web (`FIELD`; por
   defecto `DEFAULT_RECIPIENT`, la dirección que confirmó el fundador el 23-11), con el Reply-To del huésped: recepción
   contesta desde su correo. Sale por la cuenta saliente de Kamra (la de Resend en producción, D-HR-41), como el de
@@ -31,7 +31,7 @@ from kamra_uy.pure.contact import check
 MODULE = "Kamra UY"
 FIELD = "uy_contact_email"
 DEFAULT_RECIPIENT = "recepcion@hotelrooseveltpunta.com"
-LIMIT = 10  # por hora e IP, como kamra.public_api.book
+LIMIT = 10  # por hora e IP
 MESSAGE_ID_PREFIX = "kamra-uy-contacto."
 UNSENT_DAYS = 7
 LOG_TITLE = "kamra_uy: consulta de la web sin enviar"

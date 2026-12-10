@@ -339,6 +339,7 @@ permission_query_conditions = {
 }
 
 has_permission = {
+	"File": "kamra.authz.file_has_permission",
 	"Guest": "kamra.authz.guest_has_permission",
 	"Itinerary": "kamra.authz.itinerary_has_permission",
 	**{dt: "kamra.authz.property_has_permission" for dt in _PROPERTY_SCOPED},
@@ -383,6 +384,7 @@ for _dt, _events in {
 		_have = doc_events.setdefault(_dt, {}).get(_event)
 		doc_events[_dt][_event] = ([_have] if _have else []) + [f"kamra.notifications.{_fn}"]
 doc_events["Kamra Notification"] = {"after_insert": "kamra.realtime.notify"}
+doc_events["Version"] = {"before_insert": "kamra.authz.restricted_out_of_history"}
 
 # Hooks an installed app may declare for the guest-messages assistant's
 # changes to a booking (kamra.assistant_changes), each called after the
@@ -481,9 +483,8 @@ del _room, _event, _current
 # ------------------------------
 #
 # Specify custom mixins to extend the standard doctype controller.
-# extend_doctype_class = {
-# 	"Task": "kamra.custom.task.CustomTaskMixin"
-# }
+# A guest's ID scan is downloaded only by who sees it on screen.
+extend_doctype_class = {"File": "kamra.authz.GuestFiles"}
 
 # Overriding Methods
 # ------------------------------
@@ -495,6 +496,11 @@ override_whitelisted_methods = {
 		"kamra.setup_guard.setup_complete",
 	"frappe.desk.page.setup_wizard.setup_wizard.initialize_system_settings_and_user":
 		"kamra.setup_guard.initialize_system_settings_and_user",
+	# only an administrator writes a free email from the hotel's mailbox
+	"frappe.core.doctype.communication.email.make": "kamra.authz.make_communication",
+	# Frappe's zip does not ask who may download each file (both its names)
+	"frappe.core.api.file.zip_files": "kamra.authz.zip_files",
+	"frappe.core.doctype.file.file.zip_files": "kamra.authz.zip_files",
 }
 #
 # each overriding function accepts a `data` argument;
