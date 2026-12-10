@@ -53,6 +53,8 @@ def start_email(property: str, text: str, reservation: str | None = None, guest:
 	to = ((ctx.guest.email if ctx.guest else "") or "").strip()
 	if not to:
 		frappe.throw(_("No email address"))
+	if not frappe.utils.validate_email_address(to):
+		frappe.throw(_("Enter a valid email address."))  # HR-454: Frappe no lo encolaría ni lo diría
 	mail = compose(ctx, texto, to)
 	res = ctx.reservation
 	ref = ("Reservation", res.name) if res else ("Guest", ctx.guest.name)

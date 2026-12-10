@@ -37,11 +37,11 @@ class SeasonByOccupancyTestCase(AuditTestCase):
 		super().tearDown()
 		frappe.clear_document_cache("Room Type", self.rt)
 
-	def season(self, by_occupancy: int = 1):
+	def season(self):
 		return frappe.get_doc({
 			"doctype": "Season", "property": PROP_A, "season_name": "UT High", "room_type": self.rt,
 			"start_date": self.day, "end_date": self.day, "adjustment_type": "Absolute",
-			"adjustment_value": 200, "priced_by_occupancy": by_occupancy,
+			"adjustment_value": 200, "priced_by_occupancy": 1,
 			"extra_adult_price": 50, "child_price": 50, "priority": 10,
 		}).insert(ignore_permissions=True)
 
@@ -61,7 +61,8 @@ class SeasonByOccupancyTestCase(AuditTestCase):
 		                 [100, 100, 130])
 
 	def test_without_the_flag_the_season_still_replaces_the_rate(self):
-		self.season(by_occupancy=0)
+		# one saved before both prices were asked for
+		self.season().db_set("priced_by_occupancy", 0)
 		self.assertEqual(self.night(self.day, 3), 200)
 		self.assertEqual(pricing.season_adjust(PROP_A, self.day, Decimal(130), self.rt), Decimal(200))
 
@@ -73,8 +74,9 @@ class SeasonByOccupancyTestCase(AuditTestCase):
 
 	def test_the_folio_bills_what_the_quote_charged(self):
 		self.season()
-		stay = frappe._dict(property=PROP_A, room_type=self.rt, adults=3, children=0,
-		                    check_in_date=self.day, check_out_date=self.off)
+		stay = frappe.get_doc({"doctype": "Reservation", "property": PROP_A, "room_type": self.rt,
+		                       "adults": 3, "children": 0,
+		                       "check_in_date": self.day, "check_out_date": self.off})
 		self.assertEqual(folio._plan_free_night_rate(stay, self.day), self.night(self.day, 3))
 		self.assertEqual(folio._plan_free_night_rate(stay, self.day), 250)
 

@@ -159,6 +159,9 @@ function SettingRow({
           )}
         </label>
         {spec.hint && <p className="mt-0.5 text-xs leading-relaxed text-zinc-500">{t(spec.hint)}</p>}
+        {spec.locked && (
+          <p className="mt-0.5 text-xs leading-relaxed text-amber-700">{t("It can't change while there are live bookings.")}</p>
+        )}
       </div>
       <div className="min-w-0">
         <Control spec={spec} value={value} disabled={disabled} onChange={onChange} sources={sources} />
@@ -213,6 +216,11 @@ export function ModulePage({
   }, [focusKey, module.id])
 
   async function save() {
+    const specs = module.sections.flatMap((sec) => sec.settings)
+    for (const k of changed) {
+      const ask = specs.find((s) => s.key === k)?.off_warning
+      if (ask && !Number(draft[k]) && !confirm(t(ask))) return
+    }
     setBusy(true)
     setMsg(null)
     try {
@@ -260,7 +268,7 @@ export function ModulePage({
                 spec={s}
                 value={s.key in draft ? draft[s.key] : module.values[s.key]}
                 saved={module.values[s.key]}
-                disabled={readOnly || busy}
+                disabled={readOnly || busy || !!s.locked}
                 highlight={focusKey === s.key}
                 sources={sources}
                 taxIdLabel={taxIdLabel}

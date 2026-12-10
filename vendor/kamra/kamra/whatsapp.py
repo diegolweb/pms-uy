@@ -60,6 +60,10 @@ AUDIO_EXTENSIONS = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4
                     "audio/amr": ".amr"}
 
 
+MAX_CONTENT = 4096  # the longest text WhatsApp takes
+THREAD_MESSAGES = 200  # what the desk sees of a conversation: the latest
+
+
 class MediaGone(frappe.ValidationError):
 	"""Meta no longer has the media (past its 7 days, or deleted) (410)."""
 
@@ -94,7 +98,7 @@ def _body(msg: dict) -> str:
 			text = (msg.get(kind) or {}).get("caption")
 			if text:
 				break
-	return str(text or msg.get("type") or "")[:1000]
+	return str(text or msg.get("type") or "")
 
 
 def _seen(property: str, meta_message_id: str) -> bool:
@@ -103,6 +107,25 @@ def _seen(property: str, meta_message_id: str) -> bool:
 		return False
 	return bool(frappe.db.exists("WhatsApp Message",
 	                             {"property": property, "meta_message_id": meta_message_id}))
+
+
+def settle(property: str, number: str, until) -> int:
+	"""The guest's messages up to `until` (the hotel's time) are answered, or
+	need no answer. How many were waiting."""
+	from kamra.assistant_conversations import _forms
+	rows = frappe.get_all("WhatsApp Message", pluck="name", filters={
+		"property": property, "direction": "Inbound", "answered": 0,
+		"from_number": ("in", _forms(number) or [number]), "creation": ("<=", until)})
+	if rows:
+		frappe.db.set_value("WhatsApp Message", {"name": ("in", rows)}, "answered", 1, update_modified=False)
+	return len(rows)
+
+
+def desk_templates(property: str) -> set[str]:
+	"""The templates that carry what a person at the desk wrote; any other
+	(a confirmation, a check-in link) goes out on its own."""
+	conn = _conn(property) or {}
+	return {conn.get(f) for f in ("tpl_followup", "tpl_contact") if conn.get(f)}
 
 
 def _at(timestamp):
@@ -298,7 +321,7 @@ def _serve_media(row) -> None:
 def _log(property, conn, direction, to_number, from_number, message_type,
          content, template_name=None, guest=None, reservation=None,
          status="Queued", meta_message_id=None, error=None, at=None,
-         media_id=None, media_mime=None) -> str:
+         media_id=None, media_mime=None, answered=0) -> str:
 	doc = frappe.get_doc({
 		"doctype": "WhatsApp Message",
 		"property": property,
@@ -308,7 +331,7 @@ def _log(property, conn, direction, to_number, from_number, message_type,
 		"from_number": from_number,
 		"message_type": message_type,
 		"template_name": template_name,
-		"content": (content or "")[:1000],
+		"content": (content or "")[:MAX_CONTENT],
 		"guest": guest,
 		"reservation": reservation,
 		"status": status,
@@ -316,6 +339,7 @@ def _log(property, conn, direction, to_number, from_number, message_type,
 		"error": error,
 		"media_id": media_id,
 		"media_mime": media_mime,
+		"answered": answered,
 	})
 	doc.insert(ignore_permissions=True)
 	if at:  # a message from before now (an echo, the history): its own time
@@ -578,6 +602,9 @@ def send_marketing(property: str, guest: str, template: str, args=None) -> dict:
 OPT_OUT_WORDS = {"stop": "en", "unsubscribe": "en", "baja": "es", "alto": "es",
                  "إلغاء": "ar", "الغاء": "ar", "توقف": "ar", "parar": "pt", "sair": "pt"}
 OPT_IN_WORDS = {"start": "en"}
+# also the answer to a question of the hotel's ("alta o baja?"): they withdraw the consent, as
+# promised, but the desk gets the message too unless it answers a template
+COMMON_WORDS = {"baja", "alto"}
 
 
 def _consent_keyword(conn, number: str, text: str) -> bool:
@@ -590,9 +617,12 @@ def _consent_keyword(conn, number: str, text: str) -> bool:
 	if not lang:
 		return False
 	opt_in = word in OPT_IN_WORDS
-	bare = number.lstrip("+")
-	changed = [g for g in frappe.get_all("Guest", pluck="name",
-	                                     filters={"phone": ("in", [bare, f"+{bare}"])})
+	from kamra.assistant_conversations import _forms
+	from kamra.phone import guests_with
+	said = frappe.get_all("WhatsApp Message", filters={
+		"property": conn.property, "direction": "Outbound", "to_number": ("in", _forms(number) or [number])},
+		pluck="message_type", order_by="creation desc", limit=1)
+	changed = [g for g in ([] if is_bsuid(number) else guests_with(f"+{number.lstrip('+')}", conn.property))
 	           if set_marketing_consent(g, opt_in, "WhatsApp Keyword", conn.property)]
 	if changed:
 		hotel = frappe.db.get_value("Property", conn.property, "property_name") or conn.property
@@ -601,7 +631,7 @@ def _consent_keyword(conn, number: str, text: str) -> bool:
 			"You will no longer get offers from {0}. Booking and stay messages continue. "
 			"Reply START to opt in again.", lang=lang)
 		send_text(conn.property, number, msg.format(hotel), guest=changed[0])
-	return True
+	return word not in COMMON_WORDS or bool(changed and said == ["Template"])
 
 
 # ---------------------------------------------------------------------------
@@ -629,12 +659,15 @@ def webhook(**kwargs):
 		return Response("verify token mismatch", status=403)
 
 	raw = frappe.request.data or b"{}"
+	signature = frappe.get_request_header("X-Hub-Signature-256") or ""
+	# who calls, once and before any work: the body can name thousands of changes
+	if not _signed_by_a_connection(raw, signature):
+		return {"ok": True}
 	body = {}
 	try:
 		body = json.loads(raw)
 	except Exception:
 		pass  # malformed webhook JSON: acknowledge and skip handling
-	signature = frappe.get_request_header("X-Hub-Signature-256") or ""
 	for entry in body.get("entry") or []:
 		for change in entry.get("changes") or []:
 			value = change.get("value") or {}
@@ -683,6 +716,27 @@ def _connection_for(value: dict, waba_id: str | None = None) -> str | None:
 	return None
 
 
+def _signed_by_a_connection(raw: bytes, signature: str) -> bool:
+	"""Whether the app secret of any active connection signed this body. Each
+	change is then checked against its own connection (_signed_by_meta)."""
+	if not signature.startswith("sha256="):
+		return False
+	names = frappe.get_all("Channel Provider Connection", pluck="name", filters={
+		"channel": "WhatsApp", "provider": "Meta Business", "active": 1})
+	for name in names:
+		secret = frappe.get_doc("Channel Provider Connection", name) \
+			.get_password("app_secret", raise_exception=False)
+		if secret and hmac.compare_digest(signature.encode(), b"sha256=" + hmac.new(
+				secret.encode(), raw, hashlib.sha256).hexdigest().encode()):
+			return True
+	# a wrong app secret shows here: one Error Log an hour, as anyone can call
+	if names and not frappe.cache.get_value("kamra_whatsapp_signature_rejected"):
+		frappe.cache.set_value("kamra_whatsapp_signature_rejected", 1, expires_in_sec=3600)
+		frappe.log_error(title="WhatsApp webhook signature rejected",
+		                 message=f"connections={', '.join(names)}")
+	return False
+
+
 def _signed_by_meta(value: dict, raw: bytes, signature: str, waba_id: str | None = None) -> bool:
 	"""Meta signs the raw body with the app secret (X-Hub-Signature-256:
 	sha256=<hex>). Checked against the connection the message is addressed
@@ -703,19 +757,17 @@ def _signed_by_meta(value: dict, raw: bytes, signature: str, waba_id: str | None
 
 def _caller(number: str, property: str) -> tuple[str | None, str | None]:
 	"""The guest and reservation of a number; none for a BSUID. Meta sends
-	E.164 without the plus - both forms are tried."""
+	E.164 without the plus."""
 	from kamra.agents_channels import _resolve_caller
 
 	if not number or is_bsuid(number):
 		return None, None
-	guest, reservation = _resolve_caller(number, property)
-	if not guest and not number.startswith("+"):
-		guest, reservation = _resolve_caller(f"+{number}", property)
-	return guest, reservation
+	return _resolve_caller(f"+{number.lstrip('+')}", property)
 
 
 def _handle_inbound(value: dict) -> None:
-	"""One webhook 'value' block: store messages, ticket in-house guests."""
+	"""One webhook 'value' block: store the messages, tell the assistant and
+	the desk of each one."""
 	phone_id = ((value.get("metadata") or {}).get("phone_number_id") or "")
 	if not phone_id:
 		return
@@ -737,16 +789,20 @@ def _handle_inbound(value: dict) -> None:
 		kind = str(msg.get("type") or "").lower()
 		media = (msg.get(kind) or {}) if kind in MEDIA_TYPES else {}
 		media = media if isinstance(media, dict) else {}
-		_log(conn.property, conn, "Inbound", conn.phone_number, from_number,
-		     _wa_type(msg.get("type")), text, guest=guest, reservation=reservation,
-		     status="Received", meta_message_id=msg.get("id"),
-		     media_id=media.get("id"), media_mime=media.get("mime_type"))
+		name = _log(conn.property, conn, "Inbound", conn.phone_number, from_number,
+		            _wa_type(msg.get("type")), text, guest=guest, reservation=reservation,
+		            status="Received", meta_message_id=msg.get("id"),
+		            media_id=media.get("id"), media_mime=media.get("mime_type"))
 		if _consent_keyword(conn, from_number, text):
+			frappe.db.set_value("WhatsApp Message", name, "answered", 1, update_modified=False)
 			continue  # an opt-out or opt-in, not a service request
 		# the connected assistant hears of it (kamra.assistant_conversations); while it
 		# takes WhatsApp here it opens the desk's request itself (create_request)
-		from kamra.assistant_conversations import whatsapp_guest_message
-		if whatsapp_guest_message(conn.property, from_number, reservation, msg):
+		from kamra.assistant_conversations import ring_guest_message, whatsapp_guest_message
+		taken, ring = whatsapp_guest_message(conn.property, from_number, reservation, msg)
+		if ring and (taken or not (reservation and text)):  # the request below rings by itself
+			ring_guest_message(conn.property, "whatsapp", from_number, "WhatsApp", reservation)
+		if taken:
 			continue
 		if reservation and text:
 			# in-house guest wrote in - put it on the desk's queue
@@ -767,7 +823,8 @@ def _handle_echoes(value: dict) -> None:
 	"""What the hotel sent from the WhatsApp Business app on the phone
 	(coexistence): into the thread, and the assistant steps back 24 hours from
 	then - a person is on it. An echo Kamra already has (its own send, Meta
-	retrying) changes nothing."""
+	retrying) changes nothing; the app's automatic greeting, seconds after the
+	guest's message, answers nobody (HR-453)."""
 	from kamra.assistant_conversations import staff_replied
 
 	conn_name = _connection_for(value)
@@ -783,8 +840,24 @@ def _handle_echoes(value: dict) -> None:
 		_log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(e.get("type")),
 		     _body(e), guest=guest, reservation=reservation, status="Sent",
 		     meta_message_id=e["id"], at=at)
+		if _automatic(conn.property, to, at):
+			continue
 		staff_replied(conn.property, "whatsapp", to, source="external", at=at,
 		              text=_body(e) if _wa_type(e.get("type")) == "Text" else "")
+
+
+def _automatic(property: str, number: str, at) -> bool:
+	"""A hotel message that came with the guest's, with nothing earlier waiting
+	for an answer: nobody reads and answers that fast."""
+	from frappe.utils import get_datetime
+
+	from kamra.assistant_conversations import _forms
+	from kamra.channel_messages import ANSWER_GAP
+	waiting = [get_datetime(c) for c in frappe.get_all("WhatsApp Message", pluck="creation", filters={
+		"property": property, "direction": "Inbound", "answered": 0,
+		"from_number": ("in", _forms(number) or [number])})]
+	at = get_datetime(at)
+	return any(abs(c - at) < ANSWER_GAP for c in waiting) and not any(c <= at - ANSWER_GAP for c in waiting)
 
 
 HISTORY_COMMIT_EVERY = 200
@@ -794,7 +867,8 @@ def import_history(value: dict) -> int:
 	"""Background job: the chats of the last six months the hotel agreed to
 	share when it connected the WhatsApp Business app. Each message keeps its
 	own time (so it opens no 24-hour window and the thread stays in order);
-	nothing is told to the assistant, no ticket, no pause. Only what the
+	nothing is told to the assistant, no ticket, no pause, nothing waiting for
+	an answer (they were answered on the phone, or not). Only what the
 	property's message retention keeps comes in. Returns the rows created."""
 	from frappe.utils import add_days, cint, get_datetime, now_datetime
 
@@ -836,7 +910,7 @@ def import_history(value: dict) -> int:
 					from_number = sender or m.get("from_user_id") or number
 					_log(conn.property, conn, "Inbound", conn.phone_number, from_number,
 					     _wa_type(m.get("type")), _body(m), guest=guest, status="Received",
-					     meta_message_id=m["id"], at=at)
+					     meta_message_id=m["id"], at=at, answered=1)
 				created += 1
 				if created % HISTORY_COMMIT_EVERY == 0:
 					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job: thousands of rows in batches
@@ -877,19 +951,33 @@ def _account_update(waba_id: str | None, value: dict) -> None:
 @frappe.whitelist()
 @require_perm("WhatsApp Message", "reply_messages")
 def threads(property: str):
-	"""One row per guest number: who, the last message, when. The desk's
+	"""One row per guest number: who, the last message, when, and whether
+	the guest waits for an answer: those first, however old. The desk's
 	inbox - modeled on Frappe CRM's WhatsApp tab, but per hotel."""
-	rows = frappe.get_all(
-		"WhatsApp Message", filters={"property": property},
-		fields=["name", "direction", "to_number", "from_number", "content",
-		        "guest", "reservation", "status", "template_name", "creation"],
-		order_by="creation desc", limit=500)
+	from kamra.assistant_conversations import _digits, _forms
+	fields = ["name", "direction", "to_number", "from_number", "content",
+	          "guest", "reservation", "status", "template_name", "creation"]
+	rows = frappe.get_all("WhatsApp Message", filters={"property": property}, fields=fields,
+	                      order_by="creation desc", limit=500)
+
+	def key(number: str) -> str:
+		return _digits(number) or str(number or "")
+
+	waiting = {key(n): n for n in frappe.get_all("WhatsApp Message", filters={
+		"property": property, "direction": "Inbound", "answered": 0, "from_number": ("is", "set")},
+		pluck="from_number", distinct=True)}
+	listed = {key(r.from_number if r.direction == "Inbound" else r.to_number) for r in rows}
+	for number in (n for k, n in waiting.items() if k not in listed):
+		forms = _forms(number) or [number]
+		rows += frappe.get_all("WhatsApp Message", filters={"property": property}, fields=fields,
+		                       or_filters=[["from_number", "in", forms], ["to_number", "in", forms]],
+		                       order_by="creation desc", limit=1)
 	out, seen = [], set()
 	for r in rows:
 		number = r.from_number if r.direction == "Inbound" else r.to_number
-		if not number or number in seen:
+		if not number or key(number) in seen:
 			continue
-		seen.add(number)
+		seen.add(key(number))
 		guest_name = (frappe.db.get_value("Guest", r.guest, "full_name")
 		              if r.guest else None)
 		out.append({
@@ -901,23 +989,39 @@ def threads(property: str):
 			"last_direction": r.direction,
 			"last_status": r.status,
 			"last_at": str(r.creation),
+			"unanswered": key(number) in waiting,
 		})
+	out.sort(key=lambda t: not t["unanswered"])  # stable: the latest first within each group
 	return out
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("WhatsApp Message", "reply_messages")
+def no_reply_needed(property: str, number: str):
+	"""What the guest wrote needs no answer (a "thanks"): the conversation
+	leaves the unanswered ones until they write again."""
+	from frappe.utils import now_datetime
+	settle(property, number, now_datetime())
+	return {"ok": True}
 
 
 @frappe.whitelist()
 @require_perm("WhatsApp Message", "reply_messages")
 def thread(property: str, number: str):
-	"""Full conversation with one number, oldest first, plus whether the
-	24-hour session window is open (a guest message in the last day)."""
+	"""The conversation with one number (its latest THREAD_MESSAGES), oldest
+	first, plus whether the 24-hour session window is open (a guest message in
+	the last day)."""
+	from kamra.assistant_conversations import _forms
+	forms = _forms(number) or [number]
 	rows = frappe.get_all(
 		"WhatsApp Message",
 		filters={"property": property},
-		or_filters=[["to_number", "=", number], ["from_number", "=", number]],
+		or_filters=[["to_number", "in", forms], ["from_number", "in", forms]],
 		fields=["name", "direction", "message_type", "template_name",
 		        "content", "status", "error", "creation", "guest",
 		        "reservation", "media_id", "media_mime", "transcript"],
-		order_by="creation asc", limit=200)
+		order_by="creation desc", limit=THREAD_MESSAGES)
+	rows.reverse()
 	from frappe.utils import add_to_date, get_datetime, now_datetime
 	last_in = [r.creation for r in rows if r.direction == "Inbound"]
 	session_open = bool(last_in) and get_datetime(max(last_in)) > \
@@ -952,8 +1056,7 @@ def reply(property: str, number: str, text: str):
 	when it has one."""
 	if not (text or "").strip():
 		frappe.throw("Nothing to send.")
-	guest = frappe.db.get_value("Guest", {"phone": number}) or \
-		frappe.db.get_value("Guest", {"phone": f"+{number}"})
+	guest = _caller(number, property)[0]
 	conn = _conn(property)
 	if conn and conn.get("tpl_followup") and not _window_open(property, number):
 		body = " ".join(text.split())  # Meta refuses line breaks in a template parameter

@@ -6,10 +6,9 @@ biblioteca estándar (Python ≥ 3.9) y se ejecuta como fichero, nunca como mód
 
     python3 -I vigia.py [--env FICHERO] [--una-vez | --bucle | --estado | --prueba-canales | --comprobar]
 
-En el servidor corre en su propio contenedor con la imagen de Kamra (deploy/monitoring/compose.yml, `--bucle`); en la
-máquina del hub, si se quiere un segundo ojo desde fuera del servidor, con cron (`--una-vez` cada minuto). Todo se
-configura con variables de entorno HR_VIGIA_* (o un fichero KEY=VALUE con `--env`); la lista, en
-deploy/monitoring/env.example.
+En el servidor corre en su propio contenedor con la imagen de Kamra (deploy/monitoring/compose.yml, `--bucle`). Y hay
+un segundo, el vigilante de fuera (HR-462), en OTRO servidor: abajo. Todo se configura con variables de entorno
+HR_VIGIA_* (o un fichero KEY=VALUE con `--env`); la lista, en deploy/monitoring/env.example y fuera.env.example.
 
 Cada vuelta:
 1. `GET /api/method/ping`. Sin «pong», la señal `caida`, que solo avisa tras HR_VIGIA_CAIDA_CONFIRMA vueltas seguidas
@@ -17,7 +16,7 @@ Cada vuelta:
    cuando vuelve, `programador` espera HR_VIGIA_GRACIA_MIN (10) antes de avisar: el programador de Frappe no late
    hasta su primer tick (4 min) tras arrancar.
 2. `GET /api/method/kamra_uy.health.status` con la cabecera X-HR-Health-Token: el estado de cada señal de Kamra
-   (programador, revisiones, ari, cfe, errores, disco, core; kamra_uy/health/checks.py) y su detalle.
+   (programador, revisiones, ari, cfe, correo, cobros, trabajos, errores, disco, core, conserje; kamra_uy/health/checks.py) y su detalle.
 3. El disco de las rutas de HR_VIGIA_DISCOS, visto desde aquí (`disco_servidor`).
 4. Avisa: ALERTA cuando una señal pasa a roja, SIGUE cada HR_VIGIA_REPITE_MIN minutos (720: cada 12 h) desde la
    ALERTA mientras siga roja y RESUELTO cuando lleva HR_VIGIA_RESUELTO_MIN minutos seguidos bien (15, HR-381): si vuelve
@@ -28,8 +27,14 @@ Cada vuelta:
    (lo escriben deploy/prod/despliega.sh y deshacer.sh antes de parar nada, y lo borran al acabar), el vigía sigue
    mirando y guardando el estado, pero no manda ALERTA ni SIGUE; al cerrarse (o al vencer), si sigue roto, avisa como
    siempre, con la hora real del inicio. Si falta, no se lee, está vencido o pasa de MAX_WINDOW (6 h), no hay ventana.
-5. Si hay HR_VIGIA_LATIDO_URL (p. ej. Healthchecks.io), la llama: si el servidor entero se cae, el vigía calla y ese
-   servicio avisa.
+5. Si hay HR_VIGIA_LATIDO_URL, la llama.
+
+El vigilante de fuera (HR-462: el 27-11 el hotel estuvo 16 horas caído y no avisó nadie). Es este mismo programa con
+HR_VIGIA_DESDE_FUERA=1 en otro servidor, de otro proveedor (deploy/monitoring/instala.sh --fuera), y mira tres cosas:
+la portada de la web (HR_VIGIA_WEB, señal `web`), el ping de Kamra (`caida`) y que el vigía de producción siga mirando
+(`vigia`: Kamra apunta cada consulta que trae su token y lo publica en el estado, kamra_uy/health/checks.py). Sin token,
+porque con él se haría pasar por el otro. Cada una avisa tras HR_VIGIA_CAIDA_CONFIRMA vueltas seguidas en rojo, y con
+HR_VIGIA_REPITE_MIN=0 no repite: un aviso al caer y otro al volver.
 
 Lo que imprime (una línea por vuelta) nunca lleva el token, las claves ni la dirección de los webhooks.
 """
@@ -42,6 +47,7 @@ import json
 import os
 import shutil
 import smtplib
+import socket
 import ssl
 import sys
 import time
@@ -50,16 +56,22 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from http.client import HTTPException
 from pathlib import Path
 
 UTC = timezone.utc  # noqa: UP017 — sin datetime.UTC: el vigía corre también con Python 3.9 (AlmaLinux 9, el hub)
 
 LABELS = {
+	"web": "La web del hotel",
 	"caida": "Kamra no responde",
+	"vigia": "El vigía de producción",
 	"programador": "El programador de tareas de Kamra",
 	"revisiones": "Reservas de Channex sin acusar",
 	"ari": "Envíos a Channex rechazados",
 	"cfe": "Facturas electrónicas (CFE) pendientes",
+	"correo": "Los correos de Kamra",
+	"cobros": "Los cobros por Mercado Pago",
+	"trabajos": "Los trabajos diarios de Kamra",
 	"errores": "Errores de Kamra",
 	"disco": "Disco de Kamra",
 	"core": "El servicio de cobros y facturas (core)",
@@ -72,6 +84,8 @@ KINDS = {"alerta": "ALERTA", "sigue": "SIGUE", "resuelto": "RESUELTO"}
 GRACE_SIGNALS = ("programador",)
 PING = "/api/method/ping"
 STATUS = "/api/method/kamra_uy.health.status"
+WEB_TEXT = b"Hotel Roosevelt"  # la portada lo lleva; la página de un dominio suspendido o de un alojamiento vacío, no
+RETRY_SECONDS = 1
 DEFAULT_STATE = "~/.local/state/hotel-roosevelt/vigia.json"
 WINDOW_FILE = "mantenimiento-hasta"  # junto al estado: en el servidor, /opt/hr-vigia/estado/mantenimiento-hasta
 MAX_WINDOW = timedelta(hours=6)  # una hora más lejana no es una ventana: un fichero mal escrito no calla al vigía días
@@ -112,6 +126,8 @@ class Config:
 	discos: list = field(default_factory=list)
 	disco_pct: int = 90
 	latido_url: str = ""
+	desde_fuera: bool = False
+	web: str = ""
 	timeout: int = 10
 	slack_webhook: str = ""
 	smtp_host: str = ""
@@ -154,15 +170,20 @@ def config_from_env(env) -> Config:
 		gracia_min=_int(env, "HR_VIGIA_GRACIA_MIN", 10),
 		discos=_list(env.get("HR_VIGIA_DISCOS")),
 		disco_pct=_int(env, "HR_VIGIA_DISCO_PCT", 90), latido_url=g("HR_VIGIA_LATIDO_URL"),
+		desde_fuera=g("HR_VIGIA_DESDE_FUERA") == "1", web=g("HR_VIGIA_WEB"),
 		timeout=_int(env, "HR_VIGIA_TIMEOUT", 10), slack_webhook=g("HR_VIGIA_SLACK_WEBHOOK"),
 		smtp_host=g("HR_VIGIA_SMTP_HOST"), smtp_port=_int(env, "HR_VIGIA_SMTP_PORT", 587),
 		smtp_user=g("HR_VIGIA_SMTP_USER"), smtp_password=g("HR_VIGIA_SMTP_PASSWORD"),
 		smtp_from=g("HR_VIGIA_SMTP_FROM") or g("HR_VIGIA_SMTP_USER"),
 		smtp_tls=g("HR_VIGIA_SMTP_TLS", "ssl" if _int(env, "HR_VIGIA_SMTP_PORT", 587) == 465 else "starttls"),
-		correo_a=_list(env.get("HR_VIGIA_CORREO_A")), whatsapp_token=g("HR_VIGIA_WHATSAPP_TOKEN"),
+		correo_a=list(dict.fromkeys(_list(env.get("HR_VIGIA_CORREO_A")) + _list(env.get("HR_VIGIA_CORREO_FUERA")))), whatsapp_token=g("HR_VIGIA_WHATSAPP_TOKEN"),
 		whatsapp_phone_id=g("HR_VIGIA_WHATSAPP_PHONE_ID"), whatsapp_a=_list(env.get("HR_VIGIA_WHATSAPP_A")),
 		whatsapp_plantilla=g("HR_VIGIA_WHATSAPP_PLANTILLA"), whatsapp_idioma=g("HR_VIGIA_WHATSAPP_IDIOMA", "es"),
 		whatsapp_api=g("HR_VIGIA_WHATSAPP_API", "https://graph.facebook.com/v21.0").rstrip("/"))
+	if cfg.web and not cfg.web.startswith(("http://", "https://")):
+		raise ConfigError("HR_VIGIA_WEB tiene que ser la dirección de la web, con http:// o https://")
+	if cfg.desde_fuera and cfg.token:
+		raise ConfigError("el vigilante de fuera va sin HR_VIGIA_TOKEN: con él, Kamra lo tomaría por el vigía de producción")
 	if cfg.smtp_host and not (cfg.smtp_from and cfg.correo_a):
 		raise ConfigError("el correo necesita HR_VIGIA_SMTP_FROM (o HR_VIGIA_SMTP_USER) y HR_VIGIA_CORREO_A")
 	if cfg.smtp_tls not in ("starttls", "ssl", "none"):
@@ -206,6 +227,8 @@ def http(method: str, url: str, headers=None, body: bytes | None = None, timeout
 			return resp.status, resp.read(1_000_000)
 	except urllib.error.HTTPError as exc:
 		return exc.code, exc.read(1_000_000) if exc.fp else b""
+	except HTTPException as exc:  # una respuesta cortada o que no es HTTP: también es no responder
+		raise OSError(type(exc).__name__) from exc
 
 
 def _kamra_headers(cfg: Config, with_token: bool) -> dict:
@@ -224,11 +247,30 @@ def _down(detail: str) -> dict:
 	return {"caida": {"status": "fail", "detail": detail}}
 
 
+def _why(exc: OSError) -> str:
+	"""Por qué no responde: un dominio caído se dice (27-11); lo demás, el tipo del error."""
+	if isinstance(getattr(exc, "reason", exc), socket.gaierror):
+		return "el dominio no se encuentra"
+	return type(exc).__name__
+
+
+def _web(cfg: Config, http) -> dict:
+	if not cfg.web:
+		return {}
+	try:
+		code, body = http("GET", cfg.web, timeout=cfg.timeout)
+	except OSError as exc:
+		return {"web": {"status": "fail", "detail": f"{cfg.web} no responde ({_why(exc)})"}}
+	if code != 200 or WEB_TEXT not in body:
+		return {"web": {"status": "fail", "detail": f"{cfg.web} no enseña la portada del hotel (HTTP {code})"}}
+	return {"web": {"status": "ok", "detail": "responde"}}
+
+
 def _kamra(cfg: Config, http) -> dict:
 	try:
 		code, body = http("GET", cfg.url + PING, headers=_kamra_headers(cfg, False), timeout=cfg.timeout)
 	except OSError as exc:
-		return _down(f"{cfg.url} no responde ({type(exc).__name__})")
+		return _down(f"{cfg.url} no responde ({_why(exc)})")
 	try:
 		pong = json.loads(body).get("message") == "pong"
 	except (ValueError, AttributeError):
@@ -246,8 +288,12 @@ def _kamra(cfg: Config, http) -> dict:
 		return _down(f"el estado de Kamra no contesta bien (HTTP {code})")
 	out = {"caida": {"status": "ok", "detail": "responde"}}
 	for name, value in signals.items():
+		# `vigia` es la señal del vigía de producción: solo la juzga el de fuera, que deja las demás al otro
+		if (name == "vigia") != cfg.desde_fuera:
+			continue
 		if isinstance(value, dict) and value.get("status") in ("ok", "fail", "off"):
-			out[name] = {"status": value["status"], "detail": str(value.get("detail") or "")[:300]}
+			detail = value.get("detail") or ("no da señales" if name == "vigia" and value["status"] == "fail" else "")
+			out[name] = {"status": value["status"], "detail": str(detail)[:300]}
 	return out
 
 
@@ -272,7 +318,7 @@ def _disks(cfg: Config, disk_usage) -> dict:
 
 def observe(cfg: Config, http=http, disk_usage=shutil.disk_usage) -> dict:
 	"""{señal: {"status": ok|fail|off, "detail"}} de esta vuelta. Con Kamra caída, solo `caida` (y el disco)."""
-	return {**_kamra(cfg, http), **_disks(cfg, disk_usage)}
+	return {**_web(cfg, http), **_kamra(cfg, http), **_disks(cfg, disk_usage)}
 
 
 # ── decidir ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -312,7 +358,7 @@ def decide(state: dict, seen: dict, now: datetime, cfg: Config, quiet_until: dat
 			entry["incident_since"] = prev.get("incident_since") or prev.get("since")
 		if obs["status"] == "fail":
 			entry["fails"] = (prev.get("fails") or 0) + 1 if prev.get("status") == "fail" else 1
-			need = cfg.caida_confirma if name == "caida" else 1
+			need = cfg.caida_confirma if name == "caida" or cfg.desde_fuera else 1
 			waiting = name in GRACE_SIGNALS and grace_until is not None and now < grace_until
 			# HR-374 (el fundador, 26-11: «debería ser 2 minutos»): la caída no avisa hasta llevar HR_VIGIA_CAIDA_MIN
 			# minutos sin respuesta, contados desde la primera vuelta que la vio caída, sea cual sea el intervalo
@@ -324,7 +370,7 @@ def decide(state: dict, seen: dict, now: datetime, cfg: Config, quiet_until: dat
 				notices.append({"kind": "alerta", "signal": name, "detail": entry["detail"], "since": entry["since"]})
 				entry["alerted_at"] = _iso(now)
 				entry["incident_since"] = entry["since"]
-			elif alerted is not None and now - alerted >= timedelta(minutes=cfg.repite_min):
+			elif alerted is not None and cfg.repite_min > 0 and now - alerted >= timedelta(minutes=cfg.repite_min):
 				notices.append({"kind": "sigue", "signal": name, "detail": entry["detail"],
 				                "since": entry["incident_since"]})
 				entry["alerted_at"] = _iso(now)
@@ -394,23 +440,50 @@ def _slack(cfg, subject, text, http, smtp) -> None:
 	_post_json(http, cfg.slack_webhook, {"text": text}, cfg.timeout)
 
 
-def _correo(cfg, subject, text, http, smtp) -> None:
-	msg = EmailMessage()
-	msg["Subject"], msg["From"], msg["To"] = subject, cfg.smtp_from, ", ".join(cfg.correo_a)
-	msg.set_content(text)
+def _to_each(recipients: list, send) -> str:
+	"""Un envío por destinatario (HR-462): el que falla no deja sin aviso a los demás, y tiene un segundo intento. «ok»,
+	o «ok, menos N de M»; si no salió ninguno, el último error. Nunca nombra a nadie: va al registro."""
+	pending, error = list(recipients), None
+	for attempt in range(2):
+		if attempt:
+			time.sleep(RETRY_SECONDS)
+		failed = []
+		for to in pending:
+			try:
+				send(to)
+			except Exception as exc:
+				failed.append(to)
+				error = exc
+		pending = failed
+		if not pending:
+			return "ok"
+	if len(pending) == len(recipients):
+		raise error
+	return f"ok, menos {len(pending)} de {len(recipients)}"
+
+
+def _correo(cfg, subject, text, http, smtp) -> str:
 	context = ssl.create_default_context()
 	extra = {"use_ssl": True, "context": context} if cfg.smtp_tls == "ssl" else {}
-	with smtp(cfg.smtp_host, cfg.smtp_port, timeout=cfg.timeout, **extra) as server:
-		if cfg.smtp_tls == "starttls":
-			server.starttls(context=context)
-		if cfg.smtp_user:
-			server.login(cfg.smtp_user, cfg.smtp_password)
-		server.send_message(msg)
+
+	def send(to: str) -> None:
+		msg = EmailMessage()
+		msg["Subject"], msg["From"], msg["To"] = subject, cfg.smtp_from, to
+		msg.set_content(text)
+		with smtp(cfg.smtp_host, cfg.smtp_port, timeout=cfg.timeout, **extra) as server:
+			if cfg.smtp_tls == "starttls":
+				server.starttls(context=context)
+			if cfg.smtp_user:
+				server.login(cfg.smtp_user, cfg.smtp_password)
+			server.send_message(msg)
+
+	return _to_each(cfg.correo_a, send)
 
 
-def _whatsapp(cfg, subject, text, http, smtp) -> None:
+def _whatsapp(cfg, subject, text, http, smtp) -> str:
 	one_line = " · ".join(line for line in text.splitlines() if line.strip())[:1000]
-	for to in cfg.whatsapp_a:
+
+	def send(to: str) -> None:
 		if cfg.whatsapp_plantilla:
 			payload = {"messaging_product": "whatsapp", "to": to, "type": "template", "template": {
 				"name": cfg.whatsapp_plantilla, "language": {"code": cfg.whatsapp_idioma},
@@ -419,6 +492,8 @@ def _whatsapp(cfg, subject, text, http, smtp) -> None:
 			payload = {"messaging_product": "whatsapp", "to": to, "type": "text", "text": {"body": text[:4000]}}
 		_post_json(http, f"{cfg.whatsapp_api}/{cfg.whatsapp_phone_id}/messages", payload, cfg.timeout,
 		           headers={"Authorization": f"Bearer {cfg.whatsapp_token}"})
+
+	return _to_each(cfg.whatsapp_a, send)
 
 
 SENDERS = {"slack": _slack, "correo": _correo, "whatsapp": _whatsapp}
@@ -432,12 +507,11 @@ def smtp_connect(host: str, port: int, timeout: float, use_ssl: bool = False, co
 
 
 def deliver(cfg: Config, subject: str, text: str, http=http, smtp=smtp_connect) -> dict:
-	"""{canal: "ok" | "error: <tipo y motivo, sin secretos>"} de cada canal configurado."""
+	"""{canal: "ok" | "ok, menos N de M" | "error: <tipo, sin secretos>"} de cada canal configurado."""
 	results = {}
 	for name in cfg.channels():
 		try:
-			SENDERS[name](cfg, subject, text, http, smtp)
-			results[name] = "ok"
+			results[name] = SENDERS[name](cfg, subject, text, http, smtp) or "ok"
 		except Exception as exc:  # un canal que falla no tapa a los otros
 			results[name] = f"error: {type(exc).__name__}"
 	return results
@@ -473,7 +547,7 @@ def run_once(cfg: Config, now: datetime | None = None, http=http, smtp=smtp_conn
 		results = deliver(cfg, subject, text, http=http, smtp=smtp)
 		sent = " · avisos: " + ", ".join(f"{n['kind']} {n['signal']}" for n in notices)
 		sent += f" ({', '.join(f'{k} {v}' for k, v in results.items()) or 'sin canales: solo este registro'})"
-		if results and "ok" not in results.values():
+		if results and not any(v.startswith("ok") for v in results.values()):
 			# nadie lo entregó: esas señales vuelven a como estaban, y la próxima vuelta lo intenta otra vez
 			for n in notices:
 				previous = (state.get("signals") or {}).get(n["signal"])
@@ -520,12 +594,13 @@ def main(argv=None) -> int:
 		return 2
 	if not cfg.channels():
 		print("vigía: sin canales configurados: los avisos solo salen en este registro", file=sys.stderr)
-	if not cfg.token:
+	if not cfg.token and not cfg.desde_fuera:
 		print("vigía: sin HR_VIGIA_TOKEN: Kamra solo enseña el estado de cada señal, sin el detalle", file=sys.stderr)
 	if args.comprobar:
-		print(f"vigía: {cfg.url} ({cfg.nombre}) · canales: {', '.join(cfg.channels()) or 'ninguno'} · "
+		repeats = f"repite cada {cfg.repite_min} min" if cfg.repite_min > 0 else "no repite"
+		print(f"vigía{' de fuera' if cfg.desde_fuera else ''}: {f'{cfg.web} y ' if cfg.web else ''}{cfg.url} ({cfg.nombre}) · canales: {', '.join(cfg.channels()) or 'ninguno'} · "
 		      f"cada {cfg.intervalo} s · caída tras {cfg.caida_confirma} vueltas · caída tras {cfg.caida_min} min · "
-		      f"repite cada {cfg.repite_min} min · resuelto tras {cfg.resuelto_min} min bien")
+		      f"{repeats} · resuelto tras {cfg.resuelto_min} min bien")
 		return 0
 	if args.estado:
 		print(json.dumps(observe(cfg), ensure_ascii=False, indent=1))

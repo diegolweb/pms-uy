@@ -37,6 +37,12 @@ from frappe.model.document import Document
 from frappe.utils import add_days, add_months, cint, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm, restricted_properties
+from kamra.guest_email import GUEST_EMAIL_FIELD
+
+
+# the subject of the comment with the details a web guest typed and the booking
+# did not take (public_api._note_wanted_details): not on the profile
+WANTED_DETAILS = "kamra-wanted-details"
 
 
 def _mask(value: str | None) -> str | None:
@@ -108,7 +114,7 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 			f"UPDATE `tab{doctype}` SET guest_name = %s WHERE guest = %s", (alias, guest))
 	for r in reservations:
 		res = frappe.get_doc("Reservation", r)
-		changes = {"booked_by_phone": "", "precheckin_signature": None}
+		changes = {"booked_by_phone": "", "precheckin_signature": None, GUEST_EMAIL_FIELD: None}
 		if res.get("booked_by_name") and res.booked_by_name in secrets:
 			changes["booked_by_name"] = alias
 		frappe.db.set_value("Reservation", r, {k: v for k, v in changes.items() if res.meta.has_field(k)},
@@ -127,6 +133,9 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 			counts["occupants"] += 1
 		from kamra.id_documents import discard_id_document
 		discard_id_document(r)
+		for c in frappe.get_all("Comment", pluck="name", filters={
+				"reference_doctype": "Reservation", "reference_name": r, "subject": WANTED_DETAILS}):
+			frappe.delete_doc("Comment", c, force=True, ignore_permissions=True, delete_permanently=True)
 		for dt in ("Laundry Order", "Service Ticket"):
 			frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- dt is a constant from this loop
 				f"UPDATE `tab{dt}` SET guest_name = %s WHERE reservation = %s", (alias, r))

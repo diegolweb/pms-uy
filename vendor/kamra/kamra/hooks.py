@@ -41,6 +41,8 @@ scheduler_events = {
 		# (and company payment reminders, off unless a property turns them on)
 		"0 9 * * *": ["kamra.prearrival.run_prearrival_outreach",
 		              "kamra.statements.run_payment_reminders"],
+		# Mondays - nights on sale that no season prices
+		"0 9 * * 1": ["kamra.seasons.warn_missing_seasons"],
 		# every 15 min - escalate overdue housekeeping tasks up the ladder;
 		# also release expired Held / Pending Payment reservations (ADR-006)
 		# and, past the property's release time, today's non-guaranteed
@@ -421,7 +423,8 @@ doc_events["Reservation"] = {
 	"on_update": ["kamra.realtime.notify",
 	              "kamra.channel_manager.on_reservation_change",
 	              "kamra.webhooks.on_reservation_update",
-	              "kamra.notifications.on_reservation_update"],
+	              "kamra.notifications.on_reservation_update",
+	              "kamra.group_money.on_reservation_update"],
 	"on_trash": ["kamra.realtime.notify",
 	             "kamra.channel_manager.on_reservation_change"],
 }
@@ -511,6 +514,11 @@ override_whitelisted_methods = {
 # ignore_links_on_delete = ["Communication", "ToDo"]
 
 # Door lock connectors (kamra.door_lock). A vendor app adds its own:
+# An app whose tax rules decide the rate of what is charged to a stay's account
+# (kamra.api._resolve_charge_gst): each is called with property, charge_type,
+# description, is_alcohol, rate (Kamra's), folio, reservation and posting_date,
+# and returns the rate the line carries.
+# kamra_charge_tax_rate = ["acme_kamra.tax.charge_rate"]
 # kamra_door_lock_adapters = {"acme": "acme_kamra.locks.AcmeAdapter"}
 kamra_door_lock_adapters = {"manual": "kamra.door_lock.ManualAdapter"}
 

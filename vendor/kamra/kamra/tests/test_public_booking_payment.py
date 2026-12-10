@@ -297,6 +297,71 @@ class TestBookTakesTheDeposit(WebDepositCase):
 		self.assertEqual(made.call_args.kwargs["amount"], out["advance_due"])
 
 
+class TestTheGuestGoesBackToCorrectSomething(WebDepositCase):
+	"""The booking the guest went back from gives way to the corrected one."""
+
+	def setUp(self):
+		super().setUp()
+		self.gateway()
+		# one room left to sell
+		frappe.db.set_value("Room", make_room(PROP, self.rt, "W102"), "housekeeping_status", "Out of Order")
+		self.first = self.book(phone="+91 98765 00001")
+
+	def status(self, reservation):
+		return frappe.db.get_value("Reservation", reservation, "status")
+
+	def test_the_last_room_is_not_sold_out_by_their_own_booking(self):
+		self.assertFalse(self.row()["available"])
+		mine = public_api.search_stay(PROP, self.ci, self.co, 2, 0, held_token=self.first["status_token"])[0]
+		self.assertEqual((mine["available"], mine["rooms_left"]), (True, 1))
+		second = self.book(replaces=self.first["status_token"])
+		self.assertNotEqual(second["reservation"], self.first["reservation"])
+		self.assertEqual((self.status(self.first["reservation"]), self.status(second["reservation"])),
+		                 ("Cancelled", "Pending Payment"))
+		self.assertFalse(self.folio(self.first["reservation"]) and frappe.db.get_value(
+			"Folio", self.folio(self.first["reservation"]), "payment_link_url"))
+
+	def test_a_payment_under_way_keeps_their_booking(self):
+		with patch.object(payments, "unsettled_payment", return_value={"state": "pending", "since": None}):
+			again = self.book(replaces=self.first["status_token"])
+		self.assertEqual((again["reservation"], again["status"]), (self.first["reservation"], "Pending Payment"))
+		self.assertEqual(again["status_token"], self.first["status_token"])
+
+	def test_only_an_unpaid_hold_gives_way(self):
+		frappe.db.set_value("Reservation", self.first["reservation"], {"status": "Confirmed", "advance_paid": 10})
+		for token in (self.first["status_token"], "RES-1." + "0" * 32):
+			self.assertFalse(public_api.search_stay(PROP, self.ci, self.co, 2, 0, held_token=token)[0]["available"])
+		self.book(check_in_date=d(30), check_out_date=d(32), replaces=self.first["status_token"])
+		self.assertEqual(self.status(self.first["reservation"]), "Confirmed")
+
+
+class TestTwoBookingsAtTheSameMoment(WebDepositCase):
+	def test_the_one_the_database_dropped_is_made_again(self):
+		from kamra import api
+		real, calls = api.create_booking, []
+
+		def dropped_once(**kw):
+			calls.append(1)
+			if len(calls) == 1:
+				raise frappe.QueryDeadlockError("1020")
+			return real(**kw)
+
+		with patch.object(api, "create_booking", side_effect=dropped_once), patch.object(frappe.db, "rollback"):
+			self.assertTrue(self.book()["reservation"])
+		self.assertEqual(len(calls), 2)
+
+	def test_the_property_is_locked_before_the_price_is_read(self):
+		from kamra import pricing
+		from kamra.kamra.doctype.reservation import reservation as controller
+		order = []
+		lock, quote = controller.lock_property_for_inventory, pricing.quote
+		with patch.object(controller, "lock_property_for_inventory",
+		                  side_effect=lambda *a: (order.append("lock"), lock(*a))[1]), \
+				patch.object(pricing, "quote", side_effect=lambda *a, **k: (order.append("price"), quote(*a, **k))[1]):
+			self.book()
+		self.assertEqual(order[0], "lock")
+
+
 class TestStatusToken(WebDepositCase):
 	def test_a_changed_signature_is_refused(self):
 		self.gateway()
@@ -313,7 +378,8 @@ class TestStatusToken(WebDepositCase):
 		self.assertEqual(set(status), {
 			"reservation", "status", "expired", "property_name", "room_type_name", "check_in_date",
 			"check_out_date", "nights", "currency", "amount_after_tax", "advance_due", "advance_paid",
-			"balance_at_hotel", "hold_expires_on", "payment_url", "payment_gateway"})
+			"balance_at_hotel", "non_refundable", "late_cancel_days", "hold_expires_on", "payment_url",
+			"payment_gateway"})
 		for key in status:
 			self.assertFalse(any(w in key for w in ("guest", "phone", "email")), key)
 		self.assertNotIn(PHONE, frappe.as_json(status))

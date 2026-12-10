@@ -155,7 +155,7 @@ def indicators(property: str, period: str | None = None) -> dict:
 	lead, lead_total = im.lead_times(rows, start, end)
 	out.update({
 		"month": {"occupancy_pct": m_occ, "rooms_sold": month["rooms_sold"],
-		          "room_nights_available": rooms * (end - start).days,
+		          "room_nights_available": month["available_rooms"],
 		          "adr": m_adr, "revpar": month["revpar"],
 		          "direct_nights_pct": table["direct_nights_pct"],
 		          "direct_revenue_pct": table["direct_revenue_pct"],

@@ -120,6 +120,13 @@ def default_nationality(pack) -> str:
 	return getattr(pack, "DEFAULT_NATIONALITY", "") or ""
 
 
+def likely_nationality(pack) -> str:
+	"""What a new guest profile starts with: the property country's own
+	nationality, except where the stay's tax asks about the guest's document or
+	home (asks_residence). There the guest says it, and nobody assumes it."""
+	return "" if asks_residence(pack) else default_nationality(pack)
+
+
 def money_text(property: str | None, amount) -> str:
 	"""An amount in the property's currency for server-written text (the
 	activity log, alerts) - never a hardcoded rupee sign."""
@@ -262,6 +269,13 @@ def instant_payment_modes(pack) -> list[str]:
 	return list(getattr(pack, "INSTANT_PAYMENT_MODES", None) or [])
 
 
+def card_payment_modes(pack) -> list[str]:
+	"""The ways to pay that are a card: Card, and those a pack names for its
+	own cards (CARD_PAYMENT_MODES, e.g. a local and a foreign card). A
+	platform's virtual card is charged by one of them."""
+	return ["Card", *(getattr(pack, "CARD_PAYMENT_MODES", None) or [])]
+
+
 def payment_modes(pack) -> list[str]:
 	modes = getattr(pack, "PAYMENT_MODES", None) or GENERIC_PAYMENT_MODES
 	allowed = (*GENERIC_PAYMENT_MODES, *instant_payment_modes(pack))
@@ -314,6 +328,7 @@ def front_desk_vocabulary(pack) -> dict:
 		"payment_modes": payment_modes(pack),
 		"instant_payment_modes": instant_payment_modes(pack),
 		"outlet_payment_modes": outlet_payment_modes(pack),
+		"card_payment_modes": card_payment_modes(pack),
 		"default_nationality": getattr(pack, "DEFAULT_NATIONALITY", "") or "",
 		"adult_age": adult_age(pack),
 		"minor_ids": minor_ids(pack),
@@ -419,20 +434,53 @@ def save_residence_country(pack, guest: str, country: str) -> None:
 		pack.save_residence_country(guest, country)
 
 
+def price_by_document(pack, reservation: str) -> None:
+	"""The desk has the document of a guest about to arrive: a pack whose tax
+	goes by it implements price_by_document(reservation) and puts the booking's
+	price right, whatever was said when booking, so that it is collected before
+	the guest goes in and not at check-out."""
+	price = getattr(pack, "price_by_document", None)
+	if callable(price):
+		price(reservation)
+
+
 def guest_document_changed(guest: str | None = None, reservation: str | None = None) -> None:
 	"""The guest's ID, or the photo of it, was just written (a plain write: no
 	document event runs). Tell the pack of each stay in house it belongs to:
 	the stay's, or every stay of that guest. A pack whose tax or invoice goes
 	by the document implements guest_document_changed(reservation) and puts
-	both right; it must not raise."""
+	both right; it must not raise. One still to arrive (its check-in may have
+	been undone) is told by arriving_document_changed(reservation)."""
 	filters = {"name": reservation} if reservation else {"guest": guest}
 	if not (reservation or guest):
 		return
-	for stay in frappe.get_all("Reservation", filters={**filters, "status": "Checked In"},
-	                           fields=["name", "property"]):
-		tell = getattr(pack_for(stay.property), "guest_document_changed", None)
+	for stay in frappe.get_all("Reservation", filters={**filters, "status": ("in", ("Checked In", "Confirmed"))},
+	                           fields=["name", "property", "status"]):
+		hook = "guest_document_changed" if stay.status == "Checked In" else "arriving_document_changed"
+		tell = getattr(pack_for(stay.property), hook, None)
 		if callable(tell):
 			tell(stay.name)
+
+
+def stay_company_changed(reservation: str) -> None:
+	"""The company a stay bills to was just changed (api.change_stay_company, a
+	plain write: no document event runs). A pack that has already invoiced the
+	guest in house implements stay_company_changed(reservation) and issues the
+	invoice again to the right buyer; it must not raise."""
+	stay = frappe.db.get_value("Reservation", reservation, ["status", "property"], as_dict=True)
+	tell = getattr(pack_for(stay.property), "stay_company_changed", None) \
+		if stay and stay.status == "Checked In" else None
+	if callable(tell):
+		tell(reservation)
+
+
+def document_country_field(pack) -> str | None:
+	"""The Guest field where a pack that taxes or invoices by the document
+	(RESIDENCE_BASIS "document") keeps the country that issued it: its
+	DOCUMENT_COUNTRY_FIELD, a Link to Country. The guest profile shows and edits
+	it, for a stay that never reaches check-in. None where nothing asks for it."""
+	field = getattr(pack, "DOCUMENT_COUNTRY_FIELD", None)
+	return field if field and frappe.get_meta("Guest").has_field(field) else None
 
 
 def financial_year_start(pack, d) -> date:
@@ -912,6 +960,27 @@ def desk_pages(pack, property: str) -> list[dict]:
 	return [{"label": _text(p.get("label")), "url": _safe_url(p.get("url")),
 	         "roles": [str(r) for r in p.get("roles") or []]}
 	        for p in pages if _text(p.get("label")) and _safe_url(p.get("url"))]
+
+
+# ── the pack's own fields on a company ───────────────────────────────────
+#
+# A country may need more about a company than its tax ID (Uruguay: a travel
+# agency's certificate and until when it is valid). A pack like that adds its
+# custom fields to Corporate Account and implements
+#
+#   company_fields(property) -> list[dict]
+#
+# each with `field`, `type` ("file" or "date") and, by language code, `labels`
+# and optionally `hints`. The company form shows them after the tax ID.
+
+
+def company_fields(pack, property: str) -> list[dict]:
+	fn = getattr(pack, "company_fields", None)
+	if not callable(fn):
+		return []
+	meta = frappe.get_meta("Corporate Account")
+	return [{"field": f["field"], "type": f["type"], "labels": f["labels"], "hints": f.get("hints") or {}}
+	        for f in fn(property) or [] if f["type"] in ("file", "date") and meta.has_field(f["field"])]
 
 
 # ── the currency a stay is invoiced in ───────────────────────────────────

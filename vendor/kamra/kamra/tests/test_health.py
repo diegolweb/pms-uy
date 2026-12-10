@@ -207,6 +207,9 @@ class HealthTestCase(AuditTestCase):
 		# a developer site may run in demo mode, which hides the nag
 		self._stack.enter_context(
 			patch.object(frappe.local.db, "get_default", return_value=None))
+		with github(newer), patch("kamra.health._updates_managed", return_value=True):
+			self.assertFalse(health.update_nag()["available"])  # another app updates Kamra
+		self._stack.enter_context(patch("kamra.health._updates_managed", return_value=False))
 		with github(newer):
 			self.assertTrue(health.update_nag()["available"])
 			health.dismiss_update_nag(newer)

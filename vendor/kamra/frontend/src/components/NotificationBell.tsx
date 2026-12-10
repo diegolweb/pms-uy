@@ -22,6 +22,7 @@ interface Item {
 interface BellData {
   modules: string[]
   unread: number
+  counts?: Record<string, number>
   items: Item[]
 }
 
@@ -34,6 +35,9 @@ const MODULE_NAMES: Record<string, string> = {
   finance: "Finance",
   revenue: "Revenue",
 }
+
+/** Seconds: the bell is asked at least once a minute. */
+const JUST_IN = 150
 
 function ago(age: number): string {
   const secs = -age
@@ -57,20 +61,26 @@ export default function NotificationBell({ property }: { property: string }) {
   // app doesn't ring for what was waiting, and a line leaving the list
   // (opened) never rings either
   const heard = useRef<Set<string> | null>(null)
+  const request = useRef(0)
 
   const load = useCallback(() => {
     if (!property) return
-    call<BellData>("kamra.notifications.bell", { property })
+    // one department's lines are asked for by name: the newest of all would
+    // leave a quiet department's out. An answer for a tab already left is dropped
+    const asked = ++request.current
+    call<BellData>("kamra.notifications.bell", { property, ...(tab === "all" ? {} : { module: tab }) })
       .then((d) => {
+        if (asked !== request.current) return
         const known = heard.current
-        if (known && d.items.some((i) => !known.has(i.name))) {
+        // an old line that a tab brings to light does not ring
+        if (known && d.items.some((i) => !known.has(i.name) && i.age < JUST_IN)) {
           playAlert("general") // follows the sound switch in Alerts and sound
         }
         heard.current = new Set([...(known ?? []), ...d.items.map((i) => i.name)])
         setData(d)
       })
       .catch(() => {}) // the bell is a convenience; never break the shell
-  }, [property])
+  }, [property, tab])
 
   // a new property starts quiet again
   useEffect(() => {
@@ -86,7 +96,10 @@ export default function NotificationBell({ property }: { property: string }) {
   }, [load, property])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setTab("all") // closed, it listens for every department
+      return
+    }
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
@@ -97,7 +110,7 @@ export default function NotificationBell({ property }: { property: string }) {
   if (!data || data.modules.length === 0) return null
 
   const markRead = () => {
-    setData((d) => d && { ...d, unread: 0, items: [] })
+    setData((d) => d && { ...d, unread: 0, counts: {}, items: [] })
     call("kamra.notifications.mark_read", { property }).catch(() => {})
   }
 
@@ -107,6 +120,7 @@ export default function NotificationBell({ property }: { property: string }) {
     setData((d) => d && {
       ...d,
       unread: Math.max(d.unread - 1, 0),
+      counts: { ...d.counts, [i.module]: Math.max((d.counts?.[i.module] ?? 1) - 1, 0) },
       items: d.items.filter((x) => x.name !== i.name),
     })
     call("kamra.notifications.open_one", { property, notification: i.name }).catch(() => {})
@@ -158,6 +172,7 @@ export default function NotificationBell({ property }: { property: string }) {
                   )}
                 >
                   {m === "all" ? t("All") : t(MODULE_NAMES[m] ?? m)}
+                  {m !== "all" && data.counts?.[m] ? ` ${data.counts[m]}` : ""}
                 </button>
               ))}
             </div>

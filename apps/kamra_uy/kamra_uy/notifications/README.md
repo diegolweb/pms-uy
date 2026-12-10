@@ -28,9 +28,11 @@ sin ese, español.
   (`formato.py` = `importe` y `fechaCorta` de web/src/booking/reglas.ts).
 - El aviso del IVA a residentes si **alguna noche** cae entre el 16 de noviembre y el domingo de Pascua siguiente
   (`kamra_uy.pure.turismo`, D-HR-40, los mismos vectores que la web).
-- La cancelación (HR-291, `cancelacion.py`), con los campos de la Property y lo que Kamra cobra de verdad
-  (`kamra.api._cancellation_terms`): gratis hasta `free_cancel_days` días antes de la llegada y, después, lo de
-  `cancellation_fee` («Full Stay», el 100 % de la estadía; «First Night», la primera noche); con 0 días o sin cargo,
+- La cancelación (HR-291, `cancelacion.py`), con las condiciones con las que se vendió ESA reserva (HR-464,
+  `Reservation.sold_terms`, `kamra.sold_terms`: la copia de los campos de la Property de ese día), que son las que Kamra
+  cobra (`kamra.api._cancellation_terms`); un correo reenviado dice lo mismo que el primero. Dice: gratis hasta `free_cancel_days` días antes de la llegada y, después, lo de
+  `cancellation_fee` («Full Stay», el 100 % de la estadía; «First Night», la primera noche); si se vendió con esos días ya
+  pasados y el cargo es «Full Stay», la frase que la web dijo antes de pagar (HR-468, `sold_terms.late_cancel_days`); con 0 días o sin cargo,
   gratis hasta el día de la llegada. Y si no llega, lo de `no_show_charge` (o que no se cobra nada). Si la Property tiene
   tramos (`cancellation_tiers`), Kamra cobra por ellos y no por la ventana: el correo dice cada banda (HR-301), de
   lejos a cerca de la llegada («7 días o más antes: no se cobra nada…», «De 3 a 6 días antes: se cobra el 50% de la

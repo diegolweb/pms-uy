@@ -4,7 +4,8 @@
 - `preview` (GET): antes del check-in, qué IVA llevará cada noche y por qué, y qué falta (residencia, copia).
 - `process_now` (POST): emite ya lo pendiente de una reserva (lo mismo que hace la cola).
 - `retry` (POST, Finanzas): vuelve a intentar un CFE que quedó para revisar.
-- `record_manual` (POST, Finanzas): registra el CFE emitido en papel o en el portal de la DGI (recordManualCfe).
+- `record_manual` (POST, recepción y Finanzas): registra el CFE emitido en papel o en el portal de la DGI
+  (recordManualCfe), y corrige con su motivo el que se registró mal (HR-460).
 - `invoice_currency` y `set_invoice_currency` (HR-316; kamra.localization, «the currency a stay is invoiced in»): la
   moneda de la factura, que recepción elige en la última pantalla del check-in (dólares o pesos; por defecto, dólares
   en la alta temporada y pesos el resto del año). Los precios siguen en dólares (D-HR-60).
@@ -12,12 +13,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from urllib.parse import quote
 
 import frappe
+from frappe.utils import now_datetime
 
 from kamra.authz import require_roles
+from kamra_uy.core.client import CoreError
 from kamra_uy.fiscal import connector, forfeit, model, texts
 
 DESK = ("Front Desk", "Finance", "Hotel Admin")
@@ -45,7 +49,7 @@ def invoice_print_block(source_doctype: str, source_name: str, number: str | Non
 	rows = _documents(folio.reservation, folio.name)
 	tasks = frappe.get_all(connector.DOCTYPE, filters={"reservation": folio.reservation, "kind": "Reconcile",
 	                                                   "status": ["in", ["Pending", "Needs attention"]]},
-	                       fields=["name", "error"]) if folio.reservation else []
+	                       fields=["name", "status", "error"]) if folio.reservation else []
 	# HR-304: el que espera a la residencia del huésped lo dice, no «el servicio no respondió»
 	residence = any((t.error or "") == texts.RESIDENCE_MISSING for t in tasks)
 	if not rows and not tasks:
@@ -54,7 +58,7 @@ def invoice_print_block(source_doctype: str, source_name: str, number: str | Non
 	documents = [{**model.print_block({**r, "core_status": r.core_status if r.status == "Sent" else None}, rut),
 	              "name": r.name, "kamra_status": r.status, "error": r.error or ""} for r in rows]
 	waiting = bool(tasks) or any(d["contingency"] for d in documents)
-	attention = any(r.status == "Needs attention" for r in rows)
+	attention = any(r.status == "Needs attention" for r in [*rows, *tasks])
 	return {
 		"kind": "uy_cfe",
 		"documents": documents,
@@ -62,7 +66,8 @@ def invoice_print_block(source_doctype: str, source_name: str, number: str | Non
 		"needs_attention": attention,
 		"residence_missing": residence,
 		"status_text": texts.RESIDENCE_MISSING if residence else texts.NUMBER_MISSING if any(
-			(t.error or "") == texts.NUMBER_MISSING for t in tasks) else model.STATUS_TEXTS["pending"] if tasks or not documents else (
+			(t.error or "") == texts.NUMBER_MISSING for t in tasks) else model.NEEDS_ATTENTION if any(
+			t.status == "Needs attention" for t in tasks) else model.STATUS_TEXTS["pending"] if tasks or not documents else (
 			next((d["status_text"] for d in documents if d["status_text"]), "")),
 	}
 
@@ -180,25 +185,41 @@ def retry(name: str):
 @frappe.whitelist(methods=["POST"])
 @require_roles(*DESK, scope={"name": "UY CFE"})
 def record_manual(name: str, via: str, type_code: int, serie: str, number: str, issued_at: str,
-                  cae_id: str | None = None, security_code: str | None = None, note: str | None = None):
+                  cae_id: str | None = None, security_code: str | None = None, note: str | None = None,
+                  correction_reason: str | None = None):
 	"""El CFE se hizo a mano (portal de Factura Express o papel): core deja de intentarlo y Kamra guarda su serie y
-	número. Lo hace recepción desde /facturas (HR-304), para que al conectar Gsoft no salga dos veces."""
+	número. Lo hace recepción desde /facturas (HR-304), para que al conectar Gsoft no salga dos veces. Uno ya registrado
+	a mano se corrige igual, con su motivo, y el mismo tipo, serie y número no vale para dos: lo rechaza core (HR-460)."""
 	row = _row(name)
 	if row.kind == "Reconcile" or not row.core_cfe_id:
 		frappe.throw(texts.NOT_IN_CORE_YET)
-	if not model.is_pending(row):
-		frappe.throw(texts.ALREADY_ISSUED)
+	correcting = model.by_hand(row)
+	if not correcting and not model.is_pending(row):
+		frappe.throw(texts.NOT_BY_HAND)
+	if correcting and not (correction_reason or "").strip():
+		frappe.throw(texts.CORRECTION_REASON)
 	try:
-		body = model.manual_issue(row.cfe_type, via, type_code, serie, number, issued_at, note)
+		body = model.manual_issue(row.cfe_type, via, type_code, serie, number, issued_at, note,
+		                          correction_reason if correcting else None)
 	except ValueError as e:
 		frappe.throw(str(e))
 	body.update({k: v for k, v in {"cae_id": cae_id, "security_code": security_code}.items() if v})
 	_, client = connector.client_for(row.property)
-	cfe = client.post(f"/v1/fiscal/cfe/{row.core_cfe_id}/manual-issue", body,
-	                  idempotency_key=model.idempotency_key(frappe.local.site, f"{name}:manual"))
+	# una clave por intento distinto: la misma con otro número, tras un rechazo o al corregir, sería un conflicto
+	attempt = hashlib.sha256(json.dumps([row.core_updated_at, body], sort_keys=True, default=str).encode()).hexdigest()[:16]
+	try:
+		cfe = client.post(f"/v1/fiscal/cfe/{row.core_cfe_id}/manual-issue", body,
+		                  idempotency_key=model.idempotency_key(frappe.local.site, f"{name}:manual:{attempt}"))
+	except CoreError as e:
+		if e.status != 422 or not e.errors:
+			raise
+		frappe.throw("; ".join(str(x.get("message")) for x in e.errors))
 	connector.store_cfe(name, cfe, status="Sent")
+	# lo que se registró y cada corrección, con quién la hizo
+	request = json.loads(row.request_json or "{}")
+	history = [*(request.get("manual_history") or []), {**body, "by": frappe.session.user, "at": str(now_datetime())}]
 	frappe.db.set_value(connector.DOCTYPE, name, "request_json",
-	                    json.dumps({**json.loads(row.request_json or "{}"), "manual": body}))
+	                    json.dumps({**request, "manual": body, "manual_history": history}))
 	return model.cfe_fields(cfe)
 
 
@@ -210,7 +231,7 @@ def pending(property: str, day: str | None = None) -> dict:
 	                      fields=["name", "kind", "status", "core_status", "reservation", "cfe_type", "currency",
 	                              "total", "lines_json", "core_cfe_id", "contingency_since", "overdue", "error",
 	                              "creation", "reference_number", "request_json", "references_cfe",
-	                              "source_currency", "source_fx_rate"],
+	                              "source_currency", "source_fx_rate", "reason"],
 	                      order_by="creation asc, name asc")
 	rows = [r for r in rows if model.is_pending(r) and (not day or str(r.creation)[:10] == day)]
 	guests = dict(frappe.get_all("Reservation", filters={"name": ["in", [r.reservation for r in rows] or [""]]},
@@ -218,24 +239,28 @@ def pending(property: str, day: str | None = None) -> dict:
 	items = []
 	for r in rows:
 		request = json.loads(r.request_json or "{}")
+		lines = json.loads(r.lines_json) if r.lines_json else None
+		original = {}
 		if r.kind == "Credit note" and r.references_cfe:
-			# la nota de crédito va en la moneda y con el tipo de cambio de su factura (HR-316)
-			original = frappe.db.get_value(connector.DOCTYPE, r.references_cfe,
-			                               ["request_json", "source_currency", "source_fx_rate"], as_dict=True) or {}
-			fx = model.fx_note(r.currency, original.get("source_currency"),
-			                   json.loads(original.get("request_json") or "{}").get("fx_rate"),
-			                   original.get("source_fx_rate"))
-		else:
-			fx = model.fx_note(r.currency or request.get("currency"), r.source_currency, request.get("fx_rate"),
-			                   r.source_fx_rate)
+			# la nota de crédito va a nombre de quien va su factura, con sus conceptos, su moneda y su tipo de cambio: de
+			# ella solo se guarda qué se devuelve (HR-316, HR-460)
+			original = frappe.db.get_value(connector.DOCTYPE, r.references_cfe, [
+				"request_json", "lines_json", "source_currency", "source_fx_rate", "cfe_type", "serie", "number", "issued_at",
+				"core_status", "reference_number"], as_dict=True) or {}
+			request = json.loads(original.get("request_json") or "{}")
+			lines = model.credited_lines(lines, json.loads(original.get("lines_json") or "[]"))
+		source = original or r
+		currency = r.currency or request.get("currency") or ""
+		cfe_type = r.cfe_type or (f"nc-{original['cfe_type']}" if original.get("cfe_type") else None)
 		items.append({
 			"name": r.name, "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
-			"kind": r.kind, "title": model.TYPE_TITLES.get(r.cfe_type or "", texts.TYPE_PENDING),
-			"currency": r.currency or request.get("currency") or "", "total": r.total or "", "fx": fx,
+			"kind": r.kind, "title": model.TYPE_TITLES.get(cfe_type or "", texts.TYPE_PENDING),
+			"currency": currency, "total": r.total or "",
+			"fx": model.fx_note(currency, source.get("source_currency"), request.get("fx_rate"), source.get("source_fx_rate")),
 			"created": str(r.creation)[:16], "buyer": request.get("buyer") or {},
+			"corrects": model.corrects(original) if original else "", "reason": (r.reason or "") if original else "",
 			"lines": [{"description": ln.get("description"), "amount": ln.get("unit_amount") or ln.get("amount"),
-			           "rate": ln.get("rate")}
-			          for ln in json.loads(r.lines_json or "[]")],
+			           "rate": ln.get("rate")} for ln in lines or []],
 			"in_core": bool(r.core_cfe_id), "overdue": bool(r.overdue),
 			# la seña sin el documento del comprador (HR-347) dice qué falta, no «todavía no llegó»
 			"state": forfeit.DOC_MISSING if r.error == forfeit.DOC_MISSING else
@@ -247,4 +272,29 @@ def pending(property: str, day: str | None = None) -> dict:
 			"property": property, "kind": "Reconcile", "status": "Pending", "error": error})))
 
 	return {"items": items, "residence_missing": waiting(texts.RESIDENCE_MISSING),
-	        "number_missing": waiting(texts.NUMBER_MISSING)}
+	        "number_missing": waiting(texts.NUMBER_MISSING), "recorded": recorded(property, day)}
+
+
+RECORDED_SHOWN = 50
+
+
+def recorded(property: str, day: str | None = None) -> list[dict]:
+	"""Los CFE cuyo número registró una persona, para corregirlo si se copió mal (HR-460): los últimos o, con `day`, los
+	pedidos ese día."""
+	asked = {"creation": ["between", [f"{day} 00:00:00", f"{day} 23:59:59.999999"]]} if day else {}
+	rows = frappe.get_all(connector.DOCTYPE, filters={
+		"property": property, "kind": ["!=", "Reconcile"], "status": "Sent", "core_status": "issued",
+		"issued_via": ["in", list(model.MANUAL_VIAS)], **asked}, order_by="issued_at desc, name desc",
+		fields=["name", "reservation", "cfe_type", "serie", "number", "issued_at", "issued_via", "currency", "total",
+		        "request_json"], limit=None if day else RECORDED_SHOWN)
+	guests = dict(frappe.get_all("Reservation", filters={"name": ["in", [r.reservation for r in rows] or [""]]},
+	                             fields=["name", "guest_name"], as_list=True))
+	out = []
+	for r in rows:
+		manual = json.loads(r.request_json or "{}").get("manual") or {}
+		codes = model.type_codes(r.cfe_type)
+		out.append({"name": r.name, "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
+		            "title": model.TYPE_TITLES.get(r.cfe_type or "", texts.TYPE_PENDING), "serie": r.serie or "",
+		            "number": r.number or "", "currency": r.currency or "", "total": r.total or "", "via": r.issued_via,
+		            "issued_at": model.issued_local(r.issued_at), "codes": codes, "code": manual.get("type_code") or codes[0]})
+	return out

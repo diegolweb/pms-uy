@@ -5,6 +5,7 @@ import { call } from "../lib/api"
 import { Badge } from "../components/ui/badge"
 import { cur, fmtAmount } from "../lib/money"
 import { useT } from "../lib/i18n"
+import { listDate } from "../lib/localDates"
 import { todayPlus } from "../lib/stay"
 import {
   Card,
@@ -46,7 +47,7 @@ type ColId = (typeof COLUMNS)[number]["id"]
 const COLS_KEY = "kamra:cols:Guest"
 
 export default function Guests() {
-  const { t } = useT()
+  const { t, lang } = useT()
   const [hidden, setHidden] = useState<Set<string>>(() => {
     try {
       return new Set(JSON.parse(localStorage.getItem(COLS_KEY) || '["email"]'))
@@ -104,14 +105,14 @@ export default function Guests() {
 
   return (
     <Card>
-      <CardHeader>
-        <div>
+      <CardHeader className="flex-wrap gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-1 basis-56">
           <CardTitle>{t("Guest History")}</CardTitle>
           <p className="mt-0.5 text-xs text-zinc-400">
             {t("Every guest, their stays and lifetime value. Click for the full journey.")}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
         <button
           onClick={exportCsv}
           disabled={rows.length === 0}
@@ -189,7 +190,7 @@ export default function Guests() {
                   className="cursor-pointer hover:bg-zinc-50"
                   onClick={() => navigate(`/guests/${encodeURIComponent(g.name)}`)}
                 >
-                  {on("full_name") && <td className="py-2.5 pr-4">
+                  {on("full_name") && <td className="whitespace-nowrap py-2.5 pr-4">
                     <span className="font-medium">{g.full_name}</span>
                     {Boolean(g.vip) && (
                       <Star
@@ -198,7 +199,7 @@ export default function Guests() {
                       />
                     )}
                   </td>}
-                  {on("phone") && <td className="py-2.5 pr-4 text-zinc-500">
+                  {on("phone") && <td className="whitespace-nowrap py-2.5 pr-4 text-zinc-500">
                     {g.phone ?? "-"}
                   </td>}
                   {on("email") && <td className="py-2.5 pr-4 text-zinc-500">{g.email ?? "-"}</td>}
@@ -210,7 +211,7 @@ export default function Guests() {
                   </td>}
                   {on("last_stay") && <td className="py-2.5 pr-4 text-zinc-500">
                     {g.last_stay ? (
-                      g.last_stay
+                      listDate(g.last_stay, lang)
                     ) : (
                       <Badge tone="zinc">{t("never")}</Badge>
                     )}

@@ -31,12 +31,10 @@ def on_released(doc) -> None:
 		if not to:
 			return
 		mail = compose(doc, to)
-		cola = frappe.sendmail(recipients=[to], subject=mail["subject"], message=mail["message"], sender=mail["sender"],
-		                       reply_to=mail["reply_to"], reference_doctype="Reservation", reference_name=doc.name)
-		if mail.get("texto"):
-			from kamra_uy.branding import correo
-
-			correo.solo_texto(cola, mail["texto"])
+		confirmation.encolar(mail, doc)
+	except confirmation.CorreoNoValido:
+		frappe.db.rollback(save_point=savepoint)
+		confirmation.avisa_correo_no_valido(doc)
 	except Exception as e:
 		frappe.db.rollback(save_point=savepoint)
 		# sin traza: ni el destinatario ni el texto (HR-21)

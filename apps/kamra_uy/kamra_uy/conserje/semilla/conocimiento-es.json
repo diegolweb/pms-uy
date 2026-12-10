@@ -151,28 +151,28 @@
  },
  {
   "question": "Habitación Triple",
-  "answer": "Espaciosa y luminosa, ideal para parejas o viajeros que buscan comodidad y cercanía a la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
+  "answer": "Espaciosa y luminosa, ideal para familias o grupos que buscan comodidad y cercanía a la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
   "reference": "web/content/es/habitaciones.md:90"
  },
  {
   "question": "Apartamento para 5 personas",
-  "answer": "Una habitación cómoda y funcional, perfecta para una estadía tranquila cerca del centro comercial y la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
+  "answer": "Un apartamento cómodo y funcional, perfecto para una estadía tranquila cerca del centro comercial y la playa.\nDesayuno gratis\nWi-Fi gratis\nAire acondicionado",
   "reference": "web/content/es/habitaciones.md:106"
  },
  {
   "question": "Pago",
-  "answer": "Al reservar en línea se paga el total de la estadía con Mercado Pago. La reserva queda confirmada cuando se acredita el pago.\nMientras pagas, guardamos la habitación durante 2 horas. Si el pago no llega a tiempo, la habitación vuelve a quedar libre.",
+  "answer": "Todas las reservas se pagan antes de la llegada.\nAl reservar en línea se paga el total de la estadía con Mercado Pago. La reserva queda confirmada cuando se acredita el pago.\nMientras pagas, guardamos la habitación durante 2 horas. Si el pago no llega a tiempo, la habitación vuelve a quedar libre.\nSi reservas por WhatsApp, correo o teléfono, te enviamos un enlace para pagarla antes de tu llegada.",
   "reference": "web/content/es/condiciones.md:56"
  },
  {
   "question": "Cancelación",
   "answer": "Puedes cancelar sin costo hasta 7 días antes de la llegada: te devolvemos el total. Si cancelas después, se cobra el 100% de la estadía y no hay devolución.\nSi no llegas y no nos avisas, se cobra el 100% de la estadía y no hay devolución.\nLas devoluciones se hacen por Mercado Pago, al mismo medio con el que pagaste.\nPara cancelar, escríbenos a reservas@hotelrooseveltpunta.com o por WhatsApp al +598 9370 0402 con tu número de referencia.",
-  "reference": "web/content/es/condiciones.md:61"
+  "reference": "web/content/es/condiciones.md:62"
  },
  {
   "question": "IVA según el documento",
   "answer": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento de la reserva por las noches entre el 16 de noviembre y Semana de Turismo.",
-  "reference": "web/content/es/condiciones.md:68"
+  "reference": "web/content/es/condiciones.md:70"
  },
  {
   "question": "¿Me dan factura?",

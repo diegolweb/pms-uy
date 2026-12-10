@@ -330,9 +330,13 @@ class TestCheckIn(FiscalCase):
 		self.assertEqual(charged, billed)
 		self.assertEqual(self.core.bodies("/v1/fiscal/iva/determine")[0]["buyer"], {"type": "rut"})
 
-	def test_a_core_down_at_check_in_leaves_no_iva_until_the_cfe_task_brings_it(self):
+	def test_a_core_down_at_check_in_brings_its_own_iva_when_it_is_back(self):
+		# core y Kamra no dicen lo mismo (aquí, la temporada): vale lo de core, que es lo que se factura
+		from kamra_uy.pure import turismo
+
 		self.core.down = True
-		res = self.stay(copy=False)
+		with patch.object(turismo, "en_alta_temporada", return_value=False):
+			res = self.stay(copy=False)
 		res.reload()
 		self.assert_quoted_without_iva(res)
 		self.core.down = False
@@ -344,6 +348,33 @@ class TestCheckIn(FiscalCase):
 		self.assertAlmostEqual(float(res.amount_after_tax), before * 1.10, places=2)
 		[sent] = self.core.bodies("/v1/fiscal/cfe")
 		self.assertEqual({ln["rate"] for ln in sent["lines"]}, {"10"})
+
+	def test_who_checks_in_and_leaves_with_core_down_pays_the_iva_of_the_invoice(self):
+		# HR-458: cuatro noches de 100, dos en temporada; se cobraban 400 y la factura salía por 420
+		from kamra_uy.pure import turismo
+
+		season = self.core.season = {d(0), d(1)}
+		self._stack.enter_context(patch.object(turismo, "en_alta_temporada", side_effect=lambda day: str(day)[:10] in season))
+		for n, (country, copy, total) in enumerate((("Argentina", False, 420.0), ("Uruguay", False, 420.0),
+		                                            ("Argentina", True, 400.0))):
+			with self.subTest(country=country, copy=copy):
+				self.core.down = True
+				self.room = make_room(PROP, self.rt, f"UYF-458{n}")
+				res = self.stay(residence=country, copy=copy, nights=4)
+				self.assertEqual(connector.process_reservation(res.name)["sent"], 0)
+				folio = frappe.get_doc("Folio", self.settle_and_close(res, 4))
+				frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)
+				self.core.down = False
+				connector.process_reservation(res.name)
+				self.assertEqual(self.waiting(res), [])
+				[invoice] = self.documents(res)
+				self.assertEqual((invoice.kind, invoice.status), ("Original", "Sent"))
+				billed = sum(float(ln["unit_amount"]) * (1 + float(ln["rate"]) / 100) for ln in json.loads(invoice.lines_json))
+				res.reload()
+				paid = sum(float(p.amount) for p in folio.payments)
+				self.assertEqual([round(float(x), 2) for x in (res.amount_after_tax, folio.grand_total, paid, billed)],
+				                 [total] * 4)
+				self.assertEqual([r.error for r in connector._rows(res.name, kind="Reconcile") if r.error], [])
 
 	def test_a_core_that_is_down_does_not_stop_check_in_and_the_folio_shows_it(self):
 		self.core.down = True
@@ -661,12 +692,43 @@ class TestTheCopyAndTheInvoice(FiscalCase):
 		self.assertEqual(link(), ("Annulled", 1))
 
 	def test_the_iva_that_core_gives_after_the_check_in_annuls_the_payment_link_of_before(self):
+		from kamra_uy.pure import turismo
+
 		self.core.down = True
-		res = self.stay(copy=False)
+		with patch.object(turismo, "en_alta_temporada", return_value=False):
+			res = self.stay(copy=False)
 		link = self.sent_link(res)
 		self.core.down = False
 		connector.process_reservation(res.name)
 		self.assertEqual(link(), ("Annulled", 1))
+
+	def test_with_a_voucher_the_photo_that_arrives_later_leaves_one_total(self):
+		# HR-448: extranjero sin foto, con cupón y un huésped adicional, y una noche cargada; al subir la foto, la reserva,
+		# la cuenta y la factura quedan sin IVA y en el mismo total
+		from kamra.folio import post_room_night
+
+		voucher = frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "voucher_code": "UT448",
+		                          "discount_type": "Percent", "value": 10, "min_nights": 1, "max_uses": 0}).insert(
+			ignore_permissions=True).name
+		guest = make_guest("UT Huésped con Cupón", residence_country="Argentina", uy_document_country="Argentina",
+		                   id_type="DNI", id_number="30111222")
+		res = make_reservation(PROP, self.rt, d(0), d(2), status="Checked In", room=self.room, guest=guest,
+		                       voucher=voucher, over_capacity_charge=30)
+		res.reload()
+		self.assertEqual((float(res.discount_amount), float(res.amount_after_tax)), (20.0, 264.0))  # 180 + 60, más el 10 %
+		connector.process_reservation(res.name)
+		post_room_night(frappe.get_doc("Reservation", res.name), d(0))
+		self.assertEqual(self.total_on_the_bill(res), 132.0)
+		doc = frappe.get_doc("Guest", guest)
+		doc.id_file = "/private/files/ut-dni.png"
+		doc.save(ignore_permissions=True)
+		connector.process_reservation(res.name)
+		self.assertEqual(self.total_on_the_bill(res), 120.0)
+		before = self.kinds(res)
+		self.leave_with_the_copy_kept(res)
+		res.reload()
+		self.assertEqual((float(res.amount_after_tax), self.total_on_the_bill(res)), (240.0, 240.0))
+		self.assertEqual(self.kinds(res), before)  # a la salida, nada más
 
 	def test_the_invoice_waits_for_the_number_of_the_document_and_goes_out_once_written(self):
 		# I-5: la foto sin el número
@@ -825,6 +887,169 @@ class TestClosingAndVoiding(FiscalCase):
 		                                                              texts.REASON_CHECK_IN_UNDONE))
 
 
+class TestWhoAndWhichNumber(FiscalCase):
+	"""HR-460: la factura, a nombre de quien la paga; el número copiado del portal se corrige; el IVA que core no pudo dar
+	al cambiar la estancia no se pierde."""
+
+	GOOD, BAD = "219999990016", "219999990017"
+
+	def company(self, name="UT Empresa 460", rut=GOOD) -> str:
+		return frappe.get_doc({"doctype": "Corporate Account", "company_name": f"{name} {uuid.uuid4().hex[:6]}",
+		                       "gstin": rut}).insert(ignore_permissions=True).name
+
+	def resident(self):
+		res = self.stay(residence="Uruguay", copy=False)
+		frappe.db.set_value("Guest", res.guest, {"id_type": "National ID", "id_number": "12345672"})
+		res.reload()
+		return res
+
+	def test_the_company_asked_for_after_check_in_gets_the_invoice(self):
+		self.core.contingency = True
+		res = self.resident()
+		connector.process_reservation(res.name)
+		company = self.company()
+		kamra_api.change_stay_company(res.name, "La pidió en recepción", company=company)
+		connector.process_reservation(res.name)
+		ticket, credit, invoice = self.documents(res)
+		self.assertEqual((ticket.cfe_type, credit.cfe_type, invoice.cfe_type), ("e-ticket", "nc-e-ticket", "e-factura"))
+		self.assertEqual((credit.references_cfe, credit.total, credit.reason),
+		                 (ticket.name, ticket.total, texts.REASON_COMPANY))
+		self.assertEqual(json.loads(invoice.request_json)["buyer"]["rut"], self.GOOD)
+		# /facturas dice todo lo que hay que escribir en la nota de crédito (I-4)
+		[note] = [i for i in api.pending(PROP)["items"] if i["name"] == credit.name]
+		self.assertEqual(note["buyer"]["doc_number"], "12345672")
+		self.assertEqual([(ln["description"][:12], ln["rate"]) for ln in note["lines"]], [("Alojamiento ", "10")] * 2)
+		self.assertIn("todavía sin registrar", note["corrects"])
+		api.record_manual(ticket.name, "portal", 101, "A", "1234", "2026-12-07T10:30")
+		[note] = [i for i in api.pending(PROP)["items"] if i["name"] == credit.name]
+		self.assertEqual(note["corrects"], "Corrige: e-Ticket A-1234 del 07-12-2026")
+		# otra vez al huésped
+		kamra_api.change_stay_company(res.name, "La paga él", company=None)
+		connector.process_reservation(res.name)
+		self.assertEqual([r.cfe_type for r in self.documents(res)][3:], ["nc-e-factura", "e-ticket"])
+
+	def test_a_rut_with_a_wrong_digit_is_refused_and_the_one_put_right_issues_the_invoice_again(self):
+		from kamra_uy.fiscal import events
+
+		with patch.object(events, "only_uruguay", return_value=True):
+			with self.assertRaisesRegex(frappe.ValidationError, self.BAD):
+				self.company(rut=self.BAD)
+			company = self.company(rut="")
+			res = self.resident()
+			connector.process_reservation(res.name)
+			frappe.db.set_value("Corporate Account", company, "gstin", self.BAD)  # guardado de antes
+			kamra_api.change_stay_company(res.name, "UT", company=company)
+			connector.process_reservation(res.name)
+			self.assertEqual(len(self.documents(res)), 1)
+			doc = frappe.get_doc("Corporate Account", company)
+			doc.contact_name = "UT"  # lo demás se sigue pudiendo tocar
+			doc.save()
+			doc.gstin = "21 999999 0016"
+			doc.save()
+		connector.process_reservation(res.name)
+		self.assertEqual([r.cfe_type for r in self.documents(res)], ["e-ticket", "nc-e-ticket", "e-factura"])
+
+	def test_a_number_copied_wrong_is_corrected_with_a_reason(self):
+		self.core.contingency = True
+		res = self.stay()
+		connector.process_reservation(res.name)
+		[cfe] = self.documents(res)
+		api.record_manual(cfe.name, "portal", 121, "A", "1234", "2026-12-07T10:30")
+		[shown] = [r for r in api.pending(PROP)["recorded"] if r["name"] == cfe.name]
+		self.assertEqual((shown["serie"], shown["number"], shown["issued_at"]), ("A", "1234", "2026-12-07T10:30"))
+		with self.assertRaisesRegex(frappe.ValidationError, texts.CORRECTION_REASON):
+			api.record_manual(cfe.name, "portal", 121, "A", "1243", "2026-12-07T10:30")
+		out = api.record_manual(cfe.name, "portal", 121, "A", "1243", "2026-12-07T10:30", correction_reason="Cifras cambiadas")
+		self.assertEqual(out["number"], "1243")
+		[cfe] = self.documents(res)
+		history = json.loads(cfe.request_json)["manual_history"]
+		self.assertEqual([(h["number"], h.get("correction_reason")) for h in history],
+		                 [("1234", None), ("1243", "Cifras cambiadas")])
+
+	def test_the_iva_core_could_not_give_when_the_stay_changed_is_not_lost(self):
+		from kamra_uy.pure import turismo
+
+		res = self.resident()
+		connector.process_reservation(res.name)
+		self.core.down = True
+		with patch.object(turismo, "en_alta_temporada", return_value=True):
+			res = frappe.get_doc("Reservation", res.name)
+			res.check_out_date = d(3)
+			res.save()
+		res.reload()
+		self.assertEqual([float(r.gst_rate) for r in res.night_rates], [10.0] * 3)
+		self.assertAlmostEqual(float(res.amount_after_tax), float(res.amount_before_tax) * 1.1, places=2)
+		connector.process_reservation(res.name)
+		[waiting] = self.waiting(res)
+		self.assertIn("sin respuesta", waiting.error)
+		self.assertEqual(api.folio_fiscal_documents(connector._guest_folio(res.name))["state"], "pending")
+		self.core.down = False
+		connector.process_reservation(res.name)
+		self.assertEqual(self.waiting(res), [])
+		self.assertEqual([r.total for r in self.documents(res)], ["200.00", "100.00"])
+
+	def leaves_before_core_is_back(self, res, change, in_season: bool, net: float) -> list:
+		"""Una noche cargada, `change` con core caído, paga y se va; core vuelve después. La reserva, la cuenta y lo
+		pagado, con el IVA de la factura: `net` + 10 %. Devuelve los CFE."""
+		from kamra.folio import post_room_night
+
+		from kamra_uy.pure import turismo
+
+		connector.process_reservation(res.name)
+		post_room_night(frappe.get_doc("Reservation", res.name), d(0))
+		self.assertEqual(float(frappe.db.get_value("Reservation", res.name, "amount_after_tax")), net)
+		self.core.down = True
+		with patch.object(turismo, "en_alta_temporada", return_value=in_season):
+			change()
+		connector.process_reservation(res.name)
+		self.assertEqual(len(self.documents(res)), 1)
+		res.reload()
+		total = round(net * 1.1, 2)
+		self.assertEqual((float(res.amount_before_tax), float(res.amount_after_tax)), (net, total))
+		folio = frappe.get_doc("Folio", self.settle_and_close(res, 3))
+		self.assertAlmostEqual(float(folio.grand_total), total, places=2)
+		self.assertAlmostEqual(sum(float(p.amount) for p in folio.payments), total, places=2)
+		frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)
+		self.core.down = False
+		connector.process_reservation(res.name)
+		self.assertEqual(self.waiting(res), [])
+		# ningún cargo a otra tasa que la de su factura, y una sola factura viva
+		self.assertEqual([r.error for r in connector._rows(res.name, kind="Reconcile") if r.error], [])
+		first, credit, invoice = self.documents(res)
+		self.assertEqual((credit.kind, credit.references_cfe, credit.total), ("Credit note", first.name, first.total))
+		self.assertEqual(float(invoice.total), net)
+		self.assertEqual({ln["rate"] for ln in json.loads(invoice.lines_json)}, {"10"})
+		return [first, credit, invoice]
+
+	def test_the_company_asked_for_with_core_down_is_charged_the_iva_of_its_invoice(self):
+		# fuera de temporada: el uruguayo, sin IVA; su empresa, el 10. Con un cupón del 10 %, se cobraban 270 y la factura
+		# salía por 297
+		self.core.season = set()
+		guest = make_guest("UT Huésped Fiscal", residence_country="Uruguay", uy_document_country="Uruguay",
+		                   id_type="National ID", id_number="12345672")
+		voucher = frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "discount_type": "Percent", "value": 10,
+		                          "voucher_code": f"UT460{uuid.uuid4().hex[:4].upper()}", "min_nights": 1, "max_uses": 0,
+		                          }).insert(ignore_permissions=True).name
+		res = make_reservation(PROP, self.rt, d(0), d(3), status="Checked In", room=self.room, guest=guest,
+		                       voucher=voucher)
+		company = self.company()
+		docs = self.leaves_before_core_is_back(
+			res, lambda: kamra_api.change_stay_company(res.name, "La pidió al salir", company=company),
+			in_season=False, net=270.0)
+		self.assertEqual([r.cfe_type for r in docs], ["e-ticket", "nc-e-ticket", "e-factura"])
+
+	def test_the_document_corrected_with_core_down_is_charged_the_iva_of_its_invoice(self):
+		# en temporada, de extranjero con su foto (sin IVA) a uruguayo (el 10)
+		res = self.stay(nights=3)
+
+		def corrected():
+			guest = frappe.get_doc("Guest", res.guest)
+			guest.uy_document_country = "Uruguay"
+			guest.save(ignore_permissions=True)
+
+		self.leaves_before_core_is_back(res, corrected, in_season=True, net=300.0)
+
+
 class TestTheCfeOnTheFolio(FiscalCase):
 	"""HR-307: recepción ve el CFE de la reserva en su folio (kamra.api.folio_invoice, `fiscal_documents`), pendiente,
 	en contingencia o emitido con su serie y número, y el aviso de la residencia; y llega a /facturas desde el menú
@@ -946,12 +1171,12 @@ class TestDiscountByNight(FiscalCase):
 			row.rate = 100
 		res.discount_amount = 100
 		self.assertEqual([p[3] for p in pieces()], ["-33.33", "-33.33", "-33.34"])
-		# el importe de la noche es todo lo de esa noche: los huéspedes adicionales también cuentan
+		# los huéspedes adicionales no llevan el descuento (kamra.pricing.quote): no cuentan en el reparto (HR-448)
 		for row, rate in zip(self.nights(res), (100, 100, 200), strict=True):
 			row.rate = rate
 		res.over_capacity_charge = 50
 		res.discount_amount = 55
-		self.assertEqual([p[3] for p in pieces()], ["-15.00", "-15.00", "-25.00"])
+		self.assertEqual([p[3] for p in pieces()], ["-13.75", "-13.75", "-27.50"])
 		# sin ninguna noche con importe no hay con qué repartir: el descuento va entero con la primera, como antes
 		for row in res.night_rates:
 			row.rate = 0
@@ -999,13 +1224,13 @@ class TestDiscountByNight(FiscalCase):
 		                  if ln["line_id"].endswith(":Discount")],
 		                 [("2025-11-15:Discount", "-75.00", "0"), ("2025-11-16:Discount", "-75.00", "10")])
 
-	def test_with_core_down_at_check_in_the_cfe_task_brings_each_night_its_rate_and_its_share_of_the_discount(self):
-		# HR-239: core no contestó en el check-in y las noches siguen con el IVA de la cotización; la tarea del CFE se lo
-		# pone con lo que factura, y cada trozo del descuento, que va a la tasa de su noche, no le cambia la tasa a ninguna
+	def test_with_core_down_at_check_in_each_night_has_its_rate_and_its_share_of_the_discount(self):
+		# core no contestó en el check-in y cada noche lleva ya el IVA de las reglas de Kamra (HR-458); la tarea del CFE lo
+		# confirma, y cada trozo del descuento, que va a la tasa de su noche, no le cambia la tasa a ninguna
 		self.core.down = True
 		res = self.resident_stay("2025-11-14", "2025-11-17", discount=60, rates=(100, 100, 200))
 		res.reload()
-		self.assertEqual({float(r.gst_rate) for r in res.night_rates}, {0.0})
+		self.assertEqual([float(r.gst_rate) for r in self.nights(res)], [0.0, 0.0, 10.0])
 		self.core.down = False
 		self.assertEqual(connector.process_reservation(res.name), {"sent": 1, "pending": 0, "attention": 0})
 		res.reload()
@@ -1029,8 +1254,19 @@ class TestDiscountByNight(FiscalCase):
 		desired, _ = connector.determine(client, core_property, res, bill, connector.guest_inputs(res),
 		                                 connector._currency(PROP), [])
 		self.assertEqual([ln["rate"] for ln in desired if ln.get("charge")], ["0", "0", "10"])
-		# Kamra cobra el cargo de descuento del folio a la tasa de la primera noche: el aviso de siempre lo cuenta
-		self.assertEqual(connector._posted_at_other_rate([folio], desired), 1)
+		# Kamra cobra el descuento con cada noche, a la tasa de esa noche (HR-448): nada que avisar
+		self.assertEqual(connector._posted_at_other_rate([folio], desired), 0)
+
+	def test_a_stay_with_a_voucher_gets_nothing_more_at_check_out(self):
+		# I-2 y M-6: noches sin IVA y con él, y cupón: la cuenta suma el total y el cierre no pide ninguna nota de crédito
+		res = self.resident_stay("2025-11-14", "2025-11-17", discount=60, rates=(100, 100, 200))
+		connector.process_reservation(res.name)
+		before = [r.name for r in self.documents(res)]
+		folio = frappe.get_doc("Folio", self.settle_and_close(res, 3, start="2025-11-14"))
+		self.assertAlmostEqual(float(folio.grand_total), 357.0, places=2)  # 340 + el 10 % de 170
+		frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)
+		connector.process_reservation(res.name)
+		self.assertEqual([r.name for r in self.documents(res)], before)
 
 	def test_on_the_bill_the_discount_follows_the_nights_still_charged(self):
 		def charge(name: str, kind: str, amount: float, day: str, **extra) -> frappe._dict:
@@ -1141,9 +1377,9 @@ class TestGroupMasterFolio(FiscalCase):
 		_check_in, dinner = self.documents(self.main)
 		sent = json.loads(dinner.request_json)
 		self.assertEqual((sent["buyer"]["type"], sent["buyer"]["rut"]), ("rut", "219999990016"))
-		# lo de la reserva principal ya facturado va a la misma tasa: la cena sale en la línea de ajuste
+		# lo de la reserva principal ya facturado va a la misma tasa, pero la cena sale como cena (HR-448d), no como ajuste
 		self.assertEqual([(ln["description"], ln["unit_amount"]) for ln in sent["lines"]],
-		                 [(model.ADJUSTMENT_TEXT, "300.00")])
+		                 [(model.charge_text("Food & Beverage", "UT Cena del grupo", d(0), False), "300.00")])
 		self.assertEqual(len(self.core.bodies("/v1/fiscal/cfe")), 3)
 
 	def test_the_annex_carries_the_guests_of_the_room_each_cfe_bills(self):
@@ -1452,3 +1688,140 @@ class TestTheDepositBeforeArrival(FiscalCase):
 		self.assertEqual(paid, [80.0, 120.0])
 		self.assertEqual(len(self.documents(res)), 1)
 		self.assertEqual(len(frappe.get_all(receipts.DOCTYPE, filters={"reservation": res.name})), 1)
+
+
+class TestAShorterStayKeepsTheCent(FiscalCase):
+	"""HR-448e (E5a): tres noches facturadas en el check-in y una dormida. Lo devuelto por la nota de crédito, con su IVA
+	redondeado aparte, dejaba facturado 290,00 − 193,34 = 96,66 y la cuenta cobró 96,67: lo facturado es lo cobrado."""
+
+	def invoiced(self, res) -> Decimal:
+		total, rates = Decimal(0), {}
+		for doc in self.documents(res):
+			by: dict[str, Decimal] = {}
+			for ln in json.loads(doc.lines_json or "[]"):
+				if doc.kind == "Original":
+					rates[(doc.name, ln["line_id"])] = ln["rate"]
+					amount = Decimal(ln["unit_amount"]) * Decimal(ln.get("quantity") or 1)
+				else:
+					amount = Decimal(ln["amount"])
+				rate = rates[(doc.name if doc.kind == "Original" else doc.references_cfe, ln["line_id"])]
+				by[rate] = by.get(rate, Decimal(0)) + amount
+			gross = sum((model._gross(n, r) for r, n in by.items()), Decimal(0))
+			total += gross if doc.kind == "Original" else -gross
+		return total
+
+	def test_one_night_slept_of_three_billed_at_check_in(self):
+		rt = make_room_type(PROP, "UYC", base_price=87.88)
+		room = make_room(PROP, rt, "UYC-101")
+		guest = make_guest("UT Huésped Céntimo", residence_country="Uruguay", uy_document_country="Uruguay",
+		                   id_type="National ID", id_number="11111111")
+		res = make_reservation(PROP, rt, d(0), d(3), status="Checked In", room=room, guest=guest)
+		connector.process_reservation(res.name)
+		self.assertEqual(self.invoiced(res), Decimal("290.00"))  # 263,64 + 26,36
+		frappe.db.set_value("Reservation", res.name, {"check_out_date": d(1), "status": "Checked Out"},
+		                    update_modified=False)
+		folio = frappe.get_doc("Folio", self.settle_and_close(res, 1))
+		connector.process_reservation(res.name)
+		self.assertEqual(Decimal(str(round(folio.grand_total, 2))), Decimal("96.67"))
+		self.assertEqual(self.invoiced(res), Decimal("96.67"))
+		self.assertAlmostEqual(float(folio.payments_total), 96.67, places=2)
+
+
+class TestAnExtraOnTheBillAtCheckOut(FiscalCase):
+	"""HR-448d: un extra de la cuenta (el minibar) hasta la salida. La cuenta lo cobra con el IVA con el que lo factura el
+	CFE, y el CFE lo pone con su texto: la reserva, la cuenta, lo cobrado y lo facturado, lo mismo al céntimo."""
+
+	def invoiced_by_rate(self, res) -> dict[str, Decimal]:
+		out: dict[str, Decimal] = {}
+		for c in connector.covered(res.name):
+			out[model._rate_key(c["rate"])] = out.get(model._rate_key(c["rate"]), Decimal(0)) + Decimal(c["amount"])
+		return {k: v.quantize(Decimal("0.01")) for k, v in out.items() if v}
+
+	def charged_by_rate(self, folio) -> dict[str, Decimal]:
+		from kamra.folio import voided_rows
+
+		voided, out = voided_rows(folio), {}
+		for c in folio.charges:
+			if c.name in voided or c.get("reversal_of"):
+				continue
+			key = model._rate_key(str(c.gst_rate or 0))
+			out[key] = out.get(key, Decimal(0)) + Decimal(str(c.amount))
+		return {k: v.quantize(Decimal("0.01")) for k, v in out.items() if v}
+
+	def stays_with_the_minibar(self, residence: str, copy: bool, amount: float, then=None) -> None:
+		res = self.stay(residence=residence, copy=copy)
+		connector.process_reservation(res.name)
+		kamra_api.post_stay_charge(res.name, "Misc", "UT Minibar", amount)
+		if then:
+			then(res)
+		frappe.db.set_value("Reservation", res.name, "status", "Checked Out", update_modified=False)
+		folio = frappe.get_doc("Folio", self.settle_and_close(res, 2))
+		connector.process_reservation(res.name)
+		res.reload()
+		# lo cobrado es la cuenta; lo facturado, tasa a tasa, lo que la cuenta cobró a cada tasa
+		self.assertAlmostEqual(float(folio.payments_total), float(folio.grand_total), places=2)
+		self.assertEqual(self.invoiced_by_rate(res), self.charged_by_rate(folio))
+		invoiced = sum((net * (1 + Decimal(rate) / 100) for rate, net in self.invoiced_by_rate(res).items()),
+		               Decimal(0))
+		self.assertAlmostEqual(float(invoiced), float(folio.payments_total), places=2)
+		self.assertAlmostEqual(float(res.amount_after_tax) + amount * (1 + float(self.charged_rate(folio)) / 100),
+		                       float(folio.grand_total), places=2)
+		# el minibar sale como minibar, no como «Ajuste de la estancia»
+		texts_sent = [ln["description"] for b in self.core.bodies("/v1/fiscal/cfe") for ln in b["lines"]]
+		self.assertNotIn(model.ADJUSTMENT_TEXT, texts_sent)
+		self.assertTrue(any("UT Minibar" in t for t in texts_sent), texts_sent)
+		[close] = [t for t in self.documents(res, kind="Reconcile") if t.purpose == "Close"]
+		self.assertEqual(close.error or "", "")
+
+	@staticmethod
+	def charged_rate(folio) -> Decimal:
+		from kamra.folio import voided_rows
+
+		voided = voided_rows(folio)
+		[minibar] = [c for c in folio.charges if c.charge_type == "Misc" and not c.get("reversal_of")
+		             and c.name not in voided]
+		return Decimal(str(minibar.gst_rate))
+
+	def test_a_foreigner_without_the_photo(self):
+		self.stays_with_the_minibar("Argentina", False, 20)
+
+	def test_a_uruguayan_document(self):
+		self.stays_with_the_minibar("Uruguay", False, 17.35)
+
+	def test_a_foreigner_with_the_photo(self):
+		self.stays_with_the_minibar("Argentina", True, 13.33)
+
+	def test_charged_at_the_old_rate_before_the_upgrade(self):  # HR-448e
+		# el check-in y el minibar, con el código anterior: el minibar al 0 %; el parche de la subida lo pone al 10 %
+		from kamra.folio import _recalculate
+
+		from kamra_uy.patches.v1_0 import extras_al_iva_de_su_factura
+
+		def before_the_upgrade(res):
+			folio = frappe.get_doc("Folio", connector._guest_folio(res.name))
+			for c in folio.charges:
+				if c.charge_type == "Misc":
+					c.gst_rate = 0
+			_recalculate(folio)
+			folio.save(ignore_permissions=True)
+			self.assertEqual(self.charged_rate(folio), Decimal(0))
+			extras_al_iva_de_su_factura.execute()
+			self.assertEqual(self.charged_rate(frappe.get_doc("Folio", folio.name)), Decimal(10))
+
+		self.stays_with_the_minibar("Uruguay", False, 40, then=before_the_upgrade)
+
+	def test_the_photo_after_the_minibar(self):
+		# el minibar se cargó al 10 % (extranjero sin la foto); llega la foto: la estancia pasa al 0 % y el minibar también
+		from kamra.tests.test_guest_documents import _png
+
+		def photo(res):
+			kamra_api.upload_id_document(res.name, _png())
+			connector.process_reservation(res.name)
+			folio = frappe.get_doc("Folio", connector._guest_folio(res.name))
+			self.assertEqual(self.charged_rate(folio), Decimal("0"))
+
+		self.stays_with_the_minibar("Argentina", False, 20, then=photo)
+
+
+class TestAnExtraOnTheBillInPesos(TestAnExtraOnTheBillAtCheckOut):
+	invoice_in = "UYU"

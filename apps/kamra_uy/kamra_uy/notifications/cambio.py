@@ -200,6 +200,8 @@ def _queue(res, prop, to: str, subject: str, html: str, idioma: str, savepoint: 
 	deshace solo él y su porqué (el tipo, sin traza) va al Error Log de la reserva."""
 	frappe.db.savepoint(savepoint)
 	try:
+		if not frappe.utils.validate_email_address(to):
+			raise confirmation.CorreoNoValido
 		cola = frappe.sendmail(recipients=[to], subject=subject, message=correo.envolver(html, idioma),
 		                       sender=confirmation.sender(prop), reply_to=(prop.email or "").strip() or None,
 		                       reference_doctype="Reservation", reference_name=res.name)

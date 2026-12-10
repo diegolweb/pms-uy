@@ -25,7 +25,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate, nowdate
+from frappe.utils import cint, flt, getdate, nowdate
 
 EPS = 0.009
 OPEN_POS_STATUSES = ("Placed", "Confirmed", "Preparing")
@@ -34,8 +34,8 @@ OPEN_LAUNDRY_STATUSES = ("Requested", "Collected", "In Process", "Ready")
 
 def settlement_position(reservation: str) -> dict:
 	"""Every folio of the stay, sorted into the guest's side and the
-	company's. The group master of a group with a main room is left out:
-	it is settled with the group. Only the stay's Company folio, or the
+	company's. The group's bill counts for the last of the rooms it pays to
+	leave (_bills_of). Only the stay's Company folio, or the
 	group master when the group's company has credit, goes to the city
 	ledger; anything else with money on it is the guest's to settle. Closed folios count too: a bill
 	closed with money on it is still owed.
@@ -49,19 +49,15 @@ def settlement_position(reservation: str) -> dict:
 	owed = refund = 0.0
 	to_city_ledger: list[tuple[str, str, float]] = []
 	folios = []
-	for f in frappe.get_all(
-			"Folio", filters={"reservation": reservation},
-			fields=["name", "balance", "folio_type", "group_booking",
-			        "reservation", "status", "invoice_number",
-			        "grand_total", "payments_total"],
-			order_by="creation asc"):
-		if f.folio_type == "Group" and f.group_booking and frappe.db.get_value(
-				"Group Booking", f.group_booking, "master_reservation"):
-			# a main room's group bill stays open past its own departure and
-			# is settled with the group (settle_group_bill), not this stay
-			continue
+	res = frappe.get_doc("Reservation", reservation)
+	for f in _bills_of(res, ["name", "balance", "folio_type", "group_booking", "reservation", "status",
+	                         "invoice_number", "grand_total", "payments_total"]):
 		balance = round(flt(f.balance), 2)
 		payer = company_payer_of(f) if balance > EPS else None
+		if balance > EPS and f.reservation != reservation and f.folio_type == "Guest":
+			# the fee of a room of the group that did not come: whoever takes the
+			# group's bill takes it (_bills_of)
+			payer = company_payer_of({"folio_type": "Group", "group_booking": res.group_booking})
 		if payer:
 			to_city_ledger.append((f.name, payer, balance))
 		elif balance > EPS:
@@ -71,6 +67,28 @@ def settlement_position(reservation: str) -> dict:
 		folios.append({**f, "balance": balance, "city_ledger_company": payer})
 	return {"owed": round(owed, 2), "refund_due": round(refund, 2),
 	        "to_city_ledger": to_city_ledger, "folios": folios}
+
+
+def _bills_of(res, fields: list) -> list:
+	"""The folios settled when this stay leaves. The bill of its group, and the fees
+	of its rooms that did not come that nobody paid, are for the last of the rooms
+	it pays (kamra.group_money), never for the one it hangs from;
+	but what a company with credit owes on it so far goes to the city ledger with
+	that one too."""
+	from kamra.group_money import settled_with
+	from kamra.ledger import company_payer_of
+	fields = list({*fields, "folio_type", "group_booking", "reservation", "balance"})
+	rows = frappe.get_all("Folio", filters={"reservation": res.name}, fields=fields, order_by="creation asc")
+	if not res.get("group_booking"):
+		return rows
+	if settled_with(res):
+		from kamra.group_money import fees_left
+		return [f for f in rows if f.folio_type != "Group"] + frappe.get_all(
+			"Folio", filters={"group_booking": res.group_booking, "folio_type": "Group"},
+			fields=fields, order_by="creation asc") + fees_left(res.group_booking, fields)
+	return [f for f in rows if f.folio_type != "Group" or not f.group_booking or (
+		flt(f.balance) > EPS and company_payer_of(f) and not frappe.db.get_value(
+			"Group Booking", f.group_booking, "master_reservation"))]
 
 
 def _plain(msg) -> str:
@@ -148,6 +166,45 @@ def _main_mode(payments, modes: list[str]) -> str | None:
 				p.payment_kind != "Security Deposit":
 			by_mode[p.mode] = by_mode.get(p.mode, 0.0) + flt(p.amount)
 	return max(by_mode, key=by_mode.get) if by_mode else None
+
+
+def _refund_sources(res, doc, guests) -> tuple[list, list]:
+	"""For a stay the platform's virtual card pays, the payments a refund is set
+	against, newest first, as [(payment line, what is left of it, mode)]: the
+	guest's (their part of each, channel_payments.paid_by_the_guest) and the
+	card's (what check-out took as the card's). Set against nothing, a refund
+	would take the newest payment of its mode, maybe the card's: the guest's
+	refund receipt would cite the charge to the platform. ([], []) otherwise."""
+	from kamra.channel_payments import VIRTUAL_CARD, is_virtual_card_payment
+	if res.get("ota_collect") != VIRTUAL_CARD:
+		return [], []
+	from kamra.api import _left_of_payment
+	theirs, cards = [], []
+	for p, guest in zip(doc.payments, guests, strict=True):
+		if flt(p.amount) <= 0 or p.payment_kind == "Security Deposit" \
+				or p.mode in ("OTA Prepaid", "Company Credit"):
+			continue
+		left = _left_of_payment(doc, p)
+		mode = "Cash" if p.mode == "Foreign Cash" else p.mode
+		if is_virtual_card_payment(p):
+			cards.append((p.name, left, mode))
+		elif guest.amount > 0:
+			theirs.append((p.name, round(min(left, guest.amount), 2), mode))
+	return ([x for x in theirs[::-1] if x[1] > EPS], [x for x in cards[::-1] if x[1] > EPS])
+
+
+def _set_against(amount: float, sources: list, row: dict) -> list[dict]:
+	"""`row` for `amount`, one per payment of `sources` it gives back (each
+	with its payment_row and mode); what they do not hold, on its own."""
+	out = []
+	for name, left, mode in sources:
+		part = round(min(amount, left), 2)
+		if part > EPS:
+			out.append({**row, "amount": part, "payment_row": name, "mode": mode})
+			amount = round(amount - part, 2)
+		if amount <= EPS:
+			return out
+	return [*out, {**row, "amount": amount}] if amount > EPS else out
 
 
 def _fallback_mode(modes: list[str]) -> str:
@@ -350,6 +407,7 @@ def _checkout_context(reservation: str) -> dict:
 	their credit check, and every refusal check-out would give (`blockers`,
 	each tied to the step it belongs to)."""
 	from kamra.authz import assert_property_access
+	from kamra.channel_payments import card_paid_over, paid_by_the_guest
 	from kamra.localization import pack_for
 	from kamra.sop import group_for_charge
 
@@ -368,9 +426,11 @@ def _checkout_context(reservation: str) -> dict:
 	# gap is usually an unposted room night that check-out will add.
 	posted_charge_names: set[str] = set()
 	posted_charges = 0.0
-	for f0 in frappe.get_all(
-			"Folio", filters={"reservation": res.name},
-			fields=["name", "grand_total"]):
+	from kamra.folio import paid_by_group
+	from kamra.group_money import settled_with
+	group_pays = paid_by_group(res)
+	last_of_group = group_pays and settled_with(res)
+	for f0 in _bills_of(res, ["name", "grand_total"]):
 		posted_charges += flt(f0.grand_total)
 		for n in frappe.get_all(
 				"Folio Charge", filters={"parent": f0.name}, pluck="name"):
@@ -462,7 +522,12 @@ def _checkout_context(reservation: str) -> dict:
 				"side": "group" if f.get("_group_only")
 				else ("company" if company else "guest"),
 				"has_charges": bool(doc.charges),
-				"main_mode": _main_mode(doc.payments, modes),
+				"main_mode": _main_mode(guests := paid_by_the_guest(res, doc.payments), modes),
+				# what check-out took as the virtual card's beyond what the card pays
+				# for goes back to the card, by the mode it came in
+				"card_over": card_paid_over(res, doc.payments),
+				"card_mode": _main_mode([frappe._dict(p, amount=p.card) for p in guests], modes),
+				"sources": _refund_sources(res, doc, guests),
 				"charges": lines,
 			})
 		from kamra.deposit import deposit_state
@@ -502,10 +567,31 @@ def _checkout_context(reservation: str) -> dict:
 	refunds: list[dict] = []
 	held = flt(deposit.get("held"))
 	dep_folio = deposit.get("folio")
+	# the platform's virtual card is charged its whole part first, on the guest's open bill, whatever
+	# the guest paid there: what they paid over their own part goes back to them after, against their
+	# payment (a guest who paid a night the hotel added and left without using it, HR-461g)
+	card, card_folio = 0.0, None
+	if res.get("ota_collect") == "Virtual card" and in_house:
+		from kamra.channel_payments import card_due
+		card = card_due(res.name)
+		if card > EPS:
+			card_folio = next((f["folio"] for f in own if f["side"] == "guest" and f["status"] != "Closed"), None)
 	for f in own:
 		if f["side"] != "guest":
 			continue
-		if f["balance"] > EPS:
+		if f["folio"] == card_folio:
+			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
+			                "amount": round(max(f["balance"], card), 2), "invoiced": False})
+		elif f["balance"] > EPS and f["card_over"] > EPS and f["status"] != "Closed":
+			# the virtual card was charged more than it pays for, and the guest owes their own: the guest
+			# pays all of theirs and what is over goes back to the card, not netted against it
+			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
+			                "amount": round(f["balance"] + f["card_over"], 2), "invoiced": False})
+			refunds += _set_against(f["card_over"], f["sources"][1], {
+				"kind": "virtual_card", "folio": f["folio"],
+				"folio_type": f["folio_type"], "source": "virtual_card",
+				"mode": f["card_mode"] or f["main_mode"] or _fallback_mode(modes)})
+		elif f["balance"] > EPS:
 			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
 			                "amount": f["balance"],
 			                "invoiced": f["status"] == "Closed"})
@@ -533,12 +619,18 @@ def _checkout_context(reservation: str) -> dict:
 			if rest > EPS:
 				avail = round(f["refundable"] - from_deposit, 2)
 				amount = round(min(rest, max(avail, 0.0)), 2)
-				if amount > EPS:
-					refunds.append({
+				to_card = round(min(amount, f["card_over"]), 2)
+				theirs, cards = f["sources"]
+				if amount - to_card > EPS:
+					refunds += _set_against(round(amount - to_card, 2), theirs, {
 						"kind": "folio", "folio": f["folio"],
-						"folio_type": f["folio_type"], "amount": amount,
-						"source": "overpayment",
+						"folio_type": f["folio_type"], "source": "overpayment",
 						"mode": f["main_mode"] or _fallback_mode(modes)})
+				if to_card > EPS:
+					refunds += _set_against(to_card, cards, {
+						"kind": "virtual_card", "folio": f["folio"],
+						"folio_type": f["folio_type"], "source": "virtual_card",
+						"mode": f["card_mode"] or f["main_mode"] or _fallback_mode(modes)})
 				if rest - amount > EPS:
 					blockers.append({
 						"code": "refund_exceeds_collected", "step": "settle",
@@ -562,6 +654,29 @@ def _checkout_context(reservation: str) -> dict:
 			"message": _("Part of a group. This checks out this room only; {0} "
 			             "other room(s) of the group are still in house.")
 			.format(len(companions))})
+	if group_pays:
+		notices.append({
+			"code": "group_bill",
+			"message": _("The last room of the group: the group's bill is settled here.") if last_of_group
+			else _("The group's bill pays this room. It is settled when its last room leaves.")})
+
+	virtual_card = None
+	if card_folio:
+		from kamra.channel_payments import card_modes
+		# the collect step takes it on its own line, marked as the card's
+		# (channel_payments.VIRTUAL_CARD_KEY), by a card mode
+		virtual_card = {"amount": card, "mode": next(
+			(m for m in card_modes(res.property) if m in modes), None)}
+		notices.append({
+			"code": "virtual_card",
+			"message": _("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.")
+			.format(res.get("channel") or "OTA", symbol, card)})
+
+	if any(r["kind"] == "virtual_card" for r in refunds):
+		notices.append({
+			"code": "virtual_card",
+			"message": _("What was charged to the virtual card of {0} goes back to that card, not to the guest.")
+			.format(res.get("channel") or "OTA")})
 
 	needs_pin = bool(prop.get("require_cashier_pin"))
 	till = _till(res.property)
@@ -595,7 +710,12 @@ def _checkout_context(reservation: str) -> dict:
 			"message": _open_bills_message(open_bills)})
 
 	owed, refund_due = pos["owed"], pos["refund_due"]
-	settled = owed <= EPS and refund_due <= EPS
+	# what the collect step takes: more than is owed when the virtual card is charged its whole
+	# part after the guest paid theirs; what goes back to the guest then waits for it
+	take = max(owed, round(sum(c["amount"] for c in collect), 2))
+	if card_folio and not refunds:
+		refund_due = 0.0
+	settled = take <= EPS and refund_due <= EPS
 	hard = [b for b in blockers if b["code"] != "credit_blocked"]
 	credit_stuck = bool(credit and credit["blocked"] and not credit["can_override"])
 	city_total = round(sum(b for _f, _c, b in pos["to_city_ledger"]), 2)
@@ -612,10 +732,10 @@ def _checkout_context(reservation: str) -> dict:
 		as_dict=True) if res.room else None
 	for b in blockers:
 		b.setdefault("amount", 0)
-	if owed > EPS:
-		blockers.append({"code": "owed", "step": "settle", "amount": owed,
+	if take > EPS:
+		blockers.append({"code": "owed", "step": "settle", "amount": take,
 		                 "message": _("Collect {0}{1:,.2f} before departure.")
-		                 .format(symbol, owed)})
+		                 .format(symbol, take)})
 	if refund_due > EPS:
 		blockers.append({"code": "refund", "step": "settle", "amount": refund_due,
 		                 "message": _("Refund {0}{1:,.2f} before departure.")
@@ -700,6 +820,7 @@ def _checkout_context(reservation: str) -> dict:
 		} if deposit.get("name") else None,
 		"collect": collect,
 		"refunds": refunds,
+		"virtual_card": virtual_card,
 		"pending_bills": pending,
 		"late_checkout": late,
 		"early_departure": early,
@@ -740,13 +861,19 @@ def early_departure_plan(res) -> dict | None:
 	check-out posts only the nights stayed; the charge, if any, is the
 	room rate of the first unused night or of all of them, one line per
 	tax rate: each night is taxed as its room charge would have been (an
-	Indian slab follows the night's tariff)."""
+	Indian slab follows the night's tariff).
+
+	The nights a platform collected (`platform`, up to `platform_until`) stay
+	on the bill: the guest paid them there (the hotel gets that money, or a
+	virtual card to charge), so the hotel has none of the guest's to give back.
+	The platform refunds them, and its own change shortens the stay. Only the
+	nights the hotel added after them can come off here."""
 	if res.status != "Checked In" or res.get("is_day_use"):
 		return None
 	from frappe.utils import add_days, date_diff
 
 	from kamra.business_date import get_business_date
-	from kamra.folio import _nightly_gst, _nightly_room_rate
+	from kamra.folio import _nightly_gst, _nightly_room_rate, voucher_on_new_nights
 	from kamra.settings import get_setting
 
 	booked_out = getdate(res.check_out_date)
@@ -756,9 +883,18 @@ def early_departure_plan(res) -> dict | None:
 	              getdate(add_days(res.check_in_date, 1)))
 	if new_out >= booked_out:
 		return None
+	from kamra.channel_payments import PAID_TO_PLATFORM, platform_nights_until
+	platform_until = None
+	if res.get("ota_collect") in PAID_TO_PLATFORM:
+		platform_until = min(platform_nights_until(res), booked_out)
+		if new_out < platform_until < booked_out:
+			new_out = platform_until
+	only_platform = bool(platform_until) and platform_until >= booked_out
 	unused = [getdate(add_days(new_out, i))
 	          for i in range(date_diff(booked_out, new_out))]
-	rates = [round(flt(_nightly_room_rate(res, d)), 2) for d in unused]
+	# a % voucher is off these nights too; a fixed amount stays on the ones slept
+	left = 1 - voucher_on_new_nights(res)
+	rates = [round(flt(_nightly_room_rate(res, d)) * left, 2) for d in unused]
 	taxes = [flt(_nightly_gst(res, d)) for d in unused]
 	by_tax = {}
 	for rate, tax in zip(rates, taxes):
@@ -766,7 +902,7 @@ def early_departure_plan(res) -> dict | None:
 		line["nights"] += 1
 		line["amount"] = round(line["amount"] + rate, 2)
 	policy = get_setting(res.property, "early_departure_fee")
-	if policy not in EARLY_FEES:
+	if policy not in EARLY_FEES or only_platform:
 		policy = "All Nights"
 	from kamra.credit import can_override
 	return {
@@ -779,7 +915,10 @@ def early_departure_plan(res) -> dict | None:
 		"lines": {"None": [],
 		          "One Night": [{"nights": 1, "amount": rates[0], "tax_rate": taxes[0]}],
 		          "All Nights": list(by_tax.values())},
-		"can_override": can_override(),
+		"can_override": can_override() and not only_platform,
+		"platform": (res.get("channel") or "OTA") if platform_until else None,
+		"platform_until": str(platform_until) if platform_until else None,
+		"only_platform": only_platform,
 	}
 
 
@@ -804,6 +943,9 @@ def apply_early_departure(reservation: str, reason: str,
 	if fee not in EARLY_FEES:
 		frappe.throw(_("The early departure charge must be one of: {0}.").format(
 			", ".join(EARLY_FEES)))
+	if fee != plan["policy"] and plan["only_platform"]:
+		frappe.throw(_("{0} collected this stay: the platform makes any refund, not the hotel.").format(
+			plan["platform"]))
 	if fee != plan["policy"] and not plan["can_override"]:
 		frappe.throw(_("Only Finance or a Hotel Admin can change the early departure "
 		               "charge from the property's policy ({0}).").format(_(plan["policy"])),
@@ -816,8 +958,20 @@ def apply_early_departure(reservation: str, reason: str,
 	# the guest has agreed to leave: the desk confirmed the shorter stay.
 	# Role-gated by the caller; Finance has no Reservation DocPerm.
 	res.flags.ignore_permissions = True
+	booked, as_total = flt(res.amount_after_tax), not cint(res.get("auto_price"))
 	_amend_dates(res, str(res.check_in_date), plan["new_check_out"],
-	             confirm_price=1, note=note[:500])
+	             confirm_price=1, note=note[:500], leaving=True)
+	# the nights slept and the charge cost what was booked less what the nights
+	# forgiven were booked for (folio._booked_rounding), when the nights not
+	# slept held only the room the charge takes, and either the charge takes
+	# them all or the total was given as one (typed, or a platform's): a stay
+	# priced by the night costs its nights, as its invoice says
+	from kamra.folio import EARLY_BOOKED
+	gross = lambda rows: sum(flt(x["amount"]) * (1 + flt(x["tax_rate"]) / 100) for x in rows)  # noqa: E731
+	unused, forgiven = gross(plan["lines"]["All Nights"]), gross(plan["lines"]["All Nights"]) - gross(plan["lines"][fee])
+	anchor = (f"{EARLY_BOOKED}{booked:.2f}:{forgiven:.6f}"
+	          if unused and abs(booked - flt(res.amount_after_tax) - unused) < 0.015
+	          and (abs(forgiven) < 0.005 or as_total) else None)
 	frappe.db.set_value("Reservation", res.name, {
 		"booked_check_out_date": res.get("booked_check_out_date") or plan["booked_check_out"],
 		"early_departure_reason": reason[:500]}, update_modified=False)
@@ -842,6 +996,7 @@ def apply_early_departure(reservation: str, reason: str,
 					line["nights"], plan["unused_nights"], f"{line['tax_rate']:g}"),
 				"qty": 1, "rate": line["amount"], "amount": line["amount"],
 				"gst_rate": line["tax_rate"], "auto_posted": 1,
+				"idempotency_key": anchor if line is plan["lines"][fee][0] else None,
 			})
 		_recalculate(folio)
 		save_folio(folio)

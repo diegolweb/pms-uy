@@ -8,6 +8,7 @@ import {
   type PlatformCollections as Data,
   type PlatformCollectionState,
 } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 import { cur, moneyLocale } from "../lib/money"
 import { momentParts } from "../lib/localDates"
@@ -29,13 +30,14 @@ const PILL: Record<PlatformCollectionState, string> = {
   refund: "bg-sky-50 text-sky-800 ring-sky-200",
   no_show: "bg-rose-50 text-rose-700 ring-rose-200",
   cancelled: "bg-rose-50 text-rose-700 ring-rose-200",
+  in_house: "bg-rose-50 text-rose-700 ring-rose-200",
   arrival: "bg-rose-50 text-rose-700 ring-rose-200",
   now: "bg-amber-50 text-amber-800 ring-amber-200",
   upcoming: "bg-zinc-50 text-zinc-600 ring-zinc-200",
 }
 
-/** Today: the channel bookings the hotel collects that still owe money, or
- * that were cancelled in time and are owed back (HR-380). The hotel charges
+/** Today: the channel bookings the hotel collects that still owe money, until
+ * the guest leaves, and every booking with money to give back (HR-380). The hotel charges
  * as soon as a booking comes in; urgent ones first, then by arrival. */
 export default function PlatformCollections({ refreshKey }: { refreshKey?: unknown }) {
   const { t, tn, lang } = useT()
@@ -67,17 +69,20 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       refund: t("To refund"),
       no_show: t("Did not show"),
       cancelled: t("Cancelled late"),
+      in_house: t("In house, unpaid"),
       arrival: t("Arrives unpaid"),
       now: t("Charge now"),
       upcoming: t("From {date}", { date: day(r.charge_from) }),
     })[r.state]
   const detail = (r: PlatformCollectionRow) =>
     r.state === "refund"
-      ? t("cancelled with credit")
+      ? r.status === "Cancelled" ? t("cancelled with credit") : t("costs less than was charged")
       : r.state === "no_show" || r.state === "cancelled"
         ? t("policy fee")
         : r.collector === "Virtual card"
           ? t("virtual card")
+          : r.state === "in_house"
+            ? t("to collect before check-out")
           : tn(r.nights, "arrives {date} · {n} night", "arrives {date} · {n} nights", { date: day(r.check_in_date) })
   const rows = all ? data.rows : data.rows.slice(0, SHOWN)
   const more = data.rows.length - SHOWN
@@ -85,7 +90,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t("Platform collections")}</CardTitle>
+        <CardTitle>{t("To collect and to refund")}</CardTitle>
         <Wallet className="size-4 text-zinc-400" aria-hidden />
       </CardHeader>
       <CardContent className="pt-1">
@@ -101,9 +106,9 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
         )}
         <ul className="mt-1 divide-y divide-zinc-100">
           {rows.map((r) => {
-            const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled") && r.folio
+            const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house") && r.folio
             return (
-              <li key={r.name} className="py-2.5">
+              <li key={`${r.name} ${r.folio}`} className="py-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-sm font-medium text-zinc-900">{r.guest_name}</span>
@@ -124,8 +129,8 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                   </span>
                   <Link
                     to={toFolio
-                      ? `/billing/${encodeURIComponent(r.folio ?? "")}`
-                      : `/reservations?open=${encodeURIComponent(r.name)}`}
+                      ? `/billing/${encodeURIComponent(r.folio ?? "")}${r.collector === "Virtual card" && r.state !== "refund" ? "?virtual_card=1" : ""}`
+                      : reservationPath(r.name)}
                     className="shrink-0 text-xs font-medium text-brand-700 hover:underline"
                   >
                     {r.state === "refund" ? t("Refund it") : t("Record payment")}

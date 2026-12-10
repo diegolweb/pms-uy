@@ -78,6 +78,46 @@ class GroupContractTestCase(IntegrationTestCase):
 			{"room_type": self.room_type, "rooms_blocked": 1, "block_rate": 800}])
 		self.assertEqual(preview["total"], 1600)
 
+	def test_a_restricted_stay_is_quoted_at_each_nights_own_price_and_says_why(self):
+		"""Three nights of January (190) with a minimum of 5, or with a closed one: never the base price (90)."""
+		frappe.db.set_value("Property", self.property, "rates_include_tax", 1)
+		frappe.db.set_value("Room Type", self.room_type, "base_price", 90)
+		for dt, name in (("Property", self.property), ("Room Type", self.room_type)):
+			frappe.clear_document_cache(dt, name)
+		end = str(add_days(self.ci, 3))
+		blocks = [{"room_type": self.room_type, "rooms_blocked": 2}]
+		frappe.get_doc({"doctype": "Season", "property": self.property, "season_name": "January",
+			"start_date": self.ci, "end_date": add_days(self.ci, 30), "adjustment_type": "Absolute",
+			"adjustment_value": 190, "minimum_nights": 5, "priority": 10}).insert(ignore_permissions=True)
+
+		def preview(note, rate=190, rows=blocks):
+			out = group_price_preview(self.property, self.ci, end, rows)
+			self.assertEqual((out["rows"][0]["total"], out["total"]), (3 * 2 * rate, 3 * 2 * rate))
+			self.assertIn(note, " ".join(out["notes"]))
+
+		preview("January needs a stay of at least 5 nights.")
+		rule = frappe.get_doc({"doctype": "Rate Restriction", "property": self.property, "restriction_name": "Five",
+			"start_date": self.ci, "end_date": end, "min_nights": 5}).insert(ignore_permissions=True)
+		preview("needs at least 5 nights")
+		rule.update({"min_nights": 0, "stop_sell": 1, "start_date": self.mid, "end_date": self.mid})
+		rule.save(ignore_permissions=True)
+		preview("is closed for sale on")
+		# the rate agreed with the group stands
+		preview("is closed for sale on", 150, [{**blocks[0], "block_rate": 150}])
+		# to the paper the group gets, and the group's own total
+		out = create_group_with_rooming_list(self.property, "Tour", self.ci, end, blocks, [], quotation_only=1)
+		quotation = group_quotation(out["group_booking"])
+		self.assertEqual(quotation["prices"]["total"], 1140)
+		self.assertEqual(group_detail(out["group_booking"])["money"]["block_value"], 1140)
+
+		# a night without a price has none here either: told, never made up
+		frappe.db.set_value("Season", {"property": self.property, "season_name": "January"}, "adjustment_value", 0)
+		empty = group_price_preview(self.property, self.ci, end, blocks)
+		self.assertEqual((empty["total"], empty["rows"][0]["no_price"]), (0, True))
+		self.assertIn("has no price on the night of", " ".join(empty["notes"]))
+		with self.assertRaises(frappe.ValidationError):
+			group_quotation(out["group_booking"])
+
 	def test_changing_dates_needs_the_new_price_confirmed(self):
 		from kamra.api import PriceConfirmationRequired, amend_stay
 		out = self.make([{"room_type": self.room_type, "rooms_blocked": 1, "block_rate": 800}],

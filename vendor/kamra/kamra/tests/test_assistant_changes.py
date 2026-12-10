@@ -380,6 +380,21 @@ class TestMoney(AssistantChangesTestCase):
 		self.assertEqual(str(self.stay().check_out_date), self.co)
 		self.assertEqual([t.priority for t in self.tickets()], ["Urgent"])
 
+	def test_a_stay_leaves_its_room_when_the_type_has_another(self):
+		"""The room is sold on the new night; the type has a free one."""
+		later = add_days(self.co, 1)
+		self.booking(self.co, later, guest=make_guest("Otro"), mail=False)
+		self.assertEqual(self.propose("dates", check_in=self.ci, check_out=later)["code"], "unavailable")
+		make_room(PROP, self.rt, "D" + frappe.generate_hash(length=6).upper())
+		code, preview = changes._dates_preview(self.res, self.ci, later, 5)
+		self.assertIsNone(code)
+		row = frappe.get_doc({"doctype": changes.DT, "name": "UT-change", "reservation": self.res,
+		                      "payload": json.dumps({"check_in": self.ci, "check_out": later}),
+		                      "preview": json.dumps(preview)})
+		self.assertIsNone(changes._apply_dates(row, "UT"))
+		self.assertEqual(str(self.stay().check_out_date), later)
+		self.assertIsNone(frappe.db.get_value("Reservation", self.res, "room"))
+
 	def test_money_back_and_a_cancellation_fee_wait_for_a_person(self):
 		request, token = self.linked(check_in=self.ci, check_out=add_days(self.co, -1))
 		view = public_api.change_view(token)

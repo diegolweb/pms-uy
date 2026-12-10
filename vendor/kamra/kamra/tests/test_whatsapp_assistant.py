@@ -76,13 +76,18 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 
 	def post(self, field, value):
 		"""Meta's POST to the webhook: the raw body signed with the app secret."""
+		return self.post_changes([{"field": field, "value": value}])
+
+	def post_changes(self, changes, secret=APP_SECRET):
+		"""The same with several changes; signed with another secret, or not at all (None)."""
 		from frappe.app import make_form_dict
 		from werkzeug.test import EnvironBuilder
 		raw = json.dumps({"object": "whatsapp_business_account", "entry": [{
-			"id": self.conn.waba_id, "changes": [{"field": field, "value": value}]}]}).encode()
-		signature = "sha256=" + hmac.new(APP_SECRET.encode(), raw, hashlib.sha256).hexdigest()
+			"id": self.conn.waba_id, "changes": changes}]}).encode()
+		headers = {"X-Hub-Signature-256": "sha256=" + hmac.new(
+			secret.encode(), raw, hashlib.sha256).hexdigest()} if secret is not None else {}
 		request = EnvironBuilder(method="POST", path="/api/method/kamra.whatsapp.webhook", data=raw,
-			content_type="application/json", headers={"X-Hub-Signature-256": signature}).get_request()
+			content_type="application/json", headers=headers).get_request()
 		before = getattr(frappe.local, "request", None), frappe.local.form_dict
 		frappe.local.request = request
 		make_form_dict(request)
@@ -342,3 +347,43 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 		                 [("Failed", f"{phrase} (Meta 131030)")] * 2)
 		self.assertEqual(caught.exception.http_status_code, 502)
 		self.assertIn(phrase, str(caught.exception))
+
+	# --- (8) who calls is checked once, before any change is read ---------------
+
+	def test_an_unsigned_notice_does_no_work_per_change_and_a_signed_one_all_comes_in(self):
+		"""A 3-byte change cost a query each before its signature was looked at:
+		a few KB from anyone held the server for seconds."""
+		def connection(name, **secret):
+			prop = frappe.get_doc({"doctype": "Property", "property_name": f"TEST WA {name} {self.tag}",
+				"country": "Uruguay", "currency": "USD"}).insert(ignore_permissions=True).name
+			frappe.get_doc({"doctype": "Channel Provider Connection", "property": prop, "channel": "WhatsApp",
+				"provider": "Meta Business", "active": 1, "phone_number": "+598 2900 0389",
+				"external_account_id": f"{self.wa_id}-{name}", "credentials": "ut-token",
+				**secret}).insert(ignore_permissions=True)
+			return prop
+
+		def text(wa_id, body):
+			return {"field": "messages", "value": {"metadata": {"phone_number_id": wa_id}, "messages": [{
+				"from": NUMBER, "id": "wamid.in" + frappe.generate_hash(length=10), "type": "text",
+				"text": {"body": body}}]}}
+
+		other = connection("other", app_secret="ut-app-secret-other")
+		bare = connection("bare")  # no app secret: takes nothing, and stops nobody else's
+		mine, theirs = text(self.wa_id, "Hola"), text(f"{self.wa_id}-other", "Olá")
+		unsecured = text(f"{self.wa_id}-bare", "Hi")
+
+		def said(prop):
+			return sorted(frappe.get_all("WhatsApp Message", pluck="content",
+			                             filters={"property": prop, "direction": "Inbound"}))
+
+		for secret in (None, "not-the-secret", ""):  # "": the key of a connection without one
+			with self.subTest(secret=secret), \
+					patch.object(whatsapp, "_connection_for", wraps=whatsapp._connection_for) as looked:
+				self.assertEqual(self.post_changes([{}] * 1000 + [mine], secret), {"ok": True})
+				looked.assert_not_called()
+		self.assertEqual(said(self.property), [])
+
+		self.post_changes([mine, theirs, unsecured, text(self.wa_id, "¿Tienen cuna?")])
+		self.assertEqual((said(self.property), said(other), said(bare)), (["Hola", "¿Tienen cuna?"], [], []))
+		self.post_changes([mine, theirs, unsecured], "ut-app-secret-other")
+		self.assertEqual((len(said(self.property)), said(other), said(bare)), (2, ["Olá"], []))

@@ -174,11 +174,15 @@ class ChannelManagerBookingTestCase(IntegrationTestCase):
 		self.assertIn("OTA overbooking — resolve", doc.special_requests)
 		self.assertFalse(frappe.flags.kamra_status_transition)
 
-	def test_invalid_occupancy_is_not_treated_as_overbooking(self):
+	def test_more_guests_than_the_room_takes_is_not_treated_as_overbooking(self):
+		"""The platform sold it: it gets in, holding its room, and the desk is told."""
 		payload = self.payload()
 		payload["rooms"][0]["occupancy"]["adults"] = 3
 		self.deliver(payload)
-		self.assertFalse(frappe.db.exists("Reservation", {"property": self.property, "ota_ref": self.ref}))
+		doc = self.received()
+		self.assertEqual((doc.status, doc.adults), ("Confirmed", 3))
+		self.assertTrue(frappe.db.exists("Kamra Notification", {
+			"reference_name": doc.name, "subject": ("like", "%already sold%")}))
 
 	def test_ota_cancel_cancels_retained_requested_booking(self):
 		self.sold_out()

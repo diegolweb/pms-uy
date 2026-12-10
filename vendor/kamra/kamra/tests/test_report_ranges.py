@@ -60,8 +60,8 @@ class FlashOccupancyTestCase(AuditTestCase):
 	"""Occupancy on the flash, as OPERA's Manager's Report counts it: rooms
 	occupied over rooms not out of order. On the open business date the
 	rooms occupied are the rooms in house; once the night audit has closed
-	a date, they are the room nights it posted. Room revenue, ADR and RevPAR
-	stay posted only."""
+	a date, they are the room nights it posted. Until then tonight's rooms
+	count as sold at tonight's price, less their voucher."""
 
 	properties = (PROP_A,)
 
@@ -82,12 +82,69 @@ class FlashOccupancyTestCase(AuditTestCase):
 		for room in self.rooms[:4]:
 			self.check_in(room)
 		today = manager_flash(PROP_A, TODAY)["today"]
-		self.assertEqual(today["rooms_sold"], 0)  # nothing posted yet
+		self.assertEqual(today["rooms_sold"], 4)  # tonight's, not posted yet
 		self.assertEqual(today["rooms_occupied"], 4)
 		self.assertEqual(today["available_rooms"], 13)
 		self.assertEqual(today["occupancy_basis"], "in_house")
 		self.assertEqual(today["occupancy_pct"], 30.8)
-		self.assertEqual((today["room_revenue"], today["adr"]), (0, 0))
+		self.assertEqual((today["room_revenue"], today["adr"], today["revpar"]),
+		                 (4000, 1000, round(4000 / 13)))
+
+	def test_month_counts_to_the_last_closed_day_with_the_voucher_on_its_nights(self):
+		"""Four nights of 1000 with 400 off, the voucher on the bill before the
+		stay: every report says 900 a night, whatever the date it was paid."""
+		from kamra.audit_report import build
+		from kamra.books import profit_and_loss
+		from kamra.dashboards import property_dashboard
+		res = self.check_in(self.rooms[0], check_in=d(-2), check_out=d(2))
+		folio = frappe.get_doc("Folio", frappe.db.get_value("Folio", {"reservation": res.name}))
+		folio.append("charges", {"posting_date": d(-9), "charge_type": "Discount", "description": "UT voucher",
+		                         "qty": 1, "rate": -400, "amount": -400})
+		folio.save(ignore_permissions=True)
+		for night in (d(-2), d(-1)):
+			post_room_night(res, night)
+		flash = manager_flash(PROP_A, TODAY)
+		self.assertEqual((flash["today"]["rooms_sold"], flash["today"]["room_revenue"]), (1, 900))
+		mtd = flash["mtd"]
+		self.assertEqual((mtd["through"], mtd["rooms_sold"], mtd["room_revenue"], mtd["adr"]),
+		                 (d(-1), 2, 1800, 900))
+		periods = {p["id"]: p for p in property_dashboard(PROP_A, TODAY, with_comparison=1)["comparison"]["periods"]}
+		for k in ("rooms_sold", "room_revenue", "occupancy_pct", "adr", "revpar"):
+			self.assertEqual(periods["mtd"]["this_year"][k], mtd[k], k)
+			self.assertEqual(periods["today"]["this_year"][k], flash["today"][k], k)
+		report = build(PROP_A, d(-1))["periods"]
+		self.assertEqual([p["room_revenue"] for p in report[:2]], [900, 1800])
+		month = TODAY[:8] + "01"
+		rooms = {r["key"]: r["amount"] for r in profit_and_loss(PROP_A, month, d(-1))["revenue"]}["rooms"]
+		self.assertEqual(rooms, 1800)
+		# paid on the 3rd, not slept then: nothing comes off that day
+		self.assertEqual(manager_flash(PROP_A, d(-9))["today"]["room_revenue"], 0)
+
+	def test_a_closed_date_keeps_the_rooms_that_were_out_of_order(self):
+		from kamra.reports import write_kpi_snapshot
+		frappe.db.set_value("Room", self.rooms[-1], "housekeeping_status", "Out of Order")
+		frappe.db.set_value("Property", PROP_A, "business_date", d(1))
+		write_kpi_snapshot(PROP_A, TODAY)
+		frappe.db.set_value("Room", self.rooms[-1], "housekeeping_status", "Clean")
+		self.assertEqual(manager_flash(PROP_A, TODAY)["today"]["available_rooms"], 12)
+
+	def test_the_pack_average_rate_is_revenue_over_nights(self):
+		from kamra.custom_reports import _numeric_totals, _run_dataset
+		res = self.check_in(self.rooms[0], check_in=d(-3), check_out=d(2))
+		post_room_night(res, d(-3))  # and nothing sold on the next two
+		out = _numeric_totals(_run_dataset(PROP_A, "occupancy_by_day", d(-3), d(-1)))
+		self.assertEqual((out["adr"], out["revpar"]), (1000, round(1000 / 39, 2)))
+
+	def test_arrivals_count_who_already_left_and_owed_is_not_netted_with_paid_ahead(self):
+		from kamra import dashboards
+		gone = self.check_in(self.rooms[0], check_in=TODAY, check_out=d(1))
+		stays = self.check_in(self.rooms[1], check_in=TODAY)
+		frappe.db.set_value("Reservation", gone.name, "status", "Checked Out")
+		self.assertEqual(manager_flash(PROP_A, TODAY)["movement"]["arrivals"], 2)
+		for res, balance in ((gone, -900), (stays, 130)):
+			frappe.db.set_value("Folio", {"reservation": res.name}, {"status": "Open", "balance": balance})
+		out = dashboards._open_folio_totals(PROP_A)
+		self.assertEqual((out["outstanding"], out["owing_folios"], out["paid_ahead"]), (130, 1, 900))
 
 	def test_flash_excludes_out_of_order(self):
 		for room in self.rooms[:4]:

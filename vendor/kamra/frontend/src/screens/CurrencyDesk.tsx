@@ -5,12 +5,20 @@ import { useCashierAuth } from "../lib/cashierAuth"
 import { useAuth } from "../lib/auth"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
-import { fmtAmount } from "../lib/money"
+import { fmtAmount, locale, moneyLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 
 
 const inr = (n: unknown) =>
   fmtAmount(n)
+
+/** A rate as people say it, the number above 1: "1 USD = 40.71 UYU" for a
+ *  hotel in dollars, though Kamra keeps 0.024564 dollars per peso. */
+const quote = (currency: string, rate: number) => {
+  const perHome = rate > 0 && rate < 1
+  const n = (perHome ? 1 / rate : rate).toLocaleString(moneyLocale(), { maximumFractionDigits: 4 })
+  return perHome ? `1 ${locale().currency} = ${n} ${currency}` : `1 ${currency} = ${n} ${locale().currency}`
+}
 
 const FETCH_ROLES = ["Finance", "Hotel Admin", "System Manager", "Administrator"]
 
@@ -35,16 +43,11 @@ export default function CurrencyDesk() {
     }[]
   >([])
   const [history, setHistory] = useState<Record<string, unknown>[]>([])
-  const [currency, setCurrency] = useState("USD")
+  const [currency, setCurrency] = useState("")
   const [fxAmount, setFxAmount] = useState("100")
   const [direction, setDirection] = useState<"Buy" | "Sell">("Buy")
   const [calc, setCalc] = useState<Record<string, number | string> | null>(null)
-  const [newRate, setNewRate] = useState({
-    currency: "USD",
-    buy: "83",
-    sell: "84",
-    tax: "0",
-  })
+  const [newRate, setNewRate] = useState({ currency: "", buy: "", sell: "" })
   const [err, setErr] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -54,6 +57,9 @@ export default function CurrencyDesk() {
         { property: getCurrentProperty() },
       )
       setRates(r.rates)
+      const first = r.rates[0]?.currency ?? ""
+      setCurrency((c) => c || first || "USD")
+      setNewRate((n) => ({ ...n, currency: n.currency || first }))
       const h = await call<{ transactions: Record<string, unknown>[] }>(
         "kamra.ledger.exchange_history",
         { property: getCurrentProperty() },
@@ -126,15 +132,27 @@ export default function CurrencyDesk() {
     }
   }
 
+  const newCurrency = newRate.currency.trim().toUpperCase()
+  // a currency worth less than the hotel's is typed as it is said: how many of it make one of the hotel's
+  const known = rates.find((r) => r.currency === newCurrency)
+  const perHome = !!known && (known.market_rate || known.buy_rate) < 1
+  const asKept = (typed: string) => {
+    const n = Number(typed)
+    return perHome && n > 0 ? Number((1 / n).toFixed(9)) : n
+  }
+
   const saveRate = async () => {
+    setErr(null)
     try {
       await call("kamra.ledger.upsert_exchange_rate", {
         property: getCurrentProperty(),
-        currency: newRate.currency,
-        buy_rate: Number(newRate.buy),
-        sell_rate: Number(newRate.sell),
-        service_tax_pct: Number(newRate.tax),
+        currency: newCurrency,
+        buy_rate: asKept(newRate.buy),
+        sell_rate: asKept(newRate.sell),
+        service_tax_pct: known?.service_tax_pct ?? 0,
+        max_exchange: known?.max_exchange,
       })
+      setNewRate((r) => ({ ...r, buy: "", sell: "" }))
       await load()
     } catch (e) {
       setErr(serverError(e))
@@ -188,7 +206,7 @@ export default function CurrencyDesk() {
             </div>
             {calc ? (
               <p className="text-sm text-zinc-600">
-                {(lang !== "en") ? t("Exchange rate") : translate("Rate")} {String(calc.exchange_rate)}{translate(" → local")}{" "}
+                {(lang !== "en") ? t("Exchange rate") : translate("Rate")} {quote(String(calc.currency), Number(calc.exchange_rate))}{translate(" → local")}{" "}
                 <span className="font-semibold tabular-nums">
                   {inr(calc.local_amount)}
                 </span>
@@ -205,37 +223,48 @@ export default function CurrencyDesk() {
           <CardHeader>
             <CardTitle className="text-base">{t("Set rate")}</CardTitle>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            <input
-              className="w-20 rounded-lg border px-2 py-1.5 text-sm"
-              value={newRate.currency}
-              onChange={(e) =>
-                setNewRate((r) => ({ ...r, currency: e.target.value }))
-              }
-              placeholder={translate("CCY")}
-            />
-            <input
-              className="w-24 rounded-lg border px-2 py-1.5 text-sm"
-              value={newRate.buy}
-              onChange={(e) => setNewRate((r) => ({ ...r, buy: e.target.value }))}
-              placeholder={translate("Buy")}
-            />
-            <input
-              className="w-24 rounded-lg border px-2 py-1.5 text-sm"
-              value={newRate.sell}
-              onChange={(e) =>
-                setNewRate((r) => ({ ...r, sell: e.target.value }))
-              }
-              placeholder={translate("Sell")}
-            />
-            <Button variant="outline" onClick={() => void saveRate()}>{translate("Save")}</Button>
+          <CardContent className="space-y-3">
+            <label className="block text-sm text-zinc-600">
+              <span className="mb-1 block">{t("Currency")}</span>
+              <input
+                className="w-20 rounded-lg border border-zinc-300 px-2 py-1.5 text-sm uppercase"
+                maxLength={3}
+                value={newRate.currency}
+                onChange={(e) => setNewRate((r) => ({ ...r, currency: e.target.value }))}
+              />
+            </label>
+            {(["buy", "sell"] as const).map((side) => (
+              <label key={side} className="block text-sm text-zinc-600">
+                <span className="mb-1 block">
+                  {side === "buy"
+                    ? t("When the guest pays in {currency}", { currency: newCurrency })
+                    : t("When the guest takes {currency}", { currency: newCurrency })}
+                </span>
+                <span className="flex items-center gap-2 tabular-nums">
+                  1 {perHome ? locale().currency : newCurrency} =
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    className="w-28 rounded-lg border border-zinc-300 px-2 py-1.5 text-sm"
+                    value={newRate[side]}
+                    onChange={(e) => setNewRate((r) => ({ ...r, [side]: e.target.value }))}
+                  />
+                  {perHome ? newCurrency : locale().currency}
+                </span>
+              </label>
+            ))}
+            <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={newCurrency.length !== 3 || !Number(newRate.buy) || !Number(newRate.sell)}
+              onClick={() => void saveRate()}>{translate("Save")}</Button>
             {canFetch ? (
               <Button variant="outline" disabled={fetching} onClick={() => void fetchRates()}>
                 {fetching ? t("Fetching...") : t("Fetch today's rates")}
               </Button>
             ) : null}
-            <p className="w-full text-xs text-zinc-500">
-              {t("Rates are hotel currency per 1 unit of the foreign currency, for today's business date. A guest paying a bill in foreign money is converted at today's Buy rate.")}
+            </div>
+            <p className="text-xs text-zinc-500">
+              {t("For today's business date. A guest who pays a bill in another currency is charged at the first rate.")}
             </p>
           </CardContent>
         </Card>
@@ -257,13 +286,13 @@ export default function CurrencyDesk() {
             {rates.map((r) => (
               <tr key={r.currency} className="border-t">
                 <td className="px-3 py-2 font-medium">{r.currency}</td>
-                <td className="px-3 py-2 tabular-nums">{r.buy_rate}</td>
-                <td className="px-3 py-2 tabular-nums">{r.sell_rate}</td>
+                <td className="px-3 py-2 whitespace-nowrap tabular-nums">{quote(r.currency, r.buy_rate)}</td>
+                <td className="px-3 py-2 whitespace-nowrap tabular-nums">{quote(r.currency, r.sell_rate)}</td>
                 <td className="px-3 py-2">{r.service_tax_pct}</td>
                 <td className="px-3 py-2 tabular-nums">{r.rate_date}</td>
                 <td className="px-3 py-2 text-xs text-zinc-500">
                   {r.source === "Online"
-                    ? t("Online, market {v0}", { v0: String(r.market_rate ?? "") })
+                    ? t("Online, market {v0}", { v0: r.market_rate ? quote(r.currency, r.market_rate) : "" })
                     : t("Manual")}
                   {r.set_by ? ` · ${r.set_by}` : ""}
                 </td>
@@ -295,11 +324,11 @@ export default function CurrencyDesk() {
             <tbody>
               {history.map((h) => (
                 <tr key={String(h.name)} className="border-t">
-                  <td className="px-3 py-2">{String(h.direction)}</td>
+                  <td className="px-3 py-2">{translate(String(h.direction))}</td>
                   <td className="px-3 py-2">
                     {String(h.fx_amount)} {String(h.currency)}
                   </td>
-                  <td className="px-3 py-2">{String(h.exchange_rate)}</td>
+                  <td className="px-3 py-2">{quote(String(h.currency), Number(h.exchange_rate))}</td>
                   <td className="px-3 py-2 tabular-nums">
                     {inr(h.local_amount)}
                   </td>

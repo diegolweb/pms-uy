@@ -1,8 +1,9 @@
-import type { ScreenConfig } from "../components/ResourceScreen"
+import type { FieldSpec, ScreenConfig } from "../components/ResourceScreen"
 import { floorSource } from "../components/ResourceScreen"
 import { lazy } from "react"
 
 // Drawer panels load when a row is opened, not with the app shell
+const SeasonPrice = lazy(() => import("../components/SeasonPrice"))
 const CompanyExtras = lazy(() => import("../components/CompanyExtras"))
 const EventLinks = lazy(() => import("../components/EventLinks"))
 const GroupControl = lazy(() => import("../components/GroupControl"))
@@ -13,7 +14,8 @@ const HkTaskMediaPanel = lazy(() =>
   import("../components/HkMedia").then((m) => ({ default: m.HkTaskMediaPanel })),
 )
 const ReservationDetail = lazy(() => import("./ReservationDetail"))
-import { cur, locale, sellsAlcohol } from "../lib/money"
+import { getLang } from "../lib/dir"
+import { locale, sellsAlcohol } from "../lib/money"
 
 export const floorsConfig: ScreenConfig = {
   doctype: "Floor",
@@ -23,7 +25,7 @@ export const floorsConfig: ScreenConfig = {
   orderBy: "sort_order asc, floor_name asc",
   columns: [
     { field: "floor_name", label: "Floor" },
-    { field: "sort_order", label: "Floor order" },
+    { field: "sort_order", label: "Floor order", format: "count" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [
@@ -76,9 +78,9 @@ export const roomTypesConfig: ScreenConfig = {
     { field: "room_type_name", label: "Name" },
     { field: "room_type_code", label: "Code", badge: true },
     { field: "room_category", label: "Unit kind" },
-    { field: "base_price", label: `Base ${cur()}/night` },
-    { field: "base_occupancy", label: "Base occ." },
-    { field: "extra_adult_price", label: `Extra adult ${cur()}` },
+    { field: "base_price", label: "Base {v0}/night" },
+    { field: "base_occupancy", label: "Base occ.", format: "count" },
+    { field: "extra_adult_price", label: "Extra adult {v0}" },
     { field: "tax_percent", label: "Tax %" },
   ],
   form: [
@@ -130,7 +132,7 @@ export const ratePlansConfig: ScreenConfig = {
     { field: "billing_basis", label: "Day-use" },
     { field: "modifier_type", label: "Modifier" },
     { field: "modifier_value", label: "Value" },
-    { field: "is_default", label: "Default" },
+    { field: "is_default", label: "Default", format: "yesno" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [
@@ -149,34 +151,50 @@ export const ratePlansConfig: ScreenConfig = {
   ],
 }
 
+const roomTypeSource = {
+  linkDoctype: "Room Type", labelField: "room_type_name", propertyScoped: true, orderBy: "base_price asc",
+} as const
+
 export const seasonsConfig: ScreenConfig = {
   doctype: "Season",
   title: "Seasons",
   description:
-    "Date ranges that lift or set nightly rates. Highest priority wins. Toggle Disabled to activate or pause a season.",
+    "Prices for some dates: a fixed price, or more or less than the price those nights already have. When two seasons meet, the one for a single room type goes first, then the higher priority.",
   propertyScoped: true,
-  orderBy: "start_date asc",
+  orderBy: "start_date asc, room_type asc, name asc",
+  searchFields: ["season_name"],
+  filters: [
+    { field: "room_type", label: "Room type", ...roomTypeSource },
+    { field: "disabled", label: "Status", options: ["0", "1"], optionLabels: { "0": "Active", "1": "Disabled" } },
+  ],
+  pageSize: 50,
+  saveWarning: async (draft, name) => (await import("../components/SeasonPrice")).seasonWarning(draft, name),
+  deleteNote: async (row) => (await import("../components/SeasonPrice")).seasonDeleteNote(row),
   columns: [
     { field: "season_name", label: "Season" },
+    { field: "room_type", label: "Room type", source: roomTypeSource, empty: "All room types" },
     { field: "start_date", label: "From" },
     { field: "end_date", label: "To" },
     { field: "adjustment_type", label: "Type" },
     { field: "adjustment_value", label: "Value" },
-    { field: "days_of_week", label: "Days" },
-    { field: "priority", label: "Priority" },
+    { field: "minimum_nights", label: "Minimum nights", format: "count" },
+    { field: "days_of_week", label: "Days", format: "days" },
+    { field: "priority", label: "Priority", format: "count" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [
     { field: "season_name", label: "Name", type: "data", required: true },
-    { field: "room_type", label: "Room type (blank = all)", type: "link", linkDoctype: "Room Type" },
+    { field: "room_type", label: "Room type (blank = all)", type: "select", source: roomTypeSource },
     { field: "start_date", label: "Start date", type: "date", required: true },
     { field: "end_date", label: "End date (inclusive)", type: "date", required: true },
-    { field: "adjustment_type", label: "Adjustment", type: "select", options: ["Percent", "Amount", "Absolute"] },
-    { field: "adjustment_value", label: "Value (20 = +20%)", type: "float" },
-    { field: "days_of_week", label: "Days of week (e.g. fri, sat)", type: "data" },
-    { field: "priority", label: "Priority", type: "int" },
+    { field: "days_of_week", label: "Days of the week", type: "days" },
+    { field: "adjustment_value", label: "Value", type: "custom", component: SeasonPrice },
+    { field: "adjustment_type", label: "Adjustment", type: "hidden" },
+    { field: "extra_adult_price", label: "Each extra person", type: "hidden" },
+    { field: "priced_by_occupancy", label: "Each extra person", type: "hidden" },
+    { field: "priority", label: "Priority", type: "int", hint: "The higher one goes first when two meet. Blank = this one goes first" },
     { field: "minimum_nights", label: "Minimum nights", type: "int", hint: "Shortest stay allowed on these dates. 0 = no minimum" },
-    { field: "non_refundable", label: "Non-refundable", type: "check", hint: "A stay touching these dates cannot be cancelled free of charge" },
+    { field: "non_refundable", label: "Non-refundable", type: "check", hint: "A stay touching these dates cannot be cancelled free of charge. This is for new bookings: the ones already sold keep theirs. The website says it for these dates; what the assistant knows has its own text." },
     { field: "full_payment", label: "Full payment on booking", type: "check", hint: "Online bookings on these dates pay the whole amount, not the usual advance" },
     { field: "advance_percent", label: "Advance % at booking", type: "float", hint: "Advance a booking on these dates owes (25, 50, 100). 0 = the property's usual deposit %. A stay crossing seasons owes the highest" },
     { field: "no_small_group", label: "No small-group rate", type: "check", hint: "Small parties pay the house rate on these dates, as on a weekend" },
@@ -198,9 +216,9 @@ export const rateRestrictionsConfig: ScreenConfig = {
     { field: "room_type", label: "Room type" },
     { field: "start_date", label: "From" },
     { field: "end_date", label: "To" },
-    { field: "days_of_week", label: "Days" },
-    { field: "min_nights", label: "Min" },
-    { field: "max_nights", label: "Max" },
+    { field: "days_of_week", label: "Days", format: "days" },
+    { field: "min_nights", label: "Min", format: "count" },
+    { field: "max_nights", label: "Max", format: "count" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [
@@ -209,7 +227,7 @@ export const rateRestrictionsConfig: ScreenConfig = {
     { field: "room_type", label: "Room type (blank = all)", type: "link", linkDoctype: "Room Type" },
     { field: "start_date", label: "Start date", type: "date", required: true },
     { field: "end_date", label: "End date (inclusive)", type: "date", required: true },
-    { field: "days_of_week", label: "Days of week (e.g. fri, sat)", type: "data", hint: "Blank = every day. Add another restriction for other days" },
+    { field: "days_of_week", label: "Days of the week", type: "days" },
     { field: "min_nights", label: "Minimum nights", type: "int", hint: "Shortest stay arriving on these dates. 0 = no minimum" },
     { field: "max_nights", label: "Maximum nights", type: "int", hint: "Longest stay arriving on these dates. 0 = no maximum" },
     { field: "closed_to_arrival", label: "Closed to arrival", type: "check", hint: "No stay may start on these dates" },
@@ -230,7 +248,7 @@ export const holidayPackagesConfig: ScreenConfig = {
     { field: "package_name", label: "Package" },
     { field: "start_date", label: "From" },
     { field: "end_date", label: "To" },
-    { field: "package_nights", label: "Nights" },
+    { field: "package_nights", label: "Nights", format: "count" },
     { field: "extra_night_percent", label: "Extra %" },
     { field: "price_2_pax", label: "Base (2p)" },
     { field: "price_3_pax", label: "3p" },
@@ -260,7 +278,7 @@ export const holidayPackagesConfig: ScreenConfig = {
     { field: "ota_strategy", label: "OTA strategy", type: "select", options: ["Markup", "Stop Sell", "None"] },
     { field: "ota_daily_rate", label: "OTA daily rate", type: "float", hint: "Nightly rate pushed to OTAs during package" },
     { field: "advance_percent", label: "Advance deposit %", type: "float", hint: "Deposit required (e.g. 50 or 100)" },
-    { field: "non_refundable", label: "Non-refundable", type: "check", defaultValue: 1 },
+    { field: "non_refundable", label: "Non-refundable", type: "check", defaultValue: 1, hint: "A stay touching these dates cannot be cancelled free of charge. This is for new bookings: the ones already sold keep theirs. The website says it for these dates; what the assistant knows has its own text." },
     { field: "inclusions", label: "Inclusions", type: "data", hint: "Breakfast, gala dinner, late checkout" },
     { field: "priority", label: "Priority", type: "int" },
     { field: "disabled", label: "Disabled", type: "check" },
@@ -280,15 +298,15 @@ export const vouchersConfig: ScreenConfig = {
     { field: "discount_type", label: "Type" },
     { field: "value", label: "Value" },
     { field: "valid_to", label: "Valid until" },
-    { field: "min_nights", label: "Min nights" },
-    { field: "times_used", label: "Used" },
-    { field: "max_uses", label: "Max uses" },
+    { field: "min_nights", label: "Min nights", format: "count" },
+    { field: "times_used", label: "Used", format: "count" },
+    { field: "max_uses", label: "Max uses", format: "count" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [
     { field: "voucher_code", label: "Code", type: "data", required: true },
     { field: "discount_type", label: "Type", type: "select", options: ["Percent", "Amount"] },
-    { field: "value", label: `Value (10 = 10% or ${cur()}10)`, type: "float", required: true },
+    { field: "value", label: "Value (10 = 10% or {v0}10)", type: "float", required: true },
     { field: "valid_from", label: "Valid from", type: "date" },
     { field: "valid_to", label: "Valid to", type: "date" },
     { field: "min_nights", label: "Minimum nights", type: "int" },
@@ -306,7 +324,7 @@ export const longStayConfig: ScreenConfig = {
   propertyScoped: true,
   orderBy: "min_nights asc",
   columns: [
-    { field: "min_nights", label: "From nights" },
+    { field: "min_nights", label: "From nights", format: "count" },
     { field: "discount_percent", label: "Discount %" },
     { field: "room_type", label: "Room type (blank = all)" },
     { field: "disabled", label: "Status", statusCheck: true },
@@ -327,9 +345,9 @@ export const mealPlansConfig: ScreenConfig = {
   columns: [
     { field: "code", label: "Code", badge: true },
     { field: "label", label: "Label" },
-    { field: "price_per_adult", label: `${cur()} / adult / night` },
-    { field: "price_per_child", label: `${cur()} / child / night` },
-    { field: "is_default", label: "Default" },
+    { field: "price_per_adult", label: "{v0} / adult / night" },
+    { field: "price_per_child", label: "{v0} / child / night" },
+    { field: "is_default", label: "Default", format: "yesno" },
   ],
   form: [
     { field: "code", label: "Code", type: "select", options: ["EP", "CP", "MAP", "AP"], required: true },
@@ -356,9 +374,9 @@ export const experiencesConfig: ScreenConfig = {
   columns: [
     { field: "experience_name", label: "Experience" },
     { field: "category", label: "Category", badge: true },
-    { field: "price", label: `Price ${cur()}` },
+    { field: "price", label: "Price {v0}" },
     { field: "duration", label: "Duration" },
-    { field: "show_on_booking_page", label: "On booking page" },
+    { field: "show_on_booking_page", label: "On booking page", format: "yesno" },
   ],
   form: [
     { field: "experience_name", label: "Name", type: "data", required: true },
@@ -422,9 +440,9 @@ export const venuesConfig: ScreenConfig = {
   columns: [
     { field: "venue_name", label: "Venue" },
     { field: "venue_type", label: "Type", badge: true },
-    { field: "capacity", label: "Seats" },
-    { field: "base_price", label: `Day rental ${cur()}` },
-    { field: "hourly_rate", label: `Per hour ${cur()}` },
+    { field: "capacity", label: "Seats", format: "count" },
+    { field: "base_price", label: "Day rental {v0}" },
+    { field: "hourly_rate", label: "Per hour {v0}" },
   ],
   form: [
     { field: "venue_name", label: "Venue name", type: "data", required: true },
@@ -471,7 +489,7 @@ export const roomBlocksConfig: ScreenConfig = {
   propertyScoped: true,
   orderBy: "from_date asc",
   columns: [
-    { field: "room", label: "Room" },
+    { field: "room", label: "Room", format: "room" },
     { field: "reason", label: "Reason", badge: true },
     { field: "from_date", label: "From" },
     { field: "to_date", label: "To" },
@@ -531,10 +549,10 @@ export const venueBookingsConfig: ScreenConfig = {
     { field: "venue", label: "Hall" },
     { field: "event_type", label: "Type", badge: true },
     { field: "event_date", label: "Date" },
-    { field: "pax_guaranteed", label: "Pax" },
+    { field: "pax_guaranteed", label: "Pax", format: "count" },
     { field: "status", label: "Status", badge: true },
-    { field: "grand_total", label: `Quote ${cur()}` },
-    { field: "balance_due", label: `Due ${cur()}` },
+    { field: "grand_total", label: "Quote {v0}" },
+    { field: "balance_due", label: "Due {v0}" },
   ],
   // The money, the menus and the negotiation live on the function sheet -
   // this form only carries the facts you'd fix in a hurry.
@@ -575,7 +593,7 @@ export const lostFoundConfig: ScreenConfig = {
     { field: "name", label: "Ref" },
     { field: "condition", label: "Kind", badge: true },
     { field: "item_description", label: "Item" },
-    { field: "found_in_room", label: "Room" },
+    { field: "found_in_room", label: "Room", format: "room" },
     { field: "found_on", label: "Logged" },
     { field: "status", label: "Status", badge: true },
   ],
@@ -603,7 +621,7 @@ export const shiftsConfig: ScreenConfig = {
     { field: "shift_date", label: "Date" },
     { field: "shift", label: "Slot", badge: true },
     { field: "status", label: "Status", badge: true },
-    { field: "closing_cash", label: `Closing cash ${cur()}` },
+    { field: "closing_cash", label: "Closing cash {v0}" },
   ],
   form: [
     { field: "shift", label: "Shift", type: "select", options: ["Morning", "Evening", "Night"], required: true },
@@ -622,29 +640,32 @@ export const guardrailsConfig: ScreenConfig = {
   doctype: "Rate Guardrail",
   title: "Rate Guardrails",
   description:
-    "Owner-set floor and ceiling. No rate move - human or AI agent - can price outside these rails. Toggle Disabled to activate or pause a rail.",
+    "The lowest and the highest price a night may have. A season outside them is not saved, nor a price set by an AI agent. Prices already set stay as they are.",
   propertyScoped: true,
   columns: [
     { field: "name", label: "Rail" },
     { field: "room_type", label: "Room type (blank = all)" },
-    { field: "floor_price", label: `Floor ${cur()}` },
-    { field: "ceiling_price", label: `Ceiling ${cur()}` },
-    { field: "days_of_week", label: "Days" },
+    { field: "floor_price", label: "Floor {v0}" },
+    { field: "ceiling_price", label: "Ceiling {v0}" },
+    { field: "days_of_week", label: "Days", format: "days" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [
     { field: "room_type", label: "Room type (blank = all)", type: "link", linkDoctype: "Room Type" },
     { field: "floor_price", label: "Floor price / night", type: "currency", required: true },
     { field: "ceiling_price", label: "Ceiling price / night", type: "currency", required: true },
-    { field: "days_of_week", label: "Days of week (e.g. fri, sat)", type: "data", hint: "Blank = every day. Lets a weekend floor sit above the midweek one" },
+    { field: "days_of_week", label: "Days of the week", type: "days" },
     { field: "disabled", label: "Disabled", type: "check", hint: "Tick to deactivate; clear to activate" },
   ],
 }
 
+const inLanguage = (texts: Record<string, string>) =>
+  texts[getLang().split("-")[0]] ?? texts.en ?? ""
+
 export const companiesConfig: ScreenConfig = {
   doctype: "Corporate Account",
-  title: "Accounts Receivable",
-  description: "Companies with negotiated rates and credit terms.",
+  title: "Companies",
+  description: "The companies a stay can be invoiced to, with their tax ID, rate and credit.",
   searchFields: ["company_name", "gstin"],
   pageSize: 25,
   columns: [
@@ -652,19 +673,27 @@ export const companiesConfig: ScreenConfig = {
     { field: "gstin", get label() { return locale().tax_id_label } },
     { field: "contact_name", label: "Contact" },
     { field: "contact_phone", label: "Phone" },
-    { field: "credit_allowed", label: "Credit" },
+    { field: "credit_allowed", label: "Credit", format: "yesno" },
   ],
-  form: [
+  // read when drawn: the country pack's own fields come with the property
+  get form(): FieldSpec[] {
+    return [
     { field: "company_name", label: "Company name", type: "data", required: true },
-    { field: "gstin", get label() { return locale().tax_id_label }, type: "data" },
+    { field: "gstin", label: locale().tax_id_label, type: "data" },
+    ...(locale().company_fields ?? []).map((f) => ({
+      field: f.field, type: f.type, label: inLanguage(f.labels), hint: inLanguage(f.hints),
+    })),
     { field: "contact_name", label: "Contact name", type: "data" },
     { field: "contact_phone", label: "Contact phone", type: "data" },
     { field: "contact_email", label: "Contact email", type: "data" },
-    { field: "negotiated_rate_plan", label: "Negotiated rate plan", type: "link", linkDoctype: "Rate Plan" },
-    { field: "credit_allowed", label: "Credit allowed (city ledger)", type: "check" },
+    { field: "negotiated_rate_plan", label: "Negotiated rate plan", type: "link", linkDoctype: "Rate Plan",
+      perm: "set_credit" },
+    { field: "credit_allowed", label: "Credit allowed (city ledger)", type: "check", perm: "set_credit" },
     { field: "disabled", label: "Disabled", type: "check" },
-  ],
+    ]
+  },
   extra: CompanyExtras,
+  extraPerm: "set_credit",
 }
 
 export const housekeepingConfig: ScreenConfig = {
@@ -678,7 +707,7 @@ export const housekeepingConfig: ScreenConfig = {
   orderBy: "creation desc",
   columns: [
     { field: "name", label: "Task" },
-    { field: "room", label: "Room" },
+    { field: "room", label: "Room", format: "room" },
     { field: "task_type", label: "Type", badge: true },
     { field: "priority", label: "Priority" },
     { field: "status", label: "Status", badge: true },
@@ -702,7 +731,7 @@ export const reservationsConfig: ScreenConfig = {
   allowCreate: false,
   orderBy: "check_in_date desc",
   // HR-431: open on the stays not ended yet, nearest arrival first
-  upcoming: { startField: "check_in_date", endField: "check_out_date" },
+  upcoming: { startField: "check_in_date", endField: "check_out_date", openStatus: "Checked In" },
   searchFields: ["name", "guest_name", "room"],
   filters: [
     {
@@ -725,14 +754,13 @@ export const reservationsConfig: ScreenConfig = {
   columns: [
     { field: "name", label: "Ref" },
     { field: "guest_name", label: "Guest" },
-    { field: "room", label: "Room" },
+    { field: "room", label: "Room", format: "room" },
     { field: "check_in_date", label: "In" },
     { field: "check_out_date", label: "Out" },
     { field: "status", label: "Status", badge: true },
-    { field: "booking_type", label: "Type" },
     { field: "source", label: "Source" },
-    { field: "amount_after_tax", label: `Total ${cur()}` },
-    { field: "advance_paid", label: `Advance ${cur()}` },
+    { field: "amount_after_tax", label: "Total", money: true },
+    { field: "advance_paid", label: "Advance paid", money: true },
   ],
   // Editing happens in the bespoke detail panel; keep a minimal form as the
   // fallback shape the generic screen still expects.
@@ -827,7 +855,7 @@ export const ingredientsConfig: ScreenConfig = {
     { field: "category", label: "Category" },
     { field: "uom", label: "Unit", badge: true },
     { field: "cost_per_unit", label: `Cost / unit`, format: "unitCost" },
-    { field: "is_active", label: "Active", badge: true },
+    { field: "is_active", label: "Active", format: "yesno" },
   ],
   form: [
     { field: "ingredient_name", label: "Ingredient", type: "data", required: true },
@@ -869,7 +897,7 @@ export const menuItemsConfig: ScreenConfig = {
     { field: "outlet", label: "Outlet" },
     { field: "category", label: "Category" },
     { field: "price", label: "Price" },
-    { field: "available", label: "Available", badge: true },
+    { field: "available", label: "Available", format: "yesno" },
   ],
   form: [
     { field: "outlet", label: "Outlet", type: "link", linkDoctype: "POS Outlet", required: true },
@@ -917,7 +945,7 @@ export const channelConnectionsConfig: ScreenConfig = {
     { field: "channel", label: "Channel", badge: true },
     { field: "provider", label: "Provider" },
     { field: "phone_number", label: "Number" },
-    { field: "active", label: "Active", badge: true },
+    { field: "active", label: "Active", format: "yesno" },
   ],
   form: [
     { field: "channel", label: "Channel", type: "select", options: ["WhatsApp", "Voice", "SMS"], required: true },
@@ -954,7 +982,7 @@ export const channelManagerConfig: ScreenConfig = {
     { field: "external_property_id", label: "Property ID" },
     { field: "last_push", label: "Last push" },
     { field: "last_push_status", label: "Result" },
-    { field: "active", label: "Active", badge: true },
+    { field: "active", label: "Active", format: "yesno" },
   ],
   form: [
     { field: "provider", label: "Provider", type: "select", options: ["Channex", "STAAH", "AioSell", "Custom"], required: true },
@@ -977,6 +1005,8 @@ export const channelRoomMappingsConfig: ScreenConfig = {
   description:
     "Your room types matched to the channel manager's room and rate-plan ids. Every mapped type gets availability and rates pushed; incoming bookings resolve their room through this table.",
   searchFields: ["external_room_id", "room_type"],
+  nameField: "room_type",
+  deleteNote: "This room type stops sending its availability and prices, and the platform goes on selling it with the last ones it got.",
   pageSize: 30,
   orderBy: "modified desc",
   columns: [
@@ -1012,7 +1042,7 @@ export const reasonCodesConfig: ScreenConfig = {
     { field: "code", label: "Code" },
     { field: "description", label: "Description" },
     { field: "category", label: "Category", badge: true },
-    { field: "requires_supervisor", label: "Supervisor", badge: true },
+    { field: "requires_supervisor", label: "Supervisor", format: "yesno" },
     { field: "disabled", label: "Status", statusCheck: true },
   ],
   form: [

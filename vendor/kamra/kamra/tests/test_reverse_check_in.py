@@ -1,8 +1,9 @@
 """Reversing a check-in made by mistake, the same business day.
 
 api.reverse_check_in (OPERA Cloud "Reverse Check In"): allowed on the
-business date of the check-in when nothing was posted or paid. The stay
-goes back to Confirmed (arrival), the room is released and marked Dirty
+business date of the check-in when nothing was posted or paid since: what
+the guest paid before arriving goes back to being an advance. The stay goes
+back to Confirmed (arrival), the room is released and marked Dirty
 for housekeeping to inspect, and the reason goes on the action log. From
 there the desk can check the guest in again or cancel the booking.
 """
@@ -15,6 +16,7 @@ import frappe
 
 from kamra import api
 from kamra.door_lock import DoorLockAdapter, KeyResult
+from kamra.settings import clear_cache, write_kv
 from kamra.tests.audit_fixtures import (
 	PROP_A,
 	PROP_B,
@@ -169,3 +171,68 @@ class ReverseCheckInTestCase(AuditTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "security deposit"):
 			api.reverse_check_in(self.res.name, "Wrong guest")
 		self.assertEqual(self.status(), "Checked In")
+
+	# --- a booking paid before arriving (every direct one is) ------------------
+
+	def paid_booking(self, number="102"):
+		room = make_room(PROP_A, self.rt, number)
+		frappe.db.set_value("Room", room, "housekeeping_status", "Clean")
+		res = make_reservation(PROP_A, self.rt, TODAY, d(2), status="Confirmed", room=room)
+		api.record_advance(res.name, float(res.amount_after_tax), "Cash")
+		return res, room
+
+	def enter(self, res):
+		frappe.db.set_value("Room", res.room, "housekeeping_status", "Clean")
+		api.check_in(res.name)
+		frappe.db.set_value("Reservation", res.name, "checked_in_at", f"{TODAY} 10:00:00")
+
+	def money(self, name):
+		folio = guest_folio(name)
+		ledgers = {k: round(float(frappe.db.sql(
+			"""SELECT COALESCE(SUM(debit - credit), 0) FROM `tabFolio Ledger Entry`
+			   WHERE folio = %s AND ledger = %s""", (folio, k))[0][0]), 2) for k in ("Deposit", "Guest")}
+		return {**ledgers,
+		        "balance": round(float(frappe.db.get_value("Folio", folio, "balance")), 2),
+		        "advance": float(frappe.db.get_value("Reservation", name, "advance_paid") or 0),
+		        "payments": frappe.get_all("Folio Payment", filters={"parent": folio},
+		                                   fields=["name", "payment_kind", "amount"], order_by="idx asc")}
+
+	def test_what_was_paid_before_arriving_goes_back_to_an_advance(self):
+		res, _room = self.paid_booking()
+		paid = float(res.amount_after_tax)
+		before = self.money(res.name)
+		self.assertEqual((before["Deposit"], before["Guest"]), (-paid, 0))
+		self.enter(res)
+		in_house = self.money(res.name)
+		self.assertEqual((in_house["Deposit"], in_house["Guest"]), (0, -paid))
+		self.assertTrue(api.reservation_detail(res.name)["actions"].get("can_reverse_check_in"))
+		api.reverse_check_in(res.name, "Wrong guest")
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Confirmed")
+		self.assertEqual(self.money(res.name), before)
+		# in again: the same bill as the first time, and it leaves owing nothing
+		self.enter(res)
+		self.assertEqual(self.money(res.name), in_house)
+		# it leaves early with every booked night billed, whatever the site's own default is
+		self.addCleanup(clear_cache, PROP_A)
+		write_kv(PROP_A, "early_departure_fee", "All Nights")
+		clear_cache(PROP_A)
+		api.check_out(res.name)
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked Out")
+		out = self.money(res.name)
+		self.assertEqual((out["Deposit"], out["Guest"], out["balance"]), (0, 0, 0))
+
+	def test_only_what_came_after_the_check_in_is_in_the_way(self):
+		res, _room = self.paid_booking("103")
+		folio = guest_folio(res.name)
+		blocker = lambda: api._reverse_check_in_blocker(  # noqa: E731
+			frappe.get_doc("Reservation", res.name))
+		api.add_folio_charge(folio, "Laundry", "UT before arriving", 300)
+		self.enter(res)
+		self.assertIsNone(blocker())
+		api.add_folio_charge(folio, "Laundry", "UT in house", 200)
+		self.assertIn("on the bill", blocker())
+		api.void_folio_charge(folio, frappe.db.get_value(
+			"Folio Charge", {"parent": folio, "description": "UT in house"}), "UT mistake")
+		self.assertIsNone(blocker())
+		api.add_folio_payment(folio, "Cash", 300)
+		self.assertIn("on the bill", blocker())

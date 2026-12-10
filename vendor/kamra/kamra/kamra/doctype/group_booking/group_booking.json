@@ -14,6 +14,7 @@
   "group_type",
   "master_reservation",
   "master_pays",
+  "bill_pays_rooms",
   "column_break_a",
   "check_in_date",
   "check_out_date",
@@ -69,6 +70,15 @@
    "fieldtype": "Select",
    "label": "Main Room Pays",
    "options": "Room only\nRoom and F&B (liquor to guest)\nEverything except liquor\nNothing (guest pays unless rules say so)"
+  },
+  {
+   "default": "0",
+   "description": "Set when money is taken on the bill of a group with no company and no main room: that bill pays every room's nights, and the last room to leave settles it",
+   "fieldname": "bill_pays_rooms",
+   "fieldtype": "Check",
+   "label": "Group Bill Pays The Rooms",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "column_break_a",

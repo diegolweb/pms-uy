@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import frappe
+
 from kamra import folio as folio_mod
 from kamra.reports import _day_stats, manager_flash
 from kamra.tests.audit_fixtures import (
@@ -42,6 +44,8 @@ class FlashAllowancesTestCase(AuditTestCase):
 		# post_allowance dates the line with frappe.utils.nowdate()
 		with patch("frappe.utils.nowdate", return_value=TODAY):
 			folio_mod.post_allowance(guest_folio(self.res.name), 20000, "UT goodwill")
+		# the audit closes the day: month to date counts closed days
+		frappe.db.set_value("Property", PROP_A, "business_date", d(1))
 
 	def test_allowance_is_not_other_revenue(self):
 		day = _day_stats(PROP_A, TODAY, 1)

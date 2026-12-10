@@ -101,7 +101,7 @@ function flow(offer) {
     guest: {
       name: "G-1", full_name: "Test Guest", phone: null, email: "guest@example.com", nationality: null,
       id_type: null, id_number: null, id_on_file: true, id_expiry_date: null, id_status: "none", id_used_count: 0,
-      has_photo: false, gender: null, date_of_birth: null, address: "",
+      has_photo: false, gender: null, date_of_birth: null, address: "", home_nationality: ["Uruguayan", "Uruguay"],
     },
     vocabulary: { id_types: [] },
     steps: [],
@@ -134,6 +134,13 @@ function flow(offer) {
   }
 }
 
+// as Frappe ships them: the name is the key, the code is in lower case
+const COUNTRIES = [
+  { name: "Argentina", code: "ar" }, { name: "Brazil", code: "br" }, { name: "Germany", code: "de" },
+  { name: "Paraguay", code: "py" }, { name: "Russian Federation", code: "ru" }, { name: "Spain", code: "es" },
+  { name: "Uruguay", code: "uy" },
+]
+
 class Server {
   constructor(offer) {
     this.flow = flow(offer)
@@ -161,8 +168,32 @@ class Server {
       case "kamra.checkin.checkin_flow":
         return reply(this.flow)
       case "kamra.checkin.save_guest_details":
+        if (this.refuse) {
+          return route.fulfill({ status: 417, contentType: "application/json",
+            body: JSON.stringify({ exception: `frappe.exceptions.ValidationError: ${this.refuse}` }) })
+        }
         this.saved.push(route.request().postDataJSON())
         return reply(this.flow)
+      case "kamra.api.update_occupants": {
+        const { occupants } = route.request().postDataJSON()
+        this.occupants = occupants
+        return reply({ rows: occupants.map((_, i) => ({ row: `O-${i}` })) })
+      }
+      case "kamra.checkin.confirm_billing":
+        this.flow.records = { billing_check: { payer: route.request().postDataJSON().payer } }
+        return reply(this.flow)
+      case "kamra.checkin.complete_checkin_step":
+        this.done = [...(this.done ?? []), route.request().postDataJSON().step]
+        return reply(this.flow)
+      case "/api/resource/Country":
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ data: COUNTRIES }) })
+      case "kamra.checkin.price_by_document":
+        this.priced = (this.priced ?? 0) + 1
+        this.flow = { ...this.flow, ...this.byDocument }
+        return reply(this.flow)
+      case "kamra.api.upload_id_document":
+        this.flow.guest = { ...this.flow.guest, id_on_file: true, id_photo_on_file: true, email: "new@example.com" }
+        return reply({ ok: true })
       case "kamra.api.check_in":
         this.checkIns.push(route.request().postDataJSON())
         return reply({ ok: true, reservation: RES, room: "R-101", checked_in_by: "desk@example.com" })
@@ -179,9 +210,10 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened(offer, { lang = "en", change = {}, ready = /Check-in summary|Resumen del check-in/ } = {}) {
+async function opened(offer, { lang = "en", change = {}, byDocument = {}, ready = /Check-in summary|Resumen del check-in/ } = {}) {
   const server = new Server(offer)
   Object.assign(server.flow, change)
+  server.byDocument = byDocument
   const context = await browser.newContext()
   await context.addInitScript((l) => {
     localStorage.setItem("kamra-lang", l)
@@ -274,6 +306,9 @@ describe("A foreign document without its photo", () => {
     basis: "document", photo_missing_tax: 24,
   }
   const notice = (page) => page.getByTestId("id-photo-missing")
+  const VISA = {
+    visa_types: [], visa_section: "Visa", visa_hint: "", visa_number_label: "Visa number", visa_photo_label: "Visa photo",
+  }
   const ID_STEP = {
     step_key: "guest_ids", step_type: "confirm", title: "Guest & IDs", instruction: "", prompt_to_guest: "",
     is_blocking: 1, sequence: 1, relevant: true, state: "todo", facts_ok: true, tip: "",
@@ -294,7 +329,7 @@ describe("A foreign document without its photo", () => {
   test("the ID step says it too, and a new kind of ID needs the country that issued it", async () => {
     const page = await opened(null, {
       change: { residence: { ...FOREIGN, country: null, missing: true }, steps: [ID_STEP], missing_required: ["residence"],
-        vocabulary: { id_types: ["National ID", "Passport"] } },
+        vocabulary: { id_types: ["National ID", "Passport"], ...VISA } },
       ready: /Is the guest's ID document from Uruguay/,
     })
     assert.match(await notice(page).innerText(), /24/)
@@ -307,5 +342,227 @@ describe("A foreign document without its photo", () => {
     for (let i = 0; i < 20 && !page.server.saved.length; i++) await page.waitForTimeout(50)
     assert.equal(page.server.saved[0].residence_country, "Paraguay")
     assert.equal(page.server.saved[0].id_type, "National ID")
+  })
+
+  test("the country of the document gives the nationality, in the desk's language, until somebody writes one", async () => {
+    const page = await opened(null, {
+      lang: "es",
+      change: { residence: { ...FOREIGN, country: null, missing: true }, steps: [ID_STEP], missing_required: ["residence"],
+        vocabulary: { id_types: ["Passport"], ...VISA } },
+      ready: /documento del huésped es de Uruguay/,
+    })
+    const nationality = page.getByLabel("Nacionalidad", { exact: true }).first()
+    const country = page.getByLabel("País del documento", { exact: true })
+    assert.equal(await nationality.inputValue(), "")
+    await country.fill("Brazil")
+    assert.equal(await nationality.inputValue(), "Brasil")
+    await nationality.fill("alemania")
+    await country.fill("Argentina")
+    assert.equal(await nationality.inputValue(), "Alemania")
+    await page.getByRole("button", { name: /continuar/i }).last().click()
+    for (let i = 0; i < 20 && !page.server.saved.length; i++) await page.waitForTimeout(50)
+    assert.equal(page.server.saved[0].nationality, "German")
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("the country is typed and read in the desk's language, and the server gets its own name for it", async () => {
+    const page = await opened(null, {
+      lang: "es",
+      change: { residence: { ...FOREIGN, country: "Brazil" }, steps: [ID_STEP], vocabulary: { id_types: ["Passport"], ...VISA } },
+      ready: /documento del huésped es de Uruguay/,
+    })
+    const country = page.getByLabel("País del documento", { exact: true })
+    const nationality = page.getByLabel("Nacionalidad", { exact: true }).first()
+    await page.waitForFunction(() => document.querySelectorAll("#checkin-residence-countries option").length > 0)
+    assert.equal(await country.inputValue(), "Brasil")
+    assert.deepEqual(await page.locator("#checkin-residence-countries option").evaluateAll((o) => o.map((x) => x.value)),
+      ["Alemania", "Argentina", "Brasil", "España", "Paraguay", "Rusia", "Uruguay"])
+    // no country: said there, before going on
+    await country.fill("Alemannia")
+    await country.blur()
+    await page.getByRole("alert").getByText(/país que emitió/).waitFor()
+    await page.getByRole("button", { name: /continuar/i }).last().click()
+    assert.equal(await page.getByRole("alert").getByText(/país que emitió/).count(), 2)
+    assert.deepEqual(page.server.saved, [])
+    await country.fill("rusia")
+    assert.equal(await nationality.inputValue(), "Rusia")
+    await country.fill("ALEMANIA")
+    await country.blur()
+    assert.equal(await country.inputValue(), "Alemania")
+    await page.getByRole("button", { name: /continuar/i }).last().click()
+    for (let i = 0; i < 20 && !page.server.saved.length; i++) await page.waitForTimeout(50)
+    assert.equal(page.server.saved[0].residence_country, "Germany")
+    assert.equal(page.server.saved[0].nationality, "German")
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("the photo of the ID, added last, keeps everything the desk typed before it", async () => {
+    const page = await opened(null, {
+      change: { residence: { ...FOREIGN, country: null, missing: true }, steps: [ID_STEP], missing_required: ["residence"],
+        vocabulary: { id_types: ["National ID", "Passport"], ...VISA } },
+      ready: /Is the guest's ID document from Uruguay/,
+    })
+    const field = (name) => page.getByLabel(name, { exact: true }).first()
+    await field("Country of the document").fill("Argentina")
+    await field("Phone").fill("+54 11 5555 0000")
+    await field("Nationality").fill("Argentine")
+    await page.getByLabel("ID type").first().selectOption("Passport")
+    await field("ID number").fill("AAB123456")
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    await page.locator('input[type="file"]').first()
+      .setInputFiles({ name: "id.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") })
+    // what nobody touched follows the server: the reload has happened
+    await page.waitForFunction(() => [...document.querySelectorAll("input")].some((i) => i.value === "new@example.com"))
+    assert.equal(await field("Country of the document").inputValue(), "Argentina")
+    assert.equal(await field("Phone").inputValue(), "+54 11 5555 0000")
+    assert.equal(await field("Nationality").inputValue(), "Argentine")
+    assert.equal(await page.getByLabel("ID type").first().inputValue(), "Passport")
+    assert.equal(await field("ID number").inputValue(), "AAB123456")
+    await page.getByRole("button", { name: /continue/i }).click()
+    for (let i = 0; i < 20 && !page.server.saved.length; i++) await page.waitForTimeout(50)
+    const { phone, nationality, id_type, id_number, residence_country } = page.server.saved[0]
+    assert.deepEqual({ phone, nationality, id_type, id_number, residence_country }, {
+      phone: "+54 11 5555 0000", nationality: "Argentine", id_type: "Passport", id_number: "AAB123456",
+      residence_country: "Argentina",
+    })
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("another guest put on the booking starts with their own details, not with what was typed for the first", async () => {
+    const page = await opened(null, {
+      change: { residence: { ...FOREIGN, country: null, missing: true }, steps: [ID_STEP], missing_required: ["residence"],
+        vocabulary: { id_types: ["National ID", "Passport"], ...VISA } },
+      ready: /Is the guest's ID document from Uruguay/,
+    })
+    const field = (name) => page.getByLabel(name, { exact: true }).first()
+    await field("Country of the document").fill("Argentina")
+    await field("Phone").fill("+54 11 5555 0000")
+    await field("ID number").fill("AAB123456")
+    page.server.flow.guest = { ...page.server.flow.guest, name: "G-2", full_name: "Second Guest", phone: "+598 2 555 0000" }
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    await page.locator('input[type="file"]').first()
+      .setInputFiles({ name: "id.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") })
+    await page.waitForFunction(() => [...document.querySelectorAll("input")].some((i) => i.value === "new@example.com"))
+    assert.equal(await field("Phone").inputValue(), "+598 2 555 0000")
+    assert.equal(await field("ID number").inputValue(), "")
+    const country = field("Country of the document")
+    assert.equal(await country.count() ? await country.inputValue() : "", "")
+    assert.deepEqual(page.errors, [])
+  })
+})
+
+// Leaving a step by any way keeps what the desk put in it, as "Done, continue"
+// does; what cannot be saved stays on the screen with the reason.
+describe("Going to another step with something not saved yet", () => {
+  const step = (step_key, title, sequence) => ({
+    step_key, step_type: "confirm", title, instruction: "", prompt_to_guest: "", is_blocking: 1, sequence,
+    relevant: true, state: "todo", facts_ok: true, tip: "",
+  })
+  const onIds = () => opened(null, {
+    change: {
+      steps: [step("guest_ids", "Guest & IDs", 1), step("billing_check", "Who pays", 2)],
+      billing: { ...flow(null).billing, company: "C-1", company_name: "Test Co", options: ["Guest", "Company"] },
+      deposit: { ...flow(null).deposit, security: { status: "None", held: 0, due: 0, history: [] } },
+    },
+    ready: /Everyone staying/,
+  })
+  const summary = (page) => page.getByText("Check-in summary")
+
+  test("to the check-in, with the phone and the ID number typed", async () => {
+    const page = await onIds()
+    await page.getByLabel("Phone", { exact: true }).fill("+54 11 5555 0000")
+    await page.getByLabel("ID number", { exact: true }).first().fill("AAB123456")
+    page.server.refuse = "That ID number is not valid."
+    await page.getByRole("button", { name: "Skip to check-in" }).click()
+    await page.getByRole("alert").getByText("That ID number is not valid.").waitFor()
+    assert.equal(await summary(page).count(), 0)
+    assert.equal(await page.getByLabel("ID number", { exact: true }).first().inputValue(), "AAB123456")
+    page.server.refuse = null
+    await page.getByRole("button", { name: "Skip to check-in" }).click()
+    await summary(page).waitFor()
+    assert.equal(page.server.saved.length, 1)
+    assert.equal(page.server.saved[0].phone, "+54 11 5555 0000")
+    assert.equal(page.server.saved[0].id_number, "AAB123456")
+    assert.deepEqual(page.server.done, ["guest_ids"])
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("by the steps above, with another guest and who pays; with nothing typed, nothing is sent", async () => {
+    const page = await onIds()
+    const above = (name) => page.getByRole("navigation", { name: "Steps" }).getByRole("button", { name })
+    await above(/Who pays/).click()
+    await page.getByText("Stay total").waitFor()
+    await above(/Guest & IDs/).click()
+    assert.equal(page.server.done, undefined)
+    await page.getByPlaceholder("ID number").fill("BBC987")
+    await above(/Who pays/).click()
+    await page.getByRole("alert").getByText("Type the guest's name first.").waitFor()
+    await page.getByPlaceholder("Full name").fill("Second Guest")
+    await above(/Who pays/).click()
+    await page.getByText("Stay total").waitFor()
+    assert.deepEqual(page.server.occupants.map((o) => [o.full_name, o.id_number]), [["Second Guest", "BBC987"]])
+    await page.getByRole("button", { name: /Test Co/ }).click()
+    await page.getByRole("button", { name: "Skip to check-in" }).click()
+    await summary(page).waitFor()
+    assert.deepEqual(page.server.flow.records, { billing_check: { payer: "Company" } })
+    assert.deepEqual(page.errors, [])
+  })
+})
+
+// Money still owed is never shown as done: the payment step says how much is
+// missing and so does the last screen, whatever a security deposit would say.
+describe("Money still to collect at check-in", () => {
+  const owing = (change = {}) => {
+    const base = flow(null)
+    return {
+      billing: { ...base.billing, stay_total: 297, advance_paid: 100.5, balance_due: 196.5, ...change },
+    }
+  }
+  const PAY_STEP = {
+    step_key: "security_deposit", step_type: "action", title: "Deposit and advance", instruction: "", prompt_to_guest: "",
+    is_blocking: 1, sequence: 1, relevant: true, state: "todo", facts_ok: false, tip: "",
+  }
+
+  test("the summary says how much is left, and nothing when it is all paid", async () => {
+    const page = await opened(null, { change: owing() })
+    assert.match(await page.getByTestId("still-to-collect").innerText(), /196[.,]50? still to collect/)
+    const paid = await opened(null, { change: owing({ balance_due: 0 }) })
+    assert.equal(await paid.getByTestId("still-to-collect").count(), 0)
+  })
+
+  test("a document that is not the one said when booking is priced before anything is shown", async () => {
+    const said = {
+      home_country: "Uruguay", declared: "non_resident", country: "Uruguay", can_declare: true, missing: false,
+      basis: "document", photo_missing_tax: null,
+    }
+    const page = await opened(null, {
+      change: { ...owing({ stay_total: 950, advance_paid: 950, balance_due: 0 }), residence: said },
+      byDocument: {
+        ...owing({ stay_total: 1045, advance_paid: 950, balance_due: 95 }), residence: { ...said, declared: "resident" },
+      },
+    })
+    assert.equal(page.server.priced, 1)
+    assert.match(await page.getByTestId("still-to-collect").innerText(), /95(\.00)? still to collect/)
+    await checkIn(page)
+    assert.match(await page.getByTestId("still-to-collect").innerText(), /95(\.00)? still to collect/)
+  })
+
+  test("a stay the company pays is not collected at the desk", async () => {
+    const page = await opened(null, { change: owing({ payer: "Company" }) })
+    assert.equal(await page.getByTestId("still-to-collect").count(), 0)
+  })
+
+  test("the payment step says what is missing, not that a deposit was taken", async () => {
+    const deposit = {
+      applies: true, satisfied: false, security_due: 0, advance_due: 196.5,
+      security: { status: "None", held: 0, due: 0, history: [] },
+      advance: { pct: 100, expected: 297, paid: 100.5, due: 196.5, link_url: null, link_amount: null, can_take: true },
+    }
+    const page = await opened(null, {
+      change: { ...owing(), deposit, steps: [PAY_STEP] }, ready: /still to collect/,
+    })
+    assert.equal(await page.getByText("Security deposit is taken. Continue.").count(), 0)
+    await page.getByRole("button", { name: "Continue without collecting" }).waitFor()
+    assert.deepEqual(page.errors, [])
   })
 })

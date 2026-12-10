@@ -192,6 +192,11 @@ export default function BookingRequests({
                   </Button>
                 </div>
               </div>
+              {declining === r.name && r.source === "OTA" && (
+                <p className="mt-2 text-xs text-amber-800">
+                  {t("It is cancelled only here and Kamra does not tell the guest: cancel it on {channel} too, or the guest will come.", { channel: r.channel || t("The OTA") })}
+                </p>
+              )}
               {declining === r.name && (
                 <form
                   className="mt-2 flex items-center gap-2"
@@ -210,7 +215,7 @@ export default function BookingRequests({
                     autoFocus
                     value={reason}
                     onChange={(e) => setReason(e.target.value)}
-                    placeholder={t("Reason (sent to the guest)")}
+                    placeholder={r.source === "OTA" ? t("Reason for declining") : t("Reason (sent to the guest)")}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
                   />
                   <Button

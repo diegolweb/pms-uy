@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import tempfile
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import ClassVar
+from unittest.mock import patch
 
 try:
 	from kamra_uy.health.tests._local import UnitTestCase, load
@@ -19,6 +22,7 @@ except ImportError:  # fuera del bench
 vigia = load("vigia")
 
 URL = "https://reservas.example.com"
+WEB = "https://example.com/"
 T0 = datetime(2026, 11, 21, 10, 0, tzinfo=timezone.utc)  # noqa: UP017 — el vigía y su prueba, también con Python 3.9
 GREEN = {"programador": "último latido hace 20 s", "revisiones": "ninguna sin acusar", "ari": "sin rechazos",
          "cfe": "ninguno pendiente", "errores": "0 en la última hora", "disco": "usado 40 %", "core": "responde"}
@@ -41,6 +45,7 @@ class FakeNet:
 		self.ping = (200, b'{"message":"pong"}')
 		self.status = (200, _status_body())
 		self.down = set()  # urls que no responden
+		self.web = (200, b"<title>Hotel Roosevelt</title>")
 
 	def set_signal(self, name, status, detail):
 		self.status = (200, _status_body(**{name: {"status": status, "detail": detail}}))
@@ -50,7 +55,9 @@ class FakeNet:
 		                   "body": json.loads(body) if body else None})
 		if any(url.startswith(d) for d in self.down):
 			self.calls[-1]["failed"] = True
-			raise OSError("sin respuesta")
+			raise urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+		if url == WEB:
+			return self.web
 		if url.endswith("/api/method/ping"):
 			return self.ping
 		if url.endswith("/api/method/kamra_uy.health.status"):
@@ -65,6 +72,7 @@ class FakeNet:
 class FakeSMTP:
 	sent: ClassVar[list] = []
 	fail = False
+	refuse: ClassVar[set] = set()  # direcciones que el servidor no acepta
 
 	def __init__(self, host, port, timeout=None, use_ssl=False, context=None):
 		self.host, self.port, self.tls, self.login_as = host, port, use_ssl, None
@@ -82,7 +90,7 @@ class FakeSMTP:
 		self.login_as = user
 
 	def send_message(self, msg):
-		if FakeSMTP.fail:
+		if FakeSMTP.fail or msg["To"] in FakeSMTP.refuse:
 			raise OSError("smtp caído")
 		FakeSMTP.sent.append({"host": self.host, "tls": self.tls, "login": self.login_as, "to": msg["To"],
 		                      "from": msg["From"], "subject": msg["Subject"], "body": msg.get_content()})
@@ -107,7 +115,10 @@ class VigiaCase(UnitTestCase):
 		super().setUp()
 		self.tmp = tempfile.mkdtemp(prefix="hr21-vigia-")
 		self.net = FakeNet()
-		FakeSMTP.sent, FakeSMTP.fail = [], False
+		FakeSMTP.sent, FakeSMTP.fail, FakeSMTP.refuse = [], False, set()
+		retry = patch.object(vigia, "RETRY_SECONDS", 0)
+		retry.start()
+		self.addCleanup(retry.stop)
 		self.cfg = vigia.config_from_env(_env(self.tmp))
 		self.disk = lambda path: (100, 40, 60)
 		self.printed = []
@@ -352,9 +363,8 @@ class DeliverTestCase(VigiaCase):
 		self.net.set_signal("cfe", "fail", "3 en cola en core desde hace más de 30 min")
 		self.run_at(0)
 		self.assertEqual(len(self.slack_texts()), 1)
-		self.assertEqual(len(FakeSMTP.sent), 1)
+		self.assertEqual([m["to"] for m in FakeSMTP.sent], ["fundador@example.com", "otro@example.com"])
 		mail = FakeSMTP.sent[0]
-		self.assertEqual(mail["to"], "fundador@example.com, otro@example.com")
 		self.assertTrue(mail["tls"])
 		self.assertEqual(mail["login"], "avisos@example.com")
 		self.assertIn("ALERTA", mail["subject"])
@@ -406,6 +416,18 @@ class DeliverTestCase(VigiaCase):
 		self.run_at(1)
 		self.assertEqual(len(self.slack_texts()), 1)
 
+	def test_a_recipient_that_fails_does_not_stop_the_others(self):
+		"""HR-462: el buzón del hotel puede estar muerto justo cuando hay que avisar al de fuera."""
+		cfg = vigia.config_from_env(_env(self.tmp, HR_VIGIA_SLACK_WEBHOOK="", HR_VIGIA_WHATSAPP_TOKEN="",
+		                                 HR_VIGIA_CORREO_FUERA="fuera@example.org"))
+		FakeSMTP.refuse = {"fundador@example.com"}
+		self.net.set_signal("disco", "fail", "usado 93 %")
+		self.run_at(0, cfg)
+		self.run_at(1, cfg)
+		self.assertEqual([m["to"] for m in FakeSMTP.sent], ["otro@example.com", "fuera@example.org"])
+		self.assertIn("correo ok, menos 1 de 3", self.printed[0])
+		self.assertNotIn("@", "".join(self.printed))
+
 	def test_the_state_survives_a_restart(self):
 		self.net.set_signal("errores", "fail", "12 en la última hora")
 		self.run_at(0)
@@ -437,6 +459,76 @@ class DeliverTestCase(VigiaCase):
 		self.assertIn("disco", printed)
 		for secret in ("token-de-prueba", "clave-de-prueba", "wa-de-prueba", "/services/T0/B0/x"):
 			self.assertNotIn(secret, printed)
+
+
+class OutsideTestCase(VigiaCase):
+	"""HR-462: el vigilante de fuera, en otro servidor, cada 5 minutos. A la tercera vuelta mala avisa una vez, y otra al
+	volver."""
+
+	def setUp(self):
+		super().setUp()
+		self.cfg = vigia.config_from_env(_env(self.tmp, HR_VIGIA_DESDE_FUERA="1", HR_VIGIA_WEB=WEB, HR_VIGIA_TOKEN="",
+		                                      HR_VIGIA_INTERVALO="300", HR_VIGIA_REPITE_MIN="0",
+		                                      HR_VIGIA_RESUELTO_MIN="10", HR_VIGIA_NOMBRE="vigilante de fuera"))
+		self.net.set_signal("vigia", "ok", "")
+
+	def rounds(self, first: int, last: int) -> None:
+		for n in range(first, last + 1):
+			self.run_at(5 * n)
+
+	def test_the_domain_goes_down_and_comes_back(self):
+		self.rounds(0, 1)
+		self.net.down.update({WEB, URL})  # el 27-11: ni la web ni Kamra
+		self.rounds(2, 3)
+		self.assertEqual(self.slack_texts(), [])
+		self.rounds(4, 4)
+		self.assertEqual(len(self.slack_texts()), 1)
+		self.assertIn("ALERTA · La web del hotel: https://example.com/ no responde (el dominio no se encuentra)",
+		              self.slack_texts()[0])
+		self.assertIn("ALERTA · Kamra no responde", self.slack_texts()[0])
+		self.rounds(5, 200)  # 16 horas caído: ni un aviso más
+		self.assertEqual(len(self.slack_texts()), 1)
+		self.net.down.clear()
+		self.rounds(201, 220)
+		self.assertEqual(len(self.slack_texts()), 2)
+		self.assertIn("RESUELTO · La web del hotel", self.slack_texts()[1])
+		self.assertIn("RESUELTO · Kamra no responde", self.slack_texts()[1])
+
+	def test_the_production_watcher_goes_silent(self):
+		self.net.set_signal("vigia", "fail", "")
+		self.rounds(0, 1)
+		self.assertEqual(self.slack_texts(), [])
+		self.rounds(2, 9)
+		self.assertEqual(len(self.slack_texts()), 1)
+		self.assertIn("ALERTA · El vigía de producción: no da señales", self.slack_texts()[0])
+		self.net.set_signal("vigia", "ok", "")
+		self.rounds(10, 20)
+		self.assertIn("RESUELTO · El vigía de producción", self.slack_texts()[1])
+
+	def test_a_deploy_does_not_alert(self):
+		self.rounds(0, 0)
+		self.net.ping = (503, b"")  # Kamra en mantenimiento: 8 minutos, dos vueltas
+		self.rounds(1, 2)
+		self.net.ping = (200, b'{"message":"pong"}')
+		self.rounds(3, 12)
+		self.assertEqual(self.slack_texts(), [])
+
+	def test_another_page_in_place_of_the_web_is_down(self):
+		self.net.web = (200, b"<title>Account suspended</title>")
+		self.rounds(0, 2)
+		self.assertIn("no enseña la portada del hotel (HTTP 200)", self.slack_texts()[0])
+
+	def test_each_watcher_judges_its_own_signals(self):
+		self.net.set_signal("cfe", "fail", "")
+		self.assertEqual(set(vigia.observe(self.cfg, http=self.net)), {"web", "caida"})
+		self.net.set_signal("vigia", "fail", "")
+		self.assertEqual(set(vigia.observe(self.cfg, http=self.net)), {"web", "caida", "vigia"})
+		inside = vigia.config_from_env(_env(self.tmp))
+		self.assertNotIn("vigia", vigia.observe(inside, http=self.net))
+
+	def test_it_never_carries_the_token_of_the_other(self):
+		with self.assertRaises(vigia.ConfigError):
+			vigia.config_from_env(_env(self.tmp, HR_VIGIA_DESDE_FUERA="1", HR_VIGIA_WEB=WEB))
 
 
 class MainTestCase(VigiaCase):

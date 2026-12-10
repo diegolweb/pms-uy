@@ -28,6 +28,7 @@ from frappe import _
 from frappe.utils import add_days, getdate, nowdate
 
 from kamra.authz import require_perm
+from kamra.localization import document_country_field, pack_for
 
 # a document that ends within this many days is flagged as "expiring"
 EXPIRING_DAYS = 30
@@ -83,11 +84,15 @@ def guest_documents(guest: str, scope=None) -> dict:
 
 	has_id = bool(g.get("id_number") or g.get("id_file") or held)
 	retention = _retention(guest, stays)
+	country_field = document_country_field(pack_for(_only_property(stays)))
 
 	return {
 		"id": {
 			"type": g.get("id_type"),
 			"number": g.get("id_number"),
+			# the country that issued it, where the tax or the invoice goes by it
+			"country": g.get(country_field) if country_field else None,
+			"country_field": country_field,
 			"place_of_issue": g.get("id_place_of_issue"),
 			"issue_date": str(g.get("id_issue_date") or "") or None,
 			"expiry_date": str(g.get("id_expiry_date") or "") or None,
@@ -121,6 +126,15 @@ def guest_documents(guest: str, scope=None) -> dict:
 GUEST_FILES = {"photo": "photo", "id": "id_file", "address": "address_proof_file",
                # a foreign guest's visa / entry document (India: visa or OCI)
                "visa": "visa_file"}
+
+
+def _only_property(stays) -> str | None:
+	"""The property whose rules the profile follows: the latest stay's, or the
+	only one there is. A guest is of no property."""
+	if stays:
+		return stays[0].property
+	props = frappe.get_all("Property", pluck="name", limit=2)
+	return props[0] if len(props) == 1 else None
 
 
 def _retention(guest: str, stays=None) -> str | None:

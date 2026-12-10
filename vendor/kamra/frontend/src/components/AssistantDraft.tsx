@@ -27,8 +27,9 @@ export interface AssistantDetail {
   escalated_reason: string | null
   escalated_summary: string | null
   /** to_complete: left with a hand-over for missing information; it goes
-   *  only once edited (the server refuses it as it came). */
-  draft: { draft_id: string; text: string; at: string | null; to_complete?: boolean } | null
+   *  only once edited (the server refuses it as it came). no_reply: no text,
+   *  the assistant proposes to mark the message as not needing a reply. */
+  draft: { draft_id: string; text: string; at: string | null; to_complete?: boolean; no_reply?: boolean } | null
   assistant_message_ids: string[]
 }
 export type AssistantStates = Record<
@@ -119,8 +120,10 @@ export function useAssistant(
       .then((d) => {
         if (current.current === asked) setDetail(d)
       })
-      .catch(() => {
-        if (current.current === asked) setDetail(null)
+      .catch((e) => {
+        // not this desk's, or unknown: nothing to show. Any other failure (the network, a
+        // restart) keeps what is on screen: someone may be writing in the draft
+        if (current.current === asked && (e as { status?: number }).status === 403) setDetail(null)
       })
   }, [can, property, channel, conversation])
 
@@ -198,6 +201,15 @@ const sameText = (a: string, b: string) => a.split(/\s+/).join(" ").trim() === b
 const timeOf = (iso: string) =>
   new Date(iso).toLocaleTimeString(uiDateLocale(undefined), { hour: "2-digit", minute: "2-digit" })
 
+/** "AI paused until 18:06", with the day when it is not today's. */
+function pausedUntil(iso: string): string {
+  const until = new Date(iso)
+  if (until.toDateString() === new Date().toDateString())
+    return translate("AI paused until {time}", { time: timeOf(iso) })
+  const day = until.toLocaleDateString(uiDateLocale(undefined), { weekday: "long" })
+  return translate("AI paused until {day} at {time}", { day, time: timeOf(iso) })
+}
+
 /** The state strip and, with a draft, the draft panel. onSent: the message
  *  that went out (to draw it or reload the thread). */
 export function AssistantPanel({
@@ -207,6 +219,7 @@ export function AssistantPanel({
   reload,
   canSend,
   onSent,
+  onNoReply,
 }: {
   channel: AssistantChannel
   conversation: string
@@ -214,22 +227,31 @@ export function AssistantPanel({
   reload: () => void
   canSend: boolean
   onSent: (m: { message_id: string; text: string; at: string | null }) => void
+  /** the desk marked the message as not needing a reply, as the draft proposed */
+  onNoReply?: () => void
 }) {
   const { t } = useT()
   const property = getCurrentProperty()
-  const [editing, setEditing] = useState(false)
+  // the draft being edited: another one (the guest wrote again), or none (a colleague sent or
+  // discarded it), never takes away what the desk is writing
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const draft = detail.draft
   const draftId = draft?.draft_id ?? null
-  // a new draft (or none) closes the editor; the 15 s refresh of the same one keeps it
-  useEffect(() => {
-    setEditing(false)
+  const editing = editingId !== null
+  const replaced = editing && editingId !== draftId
+  const stopEditing = () => {
+    setEditingId(null)
     setText("")
-  }, [draftId, conversation])
-  useEffect(() => setError(null), [conversation])
+  }
+  useEffect(() => {
+    setEditingId(null)
+    setText("")
+    setError(null)
+  }, [conversation])
 
   const args = { property, channel, conversation: assistantKey(channel, conversation) }
   const changes = useConversationChanges(channel, args.conversation, draftId, detail)
@@ -251,9 +273,20 @@ export function AssistantPanel({
   // it no longer holds); withoutChange sends the text and drops the change
   const sendDraft = (withoutChange = false) =>
     act(async () => {
-      if (!draft) return
-      const body = (editing ? text : draft.text).trim()
+      const body = (editing ? text : (draft?.text ?? "")).trim()
       if (!body) return
+      if (!draft) {
+        // the draft went while the desk was editing it: their text goes as their own reply
+        const own = await (channel === "ota"
+          ? call<{ id: string; text: string; at: string }>("kamra.channel_messages.reply", {
+              property,
+              thread: conversation,
+              text: body,
+            })
+          : call<{ detail: string }>("kamra.whatsapp.reply", { property, number: conversation, text: body }))
+        stopEditing()
+        return onSent({ message_id: "id" in own ? own.id : own.detail, text: body, at: "at" in own ? own.at : null })
+      }
       let sent: { message_id: string; text: string; at: string | null }
       try {
         sent = await call<{ message_id: string; text: string; at: string | null }>(`${METHOD}.send_draft`, {
@@ -269,7 +302,7 @@ export function AssistantPanel({
           throw new DeskNotice(t("The change in this draft expired and nothing was sent. Discard the draft or write the reply yourself."))
         throw e
       }
-      setEditing(false)
+      stopEditing()
       onSent({ message_id: sent.message_id, text: sent.text, at: sent.at })
     })
   async function changeExpired(draftId: string): Promise<boolean> {
@@ -285,6 +318,12 @@ export function AssistantPanel({
     act(async () => {
       if (!draft) return
       await call(`${METHOD}.discard_draft`, { ...args, draft_id: draft.draft_id })
+      stopEditing()
+    })
+  const acceptNoReply = () =>
+    act(async () => {
+      await call("kamra.channel_messages.no_reply_needed", { property, thread: conversation })
+      onNoReply?.()
     })
   const pause = () => act(async () => void (await call(`${METHOD}.pause`, args)))
   const resume = () => act(async () => void (await call(`${METHOD}.resume`, args)))
@@ -293,11 +332,11 @@ export function AssistantPanel({
   // a draft the AI left half-written for missing information: not as it came
   // (what is missing is the hand-over summary, in the strip above)
   const mustComplete = Boolean(draft?.to_complete) && sameText(editing ? text : (draft?.text ?? ""), draft?.text ?? "")
-  const blockSend = busy || !canSend || mode === "off" || mustComplete || !(editing ? text : (draft?.text ?? "")).trim()
+  const blockSend = busy || !canSend || (mode === "off" && Boolean(draft)) || mustComplete || !(editing ? text : (draft?.text ?? "")).trim()
 
   // off and active: the assistant is not in this conversation, nothing to pause
   const showStrip = !(mode === "off" && state === "active")
-  if (!showStrip && !draft && !changes.cards.length) return null
+  if (!showStrip && !draft && !editing && !changes.cards.length) return null
 
   return (
     <div className="border-t border-zinc-100">
@@ -318,7 +357,7 @@ export function AssistantPanel({
                 : t("With the desk")
               : state === "paused"
                 ? detail.state_until
-                  ? t("AI paused until {time}", { time: timeOf(detail.state_until) })
+                  ? pausedUntil(detail.state_until)
                   : t("AI paused")
                 : mode === "auto"
                   ? t("AI: answers on its own")
@@ -343,12 +382,49 @@ export function AssistantPanel({
 
       <ChangeList cards={changes.cards} onChanged={reload} />
 
-      {draft && (
+      {draft?.no_reply && !editing && (
+        <div className="border-t border-brand-100 bg-brand-50/40 p-3" data-testid="ai-no-reply">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-brand-700">
+            <Sparkles className="size-3.5" aria-hidden />
+            {t("AI: this message needs no reply")}
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button disabled={busy} onClick={acceptNoReply}>
+              {t("No reply needed")}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={discardDraft}>
+              <Trash2 className="size-4" aria-hidden />
+              {t("Discard")}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {((draft && !draft.no_reply) || editing) && (
         <div className="border-t border-brand-100 bg-brand-50/40 p-3">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-brand-700">
             <Sparkles className="size-3.5" aria-hidden />
             {t("AI draft")}
           </p>
+          {replaced && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs font-medium text-amber-800" role="status">
+              <span>
+                {draft
+                  ? t("The guest wrote again: there is a new draft.")
+                  : t("This draft was already sent or discarded. What you wrote is still here.")}
+              </span>
+              {draft && (
+                <>
+                  <Button variant="outline" className="px-2.5 py-1 text-xs" onClick={stopEditing}>
+                    {t("See the new one")}
+                  </Button>
+                  <Button variant="outline" className="px-2.5 py-1 text-xs" onClick={() => setEditingId(draftId)}>
+                    {t("Keep mine")}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
           {editing ? (
             <textarea
               className="mt-1.5 h-24 w-full resize-y rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
@@ -358,7 +434,7 @@ export function AssistantPanel({
             />
           ) : (
             <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-brand-100 bg-white px-3 py-2 text-sm text-zinc-800">
-              {draft.text}
+              {draft?.text}
             </p>
           )}
           {mustComplete && (
@@ -387,7 +463,7 @@ export function AssistantPanel({
               </Button>
             )}
             {editing ? (
-              <Button variant="outline" disabled={busy} onClick={() => setEditing(false)}>
+              <Button variant="outline" disabled={busy} onClick={stopEditing}>
                 {t("Cancel")}
               </Button>
             ) : (
@@ -395,18 +471,20 @@ export function AssistantPanel({
                 variant="outline"
                 disabled={busy}
                 onClick={() => {
-                  setText(draft.text)
-                  setEditing(true)
+                  setText(draft?.text ?? "")
+                  setEditingId(draftId)
                 }}
               >
                 <Pencil className="size-4" aria-hidden />
                 {t("Edit")}
               </Button>
             )}
-            <Button variant="ghost" disabled={busy} onClick={discardDraft}>
-              <Trash2 className="size-4" aria-hidden />
-              {t("Discard")}
-            </Button>
+            {draft && (
+              <Button variant="ghost" disabled={busy} onClick={discardDraft}>
+                <Trash2 className="size-4" aria-hidden />
+                {t("Discard")}
+              </Button>
+            )}
           </div>
         </div>
       )}

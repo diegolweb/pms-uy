@@ -340,7 +340,6 @@
 "api.delete_hurdle_rate": [
 "Administrator",
 "Finance",
-"Front Desk",
 "Hotel Admin",
 "Kamra Agent",
 "Revenue Manager",
@@ -663,7 +662,6 @@
 "api.hurdle_rates": [
 "Administrator",
 "Finance",
-"Front Desk",
 "Hotel Admin",
 "Kamra Agent",
 "Revenue Manager",
@@ -932,7 +930,6 @@
 "api.save_hurdle_rate": [
 "Administrator",
 "Finance",
-"Front Desk",
 "Hotel Admin",
 "Kamra Agent",
 "Revenue Manager",

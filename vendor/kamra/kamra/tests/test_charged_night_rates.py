@@ -132,7 +132,8 @@ class ChargedNightRatesTestCase(AuditTestCase):
 		frappe.clear_document_cache("Room Type", self.rt)
 		_, res = self.extend()
 		self.assertEqual(self.rates(res)[d(-2)], 1000)
-		self.assertEqual(self.rates(res)[d(0)], 1500)
+		self.assertEqual(self.rates(res)[d(0)], 1000)  # booked at it, not billed yet
+		self.assertEqual(self.rates(res)[d(2)], 1500)  # the night it gains
 		self.assertFalse(self.adjustments())
 		self.assert_booking_matches_folio(res)
 

@@ -5,11 +5,12 @@
 
 import { useEffect, useRef, useState } from "react"
 import { Check, Copy, Link2, Mail, MessageCircle, X } from "lucide-react"
-import { call, newIdempotencyKey } from "../lib/api"
+import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
@@ -29,6 +30,9 @@ export interface DepositState {
 const fmt = (n: number) =>
   `${cur()}${fmtAmount(n || 0)}`
 
+// foreign money is notes or a wire (kamra.api.FX_PAYMENT_MODES)
+const FX_MODES = ["Cash", "Bank Transfer"]
+
 const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm " +
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
@@ -37,6 +41,8 @@ export default function DepositPanel(props: {
   reservation: string
   deposit: DepositState
   guestPhone?: string | null
+  /** the channel, when its virtual card pays the stay (HR-461g): a card payment here is the card's unless unticked */
+  virtualCard?: string | null
   onChanged: (d: DepositState) => void
 }) {
   const { t } = useT()
@@ -48,6 +54,9 @@ export default function DepositPanel(props: {
   const [payMode, setPayMode] = useState(loc.payment_modes[0] ?? "Cash")
   const [card, setCard] = useState<{ network?: string; last4?: string }>({})
   const [reference, setReference] = useState("")
+  // before arrival a card payment on a virtual-card stay is the platform's card: ticked by default
+  const [toCard, setToCard] = useState(true)
+  const charged = useVirtualCard(props.virtualCard, payMode, toCard)
   // one key per "Take advance": a retry after a lost response replays
   const [advKey, setAdvKey] = useState(newIdempotencyKey)
   const [busy, setBusy] = useState(false)
@@ -61,13 +70,31 @@ export default function DepositPanel(props: {
   const [copied, setCopied] = useState(false)
   const [links, setLinks] = useState<PaymentLinkRow[]>([])
   const [linksKey, setLinksKey] = useState(0)
+  // money of another currency, as on the folio: notes or a transfer, at TODAY's rate; "" = the hotel's own
+  const [fxRates, setFxRates] = useState<{ currency: string; buy_rate: number }[]>([])
+  const [currency, setCurrency] = useState("")
+  useEffect(() => {
+    if (mode !== "record") return
+    call<{ business_date: string; rates: { currency: string; buy_rate: number; rate_date: string }[] }>(
+      "kamra.ledger.list_exchange_rates", { property: getCurrentProperty() })
+      .then((r) => setFxRates(r.rates.filter((x) => x.rate_date === r.business_date)))
+      .catch(() => setFxRates([]))
+  }, [mode])
+  const fxRate = fxRates.find((r) => r.currency === currency)?.buy_rate
 
   if (!deposit.can_take && !deposit.paid) return null
 
   function open(m: "record" | "link") {
     setMode(m)
     setError(null)
-    setAmount(String(deposit.due || ""))
+    payIn("")
+  }
+
+  // what is due, in the currency the guest pays in
+  function payIn(code: string) {
+    const rate = fxRates.find((r) => r.currency === code)?.buy_rate
+    setCurrency(rate ? code : "")
+    setAmount(deposit.due ? (rate ? (deposit.due / rate).toFixed(2) : String(deposit.due)) : "")
   }
 
   async function record() {
@@ -80,7 +107,8 @@ export default function DepositPanel(props: {
         amount: Number(amount),
         mode: payMode,
         reference: reference.trim() || undefined,
-        idempotency_key: advKey,
+        currency: currency || undefined,
+        idempotency_key: paymentKeyFor(advKey, charged),
         ...cardArgs(payMode, card.network, card.last4),
       })
       setAdvKey(newIdempotencyKey())
@@ -254,7 +282,11 @@ export default function DepositPanel(props: {
                     type="button"
                     role="radio"
                     aria-checked={payMode === m}
-                    onClick={() => setPayMode(m)}
+                    onClick={() => {
+                      setPayMode(m)
+                      // a card terminal charges the hotel's currency
+                      if (currency && !FX_MODES.includes(m)) payIn("")
+                    }}
                     className={
                       "rounded-lg border px-3 py-1.5 text-sm font-medium " +
                       (payMode === m
@@ -266,9 +298,27 @@ export default function DepositPanel(props: {
                   </button>
                 ))}
               </div>
+              {fxRates.length > 0 && FX_MODES.includes(payMode) && (
+                <select
+                  className={inputCls}
+                  value={currency}
+                  aria-label={t("Currency the guest pays in")}
+                  title={t("Currency the guest pays in")}
+                  onChange={(e) => payIn(e.target.value)}
+                >
+                  <option value="">{loc.currency}</option>
+                  {fxRates.map((r) => <option key={r.currency}>{r.currency}</option>)}
+                </select>
+              )}
+              {fxRate && Number(amount) > 0 && (
+                <p className="text-xs text-zinc-500">
+                  {t("About {cur}{amount} at {rate}", { cur: cur(), amount: fmtAmount(Number(amount) * fxRate), rate: fxRate })}
+                </p>
+              )}
               {isCard(payMode) && (
                 <CardNetworkPicker network={card.network} last4={card.last4} onChange={(patch) => setCard((c) => ({ ...c, ...patch }))} />
               )}
+              <VirtualCardCheck channel={props.virtualCard} mode={payMode} checked={toCard} onChange={setToCard} />
               {payMode !== "Cash" && (
                 <input
                   className={inputCls}
@@ -279,7 +329,9 @@ export default function DepositPanel(props: {
               )}
               <div className="flex gap-2">
                 <Button disabled={busy || !(Number(amount) > 0) || !!cardProblem(payMode, card.network, card.last4)} onClick={record}>
-                  {busy ? t("Saving…") : t("Record {amt}", { amt: fmt(Number(amount) || 0) })}
+                  {busy ? t("Saving…") : t("Record {amt}", {
+                    amt: currency ? `${currency} ${fmtAmount(Number(amount) || 0)}` : fmt(Number(amount) || 0),
+                  })}
                 </Button>
                 <Button variant="ghost" onClick={() => setMode(null)}>
                   {t("Cancel")}

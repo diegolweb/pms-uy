@@ -62,7 +62,6 @@
    "label": "Duration"
   },
   {
-   "default": "18",
    "fieldname": "gst_rate",
    "fieldtype": "Percent",
    "label": "GST %"
@@ -98,7 +97,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-07-04 21:48:59.880600",
+ "modified": "2026-12-09 02:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Experience",

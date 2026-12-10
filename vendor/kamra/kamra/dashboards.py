@@ -48,12 +48,10 @@ def _finance_slice(property: str, date: str):
 	"""Collections today (by mode), and money still owed on open folios."""
 	from kamra.api import cash_summary
 	collections = cash_summary(property, date)
-	outstanding, open_folios = _open_folio_totals(property)
 	return {
 		"collections_today": collections.get("grand_total", 0),
 		"collections_by_mode": collections.get("modes", []),
-		"outstanding": outstanding,
-		"open_folios": open_folios,
+		**_open_folio_totals(property),
 	}
 
 
@@ -139,17 +137,20 @@ def _change(this, last):
 
 def comparison(property: str, date: str, total_rooms: int, forecast: list[dict]) -> dict:
 	"""Today, month to date, year to date and the next 90 days on the books,
-	each against the same dates one year back. Year to date starts at the
+	each against the same dates one year back. Month and year stop at the last
+	day the night audit closed (reports.span_stats). Year to date starts at the
 	country pack's financial year (April in India). The 90 days are the
 	forecast's nights from tonight, over sellable rooms like the forecast."""
 	from kamra.localization import financial_year_start, pack_for
-	from kamra.reports import range_stats
+	from kamra.reports import range_stats, span_stats
 	d = getdate(date)
 	ly = lambda x: getdate(add_years(x, -1))  # noqa: E731 - 29 Feb -> 28 Feb
 	fy = financial_year_start(pack_for(property), d)
 	periods = []
 	for pid, start, end in (("today", d, d), ("mtd", d.replace(day=1), d), ("ytd", fy, d)):
-		this = range_stats(property, start, end, total_rooms)
+		this = span_stats(property, start, end, total_rooms)
+		end = getdate(this["through"])
+		this = {k: this[k] for k in COMPARE_METRICS}
 		last = range_stats(property, ly(start), ly(end), total_rooms)
 		periods.append({"id": pid, "from_date": str(start), "to_date": str(end),
 		                "ly_from_date": str(ly(start)), "ly_to_date": str(ly(end)),
@@ -176,13 +177,19 @@ def sees_figures() -> bool:
 	return frappe.has_permission("Property", "view_flash", ignore_share_permissions=True)
 
 
-def _open_folio_totals(property: str) -> tuple[float, int]:
-	"""What guests owe on open folios right now, and how many are open."""
-	total, count = frappe.db.sql(
-		"""SELECT COALESCE(SUM(balance), 0), COUNT(*) FROM `tabFolio`
-		   WHERE property = %(p)s AND status = 'Open'""",
-		{"p": property})[0]
-	return float(total or 0), int(count or 0)
+def _open_folio_totals(property: str) -> dict:
+	"""Open folios right now: what is owed on the ones that owe, and apart
+	from it what guests paid ahead on the others - added up, the money paid
+	for stays to come hid whoever leaves without paying."""
+	row = frappe.db.sql(
+		"""SELECT COALESCE(SUM(GREATEST(balance, 0)), 0) AS outstanding,
+		          COALESCE(SUM(balance > 0.005), 0) AS owing_folios,
+		          COALESCE(SUM(GREATEST(-balance, 0)), 0) AS paid_ahead,
+		          COUNT(*) AS open_folios
+		   FROM `tabFolio` WHERE property = %(p)s AND status = 'Open'""",
+		{"p": property}, as_dict=True)[0]
+	return {"outstanding": round(float(row.outstanding), 2), "owing_folios": int(row.owing_folios),
+	        "paid_ahead": round(float(row.paid_ahead), 2), "open_folios": int(row.open_folios)}
 
 
 @frappe.whitelist()
@@ -192,7 +199,8 @@ def property_dashboard(property: str, date: str | None = None, with_comparison: 
 	year comparison is heavy, so only the Dashboard screen asks for it."""
 	from kamra.crs import assert_property_access
 	assert_property_access(property)
-	date = date or nowdate()
+	from kamra.business_date import hotel_today
+	date = date or hotel_today(property, nowdate())
 	hk = _housekeeping_slice(property)
 	forecast = occupancy_forecast(property, date)
 	if not sees_figures():
@@ -244,6 +252,7 @@ def property_dashboard(property: str, date: str | None = None, with_comparison: 
 			"adr": mtd.get("adr", 0),
 			"revpar": mtd.get("revpar", 0),
 			"rooms_sold_mtd": mtd.get("rooms_sold", 0),
+			"through": mtd.get("through"),
 		},
 		# department dashboards
 		"front_desk": {
@@ -274,8 +283,8 @@ def _whole(amount) -> float:
 def _property_summary(property: str, date: str):
 	"""Compact headline numbers for one property in the portfolio table."""
 	total_rooms = frappe.db.count("Room", {"property": property}) or 0
-	from kamra.reports import _day_stats
-	s = _day_stats(property, date, total_rooms)
+	from kamra.reports import ARRIVAL_STATUSES, day_figures
+	s = day_figures(property, date, total_rooms)
 	finance = _finance_slice(property, date)
 	return {
 		"property": property,
@@ -285,7 +294,7 @@ def _property_summary(property: str, date: str):
 		"rooms_sold": s.get("rooms_sold", 0),
 		"arrivals": frappe.db.count("Reservation", {
 			"property": property, "check_in_date": date,
-			"status": ("in", ["Confirmed", "Checked In"])}),
+			"status": ("in", ARRIVAL_STATUSES)}),
 		"departures": frappe.db.count("Reservation", {
 			"property": property, "check_out_date": date,
 			"status": ("in", ["Checked In", "Checked Out"])}),
@@ -350,7 +359,7 @@ def owner_snapshot(property: str, date: str | None = None, from_date: str | None
 	# this endpoint's gate stands in for the inner endpoints' own gates,
 	# which predate the owner view and leave out some of its roles
 	flash = unwrap(manager_flash)(property, str(date), from_date)
-	outstanding, open_folios = _open_folio_totals(property)
+	folios = _open_folio_totals(property)
 	ar = unwrap(city_ledger_aging)(property)["totals"]
 	sees_audits = frappe.has_permission(*night_audit_history._kamra_perm,
 	                                    ignore_share_permissions=True)
@@ -358,8 +367,8 @@ def owner_snapshot(property: str, date: str | None = None, from_date: str | None
 		**flash,
 		"property": property,
 		"property_name": frappe.db.get_value("Property", property, "property_name"),
-		"guest_balances": outstanding,
-		"open_folios": open_folios,
+		"guest_balances": folios["outstanding"],
+		**{k: folios[k] for k in ("owing_folios", "paid_ahead", "open_folios")},
 		"city_ledger": round(sum(ar[k] for k in DUE_BUCKETS), 2),
 		"city_ledger_overdue": ar["overdue"],
 		"audits": unwrap(night_audit_history)(property, 5) if sees_audits else None,

@@ -150,6 +150,41 @@ class TestReceipts(CobrosCase):
 		self.assertEqual((back.kind, back.amount, back.refund_of, back.number),
 		                 (model.REFUND, -40.0, paid.name, paid.number + 1))
 
+	def test_its_note_says_the_pesos_that_went_back(self):
+		res, folio = self.held()
+		self.receive(event("payment.approved", folio, amount="110.00",
+		                   charged={"amount": "4478.14", "currency": "UYU", "exchange_rate": "40.710364"}))
+		self.receive(event("payment.refunded", folio, amount="33.33",
+		                   charged={"amount": "1356.88", "currency": "UYU", "exchange_rate": "40.710364"}))
+		_paid, back = self.receipts(reservation=res)
+		self.assertEqual((back.amount, back.charged_amount, back.charged_currency), (-33.33, -1356.88, "UYU"))
+		self.assertIn("1.356,88", dict(model.view(back)["filas"])["Devuelto en pesos"])
+
+	def test_a_refund_from_the_bill_has_its_note_and_the_mails_take_it_off(self):
+		"""M-4: cobrados 500 a mano y devueltos 100 desde el folio, sin decir contra qué pago."""
+		from kamra import api
+		from kamra_uy.notifications.pago import pagado
+
+		res, folio = self.booking("Confirmed")
+		api.record_advance(res, 500, "Cash", reference="UT M-4")
+		api.refund_folio_payment(folio, 100, "Cash", "cobro de más")
+		paid, back = self.receipts(reservation=res)
+		self.assertEqual((back.kind, back.amount, back.refund_of), (model.REFUND, -100.0, paid.name))
+		self.assertEqual(pagado(res), 400.0)
+
+	def test_money_that_only_goes_to_another_folio_of_the_group_gets_no_receipt(self):
+		"""HR-461: la principal pagó por las dos y se cancela; lo suyo pasa a la cuenta del grupo, que cuelga de la otra."""
+		from kamra import api
+
+		grupo = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT Recibos",
+		                        "check_in_date": d(0), "check_out_date": d(9)}).insert(ignore_permissions=True)
+		principal, otra = (self.booking("Confirmed", group_booking=grupo.name)[0] for _ in range(2))
+		grupo.db_set({"master_reservation": principal, "master_pays": "Room only"})
+		api.record_advance(principal, 50, "Cash", reference="UT grupo")
+		api.cancel_reservation(principal, waive_fee=1)
+		self.assertTrue(frappe.db.exists("Folio", {"group_booking": grupo.name, "folio_type": "Group", "payments_total": 50}))
+		self.assertEqual((len(self.receipts(reservation=principal)), self.receipts(reservation=otra)), (1, []))
+
 	def test_a_desk_refund_against_the_payment_row_also_leaves_its_note(self):
 		res, folio = self.booking("Confirmed")
 		doc = frappe.get_doc("Folio", folio)

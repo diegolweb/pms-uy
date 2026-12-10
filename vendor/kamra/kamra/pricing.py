@@ -10,9 +10,10 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, date_diff, getdate, nowdate
+from frappe.utils import add_days, cint, date_diff, formatdate, getdate, nowdate
 
 from kamra.localization import default_currency, pack_for
+from kamra.reservation_state import LIVE_STATUSES
 
 
 def _dec(v) -> Decimal:
@@ -159,6 +160,12 @@ def _child_charge(rt, adults: int, children: int,
 	return max(0, children - free_seats) * per_child
 
 
+def free_child_age(rt) -> int:
+	"""Up to this age a child is an infant: free, and takes no bed."""
+	age = (rt or {}).get("free_child_age")
+	return 5 if age is None else int(age)
+
+
 def party_by_age(rt, adults: int, child_ages) -> tuple[int, int, int]:
 	"""Split a party's children by the room type's age bands.
 
@@ -166,8 +173,7 @@ def party_by_age(rt, adults: int, child_ages) -> tuple[int, int, int]:
 	is an infant: free, and not counted toward the price tier or the room's
 	capacity. Above `child_age_limit` a child is charged as an adult.
 	"""
-	free_age = rt.get("free_child_age")
-	free_age = 5 if free_age is None else int(free_age)
+	free_age = free_child_age(rt)
 	limit = rt.get("child_age_limit")
 	limit = 11 if limit is None else int(limit)
 	ages = [int(a) for a in (child_ages or []) if str(a).strip() != ""]
@@ -211,12 +217,12 @@ def forecast_occupancy(property: str, date,
 		return 0.0
 	sold = frappe.db.sql(
 		"""SELECT COUNT(*) FROM `tabReservation`
-		   WHERE property = %(p)s AND status IN ('Confirmed', 'Checked In')
+		   WHERE property = %(p)s AND status IN %(live)s
 		     AND name != %(x)s
 		     AND check_in_date <= %(d)s
 		     AND GREATEST(check_out_date,
 		                  DATE_ADD(check_in_date, INTERVAL 1 DAY)) > %(d)s""",
-		{"p": property, "d": str(date), "x": exclude or ""})[0][0]
+		{"p": property, "d": str(date), "x": exclude or "", "live": LIVE_STATUSES})[0][0]
 	return round(sold / total * 100, 1)
 
 
@@ -307,47 +313,52 @@ def long_stay_rule(property: str, room_type: str, nights: int):
 	                                 1 if r.room_type else 0))
 
 
-def _season_covers_day(season, day_abbr: str) -> bool:
-	return days_cover(season.days_of_week, day_abbr)
+SEASON_FIELDS = ["name", "season_name", "adjustment_type", "adjustment_value",
+                 "priced_by_occupancy", "extra_adult_price", "child_price",
+                 "days_of_week", "room_type", "priority", "start_date", "end_date", "creation"]
 
 
-def active_season(property: str, date, room_type: str | None = None):
-	"""The season that prices `date` for this room type, or None.
+def seasons_between(property: str, date_from, date_to) -> list:
+	"""Every active season of the property touching [date_from, date_to]."""
+	return frappe.get_all(
+		"Season",
+		filters={"property": property, "disabled": 0,
+		         "start_date": ("<=", date_to), "end_date": (">=", date_from)},
+		fields=SEASON_FIELDS)
+
+
+def season_stack(seasons: list, date, room_type: str | None = None) -> list:
+	"""The seasons that price `date` for this room type, from the one on top
+	down to the one that sets the night.
 
 	A season that names a room type moves only that room type's rate; one
 	with the field left blank is house-wide - "blank = all", as the Seasons
-	form says. The room-type season wins over a house-wide one and priority
-	breaks the tie inside each group, the same most-specific-wins rule the
-	rate guardrails use. Called without a room_type only house-wide seasons
-	apply, so one room type's rate can never be charged for another.
-	"""
-	seasons = frappe.get_all(
-		"Season",
-		filters={
-			"property": property,
-			"disabled": 0,
-			"start_date": ("<=", date),
-			"end_date": (">=", date),
-			"room_type": ("in", [room_type, "", None]),
-		},
-		fields=["name", "season_name", "adjustment_type", "adjustment_value",
-		        "priced_by_occupancy", "extra_adult_price", "child_price",
-		        "days_of_week", "room_type", "priority"],
-		order_by="priority desc",
-	)
-	if not seasons:
-		return None
+	form says. The room-type season goes over a house-wide one and priority
+	orders each group (the last one made on top when it ties), the same
+	most-specific-wins rule the rate guardrails use. Without a room_type only
+	house-wide seasons apply, so one room type's rate can never be charged
+	for another.
 
-	from frappe.utils import getdate
-	day_abbr = getdate(date).strftime("%a").lower()
-	todays = [s for s in seasons if _season_covers_day(s, day_abbr)]
-	if not todays:
-		return None
+	A Percent or an Amount moves the price under it, so the stack goes on
+	down to the first Absolute, which sets the night whatever lies beneath."""
+	day = getdate(date)
+	abbr = day.strftime("%a").lower()
+	todays = [s for s in seasons
+	          if (not s.room_type or s.room_type == room_type)
+	          and getdate(s.start_date) <= day <= getdate(s.end_date)
+	          and days_cover(s.days_of_week, abbr)]
+	todays.sort(key=lambda s: (1 if s.room_type else 0, cint(s.priority), str(s.creation or "")),
+	            reverse=True)
+	for i, s in enumerate(todays):
+		if s.adjustment_type not in ("Percent", "Amount"):
+			return todays[:i + 1]
+	return todays
 
-	# most specific wins, then priority - `todays` is already priority desc,
-	# so max() keeps the highest-priority season within each group
-	return max(todays, key=lambda x: (1 if x.room_type else 0,
-	                                  float(x.priority or 0)))
+
+def active_season(property: str, date, room_type: str | None = None):
+	"""The season on top for `date` and this room type (season_stack), or None."""
+	stack = season_stack(seasons_between(property, date, date), date, room_type)
+	return stack[0] if stack else None
 
 
 def season_occupancy_rate(rt, season, adults: int, children: int, date=None) -> Decimal:
@@ -361,28 +372,41 @@ def season_occupancy_rate(rt, season, adults: int, children: int, date=None) -> 
 	return occupancy_rate(card, adults, children, date, allow_small_group=False)
 
 
+def season_stack_rate(stack: list, date, base: Decimal, rt=None, *,
+                      adults: int | None = None, children: int | None = None) -> Decimal:
+	"""`base` through a season_stack, from the bottom up: the Absolute at the
+	bottom sets the night (for the party, when it is priced by occupancy and
+	the room type and `adults` are given) and each Percent or Amount over it
+	moves the price it finds."""
+	rate = base
+	for s in reversed(stack):
+		v = _dec(s.adjustment_value)
+		if s.adjustment_type == "Percent":
+			rate = rate * (Decimal(1) + v / Decimal(100))
+		elif s.adjustment_type == "Amount":
+			rate = rate + v
+		elif s.get("priced_by_occupancy") and rt is not None and adults is not None:
+			rate = season_occupancy_rate(rt, s, adults, children or 0, date)
+		else:
+			rate = v
+	return rate
+
+
 def season_adjust(property: str, date, base: Decimal,
                   room_type: str | None = None, *,
                   adults: int | None = None, children: int | None = None) -> Decimal:
-	"""Apply the active season covering `date` for this room type.
+	"""`base` after the seasons covering `date` for this room type.
 
-	An Absolute season priced by occupancy (`priced_by_occupancy`) prices the
-	party instead of replacing `base`: pass the room type and `adults` (and
-	`children`) and it gives season_occupancy_rate. Without them, or on any
-	other season, the result is the one it has always been."""
-	s = active_season(property, date, room_type)
-	if not s:
+	A Percent or an Amount moves the price already in force that night (the
+	season under it), not the room type's base price: +20% on a 190 night is
+	228. An Absolute season priced by occupancy (`priced_by_occupancy`) prices
+	the party instead of replacing `base`: pass the room type and `adults`
+	(and `children`)."""
+	stack = season_stack(seasons_between(property, date, date), date, room_type)
+	if not stack:
 		return base
-	if (s.adjustment_type == "Absolute" and s.get("priced_by_occupancy")
-			and room_type and adults is not None):
-		return season_occupancy_rate(frappe.get_cached_doc("Room Type", room_type), s,
-		                             adults, children or 0, date)
-	v = _dec(s.adjustment_value)
-	if s.adjustment_type == "Percent":
-		return base * (Decimal(1) + v / Decimal(100))
-	if s.adjustment_type == "Amount":
-		return base + v
-	return v  # Absolute
+	rt = frappe.get_cached_doc("Room Type", room_type) if room_type else None
+	return season_stack_rate(stack, date, base, rt, adults=adults, children=children)
 
 
 def active_holiday_package(property: str, check_in, check_out,
@@ -930,13 +954,14 @@ def advance_amount(property: str | None, total, pct: float | None = None) -> flo
 
 
 def validate_voucher(property: str, voucher_code: str, nights: int,
-                     check_limits: bool = True):
+                     check_limits: bool = True, check_nights: bool = True):
 	"""Return the voucher doc if valid, else throw with a guest-readable reason.
 
 	check_limits=False skips the active flag, validity dates and use limit.
 	Re-pricing a booking that already holds the voucher passes it: the
 	booking was accepted when it was made, and its own use would otherwise
-	count against the limit (or the voucher would have expired since)."""
+	count against the limit (or the voucher would have expired since).
+	check_nights=False skips its minimum stay."""
 	name = frappe.db.get_value(
 		"Discount Voucher",
 		{"property": property, "voucher_code": voucher_code.strip().upper()},
@@ -952,9 +977,13 @@ def validate_voucher(property: str, voucher_code: str, nights: int,
 			frappe.throw(f"Voucher {v.voucher_code} starts on {v.valid_from}.")
 		if v.valid_to and getdate(v.valid_to) < today:
 			frappe.throw(f"Voucher {v.voucher_code} expired on {v.valid_to}.")
-		if v.max_uses and (v.times_used or 0) >= v.max_uses:
+		used = v.times_used or 0
+		held = frappe.flags.kamra_held_voucher
+		if held and v.name == held:
+			used -= 1  # the use of the guest's own unpaid booking (public_api.search_stay, held_token)
+		if v.max_uses and used >= v.max_uses:
 			frappe.throw(f"Voucher {v.voucher_code} has been fully redeemed.")
-	if nights < (v.min_nights or 1):
+	if check_nights and nights < (v.min_nights or 1):
 		frappe.throw(
 			f"Voucher {v.voucher_code} needs a stay of at least "
 			f"{v.min_nights} nights."
@@ -1115,6 +1144,19 @@ def normalize_night_prices(night_prices, check_in_date, check_out_date) -> dict:
 	return out
 
 
+class NightWithoutPrice(frappe.ValidationError):
+	"""A night whose own price - the room type, its seasons, a package - is 0
+	or less: a price set wrong, never a sale."""
+
+
+def refuse_night_without_price(rt, date) -> None:
+	frappe.throw(
+		_("{0} has no price on the night of {1}: it comes to 0 or less. Correct it in Seasons "
+		  "or in the room type before selling it.").format(
+			rt.get("room_type_name") or rt.name, formatdate(date)),
+		NightWithoutPrice, title=_("Night without a price"))
+
+
 def quote(
 	property: str,
 	room_type: str,
@@ -1126,6 +1168,7 @@ def quote(
 	rate_plan: str | None = None,
 	voucher_code: str | None = None,
 	check_voucher_limits: bool = True,
+	check_voucher_nights: bool = True,
 	over_capacity_charge: float = 0,
 	exclude_reservation: str | None = None,
 	pets: int = 0,
@@ -1137,7 +1180,12 @@ def quote(
 	check_restrictions: bool = True,
 	levy_exempt: bool = False,
 	levy_free_children: int = 0,
+	require_price: bool = True,
 ) -> dict:
+	"""`require_price`: refuse a stay with a night whose price is 0 or less
+	before any discount (NightWithoutPrice). A voucher or a rate plan may still
+	bring a priced stay to 0. Only a booking a platform already sold passes
+	False."""
 	# a stay for a company is priced on the plan the company negotiated,
 	# unless the caller named a plan of its own
 	company_plan = False
@@ -1188,6 +1236,7 @@ def quote(
 	# rate plan and a voucher stack on top and must not undercut them either
 	los_floor = Decimal(0)
 	day_use_meta = None
+	unpriced = None  # the first night whose own price is 0 or less
 
 	pkg = None if agreed_rate else active_holiday_package(property, check_in_date, check_out_date, room_type)
 
@@ -1223,6 +1272,7 @@ def quote(
 				rate = (pkg_base_rate - accum) if i == billable_nights - 1 else base_per_night
 				accum += rate
 
+				unpriced = unpriced or (d if rate <= 0 else None)
 				rate, gst = room_net_rate(property, rt, rate, night_over_cap)
 				if night_over_cap:
 					net = over_capacity_net(property, night_over_cap, gst)
@@ -1283,6 +1333,7 @@ def quote(
 					rate = extra_night_rate
 					label = f"{pkg.package_name} (Diária Adicional)"
 
+				unpriced = unpriced or (d if rate <= 0 else None)
 				rate, gst = room_net_rate(property, rt, rate, night_over_cap)
 				if night_over_cap:
 					net = over_capacity_net(property, night_over_cap, gst)
@@ -1327,6 +1378,7 @@ def quote(
 				# figure is gross, and the slab / back-out below read it the
 				# way they read the card.
 				rate, tier = hand, None
+			unpriced = unpriced or (date if rate <= 0 else None)
 			if los_pct:
 				off = rate * (Decimal(1) - los_pct / Decimal(100))
 				# never below the owner's floor or the hurdle tier's minimum for
@@ -1399,6 +1451,11 @@ def quote(
 	else:
 		rate_plan_applied = False
 
+	# an hourly day use and a plan with its own total do not read the nights' price
+	if (unpriced and require_price and not day_use_meta
+			and not (rate_plan and frappe.db.get_value("Rate Plan", rate_plan, "modifier_type") == "Absolute")):
+		refuse_night_without_price(rt, unpriced)
+
 	if rate_plan and not agreed_rate and not rate_plan_applied:
 		old_room_total = room_total
 		room_total = max(apply_rate_plan(rate_plan, room_total), los_floor)
@@ -1422,7 +1479,8 @@ def quote(
 	voucher_name = None
 	if voucher_code:
 		v = validate_voucher(property, voucher_code, max(nights, 1),
-		                     check_limits=check_voucher_limits)
+		                     check_limits=check_voucher_limits,
+		                     check_nights=check_voucher_nights)
 		voucher_name = v.name
 		if v.discount_type == "Percent":
 			discount = subtotal * _dec(v.value) / Decimal(100)

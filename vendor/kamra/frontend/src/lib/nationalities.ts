@@ -227,9 +227,89 @@ for (const [nat, country] of NATIONALITIES) {
 }
 for (const [alias, nat] of Object.entries(ALIASES)) BY_KEY.set(alias, nat)
 
-/** The list's spelling of what was typed ("canada", "CANADIAN" -> "Canadian");
- *  anything not on the list comes back trimmed, as typed. */
-export function normalizeNationality(value: string): string {
+/** The country (ISO 3166-1) of each nationality, to name it in the reader's language. */
+const CODES: Record<string, string> = {
+  Afghan: "AF", Albanian: "AL", Algerian: "DZ", American: "US", Andorran: "AD", Angolan: "AO", Antiguan: "AG",
+  Argentine: "AR", Armenian: "AM", Australian: "AU", Austrian: "AT", Azerbaijani: "AZ", Bahamian: "BS",
+  Bahraini: "BH", Bangladeshi: "BD", Barbadian: "BB", Belarusian: "BY", Belgian: "BE", Belizean: "BZ",
+  Beninese: "BJ", Bhutanese: "BT", Bolivian: "BO", Bosnian: "BA", Botswanan: "BW", Brazilian: "BR", British: "GB",
+  Bruneian: "BN", Bulgarian: "BG", Burkinabe: "BF", Burmese: "MM", Burundian: "BI", Cambodian: "KH",
+  Cameroonian: "CM", Canadian: "CA", "Cape Verdean": "CV", "Central African": "CF", Chadian: "TD", Chilean: "CL",
+  Chinese: "CN", Colombian: "CO", Comorian: "KM", Congolese: "CG", "Congolese (DRC)": "CD", "Costa Rican": "CR",
+  Croatian: "HR", Cuban: "CU", Cypriot: "CY", Czech: "CZ", Danish: "DK", Djiboutian: "DJ", Dominican: "DO",
+  "Dominican (Dominica)": "DM", Dutch: "NL", "East Timorese": "TL", Ecuadorian: "EC", Egyptian: "EG", Emirati: "AE",
+  "Equatorial Guinean": "GQ", Eritrean: "ER", Estonian: "EE", Ethiopian: "ET", Fijian: "FJ", Filipino: "PH",
+  Finnish: "FI", French: "FR", Gabonese: "GA", Gambian: "GM", Georgian: "GE", German: "DE", Ghanaian: "GH",
+  Greek: "GR", Grenadian: "GD", Guatemalan: "GT", "Guinea-Bissauan": "GW", Guinean: "GN", Guyanese: "GY",
+  Haitian: "HT", Honduran: "HN", "Hong Konger": "HK", Hungarian: "HU", "I-Kiribati": "KI", Icelandic: "IS",
+  Indian: "IN", Indonesian: "ID", Iranian: "IR", Iraqi: "IQ", Irish: "IE", Israeli: "IL", Italian: "IT",
+  Ivorian: "CI", Jamaican: "JM", Japanese: "JP", Jordanian: "JO", Kazakh: "KZ", Kenyan: "KE", Kittitian: "KN",
+  Kosovar: "XK", Kuwaiti: "KW", Kyrgyz: "KG", Lao: "LA", Latvian: "LV", Lebanese: "LB", Liberian: "LR",
+  Libyan: "LY", Liechtensteiner: "LI", Lithuanian: "LT", Luxembourgish: "LU", Macanese: "MO", Malagasy: "MG",
+  Malawian: "MW", Malaysian: "MY", Maldivian: "MV", Malian: "ML", Maltese: "MT", Marshallese: "MH",
+  Mauritanian: "MR", Mauritian: "MU", Mexican: "MX", Micronesian: "FM", Moldovan: "MD", Monegasque: "MC",
+  Mongolian: "MN", Montenegrin: "ME", Moroccan: "MA", Mosotho: "LS", Mozambican: "MZ", Namibian: "NA",
+  Nauruan: "NR", Nepali: "NP", "New Zealander": "NZ", Nicaraguan: "NI", Nigerian: "NG", Nigerien: "NE",
+  "North Korean": "KP", "North Macedonian": "MK", Norwegian: "NO", Omani: "OM", Pakistani: "PK", Palauan: "PW",
+  Palestinian: "PS", Panamanian: "PA", "Papua New Guinean": "PG", Paraguayan: "PY", Peruvian: "PE", Polish: "PL",
+  Portuguese: "PT", Qatari: "QA", Romanian: "RO", Russian: "RU", Rwandan: "RW", "Saint Lucian": "LC",
+  Salvadoran: "SV", Samoan: "WS", "San Marinese": "SM", Santomean: "ST", Saudi: "SA", Senegalese: "SN",
+  Serbian: "RS", Seychellois: "SC", "Sierra Leonean": "SL", Singaporean: "SG", Slovak: "SK", Slovenian: "SI",
+  "Solomon Islander": "SB", Somali: "SO", "South African": "ZA", "South Korean": "KR", "South Sudanese": "SS",
+  Spanish: "ES", "Sri Lankan": "LK", Sudanese: "SD", Surinamese: "SR", Swazi: "SZ", Swedish: "SE", Swiss: "CH",
+  Syrian: "SY", Taiwanese: "TW", Tajik: "TJ", Tanzanian: "TZ", Thai: "TH", Togolese: "TG", Tongan: "TO",
+  Trinidadian: "TT", Tunisian: "TN", Turkish: "TR", Turkmen: "TM", Tuvaluan: "TV", Ugandan: "UG", Ukrainian: "UA",
+  Uruguayan: "UY", Uzbek: "UZ", Vanuatuan: "VU", Venezuelan: "VE", Vietnamese: "VN", Vincentian: "VC", Yemeni: "YE",
+  Zambian: "ZM", Zimbabwean: "ZW",
+}
+
+/** A name without its accents and capitals, to compare what somebody typed. */
+export const plain = (v: string) => v.normalize("NFD").replace(/\p{M}/gu, "").trim().toLowerCase()
+
+const named = new Map<string, { of: Map<string, string>; from: Map<string, string> }>()
+/** The countries of the list in a language, both ways ("Brazilian" <-> "Brasil"). */
+function countryNames(lang: string) {
+  let names = named.get(lang)
+  if (!names) {
+    names = { of: new Map(), from: new Map() }
+    try {
+      const regions = new Intl.DisplayNames([lang], { type: "region" })
+      for (const [nat, code] of Object.entries(CODES)) {
+        const name = regions.of(code)
+        if (!name || name === code) continue
+        names.of.set(nat, name)
+        names.from.set(plain(name), nat)
+      }
+    } catch {
+      // a language the browser does not know: the list as it is
+    }
+    named.set(lang, names)
+  }
+  return names
+}
+
+/** The list's spelling of what was typed ("canada", "CANADIAN" -> "Canadian"),
+ *  also in the language of the screen ("brasil" -> "Brazilian"); anything not
+ *  on the list comes back trimmed, as typed. */
+export function normalizeNationality(value: string, lang = "en"): string {
   const v = value.trim()
-  return BY_KEY.get(v.toLowerCase()) ?? v
+  return BY_KEY.get(v.toLowerCase()) ?? (lang.startsWith("en") ? v : countryNames(lang).from.get(plain(v)) ?? v)
+}
+
+/** The nationality of a country by its name, "" when the list does not have it. */
+export function nationalityOf(country: string): string {
+  const n = normalizeNationality(country)
+  return n in CODES ? n : ""
+}
+
+/** The country (ISO 3166-1) of a nationality of the list, and back. */
+export const nationalityCode = (nationality: string): string | undefined => CODES[nationality]
+export const nationalityOfCode = (code: string): string =>
+  Object.keys(CODES).find((n) => CODES[n] === code) ?? ""
+
+/** A stored nationality as the screen says it: the list's own word in English,
+ *  the country's name in any other language ("Uruguayan" -> "Uruguay"). */
+export function nationalityName(value: string | null | undefined, lang: string): string {
+  const v = normalizeNationality(value ?? "")
+  return lang.startsWith("en") ? v : countryNames(lang).of.get(v) ?? v
 }

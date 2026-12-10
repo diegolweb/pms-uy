@@ -64,5 +64,16 @@
   "property_type": "Text",
   "value": "0",
   "module": "Kamra UY"
+ },
+ {
+  "doctype": "Property Setter",
+  "name": "Room Type-free_child_age-default",
+  "doc_type": "Room Type",
+  "doctype_or_field": "DocField",
+  "field_name": "free_child_age",
+  "property": "default",
+  "property_type": "Text",
+  "value": "1",
+  "module": "Kamra UY"
  }
 ]

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, ArrowRightLeft, Check, Copy, Download, Link2, Printer, Trash2, X } from "lucide-react"
 import { invoiceFileName, printAs } from "../lib/invoiceFile"
-import { Link, useNavigate, useParams } from "react-router-dom"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { subscribeRealtime } from "../lib/realtime"
 import EditableNationality from "../components/EditableNationality"
@@ -29,12 +29,19 @@ import {
 } from "../components/ui/card"
 import { CardNetworkPicker } from "../components/CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+import VirtualCardCheck, { isCardMode, paymentKeyFor } from "../components/VirtualCardCheck"
 
 
 const inr = (n: unknown) =>
   fmtAmount(n ?? 0)
 
 interface InvoiceData {
+  /** the open bill of a guest in house, as it will stand at check-out; null for any other */
+  at_checkout?: { due: number; credit: number } | null
+  /** the payments money can still go back against */
+  refundable?: { row: string; reference: string | null; mode: string; posting_date: string; left: number
+    /** paid in another currency: which, and the rate it came in at */
+    currency?: string | null; rate?: number | null }[]
   folio: {
     name: string
     property?: string
@@ -110,6 +117,8 @@ interface InvoiceData {
     booked_by_name: string | null
     booked_by_phone: string | null
     contact_preference: string | null
+    /** the channel, when its virtual card pays this stay (HR-461g): a payment here may be charged to it */
+    virtual_card?: string | null
   }
   gst_summary: {
     rate: number
@@ -207,6 +216,8 @@ interface SiblingFolio {
   bill_to_name?: string | null
   /** the company a Company or Group bill goes to */
   company?: string | null
+  /** a Group bill of no company and no main room: what is paid on it pays every room */
+  pays_rooms?: boolean
 }
 
 /** kamra.payments.gateway_refunds: the payments of a folio its property's
@@ -347,7 +358,13 @@ export default function FolioView() {
   }, [])
   const fxRate = fxRates.find((r) => r.currency === payment.currency)?.buy_rate
   const payModes = fxRate ? PAY_MODES.filter((m) => m === "Cash" || m === "Bank Transfer") : PAY_MODES
-  const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string } | null>(null)
+  // a card payment charged to the platform's virtual card carries its mark (HR-461g); «Record payment»
+  // of a virtual-card row in Today opens the bill with it ticked
+  const [searchParams] = useSearchParams()
+  const [toCard, setToCard] = useState(searchParams.get("virtual_card") === "1")
+  const cardChannel = payment.kind === "Security Deposit" || fxRate ? null : data?.stay?.virtual_card
+  const toVirtualCard = !!cardChannel && toCard && isCardMode(payment.mode, loc)
+  const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string; row: string; currency: string } | null>(null)
   const [showCancel, setShowCancel] = useState(false)
   const [cancelReason, setCancelReason] = useState("")
   const [allowance, setAllowance] = useState({ amount: "", reason: "", gst_rate: "0", reason_code: "" })
@@ -543,6 +560,28 @@ export default function FolioView() {
   const taxed = Number(folio.tax_total) !== 0 ||
     folio.charges.some((c) => Number(c.gst_rate) !== 0 || Number(c.gst_amount) !== 0)
   const open = folio.status === "Open"
+  // a guest in house: the nights come one by one, so what counts is the bill at check-out
+  const toPay = data.at_checkout ? data.at_checkout.due : Math.max(0, folio.balance)
+  const credit = data.at_checkout ? data.at_checkout.credit : Math.max(0, -folio.balance)
+  // the gateway's own payments have their button on the line: here they go last
+  const byGateway = (p: { reference: string | null }) =>
+    Boolean(p.reference && refundable?.payments.some((r) => r.reference === p.reference))
+  const toRefund = [...(data.refundable ?? [])].sort((a, b) => Number(byGateway(b)) - Number(byGateway(a)))
+  const against = (p: (typeof toRefund)[number]) => ({
+    row: p.row,
+    amount: String(Math.min(p.left, credit)),
+    mode: byGateway(p) ? "Bank Transfer" : p.mode === "Foreign Cash" ? "Cash" : p.mode,
+    currency: (!byGateway(p) && p.currency) || "",
+  })
+  // the currencies a refund can go back in: the payment's own, at the rate it came in at, and today's
+  const refundRate = (code: string) =>
+    toRefund.find((p) => p.row === refund?.row && p.currency === code)?.rate
+      ?? fxRates.find((r) => r.currency === code)?.buy_rate
+  const refundCurrencies = refund && ["Cash", "Bank Transfer"].includes(refund.mode)
+    ? [...new Set([toRefund.find((p) => p.row === refund.row)?.currency, ...fxRates.map((r) => r.currency)])]
+        .filter((c): c is string => Boolean(c))
+    : []
+  const refundIn = refund && refundCurrencies.includes(refund.currency) ? refund.currency : ""
 
   /** Ask the gateway to give back (part of) one of its payments. One press,
    *  one request; a retry after a failure keeps the form's key. */
@@ -640,18 +679,18 @@ export default function FolioView() {
               })}
             </div>
           )}
-          {open && folio.balance > 0 && loc.integrations.payment_gateways.length > 0 && (
+          {open && toPay > 0 && loc.integrations.payment_gateways.length > 0 && (
             <Button
               variant="outline"
               disabled={busy}
-              onClick={() => setLinkForm({ folio: folio.name, amount: String(folio.balance || "") })}
-              title={translate("Creates a payment link for the balance and copies it - send to the {v0}", { v0: String(data.stay.contact_preference === "Booker" &&
-                data.stay.booked_by_name
-                  ? `booker, ${data.stay.booked_by_name}${data.stay.booked_by_phone ? ` (${data.stay.booked_by_phone})` : ""}`
-                  : data.stay.contact_preference === "Both" &&
-                      data.stay.booked_by_name
-                    ? `guest and the booker (${data.stay.booked_by_name})`
-                    : "guest") })}
+              onClick={() => setLinkForm({ folio: folio.name, amount: String(toPay) })}
+              title={data.stay.contact_preference === "Booker" && data.stay.booked_by_name
+                ? t("Creates a payment link for the balance and copies it: send it to who booked, {name}", {
+                    name: data.stay.booked_by_name + (data.stay.booked_by_phone ? ` (${data.stay.booked_by_phone})` : "") })
+                : data.stay.contact_preference === "Both" && data.stay.booked_by_name
+                  ? t("Creates a payment link for the balance and copies it: send it to the guest and to who booked, {name}", {
+                      name: data.stay.booked_by_name })
+                  : t("Creates a payment link for the balance and copies it: send it to the guest")}
             >
               {t("Payment link")}
             </Button>
@@ -1598,6 +1637,11 @@ export default function FolioView() {
                   {cur()}{inr(Math.abs(folio.balance))}
                 </span>
               </p>
+              {data.at_checkout && toPay > 0 && (
+                <p className="text-zinc-500 print:hidden">
+                  {t("Left to pay at check-out")}: <span className="font-medium text-amber-600">{cur()}{inr(toPay)}</span>
+                </p>
+              )}
             </div>
           </div>
 
@@ -1631,7 +1675,7 @@ export default function FolioView() {
                       {p.reference && (
                         <span className="text-zinc-400"> · {p.reference}</span>
                       )}
-                      {Number(p.fx_amount) > 0 && (
+                      {Number(p.fx_amount) !== 0 && p.fx_amount != null && (
                         <span className="text-zinc-400"> · {p.currency} {inr(p.fx_amount)} @ {p.exchange_rate}</span>
                       )}
                     </span>
@@ -1688,10 +1732,35 @@ export default function FolioView() {
                 <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2">
                   <input className={`${inputCls} w-24`} type="number" placeholder={translate(cur())}
                     value={refund.amount} onChange={(e) => setRefund({ ...refund, amount: e.target.value })} />
+                  {(toRefund.length > 1 || refund.row) && (
+                    <select className={inputCls} aria-label={t("Payment to refund")} value={refund.row}
+                      onChange={(e) => {
+                        const p = toRefund.find((x) => x.row === e.target.value)
+                        if (p) setRefund({ ...refund, ...against(p) })
+                      }}>
+                      {toRefund.map((p) => (
+                        <option key={p.row} value={p.row}>
+                          {p.posting_date} · {translate(p.mode)} · {cur()}{inr(p.left)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <select className={inputCls} value={refund.mode}
                     onChange={(e) => setRefund({ ...refund, mode: e.target.value })}>
                     {PAY_MODES.map((m) => <option key={m} value={m}>{translate(m)}</option>)}
                   </select>
+                  {refundCurrencies.length > 0 && (
+                    <select className={inputCls} value={refundIn} aria-label={t("Currency you give back")}
+                      onChange={(e) => setRefund({ ...refund, currency: e.target.value })}>
+                      <option value="">{loc.currency}</option>
+                      {refundCurrencies.map((c) => <option key={c}>{c}</option>)}
+                    </select>
+                  )}
+                  {refundIn && Number(refund.amount) > 0 && (
+                    <span className="self-center text-sm font-medium text-rose-700" data-testid="refund-foreign">
+                      {t("Give back {money}", { money: `${refundIn} ${inr(Number(refund.amount) / (refundRate(refundIn) || 1))}` })}
+                    </span>
+                  )}
                   <input className={`${inputCls} flex-1`} placeholder={t("Reason (required - e.g. deposit returned)")}
                     value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} />
                   <Button variant="outline" className="text-rose-600" disabled={busy || !refund.amount || !refund.reason.trim()}
@@ -1699,6 +1768,8 @@ export default function FolioView() {
                       await call("kamra.api.refund_folio_payment", withPin({
                         folio: folio.name, amount: Number(refund.amount),
                         mode: refund.mode, reason: refund.reason,
+                        ...(refund.row ? { payment_row: refund.row } : {}),
+                        ...(refundIn ? { currency: refundIn } : {}),
                       }))
                       setRefund(null)
                     })}>
@@ -1706,11 +1777,14 @@ export default function FolioView() {
                   </Button>
                   <Button variant="ghost" onClick={() => setRefund(null)}>✕</Button>
                 </div>
-              ) : folio.balance < 0 && (
+              ) : credit > 0 && (
                 /* only money the guest is owed goes back; a guest who still
                    owes settles first (the server refuses it too) */
                 <button className="mt-1 text-xs font-medium text-rose-600 hover:underline"
-                  onClick={() => setRefund({ amount: String(-folio.balance), mode: "Cash", reason: "" })}>
+                  onClick={() => setRefund({
+                    amount: String(credit), mode: "Cash", reason: "", row: "", currency: "",
+                    ...(toRefund.length ? against(toRefund[toRefund.length - 1]) : {}),
+                  })}>
                   {t("Refund money (deposit return / over-collection)")}
                 </button>
               )}
@@ -2012,6 +2086,11 @@ export default function FolioView() {
               <CardTitle>{t("Record a payment")}</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-wrap items-end gap-2">
+              {siblings.some((s) => s.name === name && s.pays_rooms) && (
+                <p className="basis-full text-sm text-zinc-600">
+                  {t("What is paid on the group's bill pays the nights of every room. Each guest pays their own extras.")}
+                </p>
+              )}
               <select
                 className={inputCls}
                 value={payment.kind}
@@ -2036,6 +2115,7 @@ export default function FolioView() {
                   <CardNetworkPicker network={payment.network} last4={payment.last4} onChange={(patch) => setPayment({ ...payment, ...patch })} />
                 </div>
               )}
+              <VirtualCardCheck className="basis-full" channel={cardChannel} mode={payment.mode} checked={toCard} onChange={setToCard} />
               {fxRates.length > 0 && (
                 <select
                   className={inputCls}
@@ -2089,7 +2169,7 @@ export default function FolioView() {
                       reference: payment.reference || undefined,
                       currency: payment.currency || undefined,
                       ...cardArgs(payment.mode, payment.network, payment.last4),
-                      idempotency_key: paymentKey,
+                      idempotency_key: paymentKeyFor(paymentKey, toVirtualCard),
                     }))
                     // the card details belong to that payment: the next one starts blank
                     setPayment((p) => ({ ...p, network: "", last4: "" }))

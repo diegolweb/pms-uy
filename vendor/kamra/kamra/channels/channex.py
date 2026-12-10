@@ -522,6 +522,45 @@ def _penalties_of(room: dict) -> list[dict] | None:
 	return out or None
 
 
+def _cancellation_fee(rev: dict) -> tuple[float | None, bool]:
+	"""What the platform charges for this cancellation, 0 when the hotel waived
+	it there: its "Cancellation Fee" service, on the booking or, without one,
+	on its rooms (docs.channex.io, Bookings Collection, Booking.com's "Booking
+	Cancellation"). (None, False) when it does not say; (None, True) when what
+	it sends cannot be read for sure: a fee that is not an amount, or no fee on
+	a booking that now costs 0."""
+	def fees(services):
+		return [s for s in services or [] if isinstance(s, dict) and "cancellation fee" in (
+			str(s.get("type") or "").strip().lower(), str(s.get("name") or "").strip().lower())]
+
+	said = fees(rev.get("services")) or [
+		s for room in rev.get("rooms") or [] for s in fees(room.get("services"))]
+	try:
+		if not said:
+			return None, rev.get("amount") not in (None, "") and float(rev["amount"]) == 0
+		amounts = [float(s.get("total_price")) for s in said]
+	except (TypeError, ValueError):
+		return None, True
+	if not all(0 <= a < float("inf") for a in amounts):
+		return None, True
+	return round(sum(amounts), 2), False
+
+
+def _full_name(person: dict) -> str:
+	return " ".join(p for p in (person.get("name"), person.get("surname")) if p).strip()
+
+
+def _stays_in(room: dict, booker: str) -> str:
+	"""Who stays in this room: its first named guest (rooms[].guests), or the
+	one who booked - also when the room has the same name, only shorter."""
+	from kamra.channel_manager import _same_person
+	for g in room.get("guests") or []:
+		name = _full_name(g) if isinstance(g, dict) else ""
+		if name:
+			return booker if booker and _same_person(name, booker) else name
+	return booker
+
+
 def revision_events(revision: dict) -> list[dict]:
 	"""A Channex booking revision -> Kamra's normalized events.
 
@@ -536,12 +575,14 @@ def revision_events(revision: dict) -> list[dict]:
 	revision_id = rev.get("id") or ""
 	status = (rev.get("status") or "new").lower()
 	if status == "cancelled":
+		fee, unclear = _cancellation_fee(rev)
 		return [{"event": "cancel", "booking_id": booking_id, "ota_ref": booking_id,
-		         "channel": channel, "revision_id": revision_id}]
+		         "channel": channel, "revision_id": revision_id, "currency": rev.get("currency") or "",
+		         "cancellation_fee": fee, "fee_unclear": unclear}]
 
 	event = "modify" if status == "modified" else "book"
 	customer = rev.get("customer") or {}
-	guest_name = " ".join(p for p in (customer.get("name"), customer.get("surname")) if p).strip()
+	booker = _full_name(customer)
 	rooms = rev.get("rooms") or []
 	multi = len(rooms) > 1
 	commission = _amount(rev.get("ota_commission"))
@@ -561,6 +602,7 @@ def revision_events(revision: dict) -> list[dict]:
 		else:
 			total = _amount(rev.get("amount")) or _amount(room.get("amount"))
 			share = commission
+		guest_name = _stays_in(room, booker)
 		out.append({
 			"event": event,
 			"booking_id": booking_id,
@@ -577,6 +619,7 @@ def revision_events(revision: dict) -> list[dict]:
 			"adults": int(occ.get("adults") or 2),
 			"children": int(occ.get("children") or 0),
 			"guest_name": guest_name or "OTA Guest",
+			"booked_by": booker if booker != guest_name else "",
 			"phone": customer.get("phone") or "",
 			"email": customer.get("mail") or "",
 			"total": total,

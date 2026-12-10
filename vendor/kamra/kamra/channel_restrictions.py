@@ -7,6 +7,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.utils import getdate
 
 from kamra.authz import require_roles
 
@@ -23,20 +24,41 @@ def _as_list(value) -> list:
 	return value
 
 
+def restriction_rows(property: str, date_from=None, date_to=None, room_type: str | None = None) -> list[dict]:
+	"""Every restriction of the property overlapping [date_from, date_to]
+	(either end open), for one room type and those for all room types, or all.
+
+	The Rate Restrictions count as much as the Channel Restrictions when a stay
+	is sold, so both come, in the same fields; `kind` is "rate" on the first."""
+	def rows(doctype, start, end, fields):
+		filters = [["property", "=", property]]
+		if date_from:
+			filters.append([end, ">=", date_from])
+		if date_to:
+			filters.append([start, "<=", date_to])
+		or_filters = [["room_type", "=", room_type], ["room_type", "is", "not set"]] if room_type else None
+		return frappe.get_all(doctype, filters=filters, or_filters=or_filters,
+		                      fields=["name", *fields], order_by=f"{start} asc, creation asc")
+
+	out = rows("Channel Restriction", "date_from", "date_to", FIELDS)
+	for r in rows("Rate Restriction", "start_date", "end_date",
+	              ["restriction_name", "room_type", "rate_plan", "start_date", "end_date", "days_of_week",
+	               "stop_sell", "closed_to_arrival", "closed_to_departure", "min_nights", "max_nights",
+	               "disabled"]):
+		out.append(frappe._dict(
+			{k: r.get(k) for k in ("name", *FIELDS) if k in r}, kind="rate", note=r.restriction_name,
+			date_from=r.start_date, date_to=r.end_date, min_stay_arrival=r.min_nights,
+			min_stay_through=0, max_stay=r.max_nights))
+	return sorted(out, key=lambda r: getdate(r.date_from))
+
+
 @frappe.whitelist()
 @require_roles("Revenue Manager", "Hotel Admin", "Front Desk")
 def list_restrictions(property: str, date_from: str | None = None, date_to: str | None = None,
                       room_type: str | None = None) -> list[dict]:
-	"""The property's restrictions overlapping [date_from, date_to] (either
-	end open), for one room type and those for all room types, or all."""
-	filters = [["property", "=", property]]
-	if date_from:
-		filters.append(["date_to", ">=", date_from])
-	if date_to:
-		filters.append(["date_from", "<=", date_to])
-	or_filters = [["room_type", "=", room_type], ["room_type", "is", "not set"]] if room_type else None
-	return frappe.get_all("Channel Restriction", filters=filters, or_filters=or_filters,
-	                      fields=["name", *FIELDS], order_by="date_from asc, creation asc")
+	"""restriction_rows for the screen. It shows the ones of `kind` "rate" and
+	their own screen changes them."""
+	return restriction_rows(property, date_from, date_to, room_type)
 
 
 @frappe.whitelist(methods=["POST"])

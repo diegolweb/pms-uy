@@ -139,7 +139,7 @@ def parse_core_event(body: bytes) -> dict:
         amount_to_float(event["refunded_total"])
     if event["currency"] not in CURRENCIES:
         raise ValueError(f"moneda no admitida: {event['currency']!r}")
-    if kind == "payment.approved" and event.get("charged") is not None:
+    if kind in ("payment.approved", "payment.refunded") and event.get("charged") is not None:
         charged_fx(event)
     return event
 

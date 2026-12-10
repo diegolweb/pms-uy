@@ -10,6 +10,7 @@ import { serverError } from "../lib/resource"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { StatCard } from "../components/ui/stat-card"
 import { cur, moneyLocale } from "../lib/money"
+import { getLang } from "../lib/dir"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 
 
@@ -33,6 +34,7 @@ interface PropDash {
     adr: number
     revpar: number
     rooms_sold_mtd: number
+    through?: string
   }
   housekeeping: {
     room_status: Record<string, number>
@@ -44,6 +46,7 @@ interface PropDash {
   finance: {
     collections_today: number
     outstanding: number
+    paid_ahead: number
     open_folios: number
   }
   comparison?: {
@@ -197,7 +200,14 @@ export default function Dashboard() {
           </div>
 
           <Card>
-            <CardHeader><CardTitle>{t("Statistics (month to date)")}</CardTitle></CardHeader>
+            <CardHeader>
+              <CardTitle>{t("Statistics (month to date)")}</CardTitle>
+              {prop.statistics.through && (
+                <p className="text-xs text-zinc-500">
+                  {t("Counted up to {d}", { d: new Date(prop.statistics.through + "T00:00:00").toLocaleDateString(getLang(), { day: "numeric", month: "long" }) })}
+                </p>
+              )}
+            </CardHeader>
             <CardContent>
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
                 {[
@@ -235,6 +245,7 @@ export default function Dashboard() {
               <CardContent className="space-y-1.5 text-sm">
                 <Row label={t("Collected today")} value={`${cur()}${inr(prop.finance.collections_today)}`} />
                 <Row label={t("Outstanding")} value={`${cur()}${inr(prop.finance.outstanding)}`} tone={prop.finance.outstanding ? "text-amber-600" : undefined} />
+                <Row label={t("Paid ahead by guests")} value={`${cur()}${inr(prop.finance.paid_ahead)}`} />
                 <Row label={t("Open folios")} value={prop.finance.open_folios} />
               </CardContent>
             </Card>

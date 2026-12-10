@@ -1,6 +1,10 @@
 // The SPA is served at /kamra in production and at / by the Vite dev server.
 export const ROUTER_BASENAME = import.meta.env.PROD ? "/kamra" : "/"
 
+/** A reservation's own panel. Every link to one goes through here: the list
+ *  reads `open` and nothing else. */
+export const reservationPath = (name: string) => `/reservations?open=${encodeURIComponent(name)}`
+
 // Prefix an in-app path with the basename for a full-page navigation
 // (window.location), which the router's own navigate() would otherwise add.
 export function toFullPath(path: string): string {

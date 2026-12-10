@@ -7,7 +7,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, flt, nowdate
 
 from kamra import api
-from kamra.checkin import _billing
+from kamra.checkin import _billing, checkin_flow
 from kamra.deposit import collect_deposit
 from kamra.folio import open_folio, post_remaining_nights, post_room_night
 
@@ -120,6 +120,16 @@ class TestCheckinLeftToPay(IntegrationTestCase):
 		api.record_advance(res, 1000)
 		collect_deposit(res, 2000)
 		self.assertMoney(self.who_pays(res), 1000, self.total(res) - 1000)
+
+	def test_the_payment_step_is_done_only_with_nothing_left_to_take(self):
+		self.set_property(deposit_pct=100, security_deposit_amount=0)
+		res = self.book()
+		step = lambda: next(  # noqa: E731
+			s for s in checkin_flow(res)["steps"] if s["step_key"] == "security_deposit")
+		api.record_advance(res, 1000)
+		self.assertEqual((step()["relevant"], step()["state"]), (1, "todo"))
+		api.record_advance(res, self.total(res) - 1000)
+		self.assertEqual(step()["state"], "done")
 
 	def test_paid_more_than_the_stay(self):
 		res = self.book()

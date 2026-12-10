@@ -163,22 +163,26 @@ def quote_with_rates(quote: dict, rates: dict) -> dict:
 	"""La cotización de Kamra (kamra.pricing.quote) con el IVA de cada noche de `rates` ({fecha: tasa}, de
 	booking_room_rates), como lo deja la reserva al crearse (kamra_uy.booking.residence.apply): la diferencia de cada
 	noche, importe × (tasa − la suya) / 100 (por discount_factor si lleva un vale), entra en el IVA, el total, la seña y
-	la línea de la habitación. Devuelve
-	una copia: la cotización que llega no se toca."""
+	la línea de la habitación. Los huéspedes adicionales de la noche llevan su misma tasa, sin el vale: así los cobra la
+	cuenta (HR-448). Devuelve una copia: la cotización que llega no se toca."""
 	out = {**quote, "nightly": [dict(n) for n in quote.get("nightly") or []]}
 	nights = quote_nights(out["nightly"], quote.get("room_total"))
-	delta = Decimal(0)
+	delta = extra_delta = Decimal(0)
+	extras = sum((Decimal(str(item.get("amount") or 0)) for item in quote.get("line_items") or []
+	              if item.get("component") == "over_capacity"), Decimal(0)) / max(len(nights), 1)
 	for n in out["nightly"]:
 		rate = rates.get(str(n["date"]))
 		if rate is None:
 			continue
-		delta += nights[str(n["date"])] * (Decimal(str(rate)) - Decimal(str(n.get("gst_rate") or 0))) / 100
+		more = (Decimal(str(rate)) - Decimal(str(n.get("gst_rate") or 0))) / 100
+		delta += nights[str(n["date"])] * more
+		extra_delta += extras * more
 		n["gst_rate"] = float(rate)
 	# el vale rebaja la base de las noches: su IVA, en la misma proporción (HR-377)
 	delta = _money(delta * discount_factor(Decimal(str(quote.get("room_total") or 0))
 	                                       + Decimal(str(quote.get("meal_total") or 0)), quote.get("discount")))
 	base = Decimal(str(quote.get("amount_before_tax") or 0))
-	tax = _money(quote.get("tax_amount")) + delta
+	tax = _money(quote.get("tax_amount")) + delta + _money(extra_delta)
 	total = _money(base + tax)
 	out.update(tax_amount=float(tax), amount_after_tax=float(total),
 	           tax_percent=round(float(tax / base * 100), 2) if base else 0.0)

@@ -6,6 +6,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate, now_datetime, today
 
+from kamra import sold_terms
+
 
 class InventoryRefused(frappe.ValidationError):
 	"""No room left to sell: category sold out, room or villa already taken."""
@@ -435,6 +437,7 @@ class Reservation(Document):
 		self.follow_new_dates()  # see whole_price_change
 		self.apply_pricing()
 		self.stamp_room_assignment()
+		sold_terms.stamp(self)
 
 	def stamp_room_assignment(self):
 		"""Who put the guest in this room, and when. Every writer that
@@ -484,6 +487,8 @@ class Reservation(Document):
 			if self.is_new():
 				self._note_platform_outside_stay_rules(stay_rules(), nights, min_n)
 			return
+		if self._in_house_not_longer():
+			return  # the rules are for selling nights, not for letting a guest leave
 		if min_n > 1 and nights < min_n:
 			frappe.throw(
 				_("This property requires a stay of at least {0} nights.").format(
@@ -522,6 +527,16 @@ class Reservation(Document):
 		frappe.msgprint(
 			_("These dates break a stay restriction: {0} Saved anyway.").format(" ".join(broken)),
 			title=_("Stay restrictions"), indicator="orange")
+
+	def _in_house_not_longer(self) -> bool:
+		"""A guest in house whose stay ends when it did or before, and is sold as
+		it was."""
+		before = None if self.is_new() else self.get_doc_before_save()
+		return bool(before and before.status == self.status == "Checked In"
+		            and getdate(before.check_in_date) == getdate(self.check_in_date)
+		            and getdate(before.check_out_date) >= getdate(self.check_out_date)
+		            and before.room_type == self.room_type
+		            and (before.rate_plan or "") == (self.rate_plan or ""))
 
 	def _note_platform_outside_stay_rules(self, rules: dict, nights: int, floor: int):
 		"""One line in a new platform booking's notes naming the stay rules it
@@ -580,8 +595,8 @@ class Reservation(Document):
 	def validate_occupancy(self):
 		"""A room only sleeps so many. Checked when the party or room type
 		changes — legacy over-capacity stays can still check out."""
-		if not self.room_type:
-			return
+		if not self.room_type or self.flags.kamra_platform_sold:
+			return  # sold already: the desk is told (channel_manager._let_in)
 		old = None if self.is_new() else self.get_doc_before_save()
 		if old and (
 			cint(old.adults), cint(old.children), cint(old.get("over_capacity_guests")),
@@ -664,13 +679,16 @@ class Reservation(Document):
 		- Cancelled / No Show are exempt (not inventoriable).
 		- Walk-in catch-up, seeding, and imports set flags.allow_past_check_in
 		  (or ignore_validate on history import).
+		- What a platform sold gets in late; the desk is told
+		  (channel_manager._let_in).
 		"""
-		if self.flags.get("allow_past_check_in"):
+		if self.flags.get("allow_past_check_in") or self.flags.kamra_platform_sold:
 			return
 		if self.status in ("Cancelled", "No Show"):
 			return
-		if date_diff(today(), self.check_in_date) <= 0:
-			return
+		from kamra.business_date import hotel_today
+		if date_diff(hotel_today(self.property, today()), self.check_in_date) <= 0:
+			return  # tonight is on sale until the hotel closes its day
 		if not self.is_new():
 			old = self.get_doc_before_save()
 			if old and date_diff(old.check_in_date, self.check_in_date) == 0:
@@ -683,6 +701,9 @@ class Reservation(Document):
 
 	def validate_blacklist(self):
 		if not self.guest or not self.is_new():
+			return
+		# a platform's sale to a listed guest waits as a request: whoever accepts it decides
+		if self.flags.kamra_platform_sold and self.status == "Requested":
 			return
 		# a Hotel Admin confirmed this one guest, with a reason (api._blacklist_gate)
 		if frappe.flags.get("kamra_blacklist_override") == self.guest:
@@ -705,38 +726,46 @@ class Reservation(Document):
 				title=_("Blacklisted guest"),
 			)
 
+	def before_insert(self):
+		"""Ages given with a new booking say who is an infant (0 is an age here:
+		a baby of a few months). Once sold, an age on the register no longer does."""
+		if self.get("occupants"):
+			self.infants = max(cint(self.get("infants")), min(
+				cint(self.children), self._listed_infants(new=True)))
+
+	def _listed_infants(self, new: bool = False) -> int:
+		"""Occupants at or under the room type's free age. A saved row keeps a
+		blank age as 0, so there 0 is an age nobody entered."""
+		from kamra.pricing import free_child_age
+		free = free_child_age(frappe.db.get_value(
+			"Room Type", self.room_type, ["free_child_age"], as_dict=True))
+		ages = [o.get("age") for o in self.get("occupants") or []]
+		return sum(1 for a in ages
+		           if a not in (None, "") and (new or cint(a)) and cint(a) <= free)
+
 	def billable_children(self) -> int:
-		"""Children who count for the price and a per-person levy: not infants,
-		nor children at or under the room type's free age."""
-		# Deduct free children under free_child_age from billing
-		free_children = 0
-		free_child_age = frappe.db.get_value("Room Type", self.room_type, "free_child_age")
-		if free_child_age is None:
-			free_child_age = 6
-		else:
-			free_child_age = int(free_child_age)
-
-		if getattr(self, "occupants", None):
-			for occ in self.occupants:
-				if occ.age and int(occ.age) <= free_child_age:
-					free_children += 1
-		if getattr(self, "infants", None):
-			free_children = max(free_children, int(self.infants))
-
-		return max(0, int(self.children or 0) - free_children)
+		"""Children who count for the price and a per-person levy: not the
+		infants the stay was sold with. An age entered later (the register, at
+		check-in) never re-prices a stay sold at the hotel's rates; a stay sold
+		at a fixed price has nothing to re-price, so there the ages say how many
+		people a night added to it is for."""
+		free = cint(self.get("infants"))
+		if not cint(self.get("auto_price")):
+			free = max(free, self._listed_infants())
+		return max(0, cint(self.children) - free)
 
 	def levy_free_children(self) -> int:
 		"""Billable children a per-person levy leaves out because they are at or
 		under the property's exempt age (`room_levy_child_exempt_age`), going by
-		the ages on the stay's occupants. Those under the room type's free age
-		are not billable already, so only those above it count here."""
+		the ages on the stay's occupants. The infants among them are not
+		billable already, so they are not taken off twice."""
 		age = cint(frappe.db.get_value("Property", self.property, "room_levy_child_exempt_age"))
 		if age <= 0 or not self.get("occupants"):
 			return 0
-		free = frappe.db.get_value("Room Type", self.room_type, "free_child_age")
-		free = 6 if free is None else int(free)
-		return min(self.billable_children(), sum(
-			1 for o in self.occupants if o.age and free < int(o.age) <= age))
+		billable = self.billable_children()
+		infants = min(cint(self.children) - billable, self._listed_infants())
+		exempt = sum(1 for o in self.occupants if 0 < cint(o.age) <= age)
+		return min(billable, max(0, exempt - infants))
 
 	def quote_inputs(self) -> dict:
 		"""What the pricing engine needs to price this stay as it stands."""
@@ -831,15 +860,21 @@ class Reservation(Document):
 		that price for the nights it was sold. A night it gains is added to the
 		total at what the folio bills for it, and a night it gives up comes off,
 		so the booking says what the bill will. A night keeps its row when it
-		leaves, so it comes back at the price it was sold at. A night already on
-		the bill stays in the total: its line stays.
+		leaves, so it comes back at the price it was sold at. A night billed
+		ahead that the new dates leave out comes off the bill with them
+		(api._amend_dates voids its line), so it comes off the total too; one
+		that stays on the bill (on an invoiced folio) stays in the total.
 
 		Only a total that is evidently the sum of its nights follows the dates
 		(_total_follows_nights); any other is left as it is. `was_in` /
 		`was_out` are the dates the total stands for. Returns {rows, back, base,
-		tax, nights} (the new night rows, the tax % of each night that comes
-		back, the change to the total, the stay's nights), or None when nothing
-		is to change. Reads only."""
+		tax, discount, nights} (the new night rows, the tax % of each night that
+		comes back, the change to the total, the voucher's discount, the stay's
+		nights), or None when nothing is to change. Reads only.
+
+		A voucher stays in the price: a night takes its share of the discount
+		with it when it leaves and when it comes back, and one the stay gains
+		takes the voucher's percentage. A voucher of a fixed amount stays at it."""
 		if self.is_new() or self.get("auto_price") or not self.room_type:
 			return None
 		if not cint(frappe.get_cached_value(
@@ -859,10 +894,15 @@ class Reservation(Document):
 
 		from kamra.folio import charged_nights
 		from kamra.pricing import room_rate_digits
-		charged = charged_nights(self.name, room_rate_digits(self.property))
+		# the total holds the nights already billed; those the new dates take off
+		# the bill come off it, the others stay in it
+		billed = charged_nights(self.name, room_rate_digits(self.property))
+		charged = self._nights_left_on_the_bill(billed)
 		have = {str(getdate(r.stay_date)): r for r in rows}
-		if not self._total_follows_nights(set(old) | set(charged), have):
+		if not self._total_follows_nights(set(old) | set(billed), have):
 			return None
+		was_held = sorted(d for d in {*old, *billed} if d in have)
+		before = {d: have[d] for d in was_held}
 		fresh = self._price_added_nights(
 			[d for d in new if d not in have and d not in charged])
 		have.update({str(r["stay_date"]): frappe._dict(r) for r in fresh})
@@ -876,44 +916,107 @@ class Reservation(Document):
 			                       meal_amount=have[d].meal_amount)
 		gained = [d for d in new if d not in charged
 		          and (d not in old or d in {str(r["stay_date"]) for r in fresh})]
-		lost = [d for d in old if d not in new and d not in charged and d in have]
+		lost = [d for d in sorted({*old, *billed}) if d not in new and d not in charged and d in have]
 		base = tax = 0.0
-		for sign, dates in ((1, gained), (-1, lost)):
-			for d in dates:
-				b, t = self._night_money(have[d])
+		now_held = [have[d] for d in sorted({*new, *charged}) if d in have]
+		discount, was_left, left = flt(self.discount_amount), 1.0, 1.0
+		if discount > 0:
+			was_left = self._voucher_left(before.values(), discount)
+			discount = self._discount_for_dates(before, have, gained, lost)
+			left = self._voucher_left(now_held, discount)
+
+		def money(rows, part):
+			parts = [self._night_money(row, left=part) for row in rows]
+			return sum(b for b, _t in parts), sum(t for _b, t in parts)
+		was_total = self._money_digits(sum(money(before.values(), was_left)))
+		if flt(self.discount_amount) > 0 or abs(was_total - flt(self.amount_after_tax)) < 0.0005:
+			# every night, each side rounded as a total is: a voucher is spread over
+			# all of them, and no cent adds up change after change
+			for sign, rows, part in ((1, now_held, left), (-1, before.values(), was_left)):
+				b, t = money(rows, part)
+				whole, b = self._money_digits(b + t), self._money_digits(b)
+				base, tax = base + sign * b, tax + sign * (whole - b)
+		else:
+			for sign, dates in ((1, gained), (-1, lost)):
+				b, t = money([have[d] for d in dates], 1.0)
 				base, tax = base + sign * b, tax + sign * t
 		if gained or lost:
 			gst = have[(gained or lost)[0]].gst_rate
 			b, t = self._fixed_levy_money(len(set(new) | set(charged)), gst)
-			was_b, was_t = self._fixed_levy_money(len(set(old) | set(charged)), gst)
+			was_b, was_t = self._fixed_levy_money(len(set(old) | set(billed)), gst)
 			base, tax = base + b - was_b, tax + t - was_t
 		if lost:
 			from kamra.indicator_math import base_of
 			# never below what the nights still held were sold at: an OTA total
 			# need not hold what the bill adds on top (an extra guest, a levy)
-			left = [self._night_money(have[d], on_top=False)
+			kept = [self._night_money(have[d], on_top=False, left=left)
 			        for d in sorted(set(new) | set(charged)) if d in have]
-			floor, floor_base = sum(b + t for b, t in left), sum(b for b, _t in left)
+			floor, floor_base = sum(b + t for b, t in kept), sum(b for b, _t in kept)
 			total = flt(self.amount_after_tax)
 			if floor and total + base + tax < floor:
 				# the breakdown becomes those nights' own: they may carry another
 				# tax than the ones given up
 				base = floor_base - base_of(self.amount_before_tax, total, self.tax_amount)
 				tax = floor - total - base
-		return {"rows": fresh, "back": back, "base": base, "tax": tax,
+		return {"rows": fresh, "back": back, "base": base, "tax": tax, "discount": discount,
 		        "nights": [have[d] for d in new if d in have]}
 
+	def _nights_left_on_the_bill(self, charged: dict) -> dict:
+		"""`charged` (folio.charged_nights) without the nights the new dates
+		take off the bill: those out of the stay that api._amend_dates voids
+		(folio.void_stay_lines)."""
+		if not charged:
+			return charged
+		from kamra.folio import stay_lines
+		going = {str(getdate(ln.night)) for ln in stay_lines(
+			self.name, (str(getdate(self.check_in_date)), str(getdate(self.check_out_date))))
+			if ln.charge_type == "Room"}
+		return {d: n for d, n in charged.items() if d not in going}
+
+	@staticmethod
+	def _voucher_left(rows, discount) -> float:
+		"""The share of the room and meals of `rows` left once `discount` is off."""
+		sold = sum(flt(r.rate) + flt(r.meal_amount) for r in rows)
+		return 1 - min(1.0, max(0.0, flt(discount)) / sold) if sold else 1.0
+
+	def _discount_for_dates(self, before: dict, have: dict, gained: list, lost: list) -> float:
+		"""The discount of a whole-price booking with new dates: see
+		whole_price_change. `before`: the nights its total held."""
+		from kamra.folio import voucher_on_new_nights
+
+		def sold(row):
+			return flt(row.rate) + flt(row.meal_amount)
+		discount, pct = flt(self.discount_amount), voucher_on_new_nights(self)
+		total = sum(map(sold, before.values()))
+		if pct and total:
+			share = min(1.0, discount / total)
+			known = {str(getdate(r.stay_date)) for r in self.get("night_rates") or []}
+			discount += sum(sold(have[d]) * (share if d in known else pct) for d in gained)
+			discount -= sum(sold(have[d]) * share for d in lost)
+		else:
+			discount = min(discount, total + sum(sold(have[d]) for d in gained)
+			               - sum(sold(have[d]) for d in lost))
+		return self._money_digits(max(0.0, discount))
+
+	def _money_digits(self, amount: float) -> float:
+		"""`amount` in the decimals the booking's currency is billed in."""
+		from kamra.ledger import home_currency, round_to
+		from kamra.pricing import advance_digits
+		# 6 decimals, what a night keeps at most, take the float noise off
+		return round_to(round(amount, 6), advance_digits(home_currency(self.property)))
+
 	def _total_follows_nights(self, held, have) -> bool:
-		"""Whether the booking's total is the sum of the nights it holds, with or
-		without what the bill adds on top. False for an amount edited apart
+		"""Whether the booking's total is the sum of the nights it holds less its
+		voucher, with or without what the bill adds on top. False for an amount edited apart
 		from its nights, and for a booking whose dates were changed while its
 		total stood still (every stored night still adds up to it)."""
 		total = flt(self.amount_after_tax)
 
 		def span(dates):
 			rows = [have[d] for d in dates if d in have]
-			low = sum(sum(self._night_money(r, on_top=False)) for r in rows)
-			high = sum(sum(self._night_money(r)) for r in rows)
+			left = self._voucher_left(rows, self.discount_amount)
+			low = sum(sum(self._night_money(r, on_top=False, left=left)) for r in rows)
+			high = sum(sum(self._night_money(r, left=left)) for r in rows)
 			if rows:
 				high += sum(self._fixed_levy_money(len(rows), rows[0].gst_rate))
 			return len(rows), low, high, 0.01 * (len(rows) + 1)
@@ -938,7 +1041,7 @@ class Reservation(Document):
 				"Meal Plan", self.meal_plan,
 				["price_per_adult", "price_per_child"], as_dict=True) or {}
 			meal = round(float(meal_night_net(
-				self.property, mp, self.adults or 1, self.children)), 6)
+				self.property, mp, self.adults or 1, self.billable_children())), 6)
 		nightly = [{"date": d, "rate": round(_nightly_room_rate(self, d), digits),
 		            "gst_rate": _nightly_gst(self, d)} for d in sorted(dates)]
 		nightly = self._tax_gained_nights(nightly)
@@ -965,24 +1068,20 @@ class Reservation(Document):
 		"""The total of a whole-price booking with whole_price_change on it, in
 		the decimals its currency is billed in. The preview and the save both
 		show this one."""
-		from kamra.ledger import home_currency, round_to
-		from kamra.pricing import advance_digits
-		# 6 decimals, what a night keeps at most, take the float noise off
-		return round_to(
-			round(flt(self.amount_after_tax) + change["base"] + change["tax"], 6),
-			advance_digits(home_currency(self.property)))
+		return self._money_digits(flt(self.amount_after_tax) + change["base"] + change["tax"])
 
-	def _night_money(self, row, on_top: bool = True) -> tuple[float, float]:
+	def _night_money(self, row, on_top: bool = True, left: float = 1.0) -> tuple[float, float]:
 		"""(before tax, tax) of one locked night (_night_parts)."""
-		parts = self._night_parts(row, on_top)
+		parts = self._night_parts(row, on_top, left)
 		return sum(b for b, _gst in parts), sum(b * gst / 100 for b, gst in parts)
 
-	def _night_parts(self, row, on_top: bool = True) -> list[tuple[float, float]]:
+	def _night_parts(self, row, on_top: bool = True, left: float = 1.0) -> list[tuple[float, float]]:
 		"""One locked night as [(before tax, tax %)]: the room, its % levy and its
 		meal plan. With `on_top`, all the folio bills on the night's own lines:
 		also the agreed extra-guest charge, and a % levy that sits outside the
 		shown prices. A fixed levy goes by the number of nights
-		(_fixed_levy_money)."""
+		(_fixed_levy_money). `left`: the share a voucher leaves of the room, its
+		levy and the meals; it does not touch the extra-guest charge."""
 		from kamra.folio import _fnb_gst, _over_cap_tax_included
 		from kamra.pricing import (
 			levy_digits,
@@ -996,17 +1095,17 @@ class Reservation(Document):
 				and (on_top or rates_include_levy(self.property)):
 			pct = flt(prop.get("room_levy_percent")) / 100
 		gst = flt(row.gst_rate)
-		parts = [(flt(row.rate), gst)]
+		parts = [(flt(row.rate) * left, gst)]
 		levy = round(flt(row.rate) * pct, levy_digits(self.property))
 		if levy:
-			parts.append((levy, gst if self._levy_is_taxed() else 0.0))
+			parts.append((levy * left, gst if self._levy_is_taxed() else 0.0))
 		over = flt(self.get("over_capacity_charge")) if on_top else 0.0
 		if over:
 			parts.append((flt(over_capacity_net(
 				self.property, over, gst, _over_cap_tax_included(self))), gst))
 		meal = flt(row.meal_amount) if self.meal_plan else 0.0
 		if meal:
-			parts.append((meal, flt(_fnb_gst(self.property))))
+			parts.append((meal * left, flt(_fnb_gst(self.property))))
 		return parts
 
 	def _fixed_levy_money(self, nights: int, gst) -> tuple[float, float]:
@@ -1015,7 +1114,7 @@ class Reservation(Document):
 		an exempt stay."""
 		from kamra.pricing import fixed_levy_night, fixed_levy_nights
 		prop = frappe.get_cached_doc("Property", self.property)
-		one = flt(fixed_levy_night(prop, self.adults, self.children,
+		one = flt(fixed_levy_night(prop, self.adults, self.billable_children(),
 		                           cint(self.get("levy_exempt"))), 2)
 		base = one * fixed_levy_nights(prop, nights)
 		return base, base * flt(gst) / 100 if self._levy_is_taxed() else 0.0
@@ -1032,6 +1131,18 @@ class Reservation(Document):
 		last = max(getdate(self.check_out_date), getdate(add_days(first, 1)))
 		return [r for r in self.get("night_rates") or []
 		        if first <= getdate(r.stay_date) < last]
+
+	def held_night_rows(self) -> list:
+		"""The night rates the booking's total stands for: those inside the stay
+		(stay_night_rows) and, on a booking priced as a whole, one it gave up that
+		is already on the bill (whole_price_change)."""
+		inside = self.stay_night_rows()
+		out = [r for r in self.get("night_rates") or [] if r not in inside]
+		if not out or self.is_new():
+			return inside
+		from kamra.folio import charged_nights
+		charged = charged_nights(self.name)
+		return inside + [r for r in out if str(getdate(r.stay_date)) in charged]
 
 	def follow_new_dates(self):
 		"""Put new dates on a whole-price booking (whole_price_change). A save
@@ -1055,10 +1166,50 @@ class Reservation(Document):
 			self.amount_before_tax = round(flt(self.amount_before_tax) + change["base"], 3)
 			self.tax_amount = round(
 				flt(self.amount_after_tax) - flt(self.amount_before_tax), 3)
+		if flt(self.discount_amount) > 0:
+			self.discount_amount = change["discount"]
 		for row in self.night_rates:
 			row.gst_rate = change["back"].get(str(getdate(row.stay_date)), row.gst_rate)
 		for row in change["rows"]:
 			self.append("night_rates", row)
+		self._sort_night_rates()
+
+	def keep_own_nights(self, sold_in, sold_out, had: list) -> None:
+		"""A platform's price for `sold_in`-`sold_out` was just locked on this
+		booking and the hotel has it on other dates: a night the hotel added stays
+		in the total at the price it had (`had`: the night rows from before), and
+		one it took off comes out. Nothing when the hotel keeps a whole price as
+		sold (Property.whole_price_follows_dates)."""
+		sold, stay = _nights_between(sold_in, sold_out), _nights_between(
+			self.check_in_date, self.check_out_date)
+		if sold == stay or not cint(frappe.get_cached_value(
+				"Property", self.property, "whole_price_follows_dates")):
+			return
+		was = {str(getdate(r.stay_date)): {
+			"stay_date": str(getdate(r.stay_date)), "rate": r.rate, "gst_rate": r.gst_rate,
+			"meal_amount": r.meal_amount, "demand_premium_pct": r.demand_premium_pct,
+			"hand_price": 0} for r in had}
+		gained = [d for d in stay if d not in sold]
+		gained_rows = [was[d] for d in gained if d in was] + self._price_added_nights(
+			[d for d in gained if d not in was])
+		rows = {str(getdate(r.stay_date)): r for r in self.get("night_rates") or []}
+		total = flt(self.amount_after_tax)
+		for r in gained_rows:
+			total += sum(self._night_money(frappe._dict(r)))
+		for d in sold:
+			if d not in stay and d in rows:
+				total -= sum(self._night_money(rows[d]))
+		if rows:
+			gst = next(iter(rows.values())).gst_rate
+			total += sum(self._fixed_levy_money(len(stay), gst)) - sum(self._fixed_levy_money(len(sold), gst))
+		from kamra.ledger import home_currency, round_to
+		from kamra.pricing import advance_digits
+		self.amount_after_tax = round_to(round(total, 6), advance_digits(home_currency(self.property)))
+		for r in gained_rows:
+			self.append("night_rates", r)
+		self._sort_night_rates()
+
+	def _sort_night_rates(self) -> None:
 		self.night_rates.sort(key=lambda r: str(r.stay_date))
 		for i, row in enumerate(self.night_rates, start=1):
 			row.idx = i
@@ -1113,7 +1264,11 @@ class Reservation(Document):
 		# whether the stay changed and whether it came from a channel
 		q = quote(**self.quote_inputs(),
 		          check_voucher_limits=check_voucher_limits,
+		          # its nights are for selling: a guest in house may leave before
+		          check_voucher_nights=self.status != "Checked In",
 		          check_restrictions=False,
+		          # a platform already sold it: it comes in whatever its price
+		          require_price=self.source != "OTA",
 		          exclude_reservation=None if self.is_new() else self.name)
 		return quote_stay(pack_for(self.property), q, self)
 
@@ -1151,8 +1306,8 @@ class Reservation(Document):
 		the locked nightly rates, under the lock key of the inputs it priced."""
 		self.amount_before_tax = q["amount_before_tax"]
 		self.tax_amount = q["tax_amount"]
-		self.amount_after_tax = q["amount_after_tax"]
-		self.discount_amount = q["discount"]
+		# what the guest pays: in the money's decimals, as the folio adds its nights
+		self.amount_after_tax = self._money_digits(q["amount_after_tax"])
 		# Persist immutable quote snapshot (ADR-008).
 		if hasattr(self, "quote_snapshot"):
 			import json
@@ -1161,30 +1316,38 @@ class Reservation(Document):
 			self.quote_snapshot = json.dumps(snap, default=str)
 		# nights already charged keep what the folio holds for them (or
 		# get their adjustment lines): the totals follow the same nights
-		d_base, d_tax = self.set_night_rates(q)
-		if d_base or d_tax:
-			self.amount_before_tax = round(flt(self.amount_before_tax) + d_base, 2)
-			self.tax_amount = round(flt(self.tax_amount) + d_tax, 2)
-			self.amount_after_tax = round(
-				flt(self.amount_before_tax) + flt(self.tax_amount), 2)
+		hold = self.set_night_rates(q)
+		if hold["base"] or hold["tax"]:
+			self.amount_before_tax, self.tax_amount, self.amount_after_tax = self.held_totals(q, hold)
 		self.rate_lock_key = key
 		self._apply_commission()
 
-	def set_night_rates(self, q: dict) -> tuple[float, float]:
+	@staticmethod
+	def held_totals(q: dict, hold: dict) -> tuple[float, float, float]:
+		"""(before tax, tax, total) of a quote with its held nights
+		(hold_charged_nights): what the preview shows and the save keeps."""
+		if not hold["base"] and not hold["tax"]:
+			return q["amount_before_tax"], q["tax_amount"], q["amount_after_tax"]
+		base = round(flt(q["amount_before_tax"]) + hold["base"], 2)
+		tax = round(flt(q["tax_amount"]) + hold["tax"], 2)
+		return base, tax, round(base + tax, 2)
+
+	def set_night_rates(self, q: dict) -> dict:
 		"""Lock the quote's nights on the booking - the rates the folio bills.
 
 		Nights already charged to the folio are held by the property's
-		rate-change policy (hold_charged_nights); returns what that changes
-		in the quote's totals (before tax, tax). Lines it decides to post
+		rate-change policy (hold_charged_nights); returns its answer. Lines it decides to post
 		wait in flags until on_update."""
 		rows = self.quote_night_rows(q)
+		self.discount_amount = q["discount"]
 		if self.get("price_kept_for") and not self.keeps_moved_price():
 			self.price_kept_for = None  # priced again: the kept price is over
 		hold = self.hold_charged_nights(
-			rows, correct=bool(self.flags.get("correct_charged_nights")))
+			rows, correct=bool(self.flags.get("correct_charged_nights")), quote=q)
+		self.discount_amount = hold["discount"]
 		self.flags.rate_change_lines = hold["lines"]
 		self.set("night_rates", rows)
-		return hold["base"], hold["tax"]
+		return hold
 
 	def quote_night_rows(self, q: dict) -> list[dict]:
 		"""The quote's nights as night-rate rows.
@@ -1204,7 +1367,7 @@ class Reservation(Document):
 				["price_per_adult", "price_per_child"], as_dict=True) or {}
 			from kamra.pricing import meal_night_net
 			meal = round(float(meal_night_net(
-				self.property, mp, self.adults or 1, self.children)), 6)
+				self.property, mp, self.adults or 1, self.billable_children())), 6)
 		# a price shown with tax / the levy inside it is split by division; the
 		# pieces only add back up to the shown price at 6 decimals
 		from kamra.pricing import room_rate_digits
@@ -1252,7 +1415,8 @@ class Reservation(Document):
 		return not active_holiday_package(
 			self.property, self.check_in_date, self.check_out_date, self.room_type)
 
-	def hold_charged_nights(self, rows: list[dict], correct: bool = False) -> dict:
+	def hold_charged_nights(self, rows: list[dict], correct: bool = False,
+	                        quote: dict | None = None) -> dict:
 		"""Apply the property's rate-change policy to the nights already
 		charged (kamra.settings charged_night_rate_change). Nobody changes
 		the rate of a night on the folio in place:
@@ -1268,9 +1432,14 @@ class Reservation(Document):
 
 		Mutates `rows` so each charged night carries what the folio will
 		hold for it. Returns {base, tax} - the change against the quote's
-		totals - plus `lines` to post and `nights` for a preview."""
+		totals - plus `lines` to post and `nights` for a preview.
+
+		`quote` is the one the rows come from. `discount` in the answer is what
+		its voucher takes off the nights as they are left: the same percentage
+		of their price, or the same fixed amount."""
+		discount = flt((quote or {}).get("discount"))
 		out = {"base": 0.0, "tax": 0.0, "lines": [], "nights": [],
-		       "policy": None}
+		       "policy": None, "discount": discount}
 		if self.is_new() or not rows:
 			return out
 		from kamra.folio import charged_nights
@@ -1303,7 +1472,7 @@ class Reservation(Document):
 		policy = get_setting(self.property, "charged_night_rate_change")
 		out["policy"] = policy
 		prop = frappe.get_cached_doc("Property", self.property)
-		from kamra.folio import voucher_room_share
+		from kamra.folio import _fnb_gst, voucher_on_new_nights
 		from kamra.pricing import fixed_levy_night, levy_is_percent
 		# the levy the quote charges for a night; an exempt stay is quoted none
 		percent = levy_is_percent(prop)
@@ -1323,13 +1492,11 @@ class Reservation(Document):
 				return rate * levy_pct
 			return 0.0 if cap and date_diff(night, self.check_in_date) >= cap else fixed
 
-		# a voucher takes its share off a % levy too. `billed_levy`: the nights
-		# a levy was ever posted for, voided since or not
-		voucher_share = voucher_room_share(self) if percent else 0.0
-		billed_levy = {str(d) for d in frappe.get_all(
-			"Folio Charge", pluck="posting_date",
-			filters={"reservation": self.name, "charge_type": "Room Levy",
-			         "reversal_of": ["is", "not set"]})} if voucher_share else set()
+		# a voucher takes its share off the room, its % levy and the meals of every
+		# night, so one held at another price changes what it takes off
+		quoted = [(flt(r["rate"]), flt(r["gst_rate"])) for r in rows]
+		meals = sum(flt(r["meal_amount"]) for r in rows) if self.meal_plan else 0.0
+		d_levy = d_levy_tax = 0.0
 		levy_taxed = cint(prop.get("room_levy_taxable")
 		                  if prop.get("room_levy_taxable") is not None else 1)
 		# the reversal is the exact charged rate; the replacement and the
@@ -1376,20 +1543,44 @@ class Reservation(Document):
 			# a per-night levy rate here can differ by a rounding paisa
 			levy_new = quoted_levy(night, new)
 			levy_tax_new = levy_new * new_gst / 100 if levy_taxed else 0
-			# a billed night that gains or loses its levy because the exemption
-			# changed gains or loses it net of the voucher's share
-			counted = 1.0
-			if voucher_share and not b and (
-					c["levy_base"] if exempt else night not in billed_levy):
-				counted -= voucher_share
-			out["base"] += (base - new) + (c["levy_base"] - levy_new) * counted
-			out["tax"] += ((base * gst - new * new_gst) / 100
-			               + (c["levy_tax"] - levy_tax_new) * counted)
+			d_levy += c["levy_base"] - levy_new
+			d_levy_tax += c["levy_tax"] - levy_tax_new
 			if action != "same" and not b:  # the summary is of nights on the folio
 				out["nights"].append({"date": night, "charged": c["base"],
 				                      "new": round(new, digits), "action": action})
 			row["rate"], row["gst_rate"] = round(base, digits), gst
-		out["base"], out["tax"] = round(out["base"], 2), round(out["tax"], 2)
+
+		def nights_money(nights, off):
+			"""(before tax, tax, the share left) of the room and meals less `off`."""
+			sold = sum(rate for rate, _gst in nights) + meals
+			left = 1 - min(1.0, off / sold) if sold else 1.0
+			iva = sum(rate * gst for rate, gst in nights) + (meals * flt(_fnb_gst(self.property)) if meals else 0)
+			return sold * left, iva / 100 * left, left
+
+		held = [(flt(r["rate"]), flt(r["gst_rate"])) for r in rows]
+		was_sold, now_sold = (sum(rate for rate, _gst in n) + meals for n in (quoted, held))
+		off = discount
+		if off > 0 and was_sold:
+			off = off / was_sold * now_sold if voucher_on_new_nights(self) else min(off, now_sold)
+			off = out["discount"] = self._money_digits(off)
+		was_base, was_tax, was_left = nights_money(quoted, discount)
+		base, tax, left = nights_money(held, off)
+		if percent and left != was_left:
+			# the levy the quote charged was net of its own share
+			whole = sum(quoted_levy(str(r["stay_date"]), rate) for r, (rate, _g) in zip(rows, quoted, strict=True))
+			whole_tax = sum(quoted_levy(str(r["stay_date"]), rate) * gst / 100
+			                for r, (rate, gst) in zip(rows, quoted, strict=True)) if levy_taxed else 0.0
+			out["base"] += whole * (left - was_left)
+			out["tax"] += whole_tax * (left - was_left)
+		part = left if percent else 1.0  # a fixed levy is not discounted
+		cents = flt((quote or {}).get("tax_amount"))
+		if quote and abs(cents - round(cents, 2)) < 1e-9:
+			# a quote whose tax is already whole cents: the nights' tax is rounded
+			# once, not twice, or the total could miss the bill by one
+			from kamra.ledger import round_to
+			was_tax, tax = round_to(round(was_tax, 6), 2), round_to(round(tax, 6), 2)
+		out["base"] = round(out["base"] + base - was_base + d_levy * part, 6 if discount > 0 else 2)
+		out["tax"] = round(out["tax"] + tax - was_tax + d_levy_tax * part, 2)
 		return out
 
 	def _apply_commission(self):
@@ -1476,6 +1667,44 @@ class Reservation(Document):
 					self.room, conflict[0][0]
 				),
 				title=_("Double booking blocked"),
+				exc=InventoryRefused,
+			)
+		self.validate_room_not_blocked()
+
+	def blocked_by(self) -> dict | None:
+		"""The active Room Block (repairs, an owner's hold) on this room for a
+		night this save newly takes in it. The nights it already had are its own:
+		a stay over an old block can still be edited, cut short and checked out."""
+		if not self.room:
+			return None
+		old = None if self.is_new() else self.get_doc_before_save()
+		last = max(getdate(self.check_out_date), getdate(add_days(self.check_in_date, 1)))
+		held = set()
+		from kamra.reservation_state import holds_inventory
+		if old and old.room == self.room and holds_inventory(old.status):
+			held = set(_nights_between(old.check_in_date, max(
+				getdate(old.check_out_date), getdate(add_days(old.check_in_date, 1)))))
+		nights = [d for d in _nights_between(self.check_in_date, last) if d not in held]
+		for block in frappe.get_all("Room Block", filters={
+				"room": self.room, "block_status": "Active",
+				"from_date": ("<", str(last)), "to_date": (">", str(self.check_in_date))},
+				fields=["name", "from_date", "to_date"], order_by="from_date asc") if nights else ():
+			if any(str(block.from_date) <= d < str(block.to_date) for d in nights):
+				return block
+		return None
+
+	def validate_room_not_blocked(self):
+		"""A room held by a Room Block takes no new night: not by extending over
+		it, moving into it or handing it out at check-in."""
+		if self.flags.kamra_over_block:
+			return  # a guest in house keeps the room (channel_manager._apply_change)
+		block = self.blocked_by()
+		if block:
+			frappe.throw(
+				_("Room {0} is blocked from {1} to {2}. Choose another room, or release the block first.").format(
+					frappe.db.get_value("Room", self.room, "room_number") or self.room,
+					formatdate(block.from_date, "dd/MM/yyyy"), formatdate(block.to_date, "dd/MM/yyyy")),
+				title=_("Room blocked"),
 				exc=InventoryRefused,
 			)
 
@@ -1584,11 +1813,17 @@ class Reservation(Document):
 			from kamra.folio import post_rate_lines
 			post_rate_lines(self, lines)
 		previous = self.get_doc_before_save()
-		# a price held whole already is what the guest pays, voucher and all
-		if (previous and self.get("auto_price")
-				and cint(previous.levy_exempt) != cint(self.levy_exempt)):
-			from kamra.folio import sync_voucher_levy_discount
-			sync_voucher_levy_discount(self)
+		# the nights already billed follow the voucher; a stay that is over, only
+		# when its nights were corrected
+		if previous and (lines or self.status != "Checked Out") \
+				and (flt(previous.discount_amount) or flt(self.discount_amount)):
+			from kamra.folio import sync_voucher
+			sync_voucher(self)
+		# the bills already saved are worked out on the new total (the half cent
+		# of a stay priced with cents follows it: folio._booked_rounding)
+		if previous and flt(previous.amount_after_tax) != flt(self.amount_after_tax):
+			from kamra.folio import restate_stay_folios
+			restate_stay_folios(self.name)
 		old_status = previous.status if previous else None
 		if self.status == old_status:
 			return
@@ -1602,7 +1837,8 @@ class Reservation(Document):
 			"Held", "Pending Payment", "Requested", "Waitlist",
 		):
 			self._notify_confirmed()
-		elif self.status == "Cancelled":
+		elif self.status == "Cancelled" and old_status != "Checked In":
+			# the nights a guest in house slept stay on their bill
 			from kamra.folio import void_stay_lines
 			void_stay_lines(self.name, "Booking cancelled")
 

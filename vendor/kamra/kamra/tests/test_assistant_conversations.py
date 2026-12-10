@@ -52,7 +52,6 @@ class FakeChannex(FakeMessages):
 
 	def __init__(self):
 		super().__init__()
-		self.msgs: dict[str, list] = {}
 		self.sent = 0
 
 	def say(self, tid, mid, sender, text, at="2026-11-26T12:00:00.000000"):
@@ -224,7 +223,7 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 		first = self.inbound("¿A qué hora es el check-in?")
 		self.inbound("¿A qué hora es el check-in?", mid=first)
 		self.inbound(kind="audio")
-		self.inbound("BAJA")
+		self.inbound("STOP")
 		wa = NOTICES[1:]
 		self.assertEqual([(n["event_id"], n["message_type"]) for n in wa],
 		                 [(f"wa:{first}", "text"), (wa[1]["event_id"], "audio")])
@@ -253,9 +252,9 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 		self.thread(self.th("1"), count=3, booking=self.th("bk"))
 		self.pull()
 		self.fake.say(self.th("1"), "m-guest", "guest", "¿Hay desayuno?")
-		self.fake.say(self.th("1"), "m-staff", "property", "Sí, de 7 a 10.")
-		self.fake.say(self.th("1"), "m-ia", "property", "Le esperamos.")
-		self.fake.say(self.th("1"), "m-sys", "system", "")
+		self.fake.say(self.th("1"), "m-staff", "property", "Sí, de 7 a 10.", "2026-11-26T12:20:00.000000")
+		self.fake.say(self.th("1"), "m-ia", "property", "Le esperamos.", "2026-11-26T12:21:00.000000")
+		self.fake.say(self.th("1"), "m-sys", "system", "", "2026-11-26T12:22:00.000000")
 		name = ac._ensure(self.property, "ota", self.th("1"), "BookingCom", res)
 		frappe.db.set_value(ac.DT, name, "assistant_messages", json.dumps(["m-ia"]))
 		other = frappe.get_doc({"doctype": "Property", "property_name": "TEST IA OTRO " + self.tag,
@@ -591,3 +590,96 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 		self.pull()
 		row = self.row("ota", tid)
 		self.assertEqual((ac.effective_state(row), row.last_staff_reply_source), ("paused", "external"))
+
+	# --- HR-453: what waits for an answer ------------------------------------------
+
+	def test_a_draft_answers_what_it_read_and_giving_the_conversation_back_tells_of_what_waits(self):
+		self.settings(booking="Draft")
+		self.thread(self.th("0"), count=1)
+		self.pull()  # the quiet first pass
+		tid = self.th("cruce")
+		args = {"property": self.property, "channel": "ota", "conversation": tid}
+
+		def ago(seconds: int) -> str:
+			return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.%f")
+
+		first, second = ago(300), ago(60)
+		self.fake.say(tid, "g-1", "guest", "¿A qué hora es la entrada?", first)
+		self.thread(tid, count=1, at=first)
+		self.pull()
+		with self.channex():
+			read = ac.context(**args)["messages"][-1]["at"]
+			draft = ac.suggest(**args, text="Desde las 14:00.", read_until=read)
+		self.fake.say(tid, "g-2", "guest", "¿Y tienen cuna?", second)  # she writes again
+		self.thread(tid, count=2, at=second)
+		self.assertEqual((self.pull()["rang"], len(NOTICES)), (1, 2))
+		with self.channex():
+			ac.send_draft(**args, draft_id=draft["draft_id"], text="Desde las 14:00.")  # the old draft, as it was
+			self.assertTrue(ac.context(**args)["conversation"]["guest_waiting"])
+		self.assertEqual(self.pull()["rang"], 0)  # that message rang already
+
+		def unanswered() -> bool:
+			return cmsg._unanswered(frappe.db.get_value(cmsg.DT, tid, cmsg._FIELDS, as_dict=True))
+
+		self.assertTrue(unanswered())
+		with self.channex():
+			cmsg.reply(property=self.property, thread=tid, text="Sí, hay cuna.")
+			self.assertFalse(ac.context(**args)["conversation"]["guest_waiting"])
+			ac.resume(**args)
+			self.assertEqual(len(NOTICES), 2)  # nobody waits: nothing to tell
+			ac.pause(**args)
+		self.assertFalse(unanswered())
+		third = _utc_now()
+		self.fake.say(tid, "g-3", "guest", "¿Con cargo?", third)
+		self.thread(tid, count=5, at=third)
+		self.assertEqual((self.pull()["rang"], len(NOTICES)), (1, 2))  # the desk hears; the assistant is out
+		with self.channex():
+			ac.resume(**args)
+		self.assertEqual(len(NOTICES), 3)
+		self.assertEqual((NOTICES[-1]["conversation"], NOTICES[-1]["message_type"]), (tid, "text"))
+		self.assertEqual(len({n["event_id"] for n in NOTICES}), 3)
+
+	def test_an_automatic_message_neither_pauses_the_assistant_nor_answers_for_it(self):
+		self.settings(booking="Draft")
+		self.thread(self.th("0"), count=1)
+		self.pull()
+		tid = self.th("auto")
+		at = datetime.now(timezone.utc) - timedelta(minutes=2)
+		stamps = [(at + timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%S.%f") for s in (0, 0.4)]
+		self.fake.say(tid, "g-1", "guest", "Llegamos tarde", stamps[0])
+		self.fake.say(tid, "p-1", "property", "Mensaje recibido", stamps[1])
+		self.thread(tid, count=2, sender="property", at=stamps[1])
+		self.assertEqual((self.pull()["rang"], len(NOTICES)), (1, 1))
+		with self.channex():
+			out = ac.context(property=self.property, channel="ota", conversation=tid)
+		self.assertEqual((out["conversation"]["state"], out["conversation"]["guest_waiting"]), ("active", True))
+		self.assertEqual([m["by"] for m in out["messages"]], [None, "automatic"])
+
+	def test_the_five_minute_bell_rings_only_for_a_waiting_guest_and_whatsapp_rings_per_message(self):
+		self.settings(booking="Draft", whatsapp="Draft")
+		self.meta_line()
+		self.inbound("Hola, ¿tienen lugar?")
+		self.assertEqual(len(self.bells()), 1)
+		whatsapp.reply(property=self.property, number=NUMBER, text="Sí, ¿qué fechas?")  # 24 h of pause
+		frappe.db.sql("update `tabAssistant Conversation` set pending_since = null, pending_rung = 0 "
+		              "where property = %s", self.property)
+		with patch.object(frappe.db, "commit"):
+			ac.watch_pending()
+		self.assertEqual(len(self.bells()), 1)  # H-2: the hotel's own reply rang as a new message
+		self.inbound("Del 3 al 6")
+		self.assertEqual(len(self.bells()), 2)  # the assistant is paused: the desk hears all the same
+		self.assertTrue(whatsapp.threads(property=self.property)[0]["unanswered"])
+		whatsapp.no_reply_needed(property=self.property, number=NUMBER)
+		self.assertFalse(whatsapp.threads(property=self.property)[0]["unanswered"])
+		self.inbound("Baja")  # "¿planta alta o baja?": the desk gets it
+		self.assertEqual(len(self.bells()), 3)
+
+		self.settings(booking="Draft", whatsapp="Auto")
+		ac.resume(property=self.property, channel="whatsapp", conversation=f"+{NUMBER}")
+		self.assertEqual(len(self.bells()), 3)
+		frappe.db.set_value(ac.DT, self.row("whatsapp", f"+{NUMBER}").name, "pending_since",
+		                    now_datetime() - timedelta(minutes=6))
+		with patch.object(frappe.db, "commit"):
+			ac.watch_pending()
+			ac.watch_pending()
+		self.assertEqual(len(self.bells()), 4)  # in Auto, once, when the assistant does nothing

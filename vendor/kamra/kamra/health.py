@@ -347,6 +347,11 @@ def poll_github_releases():
 	_fetch_github_latest()
 
 
+def _updates_managed() -> bool:
+	"""An app that ships its own Kamra updates it with each of its releases."""
+	return bool(frappe.get_hooks("kamra_updates_managed"))
+
+
 @frappe.whitelist()
 @require_perm("Property", "configure")
 def update_nag():
@@ -354,6 +359,8 @@ def update_nag():
 	# Shared playground installs are not upgradable by the visitor.
 	if frappe.db.get_default("kamra_demo_mode") == "1":
 		return {"available": False, "reason": "demo"}
+	if _updates_managed():
+		return {"available": False, "reason": "managed"}
 
 	latest = _fetch_github_latest()
 	if not _is_behind(latest):

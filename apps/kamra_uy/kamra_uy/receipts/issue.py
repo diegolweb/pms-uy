@@ -30,6 +30,7 @@ from urllib.parse import urlencode
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, get_url, getdate, nowdate
+from kamra.folio import ADVANCE_FROM, ADVANCE_TO
 
 from kamra_uy.notifications.confirmation import LANGUAGE_FIELD
 from kamra_uy.receipts import model
@@ -58,7 +59,9 @@ def on_folio_update(doc, method=None) -> None:
 		return
 	before = doc.get_doc_before_save()
 	old = {p.name for p in (before.get("payments") or [])} if before else set()
-	new = [p for p in doc.get("payments") or [] if p.name not in old]
+	# lo que pasa de una cuenta a otra del grupo (kamra.group_money) no es otro cobro: su recibo es el del pago
+	new = [p for p in doc.get("payments") or [] if p.name not in old
+	       and not (p.reference or "").startswith((ADVANCE_FROM, ADVANCE_TO))]
 	if not new:
 		return
 	status = frappe.db.get_value("Reservation", doc.reservation, "status")

@@ -14,6 +14,7 @@ Lo corre `bench run-tests --app kamra_uy` (o `--module kamra_uy.tests.test_confi
 
 import email
 import json
+import re
 import unittest
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -464,14 +465,33 @@ class TestConfirmationMail(CobrosCase):
 		self.assertEqual(self.status(desk.name), "Confirmed")
 		self.assertEqual(self.mails(desk.name), [])
 
-	def test_no_mail_when_the_desk_confirms_without_money(self):
-		res = self.book("es")["reservation"]
-		doc = frappe.get_doc("Reservation", res)
-		from kamra.api import _confirm_status
+	def test_the_desk_confirms_a_web_booking_without_money_and_both_mails_go_once(self):
+		# HR-454 (G-2): a quien no pudo pagar en la web le llega su confirmación, que no dice que pagó
+		from kamra.api import confirm_pending_reservation
 
-		_confirm_status(doc)
-		self.assertEqual(self.status(res), "Confirmed")
-		self.assertEqual(self.mails(res), [])
+		res = self.book("es")["reservation"]
+		self.assertEqual(confirm_pending_reservation(res)["status"], "Confirmed")
+		(mail,) = self.mails(res)
+		self.assertEqual(mail["to"], [GUEST_MAIL])
+		self.assertIn(texts.BORRADORES["es"]["intro_recepcion"], mail["html"])
+		for pago in (texts.TEXTOS["es"]["intro"], APPROVED["es"]["pagado"], texts.TEXTOS["es"]["pagado_total"]):
+			self.assertNotIn(pago, mail["html"])
+		self.assertEqual([m["subject"].split(":")[0] for m in self.hotel_mails()], ["Nueva Reserva"])
+		frappe.get_doc("Reservation", res).save(ignore_permissions=True)
+		self.assertEqual((len(self.mails(res)), len(self.hotel_mails())), (1, 1))
+
+	def test_a_web_booking_born_confirmed_mails_the_guest_and_the_hotel_once(self):
+		# HR-454 (G-2): un cupón del 100 %; Kamra guarda el correo del huésped después de crear la reserva
+		from kamra_uy.booking import residence
+
+		guest = make_guest("UT Cupón", email=GUEST_MAIL)
+		res = make_reservation(PROP, self.rt, d(50), d(52), status="Confirmed", source="Website", guest=guest).name
+		self.assertEqual((self.mails(res), self.hotel_mails()), ([], []))
+		with patch.object(public_api, "book", lambda property, **k: {"reservation": res, "idempotent_replay": 0}):
+			residence.book(property=PROP, uy_resident="0")
+			residence.book(property=PROP, uy_resident="0")
+		self.assertEqual([m["to"] for m in self.mails(res)], [[GUEST_MAIL]])
+		self.assertEqual(len(self.hotel_mails()), 1)
 
 	def test_a_mail_that_cannot_go_never_stops_the_confirmation(self):
 		for name in frappe.get_all("Email Account", {"enable_outgoing": 1}, pluck="name"):
@@ -612,10 +632,13 @@ class TestConfirmationMail(CobrosCase):
 		doc.check_out_date = d(63)
 		doc.save(ignore_permissions=True)
 		self.assertEqual(len(self.hotel_mails()), 2)
-		# la que entra retenida («Requested», otra moneda) avisa cuando recepción la confirma, una vez
+		# la que entra retenida («Requested», sin sitio u otra moneda) avisa al entrar (HR-454), una vez: no al confirmarla
 		held = make_reservation(PROP, self.rt, d(70), d(72), status="Requested", source="OTA", channel="Booking.com",
 		                        ota_ref="UT-408-REQ", guest=make_guest("UT Retenida", email="retenida-ut@example.com"))
-		self.assertEqual(len(self.hotel_mails()), 2)
+		self.assertEqual(len(self.hotel_mails()), 3)
+		self.assertTrue(self.hotel_mails()[2]["subject"].startswith("Nueva Reserva sin confirmar: UT Retenida - "))
+		self.assertIn(texts.RETENIDA["por_revisar"], self.hotel_mails()[2]["html"])
+		self.assertNotIn(APPROVED["es"]["confirmada"], self.hotel_mails()[2]["html"])
 		from kamra.api import confirm_pending_reservation
 
 		self.assertEqual(confirm_pending_reservation(held.name)["status"], "Confirmed")
@@ -699,8 +722,8 @@ class TestConfirmationMail(CobrosCase):
 		self.assertNotIn(APPROVED["es"]["pagado"], self.cancelled_copies()[1]["html"])
 		self.assertEqual(self.mails(ota.name), [])
 
-		# lo que nunca fue una reserva confirmada: una de la web retenida que caduca y una solicitud de una plataforma
-		# que se suelta sin confirmar, ninguna
+		# una de la web retenida que caduca no llegó al hotel: ninguna; una venta de plataforma sin confirmar sí llegó
+		# (HR-454), y su cancelación también
 		held = self.book("es", check_in=100)["reservation"]
 		frappe.db.set_value("Reservation", held, "hold_expires_on", now_datetime() - timedelta(minutes=1))
 		expire_holds()
@@ -709,14 +732,14 @@ class TestConfirmationMail(CobrosCase):
 		                       ota_ref="UT-417-REQ", guest=make_guest("UT Solicitud 417"))
 		_release(frappe.get_doc("Reservation", req.name), "Booked elsewhere", "UT")
 		self.assertEqual(self.status(req.name), "Cancelled")
-		self.assertEqual(len(self.cancelled_copies()), 2)
+		self.assertEqual(len(self.cancelled_copies()), 3)
 
 		# la copia que no puede salir no frena la cancelación: su porqué, sin datos personales, al Error Log
 		desk = make_reservation(PROP, self.rt, d(120), d(122), source="Manual", guest=make_guest("UT Recepción 417"))
 		with patch.object(cancelada, "compose_for_the_hotel", side_effect=RuntimeError):
 			_do_cancel(frappe.get_doc("Reservation", desk.name), no_fee=True)
 		self.assertEqual(self.status(desk.name), "Cancelled")
-		self.assertEqual(len(self.cancelled_copies()), 2)
+		self.assertEqual(len(self.cancelled_copies()), 3)
 		self.assertFalse(frappe.db.get_value("Reservation", desk.name, cancelada.HOTEL_FIELD))
 		(log,) = [r for r in self.error_logs() if r.method == cancelada.HOTEL_LOG_TITLE]
 		self.assertEqual((log.reference_doctype, log.reference_name), ("Reservation", desk.name))
@@ -799,6 +822,65 @@ class TestConfirmationMail(CobrosCase):
 		self.assertIn("No reembolsable: si se cancela, la penalidad es de US$ 260.", copia)
 		self.assertNotIn("Cancelación gratuita", copia)
 
+	def channex_change(self, check_in: int, nights: int, total: int, **rev) -> None:
+		"""Otra revisión de la última `channex_booking`, por el camino de un webhook."""
+		from kamra import channel_manager as cm
+		from kamra.channels import channex
+
+		room = {"checkin_date": d(check_in), "checkout_date": d(check_in + nights), "room_type_id": "ut-hr423",
+		        "rate_plan_id": "rp", "amount": f"{total:.2f}", "occupancy": {"adults": 2, "children": 0},
+		        "days": {d(check_in + i): f"{total / nights:.2f}" for i in range(nights)}}
+		for e in channex.revision_events({"id": "mod-" + frappe.generate_hash(length=6), "status": "modified",
+		                                  "ota_reservation_code": self.ota_ref, "ota_name": "Booking.com",
+		                                  "amount": f"{total:.2f}", "currency": "USD", "payment_collect": "property",
+		                                  "payment_type": "credit_card", "customer": {"name": "UT", "surname": "Cambia 466"},
+		                                  "rooms": [room], **rev}):
+			cm._apply_event(self.conn, e)
+
+	def test_the_hotel_hears_what_a_platform_changes_once_with_the_before_and_the_after(self):
+		"""HR-466 (G-4, D-HR-129): «Reserva Modificada» a reservas@ por las fechas, la habitación o el importe; nunca por una
+		nota, una hora de llegada o una revisión repetida. Al huésped, nada."""
+		from frappe.utils import getdate
+
+		from kamra_uy.notifications import modificada
+
+		res = self.channex_booking("Cambia 466", 60, None)
+		self.assertEqual(len(self.hotel_mails()), 1)  # su «Nueva Reserva»
+		self.channex_change(60, 2, 260, notes="Llegamos tarde", arrival_hour="22:00")
+		self.assertEqual(len(self.hotel_mails()), 1)
+
+		self.channex_change(61, 4, 800)
+		self.channex_change(61, 4, 800)  # la misma otra vez
+		(_, cambio) = self.hotel_mails()
+		fechas = "-".join(getdate(d(x)).strftime("%d/%m/%Y") for x in (61, 65))
+		self.assertEqual(cambio["subject"],
+		                 f"Reserva Modificada: UT Cambia 466 - UT UYC - {fechas} - Origen: Booking.com")
+		html = cuerpo(cambio)
+		for antes, ahora in ((formato.fecha_corta(d(60), "es"), formato.fecha_corta(d(61), "es")),
+		                     (formato.fecha_corta(d(62), "es"), formato.fecha_corta(d(65), "es")),
+		                     ("US$ 260", "US$ 800")):
+			with self.subTest(ahora=ahora):
+				self.assertIn(f"{antes} {ahora}", " ".join(re.sub(r"<[^>]+>|&nbsp;", " ", html).split()))
+		self.assertEqual(html.count("data-cambio"), 3)  # la habitación es la misma: no sale
+		self.assertIn("Booking.com la cambió el ", html)
+		for del_huesped in (APPROVED["es"]["confirmada"], texts.TEXTOS["es"]["ayuda"], "data-factura"):
+			self.assertNotIn(del_huesped, html)
+		self.assertEqual(self.mails(res), [])
+
+		# solo el importe, y lo que cambia recepción no lo lleva
+		self.channex_change(61, 4, 700)
+		self.assertEqual(len(self.hotel_mails()), 3)
+		doc = frappe.get_doc("Reservation", res)
+		doc.check_out_date = d(66)
+		doc.save(ignore_permissions=True)
+		self.assertEqual(len(self.hotel_mails()), 3)
+
+		# si no puede salir, el cambio queda hecho y su porqué va al Error Log
+		with patch.object(confirmation, "compose_for_the_hotel", side_effect=RuntimeError):
+			self.channex_change(61, 3, 600)
+		self.assertEqual(float(frappe.db.get_value("Reservation", res, "amount_after_tax")), 600)
+		self.assertEqual([r.reference_name for r in self.error_logs() if r.method == modificada.LOG_TITLE], [res])
+
 	def test_without_a_penalty_from_the_platform_the_hotel_copy_has_no_cancellation(self):
 		"""HR-423: si la plataforma no manda su penalidad, la copia no dice ninguna: tampoco la regla del hotel, que es la
 		que Kamra guarda entonces en ota_free_cancel_until."""
@@ -826,11 +908,11 @@ class TestConfirmationMail(CobrosCase):
 
 	# --- la cancelación (HR-291) y sus tramos (HR-301) ---
 
-	def cancellation_mail(self, lang: str, **policy) -> str:
+	def cancellation_mail(self, lang: str, check_in: int = 20, **policy) -> str:
 		"""El HTML del correo de una reserva web pagada, con la política de cancelación `policy` en la Property."""
 		frappe.db.set_value("Property", PROP, policy)
 		frappe.clear_document_cache("Property", PROP)
-		res = self.book(lang)["reservation"]
+		res = self.book(lang, check_in=check_in)["reservation"]
 		self.pay(res)
 		(mail,) = self.mails(res)
 		self.mailed = res
@@ -868,6 +950,47 @@ class TestConfirmationMail(CobrosCase):
 		self.assertIn("Se você não chegar e não nos avisar, é cobrada a primeira noite.", html)
 		self.assertNotIn("Você pode cancelar sem custo", html)
 
+	def test_the_mail_sent_again_says_what_the_booking_was_sold_on(self):
+		"""HR-464: cambiar los días o marcar «No reembolsable» no cambia lo que dice el correo de una reserva ya vendida."""
+		self.cancellation_mail("es", free_cancel_days=7, cancellation_fee="Full Stay", no_show_charge="Full Stay")
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 30, "no_show_charge": "None"})
+		frappe.clear_document_cache("Property", PROP)
+		frappe.get_doc({"doctype": "Season", "property": PROP, "season_name": "UT Sin devolución", "start_date": d(0),
+		                "end_date": d(90), "adjustment_type": "Percent", "adjustment_value": 0,
+		                "non_refundable": 1}).insert(ignore_permissions=True)
+		html = confirmation.compose(frappe.get_doc("Reservation", self.mailed))["message"]
+		self.assertIn("Puedes cancelar sin costo hasta 7 días antes de la llegada: te devolvemos el total.", html)
+		self.assertIn("Si no llegas y no nos avisas, se cobra el 100% de la estadía y no hay devolución.", html)
+		self.assertNotIn("no es reembolsable", html)
+
+	def test_a_booking_made_past_the_free_days_says_so_and_one_made_in_time_does_not_change(self):
+		"""HR-468: decide el día de la venta contra la llegada, también en el correo reenviado."""
+		politica = dict(free_cancel_days=7, cancellation_fee="Full Stay", no_show_charge="Full Stay")
+		tarde = "Faltan menos de 7 días para tu llegada: si cancelas, se cobra el 100% de la estadía y no hay devolución."
+		gratis = "Puedes cancelar sin costo hasta 7 días antes de la llegada: te devolvemos el total."
+		no_llega = "Si no llegas y no nos avisas, se cobra el 100% de la estadía y no hay devolución."
+
+		def dice(html: str, si: str, no: str):
+			self.assertIn(si, html)
+			self.assertIn(no_llega, html)
+			self.assertNotIn(no, html)
+
+		def hoy(n: int):
+			return patch("kamra.sold_terms.nowdate", return_value=d(n))
+
+		with hoy(0):
+			html = self.cancellation_mail("es", check_in=6, **politica)
+		dice(html, tarde, gratis)
+		self.assertNotIn("Si cancelas después", html)
+		with hoy(7):  # reenviado con la llegada ya pasada: lo mismo que el primero
+			dice(confirmation.compose(frappe.get_doc("Reservation", self.mailed))["message"], tarde, gratis)
+
+		# vendida con 7 días justos: como siempre, también reenviada cuando ya no es gratis
+		with hoy(0):
+			dice(self.cancellation_mail("es", check_in=7, **politica), gratis, tarde)
+		with hoy(2):
+			dice(confirmation.compose(frappe.get_doc("Reservation", self.mailed))["message"], gratis, tarde)
+
 	def tiers(self, *bands):
 		prop = frappe.get_doc("Property", PROP)
 		for days, pct in bands:
@@ -903,7 +1026,7 @@ class TestConfirmationMail(CobrosCase):
 			with self.subTest(literal=literal):
 				self.assertIn(literal, html)
 		# las filas que lleva el correo (confirmation._cancelacion, lo que pinta render)
-		datos = confirmation._cancelacion(frappe.get_doc("Reservation", self.mailed), frappe.get_doc("Property", PROP))
+		datos = confirmation._cancelacion(frappe.get_doc("Reservation", self.mailed))
 		rangos = cancelacion.rangos(datos["tramos"])
 		for days in range(0, 30):
 			(pct,) = [p for desde, hasta, p in rangos if desde <= days and (hasta is None or days <= hasta)]

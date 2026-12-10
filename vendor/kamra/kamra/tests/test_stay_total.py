@@ -207,7 +207,7 @@ class TestStayTotalOnAWebBooking(WebDepositCase):
 		name = self.book(voucher_code="UT438")["reservation"]
 		res = frappe.get_doc("Reservation", name)
 		self.assertEqual((res.amount_after_tax, res.discount_amount), (2700.0, 300.0))
-		open_folio(res)  # the voucher's line is on the folio from here on
+		open_folio(res)
 		set_total(name, 2400)
 		res = frappe.get_doc("Reservation", name)
 		self.assertEqual((res.amount_after_tax, res.discount_amount, nights_sum(res)), (2400.0, 300.0, 2700.0))

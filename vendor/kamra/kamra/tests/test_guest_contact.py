@@ -8,7 +8,7 @@ Graph's calls are intercepted. Names and texts are invented."""
 
 import email
 import json
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from email import policy
 from unittest.mock import MagicMock, patch
 
@@ -42,7 +42,7 @@ class FakeChannex:
 		if method == "POST" and path.startswith("bookings/") and path.endswith("/messages"):
 			return {"data": {"type": "message", "id": "msg-430", "attributes": {
 				"message": payload["message"]["message"], "sender": "property",
-				"inserted_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")},
+				"inserted_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")},
 				"relationships": {"message_thread": {"data": {"type": "message_thread", "id": self.thread_id}}}}}
 		raise AssertionError(f"FakeChannex: unexpected {method} {path}")
 

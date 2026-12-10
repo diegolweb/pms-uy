@@ -440,7 +440,9 @@ class BillingApprovalsSplitTestCase(AuditTestCase):
 		self.assertEqual(len(rates), 1)
 		inv = api.folio_invoice(others[0])
 		self.assertEqual(inv["bill_to"]["name"], "Asha Rao")
-		# check-out wants every bill settled
+		# check-out wants every bill settled (a day early, every booked night billed, whatever the site's own default is)
+		self.addCleanup(clear_cache, PROP_A)
+		set_setting(PROP_A, "early_departure_fee", "All Nights")
 		with self.assertRaisesRegex(frappe.ValidationError, "owed"):
 			api.check_out(res.name)
 

@@ -50,7 +50,6 @@
    "options": "\nMale\nFemale\nOther"
   },
   {
-   "default": "Indian",
    "fieldname": "nationality",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -113,7 +112,7 @@
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-11-27 09:00:00.000000",
+ "modified": "2026-12-09 02:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Stay Occupant",

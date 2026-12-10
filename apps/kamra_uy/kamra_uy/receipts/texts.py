@@ -28,6 +28,7 @@ TEXTOS = {
 		                       "al {salida}",
 		"importe": "Importe",
 		"cobrado": "Cobrado en {moneda}",
+		"devuelto": "Devuelto en {moneda}",
 		"aviso_recibo": "Este recibo no es una factura. La factura se emite en el check-in.",
 		"aviso_devolucion": "Esta constancia no es un comprobante fiscal.",
 		"no_encontrado": "No encontramos este recibo. Revisa el enlace del correo o escríbenos.",
@@ -47,6 +48,7 @@ TEXTOS = {
 		                       "a {salida}",
 		"importe": "Valor",
 		"cobrado": "Cobrado em {moneda}",
+		"devuelto": "Devolvido em {moneda}",
 		"aviso_recibo": "Este recibo não é uma fatura. A fatura é emitida no check-in.",
 		"aviso_devolucion": "Este comprovante não é um documento fiscal.",
 		"no_encontrado": "Não encontramos este recibo. Confira o link do e-mail ou fale com a gente.",
@@ -66,10 +68,19 @@ TEXTOS = {
 		                       "to {salida}",
 		"importe": "Amount",
 		"cobrado": "Charged in {moneda}",
+		"devuelto": "Refunded in {moneda}",
 		"aviso_recibo": "This receipt is not an invoice. The invoice is issued at check-in.",
 		"aviso_devolucion": "This note is not a tax document.",
 		"no_encontrado": "We couldn't find this receipt. Check the link in the email or contact us.",
 	},
+}
+
+# HR-466 (D-HR-126): con qué pagó en recepción. Solo lo que registra recepción: el enlace y la web no llevan esta línea
+MEDIO = {"es": "Medio de pago", "pt": "Meio de pagamento", "en": "Payment method"}
+MEDIOS = {
+	"es": {"efectivo": "Efectivo", "transferencia": "Transferencia bancaria", "tarjeta": "Tarjeta"},
+	"pt": {"efectivo": "Dinheiro", "transferencia": "Transferência bancária", "tarjeta": "Cartão"},
+	"en": {"efectivo": "Cash", "transferencia": "Bank transfer", "tarjeta": "Card"},
 }
 
 # el nombre de la moneda cobrada en otra que la del enlace (Mercado Pago cobra en pesos, D-HR-68)

@@ -28,6 +28,7 @@ class FakeMessages:
 		self.error: Exception | None = None
 		self.channels: dict[str, dict] = {}  # GET channels/{id} (HR-409)
 		self.channel_errors: list[Exception] = []  # raised, one per call, before answering
+		self.msgs: dict[str, list] = {}  # GET message_threads/{id}/messages; without any, the list's last one
 
 	def channel(self, cid, listings, *, kind="AirBNB", props=("prop-ut",)) -> None:
 		"""A Channex channel mapping `listings` to `props`; plus one rate plan
@@ -51,6 +52,19 @@ class FakeMessages:
 			                  "booking": {"data": {"type": "booking", "id": booking} if booking else None},
 			                  "channel": {"data": {"type": "channel", "id": channel} if channel else None}}}
 
+	def talk(self, tid, *messages, **thread) -> None:
+		"""The thread with these messages, each (sender, "HH:MM:SS[.ffffff]" of 26-11)."""
+		rows = []
+		for i, (sender, clock) in enumerate(messages):
+			at = f"2026-11-26T{clock if '.' in clock else clock + '.000000'}"
+			rows.append({"type": "message", "id": f"{tid}-m{i}", "attributes": {
+				"message": SECRET, "sender": sender, "attachments": [], "inserted_at": at}})
+		self.msgs[tid] = rows
+		self.thread(tid, count=len(rows), sender=messages[-1][0], at=at, **thread)
+
+	def reads(self, tid) -> int:
+		return len([c for c in self.calls if c[0] == "GET" and c[1] == f"message_threads/{tid}/messages"])
+
 	def __call__(self, conn, method, path, *, params=None, payload=None):
 		self.calls.append((method, path, params, copy.deepcopy(payload)))
 		if self.error:
@@ -61,6 +75,11 @@ class FakeMessages:
 			limit = int(params.get("pagination[limit]") or 10)
 			return {"meta": {"page": page, "limit": limit, "total": len(data)},
 			        "data": copy.deepcopy(data[(page - 1) * limit:page * limit])}
+		if method == "GET" and path.startswith("message_threads/") and path.endswith("/messages"):
+			tid = path.split("/")[1]
+			last = self.threads[tid]["attributes"]["last_message"]
+			return {"meta": {}, "data": copy.deepcopy(self.msgs.get(tid) or [
+				{"type": "message", "id": f"{tid}-last", "attributes": last}])}
 		if method == "GET" and path.startswith("channels/"):
 			if self.channel_errors:
 				raise self.channel_errors.pop(0)
@@ -191,6 +210,62 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 			self.fake.thread(self.th("old"), count=10, at="2026-12-05T09:30:00.000000")  # its first new one
 			self.assertEqual(self.pull()["rang"], 1)
 			self.assertEqual((len(self.bells()), told), (4, [5, 8, 4, 10]))
+
+	def unanswered(self, tid) -> bool:
+		return cmsg._unanswered(frappe.db.get_value(cmsg.DT, tid, cmsg._FIELDS, as_dict=True))
+
+	def test_a_guest_message_is_not_answered_by_an_automatic_one_nor_by_a_reply_that_crossed_it(self):  # HR-453
+		self.fake.thread(self.th("0"))
+		self.pull()  # the quiet first pass
+		tid = self.th("auto")
+		# the guest books and asks; the platform posts its own message in the hotel's name 0.4 s later
+		self.fake.talk(tid, ("guest", "19:04:22.187"), ("property", "19:04:22.629"))
+		self.assertEqual(self.pull()["rang"], 1)
+		self.assertTrue(self.unanswered(tid))
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual(self.fake.reads(tid), 1)  # read once, not on every pass
+		# a person answers from the extranet: answered
+		self.fake.talk(tid, ("guest", "19:04:22.187"), ("property", "19:04:22.629"), ("property", "19:20:00"))
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertFalse(self.unanswered(tid))
+		# the platform's "system" message behind the guest's hides nothing either
+		self.fake.talk(tid, ("guest", "19:04:22.187"), ("property", "19:04:22.629"), ("property", "19:20:00"),
+		               ("guest", "20:00:00"), ("system", "20:05:00"))
+		self.assertEqual(self.pull()["rang"], 1)
+		self.assertTrue(self.unanswered(tid))
+
+		# the desk answers what it has on screen while the guest, not synced yet, writes again
+		tid = self.th("cruce")
+		self.fake.talk(tid, ("guest", "12:00:00"))
+		self.assertEqual(self.pull()["rang"], 1)
+		with patch.object(channex, "_request", side_effect=self.fake):
+			cmsg.thread(property=self.property, thread=tid)
+			cmsg.reply(property=self.property, thread=tid, text="Desde las 14:00.")  # the fake sends it at 13:00
+		self.assertFalse(self.unanswered(tid))
+		self.fake.talk(tid, ("guest", "12:00:00"), ("guest", "12:59:30"), ("property", "13:00:00"))
+		self.assertEqual(self.pull()["rang"], 1)
+		self.assertTrue(self.unanswered(tid))
+
+		# Channex fails while the thread is read: the next pass takes it again
+		tid = self.th("falla")
+		self.fake.talk(tid, ("guest", "12:00:00"), ("property", "12:00:01"))
+		with patch.object(cmsg, "read_thread", side_effect=channex.ChannexError(500, "down")):
+			self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual(self.pull()["rang"], 1)
+
+	def test_threads_from_before_the_mark_come_back_unanswered_without_a_bell(self):  # HR-453
+		over = self.booked(self.th("bk-fin"))
+		frappe.db.set_value("Reservation", over, "status", "Cancelled")
+		self.booked(self.th("bk-viva"))
+		for n in ("viva", "fin"):
+			self.fake.talk(self.th(n), ("guest", "19:04:22.1"), ("property", "19:04:22.6"), booking=self.th(f"bk-{n}"))
+		self.fake.talk(self.th("contestada"), ("guest", "19:00:00"), ("property", "19:30:00"))
+		self.pull()  # indexed with the hotel's message last and no answered_guest_at, as before HR-453
+		self.assertFalse(self.unanswered(self.th("viva")))
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual([self.unanswered(self.th(n)) for n in ("viva", "fin", "contestada")], [True, False, False])
+		self.pull()
+		self.assertEqual((self.fake.reads(self.th("viva")), self.bells()), (1, []))
 
 	def test_without_the_messages_app_the_pull_pauses_and_the_desk_sees_app_missing(self):
 		self.fake.thread(self.th("1"))

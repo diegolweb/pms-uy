@@ -56,6 +56,8 @@ type Session = {
   variance?: number
   denominations?: number[]
   totals?: Record<string, number>
+  /** the foreign notes in the drawer, per currency: not in the counted cash */
+  foreign_money?: Record<string, number>
   transactions?: {
     name: string
     kind: string
@@ -74,7 +76,7 @@ export default function CashierTill() {
   // the country's instant modes (system_upi bucket), "" where it has none
   const instant = useLocale().instant_payment_modes.join(" / ")
   const [session, setSession] = useState<Session | null>(null)
-  const [floatAmt, setFloatAmt] = useState("2000")
+  const [floatAmt, setFloatAmt] = useState("")
   const [counted, setCounted] = useState("")
   // optional count by note and coin: denomination -> count
   const [notes, setNotes] = useState<Record<string, string>>({})
@@ -470,6 +472,16 @@ export default function CashierTill() {
                     onChange={(e) => setCounted(e.target.value)}
                   />
                 </label>
+                {Object.keys(session?.foreign_money ?? {}).length ? (
+                  <p className="text-sm text-zinc-600" data-testid="till-foreign">
+                    {t("Count apart, not in that amount")}:{" "}
+                    <span className="font-semibold tabular-nums">
+                      {Object.entries(session?.foreign_money ?? {})
+                        .map(([code, amount]) => `${code} ${inr(amount)}`)
+                        .join(" · ")}
+                    </span>
+                  </p>
+                ) : null}
                 {session?.denominations?.length ? (
                   <details className="rounded-lg border border-zinc-200 px-3 py-2 text-sm">
                     <summary className="cursor-pointer text-zinc-600">

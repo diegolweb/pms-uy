@@ -90,6 +90,8 @@ def setup():
 	# bookings into Pending Payment once a check asks for a deposit (t47c)
 	from kamra.settings import clear_cache, write_kv
 	write_kv(P, "hold_unpaid_desk_bookings", 0)
+	# nor stop a check-out a day early that bills every booked night
+	write_kv(P, "early_departure_fee", "All Nights")
 	clear_cache(P)
 	rt = frappe.get_doc({
 		"doctype": "Room Type", "property": P, "room_type_code": "EVL",
@@ -633,7 +635,7 @@ def t_voucher_levy_bill():
 		assert abs(billed - float(res.amount_after_tax)) <= 0.011 * 2, (billed, res.amount_after_tax)
 		levy_off = frappe.db.count("Folio Charge", {
 			"parent": folio, "charge_type": "Discount", "description": ("like", "%levy%")})
-		assert levy_off == 1, levy_off
+		assert levy_off == 2, levy_off  # the voucher goes on the bill with each night
 	finally:
 		frappe.db.set_value("Property", P, "room_levy_percent", saved.room_levy_percent)
 		frappe.clear_document_cache("Property", P)
@@ -4909,6 +4911,9 @@ def t94():
 		"gst_mode": "Slab", "gst_slab_threshold": 7500,
 		"gst_rate_low": 5, "gst_rate_high": 18,
 	}).insert(ignore_permissions=True)
+	from kamra.settings import clear_cache, write_kv
+	write_kv(VP, "early_departure_fee", "All Nights")  # Kamra's own default, whatever an installed app says
+	clear_cache(VP)
 	villa = frappe.get_doc({
 		"doctype": "Room Type", "property": VP, "room_type_code": "EVV",
 		"room_type_name": "Eval Whole Villa", "base_price": 20000,
@@ -9100,14 +9105,17 @@ def t391():
 def t336():
 	from frappe.utils import date_diff
 
-	from kamra.reports import budget_vs_actual
+	from kamra.reports import available_rooms, budget_vs_actual
 
 	period = nowdate()[:7]
 	before = budget_vs_actual(P, period)
 	start = period + "-01"
 	assert 0 <= before["days_elapsed"] <= before["total_days"], before
 	rooms = frappe.db.count("Room", {"property": P})
-	assert before["elapsed_room_nights"] == rooms * before["days_elapsed"], before
+	# over the rooms that could be sold each night, as every other report
+	sellable = available_rooms(P, start, add_days(start, before["days_elapsed"] - 1), rooms)
+	assert len(sellable) == before["days_elapsed"], (sellable, before)
+	assert before["elapsed_room_nights"] == sum(sellable.values()) <= rooms * before["days_elapsed"], (sellable, before)
 	assert before["basis"] == "posted"
 
 	# an in-house stay nobody has run End of Day for yet
@@ -12494,8 +12502,10 @@ def t_levy_exempt_billed():
 		assert not levy, levy
 		grand = float(frappe.db.get_value("Folio", {"reservation": res.name}, "grand_total"))
 		total = float(frappe.db.get_value("Reservation", res.name, "amount_after_tax"))
-		# 331 holds 10% levy: the exempt guest pays 331 / 1.1 a night
-		assert abs(total - 2 * 331 / 1.1) < 1e-5, total
+		# 331 holds 10% levy: the exempt guest pays 331 / 1.1 a night, the
+		# booking's total in the money's cents (601.818 is 601.82) and the bill
+		# holds the same total
+		assert abs(total - round(2 * 331 / 1.1, 2)) < 1e-5, total
 		assert abs(grand - total) < 1e-5, (grand, total)
 	finally:
 		frappe.db.rollback(save_point=sp)
@@ -12610,10 +12620,10 @@ def t_early_arrival_check_in():
 		                            ["status", "nights", "amount_after_tax"], as_dict=True)
 		assert after.status == "Checked In" and after.nights == 4, after
 		assert abs(after.amount_after_tax - ota_quote["new_amount"]) < 0.01, (ota_quote, after)
-		# a voucher's discount is on the whole stay, so its nights are all re-quoted
+		# a booking with a voucher keeps its nights too
 		vou = api.create_booking(P, RT, add_days(day, 2), add_days(day, 4), "Eval Early Voucher",
 		                         phone="+91 70000 06404", voucher_code="EVAL10")["reservation"]
-		# an Absolute plan sets the stay's room total, so its nights are all re-quoted too
+		# an Absolute plan sets the stay's room total, so its nights are all re-quoted
 		frappe.db.delete("Rate Plan", {"property": P, "code": "EVEAABS"})
 		abs_plan = frappe.get_doc({
 			"doctype": "Rate Plan", "property": P, "rate_plan_name": "Eval Early Absolute",
@@ -12636,7 +12646,8 @@ def t_early_arrival_check_in():
 			api.check_in(res.name, early_arrival=1, confirm_price=1)
 		finally:
 			frappe.db.set_value("Room Type", RT, "base_price", old)
-	assert plain["new_amount"] > held["new_amount"], (plain, held)
+	# new dates keep the nights already sold at their price, at check-in or before
+	assert plain["new_amount"] == held["new_amount"], (plain, held)
 	assert v_held["new_amount"] == v_plain["new_amount"], (v_held, v_plain)
 	assert p_held["new_amount"] == p_plain["new_amount"], (p_held, p_plain)
 	res.reload()
@@ -12801,11 +12812,11 @@ def t_card_network():
 	split = summary["card_networks"]
 	assert abs(sum(r["total"] for r in split) - card_total) < 0.01, (split, card_total)
 	assert not [r for r in split if r["network"] == "Not recorded" and r["total"] < 0], split
-	# a refund not tied to one payment line: unrecorded when two networks were used, kept when one was
+	# a refund nobody set against a payment names the one it gives back (the newest by card) and keeps its network
 	api.refund_folio_payment(folio, amount=10, mode="Card", reason="eval loose refund")
-	loose = frappe.get_all("Folio Payment", filters={"parent": folio, "payment_kind": "Refund", "refund_of": ("is", "not set")},
-	                       fields=["card_network"])
-	assert loose and not loose[0].card_network, loose
+	loose = frappe.get_all("Folio Payment", filters={"parent": folio, "payment_kind": "Refund", "amount": -10},
+	                       fields=["card_network", "refund_of"])
+	assert [r.refund_of for r in loose] == [rows["old-caller"].name] and not loose[0].card_network, loose
 	g2 = _guest("Eval Card Network 2", "+91 70000 00078")
 	res2 = _res(g2, "2033-02-05", "2033-02-06", ROOM)
 	res2.status = "Checked In"

@@ -8,7 +8,7 @@ módulo de Frappe «Fiscal» de kamra_uy (sus doctypes viven en `doctype/`).
 | Momento en Kamra | Gancho (hooks.py) | Qué hace |
 |---|---|---|
 | Cobro antes del check-in: la seña o el total (`Folio.on_update`, línea `Advance`) | ninguno de este paquete (el recibo: `kamra_uy.receipts`) | **Ningún CFE** (HR-125, abajo). |
-| Check-in (`Reservation.validate`, con el huésped en casa) | `events.on_reservation_validate` | `determineIva` de cada noche con el país de residencia, el documento y si su copia está archivada; deja la tasa en `night_rates` (lo que Kamra cobra). Core caído: sigue el IVA del paquete, sin parar el check-in. |
+| Check-in (`Reservation.validate`, con el huésped en casa) | `events.on_reservation_validate` | `determineIva` de cada noche con el país de residencia, el documento y si su copia está archivada; deja la tasa en `night_rates` (lo que Kamra cobra). Core caído: el de las reglas de Kamra (HR-458), sin parar el check-in; la tarea «Check-in» lo vuelve a preguntar. |
 | Check-in (`on_update`, el estado pasa a Checked In) | `events.on_reservation_update` | Tarea «Check-in» en UY CFE + cola tras el commit → CFE de la estancia, línea a línea. |
 | Cierre de la cuenta (`Folio.on_update` → Closed) | `events.on_folio_update` | Tarea «Close»: lo de todas las cuentas cerradas de la reserva contra lo ya facturado → CFE de ajuste (prolongación) o nota de crédito (salida anticipada, descuento, IVA corregido). Con el huésped en casa (factura intermedia) solo añade. |
 | Anular la factura (`Cancelled Invoice.after_insert`) | `events.on_invoice_cancelled` | Tarea «Void»: nota de crédito de lo que deja de estar facturado; al volver a cerrar, la tarea «Close» factura la cuenta corregida. |

@@ -217,8 +217,24 @@ def _unbilled_stay_money(res) -> tuple[float, float] | None:
 	return flt(after.paid) - held, max(0.0, flt(flt(after.due) + held, 6))
 
 
+def _left_by_the_platform(res) -> tuple[float, float] | None:
+	"""(paid, left to pay) for a stay the platform collected: the tax of the
+	guest's document and the extras are the guest's own. Its payment goes on the
+	bill at check-in; before, it is counted here."""
+	from kamra.channel_payments import PLATFORM, _platform_line
+	money = _unbilled_stay_money(res) if res.get("ota_collect") == PLATFORM else None
+	if not money:
+		return None
+	paid, left = money
+	if res.status == "Confirmed":
+		took = max(0.0, _platform_line(res))
+		paid, left = paid + took, max(0.0, round(left - took, 2))
+	return paid, left
+
+
 def _billing(res) -> dict:
 	"""Who pays, as the booking says it - the desk confirms or corrects."""
+	from kamra.folio import paid_by_group
 	company_name = rules = None
 	if res.get("company"):
 		company_name = frappe.db.get_value("Corporate Account", res.company,
@@ -227,12 +243,17 @@ def _billing(res) -> dict:
 		         for r in frappe.get_doc("Corporate Account", res.company)
 		         .get("billing_rules") or []]
 	group_name = master = None
+	by_group = paid_by_group(res)
 	if res.get("group_booking"):
 		group_name = frappe.db.get_value("Group Booking", res.group_booking,
 		                                 "group_name") or res.group_booking
 		master = frappe.db.get_value(
 			"Folio", {"group_booking": res.group_booking, "folio_type": "Group"},
 			"name")
+		group = frappe.db.get_value("Group Booking", res.group_booking,
+		                            ["company", "master_reservation"], as_dict=True)
+		if not (group.company or group.master_reservation or by_group):
+			master = None  # its bill pays no room: the guest does
 	is_ota = res.source == "OTA" or bool(res.get("ota_ref"))
 	if master:
 		payer = "Group"
@@ -249,12 +270,18 @@ def _billing(res) -> dict:
 		["name", "balance"], as_dict=True)
 	if folio:
 		balance = flt(folio.balance)
-	elif payer == "OTA prepaid":
+	elif payer == "OTA prepaid" or (payer == "Group" and by_group and not group.company):
 		balance = 0.0
 	else:
 		balance = max(0.0, round(total - paid, 2))
-	if payer in ("Guest", "OTA, guest pays here"):
+	if by_group and res.status in ("Confirmed", "Checked In"):  # as Today says it
+		from kamra.api import _stay_balance
+		money = _stay_balance(res.name)
+		paid, balance = flt(money["paid"]), max(0.0, flt(money["due"]))
+	elif payer in ("Guest", "OTA, guest pays here"):
 		paid, balance = _unbilled_stay_money(res) or (paid, balance)
+	elif payer == "OTA prepaid":
+		paid, balance = _left_by_the_platform(res) or (paid, balance)
 	labels = {
 		"OTA prepaid": _("{0} has collected the room. Extras are paid by the guest.").format(
 			res.get("channel") or _("The OTA")),
@@ -325,15 +352,16 @@ def _free_rooms(res) -> list[dict]:
 
 
 def _deposit(res) -> dict:
-	from kamra.api import _deposit_state
 	from kamra.deposit import deposit_satisfied, deposit_state
+	from kamra.group_deposit import deposit_state as advance_state
 	sec = deposit_state(res)
-	adv = _deposit_state(res)
+	adv = advance_state(res)
 	sec_applies = flt(sec.get("required")) > 0 and sec.get("status") != "None"
 	adv_due = flt(adv.get("due")) if adv.get("can_take") else 0.0
 	return {
 		"applies": bool(sec_applies or adv_due > 0.009),
-		"satisfied": deposit_satisfied(res.name),
+		# done when nothing is left to take: an advance still owed is money too
+		"satisfied": deposit_satisfied(res.name) and adv_due <= 0.009,
 		"security": sec,
 		"advance": adv,
 		"security_due": flt(sec.get("due")) if sec_applies else 0.0,
@@ -445,12 +473,12 @@ def assert_ready(res, room: str | None = None) -> None:
 def early_arrival_to(res) -> str | None:
 	"""The date a Confirmed stay booked to arrive after today moves to when
 	it checks in now: today, the later of the hotel's business date and
-	the calendar date. None when it is not early, or under the server-only
+	its day (hotel_today: before the close, the night that is ending). None when it is not early, or under the server-only
 	steps-off flag (evals that check in stays dated years ahead)."""
 	if res.status != "Confirmed" or frappe.flags.kamra_checkin_steps_off:
 		return None
-	from kamra.business_date import get_business_date
-	today = max(get_business_date(res.property), nowdate())
+	from kamra.business_date import get_business_date, hotel_today
+	today = max(get_business_date(res.property), hotel_today(res.property, nowdate()))
 	return today if str(res.check_in_date) > today else None
 
 
@@ -770,7 +798,36 @@ def save_guest_details(reservation: str, phone: str | None = None,
 	if {"id_type", "id_number", "nationality"} & set(changes):
 		from kamra.localization import guest_document_changed
 		guest_document_changed(guest=res.guest)
+	return price_by_document(reservation)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Reservation", "guided_check_in")
+def price_by_document(reservation: str):
+	"""Where the tax goes by the guest's document, the booking's price with the
+	one the hotel has now, before "Who pays" (kamra.localization): what was said
+	when booking may have been another, or nothing. Returns the flow."""
+	res = _res(reservation)
+	_open(res)
+	if res.status == "Confirmed":
+		from kamra import localization as loc
+		loc.price_by_document(loc.pack_for(res.property), reservation)
+		_follow_new_total(reservation, res)
 	return checkin_flow(reservation)
+
+
+def _follow_new_total(reservation: str, was) -> None:
+	"""What the booking page asked for and the payment links already sent follow
+	the booking's new total (`was`: the booking before)."""
+	from kamra.api import _advance_with_total
+	from kamra.payments import annul_outdated_links
+	res = frappe.get_doc("Reservation", reservation)
+	if abs(flt(res.amount_after_tax) - flt(was.amount_after_tax)) < 0.005:
+		return
+	due = _advance_with_total(res, flt(was.amount_after_tax), flt(was.tax_amount))
+	if due is not None and abs(due - flt(res.advance_due)) >= 0.005:
+		res.db_set("advance_due", due)
+	annul_outdated_links(res, was.amount_after_tax)
 
 
 @frappe.whitelist(methods=["POST"])

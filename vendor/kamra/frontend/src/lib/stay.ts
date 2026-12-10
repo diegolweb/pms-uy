@@ -32,6 +32,24 @@ export function todayPlus(days: number) {
   return isoDate(d)
 }
 
+/** The hotel's day: past midnight it is still yesterday until the night audit
+ *  closes it, and only the server knows (kamra.business_date.hotel_today). The
+ *  desk's screens note the one it sends with their lists; until then, and on
+ *  the public pages, today is the calendar's. */
+let hotelDay: { day: string; on: string } | null = null
+
+export function noteHotelDay(day?: string | null) {
+  if (day === todayPlus(0) || day === todayPlus(-1)) hotelDay = { day, on: todayPlus(0) }
+}
+
+export function hotelToday() {
+  return hotelDay?.on === todayPlus(0) ? hotelDay.day : todayPlus(0)
+}
+
+/** A booking that takes its room but has no check-in until it is paid or the
+ *  desk confirms it. */
+export const isUnpaid = (status: string) => status === "Pending Payment" || status === "Held"
+
 export function addDays(date: string, days: number) {
   const d = parseDate(date) ?? new Date()
   d.setDate(d.getDate() + days)

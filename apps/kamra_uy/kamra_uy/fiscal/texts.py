@@ -6,10 +6,22 @@ NIGHT = "Alojamiento {date} · {room_type}"
 EXTRA_GUESTS = "Huéspedes adicionales {date}"
 MEAL_PLAN = "Plan de comidas {date}"
 DISCOUNT = "Descuento de la reserva"
+ADJUSTED_NIGHT = "Ajuste de la noche del {date}"
+WITH_DATE = "{what} {date}"
+# lo que Kamra carga con su nombre en inglés; las mismas palabras que el panel (es.json)
+CHARGES = {
+	"Food & Beverage": "Alimentos y bebidas", "Minibar": "Minibar", "Laundry": "Lavandería", "Spa": "Spa", "Taxi": "Taxi",
+	"Early Check-in": "Check-in anticipado", "Late Checkout": "Check-out tardío", "Early Departure": "Salida anticipada",
+	"Cleaning Fee": "Cargo de limpieza", "Pet Charge": "Cargo por mascota", "Room Levy": "Tasa de alojamiento",
+	"Stolen / Damaged Items": "Artículos robados / dañados", "Misc": "Varios", "Allowance": "Bonificación",
+	"Discount": "Descuento", "Rate Adjustment": "Ajuste de la estancia",
+}
 
 # motivos de las notas de crédito (salen en el CFE)
 REASON_CLOSE = "Ajuste de la estancia al cerrar la cuenta"
 REASON_DOCUMENT = "Documento del huésped corregido"
+REASON_COMPANY = "Cambio de la empresa a la que se factura"
+REASON_STAY = "Cambio de la estancia"
 REASON_CHECK_IN_UNDONE = "Check-in anulado"
 REASON_VOID = "Factura anulada: {reason}"
 
@@ -29,14 +41,21 @@ NUMBER_MISSING = ("Falta el número del documento del huésped: escríbalo en el
                   "comprobante fiscal sale solo.")
 # lo que el check-in espera de recepción: el comprobante sale en cuanto esté
 WAITING_FOR_THE_DESK = (RESIDENCE_MISSING, NUMBER_MISSING)
-REDONE = "Se volvió a hacer con el documento corregido."
+REDONE = "Se volvió a hacer con los datos corregidos."
+# HR-460: la ficha de la empresa no guarda un RUT mal escrito (antes la factura salía a nombre del huésped, sin aviso)
+BAD_RUT = ("El RUT {rut} no es válido: revise los 12 números. Si la empresa no es uruguaya, deje el RUT vacío.")
 COPY_MISSING = ("Falta la copia del documento del huésped: sin ella no corresponde el IVA 0 de no residente.")
 POSTED_AT_OTHER_RATE = "El folio tiene {count} cargos con otro IVA que el del CFE: revíselos con Finanzas."
 
 # /facturas (HR-304)
 NOT_IN_CORE_YET = ("Este comprobante todavía no llegó al servicio de facturación: se podrá registrar cuando llegue (se "
                    "reintenta solo).")
-ALREADY_ISSUED = "Este comprobante ya está emitido: no hay nada que registrar."
+# HR-460: qué factura corrige cada nota de crédito
+CORRECTS = "Corrige: {title} {number}"
+CORRECTS_OF = "Corrige: {title} {number} del {date}"
+CORRECTS_PENDING = "Corrige: {title} {reference}, todavía sin registrar: haga y registre primero esa factura."
+CORRECTION_REASON = "Escriba por qué se corrige el número."
+NOT_BY_HAND = "El número de este comprobante no se registró a mano: no se puede cambiar aquí."
 TYPE_PENDING = "Comprobante (tipo por decidir)"
 # HR-346: core pidió partir el CFE (422 split_required): la fila queda así y salen sus partes, cada una con su número
 SPLIT_INTO = "Partido en {count} comprobantes: {types}."

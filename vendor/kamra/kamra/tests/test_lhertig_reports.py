@@ -72,6 +72,14 @@ class LhertigReportsTestCase(AuditTestCase):
 		self.assertAlmostEqual(self.deposit_net(folio), 0)
 		self.assertAlmostEqual(frappe.db.get_value("Reservation", res, "advance_paid"), 0)
 
+	def test_343_an_advance_given_back_in_part_moves_only_the_rest_on_arrival(self):
+		from kamra.ledger import transfer_advances_to_guest
+		res, folio = self.advance(100)
+		api.refund_folio_payment(folio, 40, "Bank Transfer", reason="UT partial")
+		self.assertAlmostEqual(transfer_advances_to_guest(res), 60)
+		self.assertAlmostEqual(self.deposit_net(folio), 0)
+		self.assertAlmostEqual(transfer_advances_to_guest(res), 0)
+
 	def test_344_a_naming_race_is_retried_not_a_500(self):
 		real_insert, raised = Document.insert, []
 

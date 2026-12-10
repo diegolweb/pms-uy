@@ -24,10 +24,11 @@ financial year); everywhere else on 1 January.
 from __future__ import annotations
 
 import frappe
-from frappe.utils import add_days, date_diff, flt, getdate
+from frappe.utils import add_days, flt, getdate
 
 from kamra.authz import require_perm
-from kamra.folio import NOT_VOIDED, STANDS_ON_ITS_DATE
+from kamra.folio import NOT_VOIDED, STANDS_ON_ITS_DATE, vouchers_by_night
+from kamra.reports import ROOM_REVENUE, available_rooms
 
 FOLIO_SKIP = ("Opening Balance", "Room Levy")
 FNB_TYPES = ("Food & Beverage",)
@@ -41,7 +42,7 @@ def _folio(property: str, start, end) -> dict:
 		  COUNT(DISTINCT CASE WHEN fc.charge_type = 'Room' AND """ + STANDS_ON_ITS_DATE + """ THEN
 		        CONCAT(COALESCE(fc.reservation, f.reservation), fc.posting_date) END)
 		        AS room_nights,
-		  COALESCE(SUM(CASE WHEN fc.charge_type IN ('Room', 'Discount')
+		  COALESCE(SUM(CASE WHEN fc.charge_type IN """ + ROOM_REVENUE + """
 		        THEN fc.amount END), 0) AS rooms,
 		  COALESCE(SUM(CASE WHEN fc.charge_type IN ('Meal Plan', 'Minibar')
 		        THEN fc.amount END), 0) AS meal_plan_minibar,
@@ -51,12 +52,15 @@ def _folio(property: str, start, end) -> dict:
 		        THEN fc.amount END), 0) AS beverage,
 		  COALESCE(SUM(CASE WHEN fc.charge_type = 'Allowance'
 		        THEN fc.amount END), 0) AS allowances,
-		  COALESCE(SUM(CASE WHEN fc.charge_type NOT IN ('Room', 'Discount', 'Meal Plan', 'Minibar', 'Allowance')
+		  COALESCE(SUM(CASE WHEN fc.charge_type NOT IN ('Room', 'Rate Adjustment', 'Discount', 'Meal Plan', 'Minibar', 'Allowance')
 		        AND fc.charge_type NOT IN %(fnb)s AND fc.charge_type NOT IN %(skip)s
 		        THEN fc.amount END), 0) AS other
 		""" + _FOLIO_FROM, {"p": property, "s": start, "e": end, "skip": FOLIO_SKIP,
 		                     "fnb": FNB_TYPES}, as_dict=True)[0]
-	return {k: flt(v) for k, v in row.items()}
+	out = {k: flt(v) for k, v in row.items()}
+	# what vouchers take off these nights, not the ones written down in these dates
+	out["rooms"] = round(out["rooms"] + sum(vouchers_by_night(property, start, end).values()), 6)
+	return out
 
 
 # outlet bills and banquets are counted from their own records, so the folio
@@ -83,7 +87,7 @@ def departments(property: str, start, end) -> list[dict]:
 	         ("Meal plans and minibar", p["meal_plan_minibar"])]
 	rows += frappe.db.sql(
 		"""SELECT fc.charge_type, SUM(fc.amount)""" + _FOLIO_FROM + """
-		  AND fc.charge_type NOT IN ('Room', 'Discount', 'Meal Plan', 'Minibar', 'Allowance')
+		  AND fc.charge_type NOT IN ('Room', 'Rate Adjustment', 'Discount', 'Meal Plan', 'Minibar', 'Allowance')
 		  AND fc.charge_type NOT IN %(fnb)s AND fc.charge_type NOT IN %(skip)s
 		GROUP BY fc.charge_type ORDER BY fc.charge_type""",
 		{"p": property, "s": start, "e": end, "skip": FOLIO_SKIP, "fnb": FNB_TYPES})
@@ -197,7 +201,7 @@ def _period(property: str, label: str, start, end, total_rooms: int) -> dict:
 	food = sum(o["food"] for o in outlets) + f["food"]
 	bev = sum(o["beverage"] for o in outlets) + f["beverage"]
 	nights = int(f["room_nights"])
-	available = total_rooms * (date_diff(end, start) + 1)
+	available = sum(available_rooms(property, start, end, total_rooms).values()) if total_rooms else 0
 	# discounts and allowances given after a charge (negative) get their own
 	# column: inside "other" they made it negative and hid the other income
 	total = (f["rooms"] + food + bev + banq["total"] + f["meal_plan_minibar"]

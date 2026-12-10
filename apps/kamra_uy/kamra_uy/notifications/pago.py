@@ -4,7 +4,7 @@ El fundador, el 03-12: «Si marco un pago a mano, quiero que se le envie un emai
 email. El email que se debe de enviar debe ser el mismo de confirmación de la reserva, indicando que el pago ya fue
 realizado.» Y, a sus dos preguntas, el mismo día: también las reservas de Booking y las OTAS cuando el hotel le cobra al
 huésped (C-1, `Reservation.ota_collect == "Hotel"`; nunca con la tarjeta virtual ni cuando cobra la plataforma: ahí el
-huésped no nos pagó a nosotros), y también los pagos que no son a mano: el enlace de Mercado Pago y la tarjeta de la web
+huésped no nos pagó a nosotros; HR-466: por nuestro enlace sí, y ese pago lleva su correo venga de donde venga), y también los pagos que no son a mano: el enlace de Mercado Pago y la tarjeta de la web
 sobre una reserva que ya estaba confirmada (C-2, el aviso `payment.approved` de core: kamra_uy.payments.webhook._apply).
 
 Por qué un envoltorio. «A mano» es lo que recepción registra en Kamra: `kamra.api.record_advance` (el panel «Pago de la
@@ -44,6 +44,7 @@ from frappe.utils import flt
 from kamra_uy.notifications import confirmation
 
 PAGO_FLAG = "kamra_uy_pago_a_mano"  # frappe.flags[PAGO_FLAG]: set de nombres de reserva con un pago a mano en curso
+MOSTRADOR_FLAG = "kamra_uy_llega_sin_reserva"
 COBROS = ("Payment", "Advance")  # lo recibido para la estadía (receipts.model.MONEY_IN); la garantía, fuera
 LOG_TITLE = confirmation.PAGO_LOG_TITLE
 # HR-427: el «antes» con que el aviso de core pide el correo de un enlace pagado con el huésped alojado (no es un estado)
@@ -89,6 +90,45 @@ def add_folio_payment(folio: str, mode: str, amount: float, **kwargs) -> dict:
 	return out
 
 
+@frappe.whitelist(methods=["POST"])
+def walk_in(property: str, **kwargs) -> dict:
+	"""`kamra.api.walk_in` (llega sin reserva) y, con todo asentado, su correo (HR-454). Kamra la crea confirmada y cobra
+	después, por dentro: la confirmación salía sin «Pagado» y sin el recibo."""
+	from kamra import api
+
+	frappe.flags[MOSTRADOR_FLAG] = True
+	try:
+		out = frappe.call(api.walk_in, property=property, **kwargs)
+	finally:
+		frappe.flags[MOSTRADOR_FLAG] = False
+	if not out.get("idempotent_replay"):
+		fila = _fila(out.get("folio"), None, ultima_de="Advance") if flt(out.get("paid")) > 0 else None
+		_sin_frenar(out["reservation"], lambda: _del_mostrador(out["reservation"], fila))
+	return out
+
+
+def en_el_mostrador() -> bool:
+	"""Si se está dando entrada a quien llega sin reserva: el gancho de la reserva no manda nada (`_del_mostrador`)."""
+	return bool(frappe.flags.get(MOSTRADOR_FLAG))
+
+
+def _del_mostrador(reservation: str, fila: str | None) -> str | None:
+	res = frappe.get_doc("Reservation", reservation)
+	if confirmation.de_plataforma(res) or res.status not in ("Confirmed", ALOJADO):
+		return None  # la de plataforma tecleada en el mostrador: su copia al hotel salió al crearla, como siempre
+	antes = "Held"  # nace confirmada aquí: para las reglas, pasa a confirmarse ahora
+	hotel = _copia_al_hotel(res, antes)
+	if fila:
+		que = _al_huesped(res, antes, fila)
+	else:
+		que = None
+		if confirmation.texts.BORRADORES_OK and not confirmation._quiet() and confirmation.send(res):
+			que = "confirmacion"
+	if hotel:
+		confirmation.send_to_the_hotel(res)
+	return que
+
+
 def _fila(folio: str | None, idempotency_key: str | None, ultima_de: str | None = None) -> str | None:
 	"""La línea que acaba de asentar el pago: la de su `idempotency_key` (Kamra no deja dos con la misma en un folio); sin
 	clave, la última de `ultima_de` del folio."""
@@ -128,13 +168,17 @@ def a_mano(reservation: str) -> bool:
 # --- la decisión ---------------------------------------------------------------------------------------------------
 
 
-def tras_pago(reservation: str, antes: str | None, fila: str | None) -> str | None:
+def tras_pago(reservation: str, antes: str | None, fila: str | None, por_enlace: bool = False) -> str | None:
 	"""El correo del pago `fila` de `reservation`, que antes del pago estaba en `antes`: «confirmacion», «pago» o None
 	(no sale ninguno, por una de las reglas de abajo, o no pudo salir: Error Log). Nunca lanza: el pago ya está
-	asentado y no se deshace por su correo."""
+	asentado y no se deshace por su correo. `por_enlace`: lo pagó el huésped con nuestro enlace (el aviso de core)."""
+	return _sin_frenar(reservation, lambda: _decide(reservation, antes, fila, por_enlace))
+
+
+def _sin_frenar(reservation: str, decide) -> str | None:
 	frappe.db.savepoint(_SAVEPOINT)
 	try:
-		que = _decide(reservation, antes, fila)
+		que = decide()
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
@@ -145,17 +189,17 @@ def tras_pago(reservation: str, antes: str | None, fila: str | None) -> str | No
 	return que
 
 
-def _decide(reservation: str, antes: str | None, fila: str | None) -> str | None:
+def _decide(reservation: str, antes: str | None, fila: str | None, por_enlace: bool = False) -> str | None:
 	res = frappe.get_doc("Reservation", reservation)
 	if antes == ENLACE_ALOJADO:
 		# HR-427: el enlace pagado durante la estancia: el «pago» con su recibo, sin copia al hotel (no es reserva nueva)
-		return _al_huesped(res, antes, fila) if res.status == ALOJADO else None
+		return _al_huesped(res, antes, fila, por_enlace) if res.status == ALOJADO else None
 	if res.status != "Confirmed":
 		return None  # D-S413-4: solo antes de la llegada; un pago que no confirma (desde el folio de una Held), nada
 	# HR-408 (D-S413-10): la copia al hotel, con su regla de siempre y sin depender del correo del huésped; leída antes
 	# de enviar nada (la confirmación marca la reserva)
 	hotel = _copia_al_hotel(res, antes)
-	que = _al_huesped(res, antes, fila)
+	que = _al_huesped(res, antes, fila, por_enlace)
 	if hotel:
 		confirmation.send_to_the_hotel(res)
 	return que
@@ -174,7 +218,7 @@ def _copia_al_hotel(res, antes: str | None) -> bool:
 	return res.get("source") in confirmation.RECEPCION and bool(confirmation.texts.BORRADORES_OK)
 
 
-def _al_huesped(res, antes: str | None, fila: str | None) -> str | None:
+def _al_huesped(res, antes: str | None, fila: str | None, por_enlace: bool = False) -> str | None:
 	"""El correo del huésped por el pago `fila` (§3 del kickoff, en este orden): cada `return None` es una regla."""
 	if not fila or confirmation._quiet():
 		return None  # sin línea nueva, o la carga de la planilla y las instalaciones (`kamra_uy_sin_correo_al_huesped`)
@@ -182,8 +226,10 @@ def _al_huesped(res, antes: str | None, fila: str | None) -> str | None:
 	if not linea or linea.payment_kind not in COBROS or flt(linea.amount) <= 0:
 		return None  # S9/S10: la garantía o una devolución no son un pago de la estadía
 	plataforma = confirmation.de_plataforma(res)
-	if plataforma and res.get("ota_collect") != "Hotel":
-		return None  # S17: la tarjeta virtual de la plataforma o lo que cobró la plataforma: el huésped no nos pagó
+	if plataforma and res.get("ota_collect") != "Hotel" and not por_enlace:
+		# S17: la tarjeta virtual de la plataforma o lo que cobró la plataforma: el huésped no nos pagó (HR-466, D-HR-129: por
+		# nuestro enlace sí, y la página le promete el recibo)
+		return None
 	if not confirmation.destinatario(res)[0]:
 		return None  # S14: sin correo, a nadie (HR-427: el de quien pagó el enlace, si lo escribió en la página)
 	if plataforma or antes == ENLACE_ALOJADO:
@@ -199,24 +245,25 @@ def _al_huesped(res, antes: str | None, fila: str | None) -> str | None:
 
 
 def pagado(reservation: str) -> float:
-	"""Lo recibido para la estadía de `reservation`: sus líneas Payment y Advance de todos sus folios, menos las
-	devoluciones de esas líneas (receipts.model.refunded_payment). La garantía y lo que se le devuelve, fuera. En una
-	reserva web coincide con `advance_paid`; un pago por el folio, que Kamra no suma a `advance_paid`, también cuenta."""
-	from kamra_uy.receipts import model
+	"""Lo recibido para la estadía de `reservation`: sus líneas Payment y Advance de sus folios (no el del grupo), menos
+	toda devolución, diga o no qué pago devuelve (M-4). La garantía y lo que se le devuelve, fuera. En una
+	reserva web coincide con `advance_paid`; un pago por el folio de una ya confirmada, que Kamra no suma a
+	`advance_paid`, también cuenta (el de una en «Pago pendiente» sí lo suma: HR-452)."""
+	from kamra.deposit import REFUND_REASON
+	from kamra.folio import ADVANCE_FROM, ADVANCE_TO
 
-	folios = frappe.get_all("Folio", filters={"reservation": reservation}, pluck="name")
+	# HR-454: la cuenta común de un grupo cuelga de la reserva principal y lo suyo es de todas las habitaciones
+	folios = frappe.get_all("Folio", filters={"reservation": reservation, "folio_type": ["!=", "Group"]}, pluck="name")
 	if not folios:
 		return 0.0
 	filas = frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": ["in", folios]},
 	                       fields=["name", "payment_kind", "amount", "reference", "refund_of"])
-	cobros = [f for f in filas if f.payment_kind in COBROS]
-	nombres = {f.name for f in cobros}
-	referencias = {f.reference for f in cobros if f.reference}
-	total = sum(flt(f.amount) for f in cobros)
+	# lo que se pasó a la cuenta que lleva las noches (kamra.folio._move_advance) no es otro cobro ni una devolución
+	filas = [f for f in filas if not (f.reference or "").startswith((ADVANCE_FROM, ADVANCE_TO))]
+	fianzas = {f.name for f in filas if f.payment_kind == "Security Deposit"}
+	total = 0.0
 	for f in filas:
-		if f.payment_kind != "Refund":
-			continue
-		target = model.refunded_payment(f.refund_of, f.reference)
-		if target and target[1] in (nombres if target[0] == "row" else referencias):
+		de_fianza = f.refund_of in fianzas or (f.reference or "").startswith(REFUND_REASON)
+		if f.payment_kind in COBROS or (f.payment_kind == "Refund" and not de_fianza):
 			total += flt(f.amount)  # la devolución es negativa
 	return round(total, 2)

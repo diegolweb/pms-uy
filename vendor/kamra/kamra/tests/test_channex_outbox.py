@@ -1010,6 +1010,28 @@ class ChannexAriTriggersTestCase(_AriWorkerMixin, IntegrationTestCase):
 		               "date_to": day(6), "availability": 7}, self.fake.posts("availability")[0])
 		self.assertTrue(frappe.db.get_value("Channel Manager Connection", self.conn.name, "last_full_sync"))
 
+	def test_days_beyond_the_window_go_out_when_they_enter_it(self):
+		"""HR-451: Channex answers "success" to a day past the 500 it keeps and
+		drops it, so a season saved that far ahead is not recorded as sent."""
+		with patch("kamra.channel_ari._plan_night_rate", side_effect=self.priced):
+			self.baseline(self.ari.ARI_HORIZON_DAYS)
+			frappe.get_doc({"doctype": "Season", "property": self.property, "season_name": "Far ahead",
+				"room_type": self.double, "start_date": day(490), "end_date": day(520), "adjustment_type": "Percent",
+				"adjustment_value": 10, "minimum_nights": 3}).insert(ignore_permissions=True)
+			self.flush()
+			sent = self.fake.posts("restrictions")[-1]
+			self.assertEqual({v.get("date_to") or v["date"] for v in sent}, {day(499)})
+			state = json.loads(frappe.db.get_value(
+				"Channel ARI State", f"{self.conn.name}|restrictions|rp-double-bb", "sent_values"))
+			self.assertEqual(max(state), day(499))
+			self.tick(3600)
+			with patch.object(self.ari, "nowdate", return_value=day(5)):
+				self.ari.nightly_sweep()
+				self.flush()
+			new = [v for v in self.fake.posts("restrictions")[-1] if v["rate_plan_id"] == "rp-double-bb"]
+			self.assertEqual([(v["date"], v["min_stay_through"], "rate" in v) for v in new],
+			                 [(day(n), 3, True) for n in range(500, 505)])
+
 	def test_a_second_full_sync_within_24h_asks_first(self):
 		from kamra.channel_ari import request_full_sync
 		with patch("kamra.channel_ari._plan_night_rate", side_effect=self.priced):

@@ -207,9 +207,9 @@ const stay = (key: string, ask: string, pick: (s: Snapshot) => Choice[]): Step =
 
 const inHouse = (s: Snapshot) =>
   s.in_house.map((r) =>
-    guestChoice(r, [roomOf(r, s), Number(r.balance_due) > 0
+    guestChoice(r, [roomOf(r, s), ...(r.balance_due == null ? [] : [Number(r.balance_due) > 0
       ? translate("{amount} due", { amount: money(Number(r.balance_due)) })
-      : translate("Nothing due")].join(" · ")))
+      : translate("Nothing due")])].join(" · ")))
 
 const arriving = (s: Snapshot) =>
   s.arrivals.map((r) =>

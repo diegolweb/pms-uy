@@ -39,6 +39,23 @@ FIELDS = {
 }
 
 
+# HR-465: los mismos dos, en la ficha de «Empresas» de Kamra (`uruguay.company_fields`), que no pinta los campos propios
+FORM = [
+	{"field": CONSTANCIA, "type": "file",
+	 "labels": {"es": "Constancia del MINTUR (agencia de viajes)", "pt": "Certificado do MINTUR (agência de viagens)",
+	            "en": "MINTUR certificate (travel agency)"},
+	 "hints": {"es": "Solo para una agencia de viajes inscripta en el MINTUR. Con la constancia y su fecha no paga IVA "
+	                 "fuera de la temporada alta; sin las dos, paga como cualquier empresa.",
+	           "pt": "Só para uma agência de viagens inscrita no MINTUR. Com o certificado e a data dele, não paga IVA "
+	                 "fora da alta temporada; sem os dois, paga como qualquer empresa.",
+	           "en": "Only for a travel agency registered with MINTUR. With the certificate and its date it pays no VAT "
+	                 "outside the high season; without both it pays as any company."}},
+	{"field": VALID_UNTIL, "type": "date",
+	 "labels": {"es": "Constancia del MINTUR vigente hasta", "pt": "Certificado do MINTUR válido até",
+	            "en": "MINTUR certificate valid until"}},
+]
+
+
 def ensure_fields() -> None:
 	"""Crea o pone al día los dos campos de la Corporate Account (after_install, after_migrate). Idempotente."""
 	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields

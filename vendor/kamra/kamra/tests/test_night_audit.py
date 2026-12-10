@@ -861,7 +861,7 @@ class NoShowPolicyTestCase(AuditTestCase):
 		self.assertEqual([self.status(r) for r in (paid, unpaid, part, one_night, late)],
 		                 ["Confirmed", "No Show", "No Show", "No Show", "Confirmed"])
 		# still expected today, and its nights are still taken
-		self.at(TODAY, "kamra.api", "kamra.checkin", "kamra.ledger", "kamra.payments")
+		self.at(TODAY, "kamra.api", "kamra.checkin", "kamra.ledger")
 		arrivals = [r.name for r in api.front_desk_snapshot(PROP_A)["arrivals"]]
 		self.assertIn(paid.name, arrivals)
 		# one comes that day: in, and the bill is the stay they paid
@@ -1360,6 +1360,7 @@ class NightAuditChecklistTestCase(AuditTestCase):
 		ota = make_reservation(PROP_A, self.rt, YESTERDAY, d(1),
 		                       source="OTA", channel="Booking.com")
 		late = make_reservation(PROP_A, self.rt, YESTERDAY, d(1), late_arrival=1)
+		folio_mod.audit_clock.return_value = at_time(TODAY, "03:00")  # its own time
 		c = self.checks()["arrivals_pending"]
 		self.assertEqual(c["severity"], "warn")
 		rows = {i["reservation"]: i for i in c["items"]}
@@ -1377,6 +1378,80 @@ class NightAuditChecklistTestCase(AuditTestCase):
 		self.run_manual()
 		self.assertEqual(frappe.db.get_value("Reservation", due.name, "status"), "No Show")
 		self.assertEqual(frappe.db.get_value("Reservation", late.name, "status"), "Confirmed")
+
+	# closing by hand before the automatic audit's time, guests still to arrive
+
+	def early(self):
+		folio_mod.audit_clock.return_value = at_time(YESTERDAY, "16:00")
+		return [make_reservation(PROP_A, self.rt, YESTERDAY, d(1)) for _ in range(2)]
+
+	def as_user(self, *roles):
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		user = f"ut-eod-{frappe.scrub(roles[0])}@example.com"
+		ensure_user(user, list(roles))
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- test fixture
+
+	def statuses(self, stays):
+		return {frappe.db.get_value("Reservation", r.name, "status") for r in stays}
+
+	def test_the_desk_cannot_close_before_time_with_guests_still_to_arrive(self):
+		from kamra import night_audit
+		stays = self.early()
+		self.as_user("Front Desk")
+		c = self.checks()["arrivals_pending"]
+		self.assertEqual((c["severity"], c["early"]),
+		                 ("block", {"no_shows": 2, "closes_at": "03:00", "may_override": 0}))
+		for close in (self.run_manual,
+		              lambda: self.run_manual(acknowledge=["arrivals_pending"], note="They are not coming"),
+		              lambda: night_audit.eod_acknowledge(PROP_A, "arrivals_pending", "They are not coming")):
+			with self.assertRaises(frappe.ValidationError):
+				close()
+		self.assertEqual(self.statuses(stays), {"Confirmed"})
+		self.assertEqual({r["property"]: r for r in night_audit.eod_overview()}[PROP_A]["blocker_keys"],
+		                 ["arrivals_pending"])
+
+	def test_nor_with_one_kept_a_day_more(self):  # HR-452
+		folio_mod.audit_clock.return_value = at_time(YESTERDAY, "16:00")
+		kept = make_reservation(PROP_A, self.rt, d(-2), d(1))  # due the day before, paid and still expected
+		self.as_user("Front Desk")
+		self.assertEqual(self.checks()["arrivals_pending"]["severity"], "block")
+		with self.assertRaises(frappe.ValidationError):
+			self.run_manual(acknowledge=["arrivals_pending"], note="They are not coming")
+		self.assertEqual(self.statuses([kept]), {"Confirmed"})
+
+	def test_the_administration_can_with_a_reason_and_the_desk_not_on_its_behalf(self):
+		from kamra import night_audit
+		stays = self.early()
+		self.as_user("Hotel Admin")
+		with self.assertRaises(frappe.ValidationError):
+			self.run_manual()
+		night_audit.eod_acknowledge(PROP_A, "arrivals_pending", "The road is closed until tomorrow")
+		self.as_user("Front Desk")
+		with self.assertRaises(frappe.ValidationError):
+			self.run_manual()
+		self.as_user("Hotel Admin")
+		self.assertEqual(self.run_manual()["no_shows_flagged"], 2)
+		self.assertEqual(self.statuses(stays), {"No Show"})
+
+	def test_the_automatic_audit_and_the_desk_after_its_time_close_as_ever(self):
+		stays = self.early()
+		folio_mod.audit_clock.return_value = at_time(TODAY, "03:00")
+		self.as_user("Front Desk")
+		self.assertEqual(self.checks()["arrivals_pending"]["severity"], "warn")
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		out = folio_mod.run_night_audit(PROP_A, mode="scheduled")
+		self.assertEqual((out["status"], out["no_shows_flagged"]), ("Completed", 2))
+		self.assertEqual(self.statuses(stays), {"No Show"})
+
+	def test_guests_due_later_that_night_or_an_audit_only_by_hand_do_not_block(self):
+		for stay in self.early():
+			frappe.db.set_value("Reservation", stay.name, "late_arrival", 1)
+		self.assertEqual(self.checks()["arrivals_pending"]["severity"], "warn")
+		make_reservation(PROP_A, self.rt, YESTERDAY, d(1))
+		self.assertEqual(self.checks()["arrivals_pending"]["severity"], "block")
+		self.setting("night_audit_auto", 0)
+		self.assertEqual(self.checks()["arrivals_pending"]["severity"], "warn")
 
 	def test_rate_variance_flags_a_room_night_off_the_booked_rate(self):
 		from kamra.folio import post_room_night, save_folios
@@ -1488,6 +1563,7 @@ class NightAuditChecklistTestCase(AuditTestCase):
 		from kamra import night_audit
 		res = self.in_house()
 		ns = make_reservation(PROP_A, self.rt, YESTERDAY, d(1))
+		folio_mod.audit_clock.return_value = at_time(TODAY, "03:00")
 		out = self.run_manual()
 		pack = night_audit.night_audit_pack(out["audit"])
 		self.assertTrue(pack["has_pack"])

@@ -20,10 +20,14 @@ import { pickDefaultRoomType } from "../lib/bookingDefaults"
 import { freeCounts, saleState, sellableRooms, type RoomSales } from "../lib/roomsToSell"
 import { Button } from "./ui/button"
 import { TimeSelect } from "./TimeSelect"
-import { cur, useLocale, fmtAmount } from "../lib/money"
+import { cur, likelyNationality, useLocale, fmtAmount } from "../lib/money"
+import NationalityInput from "./NationalityInput"
+import NationalityList from "./NationalityList"
 import { isEmailComplete } from "../lib/email"
+import { bareFeeText, feeText } from "../lib/feeText"
 import { isPhoneComplete } from "../lib/phone"
-import { nightsBetween, parseDate, shiftDate } from "../lib/stay"
+import { listResource } from "../lib/resource"
+import { hotelToday, nightsBetween, parseDate, shiftDate } from "../lib/stay"
 import { typedNights, type NightPrice } from "../lib/nightPrices"
 import PhoneInput from "./PhoneInput"
 import { CountInput } from "./CountInput"
@@ -103,13 +107,6 @@ interface WalkInResult {
   checked_in?: 0 | 1
 }
 
-function todayLocal() {
-  const d = new Date()
-  const m = `${d.getMonth() + 1}`.padStart(2, "0")
-  const day = `${d.getDate()}`.padStart(2, "0")
-  return `${d.getFullYear()}-${m}-${day}`
-}
-
 const inr = (n: number) =>
   fmtAmount(n)
 
@@ -142,11 +139,17 @@ export function BookingDialog(props: {
     room: string | null
     waitlist?: boolean
     walkIn?: WalkInResult
+    /** several rooms: what was asked, what was booked and why the rest was not */
+    group?: { asked: number; booked: number; reasons: string[]; rooms: string[] | null }
     /** a single booking: take the deposit right here (#114) */
     deposit?: DepositState
   } | null>(
     null,
   )
+  /** rooms asked for and not booked */
+  const shortBy = done?.group ? done.group.asked - done.group.booked : 0
+  const groupRooms = (g: { booked: number; rooms: string[] | null }) =>
+    !g.rooms ? "-" : [...g.rooms, ...(g.rooms.length < g.booked ? [t("Unassigned")] : [])].join(", ")
   /** a deferred walk-in: the guided check-in is open for it */
   const [guidedCheckIn, setGuidedCheckIn] = useState<string | null>(null)
   const [walkInCheckedIn, setWalkInCheckedIn] = useState(false)
@@ -168,7 +171,7 @@ export function BookingDialog(props: {
     // where the guest lives, where the country taxes by it: "" not asked yet
     tax_resident: "" as "" | "1" | "0",
     room_type: props.initial.room_type ?? "",
-    check_in_date: props.initial.date ?? todayLocal(),
+    check_in_date: props.initial.date ?? hotelToday(),
     nights: props.initial.stays ?? 1,
     adults: props.initial.adults ?? 2,
     children: props.initial.children ?? 0,
@@ -256,13 +259,15 @@ export function BookingDialog(props: {
         }
       : null,
   )
-  // the email in the form came from the profile, nobody typed it: it leaves
-  // with the profile, or another person's booking would be mailed there
+  // the email and the phone in the form came from the profile, nobody typed
+  // them: they leave with it, or another person's booking would be sent there
   const [profileEmail, setProfileEmail] = useState(!!props.initial.guest && !!props.initial.email)
+  const [profilePhone, setProfilePhone] = useState(!!props.initial.guest && !!props.initial.phone)
   const detachProfile = () => {
     setProfile(null)
-    if (profileEmail) setForm((f) => ({ ...f, email: "" }))
+    setForm((f) => ({ ...f, email: profileEmail ? "" : f.email, phone: profilePhone ? "" : f.phone }))
     setProfileEmail(false)
+    setProfilePhone(false)
   }
   const [hits, setHits] = useState<GuestHit[]>([])
   // blacklist check for the profile this booking will attach to - asked of
@@ -342,7 +347,7 @@ export function BookingDialog(props: {
       pay_mode: loc.payment_modes.includes(w.pay_mode)
         ? w.pay_mode
         : (loc.payment_modes[0] ?? "Cash"),
-      nationality: w.nationality || loc.default_nationality,
+      nationality: w.nationality || likelyNationality(loc),
     }))
   }, [loc])
   // until the desk edits the amount, it tracks the live total
@@ -352,7 +357,7 @@ export function BookingDialog(props: {
     setWalkIn(on)
     setError(null)
     if (on) {
-      setForm((f) => ({ ...f, check_in_date: todayLocal() }))
+      setForm((f) => ({ ...f, check_in_date: hotelToday() }))
       setMoreRooms([])
       setGroupName("")
       setAddonQty({})
@@ -414,10 +419,13 @@ export function BookingDialog(props: {
   const autoRoomType = useRef(!props.initial.room_type)
 
   useEffect(() => {
+    const before = hotelToday()
     getBookingOptions().then((o) => {
       setOptions(o)
       setForm((f) => ({
         ...f,
+        // past midnight the hotel may still be selling last night
+        check_in_date: !props.initial.date && f.check_in_date === before ? hotelToday() : f.check_in_date,
         meal_plan: o.meal_plans.find((m) => m.is_default)?.name ?? "",
       }))
     })
@@ -439,7 +447,7 @@ export function BookingDialog(props: {
 
   // a new booking cannot start in the past - the input's `min` is advisory
   // only (typed and pasted values bypass it), so gate the submit too
-  const pastCheckIn = !!form.check_in_date && form.check_in_date < todayLocal()
+  const pastCheckIn = !!form.check_in_date && form.check_in_date < hotelToday()
 
   // a date typed key by key is empty, or a year like 0002, until the year is
   // complete: leave check-out empty and hold quotes and submit until then
@@ -695,18 +703,22 @@ export function BookingDialog(props: {
     return (e as Error).message
   }
 
+  /** The tax question, where the country asks it: without the answer there is no price. */
+  function residenceAsked() {
+    if (!loc.asks_residence || form.tax_resident) return true
+    const country = options?.property?.country ?? ""
+    setError(
+      loc.residence_basis === "document"
+        ? t("Ask whether the guest's ID document is from {country}: the tax on the booking depends on it.", {
+            country,
+          })
+        : t("Ask whether the guest lives in {country}: the tax on the booking depends on it.", { country }),
+    )
+    return false
+  }
+
   async function submit(waitlist = false) {
-    if (loc.asks_residence && !form.tax_resident) {
-      const country = options?.property?.country ?? ""
-      setError(
-        loc.residence_basis === "document"
-          ? t("Ask whether the guest's ID document is from {country}: the tax on the booking depends on it.", {
-              country,
-            })
-          : t("Ask whether the guest lives in {country}: the tax on the booking depends on it.", { country }),
-      )
-      return
-    }
+    if (!residenceAsked()) return
     setBusy(true)
     setError(null)
     try {
@@ -770,7 +782,7 @@ export function BookingDialog(props: {
         }>("kamra.api.create_group_booking", {
           property: getCurrentProperty(),
           group_name:
-            groupName.trim() || `${form.guest_name} · ${roomCount} rooms`,
+            groupName.trim() || `${form.guest_name} · ${t("{n} rooms", { n: roomCount })}`,
           check_in_date: form.check_in_date,
           check_out_date: checkOut,
           rooms,
@@ -786,14 +798,21 @@ export function BookingDialog(props: {
           },
           ...viaArgs,
         })
-        if (out.skipped.length > 0) {
-          setError(
-            translate("Booked {v0} of {v1} rooms - ", { v0: String(out.created.length), v1: String(roomCount) }) +
-              out.skipped.map((s) => s.reason).join("; "),
-          )
-          if (out.created.length === 0) return
-        }
-        setDone({ ref: out.group_booking, room: null })
+        const made = await listResource("Reservation", {
+          fields: ["name", "room"],
+          filters: [["group_booking", "=", out.group_booking]],
+          orderBy: "name asc",
+        }).catch(() => null)
+        setDone({
+          ref: out.group_booking,
+          room: null,
+          group: {
+            asked: roomCount,
+            booked: out.created.length,
+            reasons: [...new Set(out.skipped.map((s) => s.reason))],
+            rooms: made?.flatMap((r) => (r.room ? [String(r.room).split("-").pop() ?? ""] : [])) ?? null,
+          },
+        })
         props.onBooked()
         return
       }
@@ -886,6 +905,7 @@ export function BookingDialog(props: {
   )
 
   async function submitWalkIn() {
+    if (!residenceAsked()) return
     setBusy(true)
     setError(null)
     try {
@@ -915,6 +935,7 @@ export function BookingDialog(props: {
         id_type: walk.id_type || undefined,
         id_number: walk.id_number.trim() || undefined,
         nationality: walk.nationality.trim() || undefined,
+        tax_resident: form.tax_resident || undefined,
         payment_mode: amount > 0 ? walk.pay_mode : undefined,
         payment_amount: amount,
         payment_reference: walk.pay_reference.trim() || undefined,
@@ -961,22 +982,26 @@ export function BookingDialog(props: {
   // the advance each room's dates ask for, priced by the server
   const advanceNow = quote
     ? (quote.advance?.amount ?? 0) +
-      moreQuotes.reduce((s, q) => s + (q?.advance?.amount ?? 0), 0)
+      moreQuotes.reduce((s, q, i) => s + (q?.advance?.amount ?? 0) * (moreRooms[i]?.count ?? 1), 0)
     : 0
   // each room's own advance (server amounts): one % for all reads as one
   // figure, mixed ones are listed per room
   const advanceRooms = quote
     ? [
-        { room_type: form.room_type, advance: quote.advance },
-        ...moreRooms.map((r, i) => ({ room_type: r.room_type, advance: moreQuotes[i]?.advance })),
+        { room_type: form.room_type, advance: quote.advance, count: 1 },
+        ...moreRooms.map((r, i) => ({ room_type: r.room_type, advance: moreQuotes[i]?.advance, count: r.count ?? 1 })),
       ].map((r) => ({
         name: options?.room_types.find((x) => x.name === r.room_type)?.room_type_name ?? r.room_type,
         percent: r.advance?.percent ?? 0,
-        amount: r.advance?.amount ?? 0,
+        amount: (r.advance?.amount ?? 0) * r.count,
       }))
     : []
   const advancePercents = new Set(advanceRooms.map((r) => r.percent))
 
+  // the site sold it without the tax a guest who lives here pays: it is added to the booking
+  const otaTax = otaTotal > 0 && loc.asks_residence && form.tax_resident === "1" && quote && quote.amount_before_tax > 0
+    ? Math.round(otaTotal * (quote.tax_amount / quote.amount_before_tax) * 100) / 100
+    : 0
   const grandTotal = (() => {
     if (!quote) return 0
     const addonsGross = Object.entries(addonQty).reduce((s, [n, q]) => {
@@ -986,7 +1011,7 @@ export function BookingDialog(props: {
     // the OTA's sold price covers every room of the booking
     return (
       (otaTotal > 0
-        ? otaTotal
+        ? otaTotal + otaTax
         : quote.amount_after_tax +
           moreQuotes.reduce(
             (s, q, i) =>
@@ -1036,12 +1061,12 @@ export function BookingDialog(props: {
       })
     if (!c.free_now)
       return t("Non-refundable from now: {fee} is charged on cancellation.", {
-        fee: c.fee_label,
+        fee: feeText(c.fee_basis),
       })
     if (c.free_until)
       return t("Free cancellation until {date}; after that {fee} is charged.", {
         date: c.free_until,
-        fee: c.fee_label,
+        fee: feeText(c.fee_basis),
       })
     return t("Free cancellation.")
   })()
@@ -1067,8 +1092,8 @@ export function BookingDialog(props: {
       <div
         className="absolute inset-y-0 right-0 flex h-full w-full flex-col bg-white shadow-2xl animate-sheet-in md:w-2/3"
       >
-        <header className="flex shrink-0 items-center justify-between gap-4 border-b border-zinc-200 px-6 py-4 md:px-8">
-          <div className="min-w-0">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-zinc-200 px-6 py-4 sm:flex-nowrap md:px-8">
+          <div className="min-w-0 flex-1 max-sm:basis-2/3">
             <h2 className="text-xl font-semibold tracking-tight text-zinc-900">
               {walkIn ? t("Walk-in") : t("New booking")}
             </h2>
@@ -1090,7 +1115,7 @@ export function BookingDialog(props: {
             <div
               role="radiogroup"
               aria-label={t("Booking mode")}
-              className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-100 p-0.5 text-sm font-medium"
+              className="ml-auto inline-flex shrink-0 rounded-lg bg-zinc-100 max-sm:order-last max-sm:ml-0 p-0.5 text-sm font-medium"
             >
               {[
                 { on: false, label: t("Reservation") },
@@ -1147,12 +1172,30 @@ export function BookingDialog(props: {
                 </p>
               </div>
             ) : (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-4 text-emerald-800">
+              <div
+                className={
+                  "rounded-xl border px-5 py-4 " +
+                  (shortBy > 0
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-800")
+                }
+              >
                 <p className="text-lg font-semibold">{t("Booked · {ref}", { ref: done.ref })}</p>
+                {done.group && shortBy > 0 && (
+                  <p className="mt-1 text-sm font-semibold" role="alert">
+                    {t("Booked {v0} of {v1} rooms - ", {
+                      v0: String(done.group.booked),
+                      v1: String(done.group.asked),
+                    })}
+                    {done.group.reasons.join("; ")}
+                  </p>
+                )}
                 <p className="mt-1 text-sm">
                   {done.room
                     ? t("Room {n} assigned.", { n: done.room.split("-").pop() ?? "" })
-                    : t("No room auto-assigned - pick one from Reservations.")}{" "}
+                    : done.group && (!done.group.rooms || done.group.rooms.length >= done.group.booked)
+                      ? ""
+                      : t("No room auto-assigned - pick one from Reservations.")}{" "}
                   {t("Find it under Arrivals on the stay date.")}
                 </p>
               </div>
@@ -1178,12 +1221,12 @@ export function BookingDialog(props: {
                 <span className="text-right font-medium">
                   {done.room
                     ? (done.room.split("-").pop() ?? done.room)
-                    : t("Unassigned")}
+                    : done.group
+                      ? groupRooms(done.group)
+                      : t("Unassigned")}
                   <span className="mt-0.5 block text-xs font-normal text-zinc-500">
                     {roomTypeName || form.room_type}
-                    {moreRooms.length > 0
-                      ? ` · ${1 + moreRooms.reduce((s, r) => s + r.count, 0)} ${t("Rooms")}`
-                      : ""}
+                    {done.group ? ` · ${t("{n} rooms", { n: done.group.booked })}` : ""}
                   </span>
                 </span>
               </div>
@@ -1300,11 +1343,12 @@ export function BookingDialog(props: {
                                   setForm((f) => ({
                                     ...f,
                                     guest_name: h.full_name,
-                                    phone: h.phone ?? f.phone,
-                                    // never the email of a profile picked before
+                                    // never the phone or email of a profile picked before
+                                    phone: h.phone || (profilePhone ? "" : f.phone),
                                     email: h.email || (profileEmail ? "" : f.email),
                                   }))
                                   setProfileEmail(!!h.email)
+                                  setProfilePhone(!!h.phone)
                                 }}
                               >
                                 <span className="font-medium">{h.full_name}</span>
@@ -1347,7 +1391,10 @@ export function BookingDialog(props: {
                     <PhoneInput
                       value={form.phone}
                       country={options?.property?.country}
-                      onChange={(v) => set("phone", v)}
+                      onChange={(v) => {
+                        setProfilePhone(false)
+                        set("phone", v)
+                      }}
                     />
                   </Field>
                   <div className="sm:col-span-2">
@@ -1373,7 +1420,7 @@ export function BookingDialog(props: {
                     </Field>
                   </div>
                 </div>
-                {loc.asks_residence && !walkIn && (
+                {loc.asks_residence && (
                   <Field
                     label={
                       loc.residence_basis === "document"
@@ -1537,11 +1584,13 @@ export function BookingDialog(props: {
                       )}
                     </Field>
                     <Field label={t("Nationality")}>
-                      <input
+                      <NationalityInput
                         className={inputCls}
                         value={walk.nationality}
-                        onChange={(e) => setW("nationality", e.target.value)}
+                        list="walkin-nationalities"
+                        onChange={(nationality) => setW("nationality", nationality)}
                       />
+                      <NationalityList id="walkin-nationalities" />
                     </Field>
                   </div>
                 )}
@@ -1668,12 +1717,13 @@ export function BookingDialog(props: {
                   ))}
                 </div>}
 
-                <div className={"grid grid-cols-2 gap-3 " + (dayUse ? "sm:grid-cols-4" : "sm:grid-cols-5")}>
+                {/* the form is half the window: the dates on one row, the counts on the next */}
+                <div className={"grid gap-3 " + (dayUse ? "" : "grid-cols-2")}>
                   <Field label={t("Check-in")}>
                     <input
                       type="date"
                       className={inputCls + (walkIn ? " bg-zinc-50 text-zinc-500" : "")}
-                      min={todayLocal()}
+                      min={hotelToday()}
                       value={form.check_in_date}
                       readOnly={walkIn}
                       title={(walkIn ? t("A walk-in arrives today") : undefined)}
@@ -1689,9 +1739,8 @@ export function BookingDialog(props: {
                     )}
                   </Field>
                   {dayUse ? (
-                    /* Two time inputs need two columns - a single cell overflows
-                       into Adults and looks like a double text box. */
-                    <div className="col-span-2 min-w-0 sm:col-span-3">
+                    /* Two time inputs need the whole row: half of it overflows. */
+                    <div className="min-w-0">
                       <Field label={t("Time slot")}>
                         <div className="flex min-w-0 items-center gap-1">
                           <TimeSelect
@@ -1718,43 +1767,45 @@ export function BookingDialog(props: {
                       </Field>
                     </div>
                   ) : (
-                    <>
-                      <Field label={t("Check-out")}>
-                        <input
-                          type="date"
-                          className={inputCls}
-                          min={shiftDate(form.check_in_date || todayLocal(), 1)}
-                          value={outDraft ?? checkOut}
-                          onChange={(e) => {
-                            const v = e.target.value
-                            // keep a half-typed or too-early date in the box (it
-                            // blocks Confirm); only a date after check-in sets the nights
-                            if (!parseDate(v) || badDate || v <= form.check_in_date) {
-                              setOutDraft(v)
-                              return
-                            }
-                            setOutDraft(null)
-                            set("nights", Math.max(1, nightsBetween(form.check_in_date, v)))
-                          }}
-                        />
-                        {outError && (
-                          <p className="mt-1.5 text-xs text-rose-600">
-                            {t("Check-out must be after check-in.")}
-                          </p>
-                        )}
-                      </Field>
-                      <Field label={t("Nights")}>
-                        <CountInput
-                          min={1}
-                          inputClassName={inputCls}
-                          value={form.nights}
-                          onChange={(n) => {
-                            setOutDraft(null)
-                            set("nights", n)
-                          }}
-                        />
-                      </Field>
-                    </>
+                    <Field label={t("Check-out")}>
+                      <input
+                        type="date"
+                        className={inputCls}
+                        min={shiftDate(form.check_in_date || hotelToday(), 1)}
+                        value={outDraft ?? checkOut}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          // keep a half-typed or too-early date in the box (it
+                          // blocks Confirm); only a date after check-in sets the nights
+                          if (!parseDate(v) || badDate || v <= form.check_in_date) {
+                            setOutDraft(v)
+                            return
+                          }
+                          setOutDraft(null)
+                          set("nights", Math.max(1, nightsBetween(form.check_in_date, v)))
+                        }}
+                      />
+                      {outError && (
+                        <p className="mt-1.5 text-xs text-rose-600">
+                          {t("Check-out must be after check-in.")}
+                        </p>
+                      )}
+                    </Field>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {!dayUse && (
+                    <Field label={t("Nights")}>
+                      <CountInput
+                        min={1}
+                        inputClassName={inputCls}
+                        value={form.nights}
+                        onChange={(n) => {
+                          setOutDraft(null)
+                          set("nights", n)
+                        }}
+                      />
+                    </Field>
                   )}
                   <Field label={t("Adults")}>
                     <CountInput
@@ -1774,6 +1825,9 @@ export function BookingDialog(props: {
                       onChange={(n) => set("children", n)}
                     />
                   </Field>
+                  <p className="col-span-full -mt-1 text-xs text-zinc-500">
+                    {t("Count every child who needs a bed, whatever the age. Babies who do not need one are not counted.")}
+                  </p>
                 </div>
 
                 {!dayUse && !walkIn && (
@@ -2757,7 +2811,11 @@ export function BookingDialog(props: {
                       </p>
                       {otaTotal > 0 && (
                         <p className="mt-1 text-xs font-medium text-indigo-600">
-                          {t("Billed at the price {site} sold it for", { site: viaName })}
+                          {otaTax > 0
+                            ? t("{site} sold it for {amount}; the rest is the tax of a guest who lives here", {
+                                site: viaName, amount: `${cur()}${inr(otaTotal)}`,
+                              })
+                            : t("Billed at the price {site} sold it for", { site: viaName })}
                         </p>
                       )}
                     </div>
@@ -2766,7 +2824,7 @@ export function BookingDialog(props: {
                       <p className="pt-1 text-xs leading-relaxed text-zinc-500">
                         {cancelText}
                         {(options.property.no_show_charge || "None") !== "None" &&
-                          translate(" No-show: {v0} charged.", { v0: String(String(options.property.no_show_charge).toLowerCase()) })}
+                          translate(" No-show: {v0} charged.", { v0: bareFeeText(String(options.property.no_show_charge)) })}
                         {advanceNow > 0 && advancePercents.size <= 1 &&
                           translate(" Deposit expected now: {v0}{v1} ({v2}%).", { v0: String(cur()), v1: String(inr(advanceNow)), v2: String(advanceRooms[0]?.percent ?? 0) })}
                         {advanceNow > 0 && advancePercents.size > 1 &&

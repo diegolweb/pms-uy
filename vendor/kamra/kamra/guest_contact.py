@@ -34,7 +34,7 @@ from html import escape
 
 import frappe
 from frappe import _
-from frappe.utils import cint, getdate, now_datetime, nowdate
+from frappe.utils import getdate, now_datetime, nowdate
 
 from kamra.authz import assert_property_access, require_perm
 
@@ -127,6 +127,9 @@ def _context(property: str, reservation: str | None = None, guest: str | None = 
 		res = frappe.get_doc("Reservation", ref) if ref else None
 	person = frappe.db.get_value("Guest", guest, ["name", "first_name", "full_name", "phone", "email"],
 	                             as_dict=True) if guest else None
+	if person and res:
+		from kamra.guest_email import of_booking
+		person.email = of_booking(res)
 	prop = frappe.db.get_value("Property", property, ["property_name", "booking_language"], as_dict=True) or \
 		frappe._dict()
 	return frappe._dict(property=property, prop=prop, reservation=res, guest=person,
@@ -326,11 +329,9 @@ def start_ota(property: str, reservation: str, text: str) -> dict:
 	except ValueError:
 		tid = ""  # an odd answer: the message went; the next pull indexes its thread
 	at = cmsg._local(created.get("inserted_at")) or now_datetime()
-	row = frappe.db.get_value(OTA_DT, tid, ["property", "message_count"], as_dict=True) if tid else None
+	row = frappe.db.get_value(OTA_DT, tid, ["property"], as_dict=True) if tid else None
 	if row and row.property == property:  # another tab started it a moment ago: as reply does
-		count = cint(row.message_count) + 1
-		frappe.db.set_value(OTA_DT, tid, {"last_sender": "property", "message_count": count,
-		                                  "notified_count": count, "no_reply_needed": 0, "last_message_at": at})
+		frappe.db.set_value(OTA_DT, tid, cmsg.sent_values(tid, created))
 	elif tid and not row and frappe.db.exists(OTA_DT, {"connection": conn.name}):
 		# the index is running (its quiet first pass is behind it): the thread enters it now, as
 		# already told of, so the next pull neither rings nor makes a second row. With an empty

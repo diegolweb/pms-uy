@@ -87,6 +87,8 @@ interface Day {
   adr: number
   revpar: number
   revpax: number
+  /** a range: the last day counted, the last the night audit closed */
+  through?: string
 }
 
 interface Flash {
@@ -1086,6 +1088,9 @@ function FlashPanel(props: {
         <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle>{ranged ? `${d.from_date} → ${d.date}` : t("Last 14 days")}</CardTitle>
+            {todayData?.through && todayData.through !== d.date && (
+              <p className="text-xs text-zinc-500">{t("Counted up to {d}", { d: todayData.through })}</p>
+            )}
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <table className="w-full text-sm">

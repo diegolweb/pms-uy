@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
+import { photoMissingNotice } from "../lib/groupCheckIn"
 import { useRealtime } from "../lib/realtime"
 import {
   BedDouble,
@@ -53,7 +54,8 @@ import ChangeGuestDialog from "../components/ChangeGuestDialog"
 import { useAuth } from "../lib/auth"
 import { cur, fmtAmount, fmtMoney } from "../lib/money"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
-import { momentParts } from "../lib/localDates"
+import { countryName, findCountry, useCountries } from "../lib/countries"
+import { listDate, momentParts } from "../lib/localDates"
 import { isoDate } from "../lib/stay"
 import type { PlatformCollection } from "../lib/api"
 
@@ -61,7 +63,7 @@ const inr = (n: number) =>
   `${cur()}` + fmtAmount(n || 0)
 
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
-function CollectionNotice({ c, lang }: { c: PlatformCollection; lang: string }) {
+function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang: string; cancelled: boolean }) {
   const channel = c.channel || translate("The OTA")
   const day = (v: string | null) => (v ? momentParts(v, lang)?.date ?? v : "")
   // the channel's free cancellation, while it lasts: a cancel by then gets the money back
@@ -95,7 +97,9 @@ function CollectionNotice({ c, lang }: { c: PlatformCollection; lang: string }) 
     title = c.collector === "Virtual card"
       ? translate("To refund: {amount} to {channel}", { amount: inr(c.refund), channel })
       : translate("To refund: {amount} to the guest", { amount: inr(c.refund) })
-    line = translate("Cancelled with credit. Refund it from the folio, by the same means it was charged.")
+    line = cancelled
+      ? translate("Cancelled with credit. Refund it from the folio, by the same means it was charged.")
+      : translate("The stay costs less than was charged. Refund it from the folio, by the same means it was charged.")
   } else {
     return null
   }
@@ -200,7 +204,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
       }
     >
       <dl className="mb-3 grid grid-cols-2 gap-3">
-        <Field label={translate("Pre-check-in")} value={d.precheckin_status} />
+        <Field label={translate("Pre-check-in")} value={d.precheckin_status && translate(d.precheckin_status)} />
         <Field label={translate("ID captured by")} value={d.id_document_source} />
       </dl>
 
@@ -267,6 +271,11 @@ export default function ReservationDetail({
   const [totalSaves, setTotalSaves] = useState(0)
   const { allowed } = useAuth()
   const [declineReason, setDeclineReason] = useState("")
+  // the country of the guest's document (or home), in the desk's language
+  const kept = d?.residence?.country ?? ""
+  const countries = useCountries(!!kept && !uiLang.startsWith("en"))
+  const known = findCountry(countries, kept, "en")
+  const guestCountry = known ? countryName(known, uiLang) : kept
 
   const refresh = useCallback(() => {
     reservationDetail(name)
@@ -332,7 +341,7 @@ export default function ReservationDetail({
       v0: String(group.to_check_in), v1: group.group_name,
     }))) return
     act(async () => {
-      const out = await call<{ results: { checked_in?: number; skipped?: string; error?: string }[] }>(
+      const out = await call<{ results: { checked_in?: number; skipped?: string; error?: string }[]; photo_missing?: string[] }>(
         "kamra.api.group_check_in", { group_booking: group.name })
       const done = out.results.filter((r) => r.checked_in).length
       const failed = out.results.filter((r) => r.skipped || r.error)
@@ -344,7 +353,7 @@ export default function ReservationDetail({
               v1: [...new Set(failed.map((r) => translate(r.skipped ?? r.error ?? "")))].join("; "),
             })
           : "",
-      ].filter(Boolean).join(", "))
+      ].filter(Boolean).join(", ") + (out.photo_missing?.length ? `. ${photoMissingNotice(out.photo_missing)}` : ""))
     })
   }
 
@@ -444,7 +453,7 @@ export default function ReservationDetail({
             </div>
           </div>
         </div>
-        {d.collection && <CollectionNotice c={d.collection} lang={lang} />}
+        {d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"} />}
         {Number(money.refund_due ?? 0) > 0 && (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{translate("Refund due: ")}<span className="font-semibold">{inr(money.refund_due ?? 0)}</span>{" "}{translate("- the advance taken at booking, with no folio or fee against it.")}</div>
         )}
@@ -454,7 +463,9 @@ export default function ReservationDetail({
                 channel: d.collection.channel || translate("The OTA"),
               })
             : money.source === "folio"
-            ? translate("Live from the guest folio.")
+            ? d.status === "Checked In"
+              ? translate("As the guest folio will stand at check-out, every night included.")
+              : translate("Live from the guest folio.")
             : money.source === "none"
               ? translate("The booking ended without a stay - nothing is owed.")
               : money.has_folio
@@ -471,7 +482,11 @@ export default function ReservationDetail({
           reservation={d.name}
           deposit={d.deposit}
           guestPhone={d.guest?.phone}
-          onChanged={() => refresh()}
+          virtualCard={d.collection?.collector === "Virtual card" ? d.collection.channel || translate("The OTA") : null}
+          onChanged={() => {
+            refresh()
+            reload()
+          }}
         />
       )}
 
@@ -573,7 +588,7 @@ export default function ReservationDetail({
               />
             )}
             {d.precheckin_status && d.precheckin_status !== "Not Started" && (
-              <Field label={translate("Pre-check-in")} value={d.precheckin_status} />
+              <Field label={translate("Pre-check-in")} value={d.precheckin_status && translate(d.precheckin_status)} />
             )}
           </dl>
           <StayRates
@@ -669,9 +684,9 @@ export default function ReservationDetail({
                 value={
                   d.guest.stays > 0
                     ? `${tn(d.guest.stays, "{n} stay", "{n} stays")}${
-                        d.guest.last_stay ? ` · last ${d.guest.last_stay}` : ""
+                        d.guest.last_stay ? ` · ${translate("Last stay")}: ${listDate(d.guest.last_stay, lang)}` : ""
                       }`
-                    : "First stay"
+                    : translate("First stay")
                 }
               />
             </dl>
@@ -737,6 +752,16 @@ export default function ReservationDetail({
             }
           >{translate("Save note")}</Button>
         )}
+        {Boolean(d.open_requests?.length) && (
+          <div className="mt-3 text-sm">
+            <p className="text-xs font-semibold text-zinc-500">{translate("Open requests")}</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-zinc-800">
+              {d.open_requests!.map((r) => (
+                <li key={r.name}>{r.subject}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </Card>
 
       {/* where the guest lives, or the country of the guest's ID document
@@ -749,14 +774,14 @@ export default function ReservationDetail({
           <p className="mt-1 text-sm text-zinc-700">
             {d.residence.basis === "document"
               ? d.residence.country
-                ? translate("Document from {country}", { country: d.residence.country })
+                ? translate("Document from {country}", { country: guestCountry })
                 : d.residence.declared === "resident"
                   ? translate("Said at booking: document from {country}", { country: d.residence.home_country })
                   : d.residence.declared === "non_resident"
                     ? translate("Said at booking: foreign document")
                     : translate("Not asked yet")
               : d.residence.country
-                ? translate("Lives in {country}", { country: d.residence.country })
+                ? translate("Lives in {country}", { country: guestCountry })
                 : d.residence.declared === "resident"
                   ? translate("Said at booking: lives in {country}", { country: d.residence.home_country })
                   : d.residence.declared === "non_resident"
@@ -834,7 +859,9 @@ export default function ReservationDetail({
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <p className="font-semibold">{translate("Waiting for payment")}</p>
           <p className="mt-0.5 text-xs">
-            {d.hold_expires_on
+            {d.money.paid + (d.group_paid ?? 0) > 0
+              ? translate("{amount} is already paid, so it is not cancelled on its own. Collect the rest or confirm it.", { amount: inr(d.money.paid || (d.group_paid ?? 0)) })
+              : d.hold_expires_on
               ? translate("If it is not paid or confirmed by {time}, it is cancelled on its own and the room goes back on sale.", { time: d.hold_expires_on.slice(0, 16) })
               : translate("The guest has not been sent a payment link. Their time to pay starts when you send it; until then the booking is not cancelled on its own.")}
           </p>
@@ -849,7 +876,9 @@ export default function ReservationDetail({
       {d.status === "Requested" && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <p className="font-semibold">{translate("Booking request - waiting for your answer")}</p>
-          <p className="mt-0.5 text-xs">{translate("A request holds no room. Accepting checks availability again and takes a room; declining cancels it with no fee and tells the guest.")}</p>
+          <p className="mt-0.5 text-xs">{d.source === "OTA"
+            ? translate("A request holds no room. Accepting checks availability again and takes a room; declining cancels it only here. Kamra does not tell the guest: cancel it on {channel} too, or the guest will come.", { channel: d.channel || translate("The OTA") })
+            : translate("A request holds no room. Accepting checks availability again and takes a room; declining cancels it with no fee and tells the guest.")}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button disabled={busy} onClick={() => act(() => acceptBookingRequest(name))}>{translate("Accept")}</Button>
             <input
@@ -907,7 +936,7 @@ export default function ReservationDetail({
         {d.status === "Checked In" && (d.checkin_backfill?.length ?? 0) > 0 && (
           <Button variant="outline" disabled={busy} onClick={() => setCheckingIn(true)}>
             <TriangleAlert className="size-4 text-amber-600" />
-            Finish check-in ({d.checkin_backfill.length})
+            {translate("Finish check-in")} ({d.checkin_backfill.length})
           </Button>
         )}
         {d.actions.can_no_show && (
@@ -950,6 +979,7 @@ export default function ReservationDetail({
       {d.actions.can_cancel && (
         <CancelPanel
           row={row}
+          status={d.status}
           reload={() => {
             refresh()
             reload()

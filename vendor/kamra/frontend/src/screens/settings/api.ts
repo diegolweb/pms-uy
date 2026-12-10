@@ -18,6 +18,10 @@ export interface SettingSpec {
   min?: number
   max?: number
   unit?: string
+  /** can't change now: there are live bookings (the server refuses it too) */
+  locked?: boolean
+  /** turning this check off stops sales: asked before saving */
+  off_warning?: string
 }
 
 export interface SettingsSection {

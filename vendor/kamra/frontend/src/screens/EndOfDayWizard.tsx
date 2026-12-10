@@ -19,6 +19,7 @@ import {
 } from "lucide-react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { call } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import CheckOutDialog from "../components/CheckOutDialog"
 import CheckInDialog from "../components/CheckInDialog"
 import NoShowDialog from "../components/NoShowDialog"
@@ -38,7 +39,7 @@ import { CHECK_FIXES } from "../lib/eodFixes"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card } from "../components/ui/card"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, locale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { AuditPackView, sessionCols, DataTable, fmtDay } from "./AuditPack"
@@ -166,7 +167,7 @@ const ANOMALY_KINDS: Record<string, string> = {
 
 const resLink = (r: CheckItem) =>
   r.reservation ? (
-    <Link className="font-medium text-brand-700 hover:underline" to={`/reservations?q=${encodeURIComponent(String(r.reservation))}`}>
+    <Link className="font-medium text-brand-700 hover:underline" to={reservationPath(String(r.reservation))}>
       {String(r.reservation)}
     </Link>
   ) : (
@@ -306,7 +307,7 @@ function FixHelp({ check, date }: { check: Check; date: string }) {
           </li>
         ))}
       </ol>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      {locale().ai_assistant !== false && <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
           className="h-8 px-3 text-xs"
@@ -316,7 +317,7 @@ function FixHelp({ check, date }: { check: Check; date: string }) {
           {t("Ask Kamra Agent to help")}
         </Button>
         <span className="text-xs text-zinc-400">{t("It opens the agent with this check described. You approve what it changes.")}</span>
-      </div>
+      </div>}
       <p className="mt-3 text-xs text-zinc-500">
         <span className="font-medium text-zinc-600">{t("If you override:")}</span> {t(fix.override)}
       </p>
@@ -341,6 +342,7 @@ function CheckBlock({
   if (!check) return null
   const ack = state.acknowledgements.find((a) => a.key === check.key)
   const blocking = check.severity === "block" && check.count > 0
+  const early = check.early
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -361,12 +363,14 @@ function CheckBlock({
         <FixHelp check={check} date={state.business_date} />
       )}
       {children}
-      {blocking && !ack && !state.ran && (
+      {blocking && (!ack || (early && !early.may_override)) && !state.ran && (
         <div className="rounded-lg border border-rose-200 bg-rose-50/60 p-3">
           <p className="text-xs text-rose-800">
-            {t("This blocks the audit. Fix it above, or override it with a reason - your name and the time are recorded on the audit.")}
+            {early
+              ? t("It is too early to close the day: the guests still to arrive ({n}) would be marked as no-shows. It closes on its own at {time}; before that, only the hotel's administration can close it, with a reason.", { n: early.no_shows, time: early.closes_at })
+              : t("This blocks the audit. Fix it above, or override it with a reason - your name and the time are recorded on the audit.")}
           </p>
-          <div className="mt-2 flex flex-wrap gap-2">
+          {(!early || !!early.may_override) && <div className="mt-2 flex flex-wrap gap-2">
             <input
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -388,7 +392,7 @@ function CheckBlock({
             >
               {t("Override with reason")}
             </Button>
-          </div>
+          </div>}
         </div>
       )}
       {ack && (
@@ -469,6 +473,8 @@ export default function EndOfDayWizard() {
   }
 
   async function runAudit() {
+    const early = state?.checks.find((c) => c.early)?.early
+    if (early && !window.confirm(t("If you close the day now, the guests still to arrive will be marked as no-shows: {n}. Their rooms go back on sale and it cannot be undone. Close it?", { n: early.no_shows }))) return
     setBusy("run")
     setErr(null)
     try {
@@ -491,7 +497,10 @@ export default function EndOfDayWizard() {
     return <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{translate(err)}</p>
   if (!state) return <p className="text-sm text-zinc-400">{t("Preparing the night audit…")}</p>
 
-  const acked = new Set(state.acknowledgements.map((a) => a.key))
+  // what the administration accepted, the desk still cannot close
+  const early = state.checks.find((c) => c.early)?.early
+  const acked = new Set(state.acknowledgements.map((a) => a.key)
+    .filter((k) => k !== "arrivals_pending" || !early || !!early.may_override))
   const open = (c: Check) => c.count > 0 && c.severity !== "info" && !acked.has(c.key)
   const blockers = state.checks.filter((c) => c.severity === "block" && c.count > 0 && !acked.has(c.key))
   const needs = state.checks
@@ -528,7 +537,7 @@ export default function EndOfDayWizard() {
             rows={items}
             empty={translate("Every arrival is checked in.")}
             actions={(r) =>
-              state.ran ? null : (
+              state.ran || r.outcome === "unpaid" ? null : (
                 <div className="flex flex-col items-stretch gap-1">
                   <Button variant="outline" className="h-7 px-2 text-xs"
                     onClick={() => setCheckingIn(String(r.reservation))}>
@@ -574,7 +583,7 @@ export default function EndOfDayWizard() {
                       {t("Check out")}
                     </Button>
                     <Button variant="ghost" className="h-7 px-2 text-xs"
-                      onClick={() => navigate(`/reservations?q=${encodeURIComponent(String(r.reservation))}`)}>
+                      onClick={() => navigate(reservationPath(String(r.reservation)))}>
                       {t("Extend stay")}
                     </Button>
                   </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   BedDouble,
   Check,
@@ -12,7 +12,7 @@ import {
   Wifi,
 } from "lucide-react"
 import { amendStayPreview, call, type InvoiceCurrency, type RepricePreview, type TaxResidence } from "../lib/api"
-import { listResource, serverError } from "../lib/resource"
+import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { fmtMoney, sellsAlcohol } from "../lib/money"
 import { useT, t as translateUI, useUILanguage } from "../lib/i18n"
@@ -22,9 +22,12 @@ import { Button } from "./ui/button"
 import { Badge } from "./ui/badge"
 import { Sheet } from "./ui/sheet"
 import { IdDocumentField } from "./IdDocumentField"
-import CheckInGuests, { type GuestOccupant } from "./CheckInGuests"
+import CheckInGuests, { type GuestOccupant, type GuestsDraft } from "./CheckInGuests"
+import CountryInput from "./CountryInput"
+import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
-import { normalizeNationality } from "../lib/nationalities"
+import { findCountry, useCountries } from "../lib/countries"
+import { nationalityOf, nationalityOfCode, normalizeNationality } from "../lib/nationalities"
 import type { IdRead } from "./IdScan"
 import { SignaturePad } from "./SignaturePad"
 import DepositPanel, { type DepositState } from "./DepositPanel"
@@ -345,6 +348,48 @@ function Row(props: { label: string; value: React.ReactNode; strong?: boolean })
   )
 }
 
+/** The fields the desk can edit, as the server has them. */
+function serverDrafts(f: Flow) {
+  const r = f.residence
+  const home = !!r?.country && r.country === r.home_country
+  return {
+    details: {
+      phone: f.guest.phone ?? "",
+      email: f.guest.email ?? "",
+      nationality: f.guest.nationality ?? "",
+      id_type: f.guest.id_type ?? "",
+      id_number: "",
+      visa_type: f.guest.visa_type ?? "",
+      visa_number: f.guest.visa_number ?? "",
+      visa_expiry_date: f.guest.visa_expiry_date ?? "",
+    },
+    residence: {
+      where: (r?.country
+        ? home ? "home" : "abroad"
+        : r?.declared === "resident" ? "home" : r?.declared === "non_resident" ? "abroad" : "") as Residence["where"],
+      country: r?.country && !home ? r.country : "",
+    },
+    payer: (f.records.billing_check as { payer?: string } | undefined)?.payer ?? f.billing.payer,
+    keyCount: f.keys.count || Math.max(1, Math.min(f.reservation.adults || 1, 4)),
+    keyCards: f.keys.cards || "",
+    allowCharges: f.records.room_charges ? f.room_charges.allowed : !f.room_charges.recommend_block,
+  }
+}
+
+/** A field after a reload: what the desk typed stays, the rest follows the server. */
+const keepTyped = <T,>(shown: T, before: T | undefined, now: T): T =>
+  before !== undefined && shown !== before ? shown : now
+
+/** The booking's price goes by what was said when booking, and the document
+ *  the hotel has says another thing (or nobody was asked). */
+function pricedByAnotherDocument(f: Flow) {
+  const r = f.residence
+  return f.reservation.status === "Confirmed" && r?.basis === "document" && !!r.country
+    && r.declared !== (r.country === r.home_country ? "resident" : "non_resident")
+}
+
+type Residence = { where: "" | "home" | "abroad"; country: string }
+
 export default function CheckInDialog(props: {
   reservation: string
   onDone: () => void
@@ -365,13 +410,16 @@ export default function CheckInDialog(props: {
     visa_type: "", visa_number: "", visa_expiry_date: "",
   })
   const [detailsDirty, setDetailsDirty] = useState(false)
+  const guests = useRef<GuestsDraft>(null)
   // where the guest lives: "home" (the property's country) or "abroad" + country
-  const [residence, setResidence] = useState<{ where: "" | "home" | "abroad"; country: string }>({
+  const [residence, setResidence] = useState<Residence>({
     where: "",
     country: "",
   })
   const [residenceDirty, setResidenceDirty] = useState(false)
-  const [countries, setCountries] = useState<string[]>([])
+  // the nationality the document gave, and whether the desk wrote its own
+  const suggested = useRef("")
+  const nationalityTyped = useRef(false)
   // what an ID scan read beyond the form's fields; saved with the details
   const [scanned, setScanned] = useState<IdRead | null>(null)
   const [payer, setPayer] = useState("")
@@ -394,7 +442,29 @@ export default function CheckInDialog(props: {
   // an early arrival's new price, from the server's own preview
   const [early, setEarly] = useState<RepricePreview | null>(null)
 
+  // the last answer of the server: what differs from it, the desk typed
+  const seen = useRef<Flow | null>(null)
   const adopt = useCallback((f: Flow) => {
+    // halfway through a step (a photo, a payment, a refused check-in):
+    // nothing typed and not yet saved is lost
+    const before = seen.current ? serverDrafts(seen.current) : undefined
+    const now = serverDrafts(f)
+    // another guest was put on the booking: what was typed is the first one's
+    const typed = seen.current?.guest.name === f.guest.name ? before : undefined
+    setDetails((d) => {
+      const out = { ...d }
+      for (const k of Object.keys(out) as (keyof typeof out)[]) {
+        out[k] = keepTyped(d[k], typed?.details[k], now.details[k])
+      }
+      return out
+    })
+    setResidence((r) =>
+      typed && (r.where !== typed.residence.where || r.country !== typed.residence.country) ? r : now.residence)
+    setPayer((v) => keepTyped(v, before?.payer, now.payer))
+    setKeyCount((v) => keepTyped(v, before?.keyCount, now.keyCount))
+    setKeyCards((v) => keepTyped(v, before?.keyCards, now.keyCards))
+    setAllowCharges((v) => keepTyped(v, before?.allowCharges, now.allowCharges))
+    seen.current = f
     setFlow(f)
     setError(null)
     if (f.key_result?.message) setKeyMessage(f.key_result.message)
@@ -402,31 +472,11 @@ export default function CheckInDialog(props: {
 
   const load = useCallback(async () => {
     try {
-      const f = await call<Flow>("kamra.checkin.checkin_flow", { reservation: props.reservation })
+      let f = await call<Flow>("kamra.checkin.checkin_flow", { reservation: props.reservation })
+      if (pricedByAnotherDocument(f)) {
+        f = await call<Flow>("kamra.checkin.price_by_document", { reservation: props.reservation }).catch(() => f)
+      }
       adopt(f)
-      setDetails({
-        phone: f.guest.phone ?? "",
-        email: f.guest.email ?? "",
-        nationality: f.guest.nationality ?? "",
-        id_type: f.guest.id_type ?? "",
-        id_number: "",
-        visa_type: f.guest.visa_type ?? "",
-        visa_number: f.guest.visa_number ?? "",
-        visa_expiry_date: f.guest.visa_expiry_date ?? "",
-      })
-      const r = f.residence
-      setResidence(
-        !r
-          ? { where: "", country: "" }
-          : r.country
-            ? { where: r.country === r.home_country ? "home" : "abroad", country: r.country === r.home_country ? "" : r.country }
-            : { where: r.declared === "resident" ? "home" : r.declared === "non_resident" ? "abroad" : "", country: "" },
-      )
-      setResidenceDirty(false)
-      setPayer((f.records.billing_check as { payer?: string } | undefined)?.payer ?? f.billing.payer)
-      setKeyCount(f.keys.count || Math.max(1, Math.min(f.reservation.adults || 1, 4)))
-      setKeyCards(f.keys.cards || "")
-      setAllowCharges(f.records.room_charges ? f.room_charges.allowed : !f.room_charges.recommend_block)
     } catch (e) {
       setError(
         (e as { status?: number }).status === 403
@@ -471,13 +521,10 @@ export default function CheckInDialog(props: {
   const byDocument = flow?.residence?.basis === "document"
 
   // the country list for "lives abroad", once, where the country asks it
-  const asksResidence = !!flow?.residence
-  useEffect(() => {
-    if (!asksResidence) return
-    listResource("Country", { fields: ["name"], orderBy: "name asc", limit: 500 })
-      .then((rows) => setCountries(rows.map((row) => row.name)))
-      .catch(() => setCountries([]))
-  }, [asksResidence])
+  const countries = useCountries(!!flow?.residence)
+  const whichCountry = byDocument
+    ? t("Pick the country that issued the guest's document.")
+    : t("Pick the country where the guest lives.")
 
   // booked to arrive after today: check-in moves the arrival and re-prices
   // the stay, so show the new price before the desk confirms
@@ -522,14 +569,13 @@ export default function CheckInDialog(props: {
     goTo(first ? first.step_key : "confirm")
   }, [flow, goTo])
 
-  async function run<T>(method: string, args: Record<string, unknown>, advance = true): Promise<T | null> {
+  async function run(method: string, args: Record<string, unknown>): Promise<Flow | null> {
     setBusy(true)
     setError(null)
     try {
       const f = await call<Flow>(method, { reservation: props.reservation, ...args })
       adopt(f)
-      if (advance) nav.next()
-      return f as unknown as T
+      return f
     } catch (e) {
       setError(serverError(e))
       return null
@@ -538,15 +584,32 @@ export default function CheckInDialog(props: {
     }
   }
 
+  /** Whose document it is. It says the nationality too, while nobody wrote
+   *  one: an answer given online or typed here stays. */
+  function answerDocument(next: Residence) {
+    setResidence(next)
+    setResidenceDirty(true)
+    setDetailsDirty(true)
+    if (!byDocument || !flow) return
+    const home = flow.guest.home_nationality[0] ?? ""
+    const issuer = findCountry(countries, next.country, lang)
+    const says = next.where === "home" ? home : issuer ? nationalityOfCode(issuer.code) : nationalityOf(next.country)
+    const replaceable = ["", home, suggested.current]
+    suggested.current = says
+    setDetails((d) => (!nationalityTyped.current && replaceable.includes(d.nationality) ? { ...d, nationality: says } : d))
+  }
+
   async function saveDetails() {
     if (!detailsDirty) return true
     // "foreign" may be there from the booking: a new kind of ID needs its country too
     const idChanged = residenceDirty || (details.id_type || "") !== (flow?.guest.id_type ?? "")
-    if (flow?.residence && idChanged && residence.where === "abroad" && !residence.country.trim()) {
-      setError(byDocument ? t("Pick the country that issued the guest's document.") : t("Pick the country where the guest lives."))
+    const abroad = residence.country.trim()
+    const country = findCountry(countries, abroad, lang)
+    if (flow?.residence && idChanged && residence.where === "abroad" && (!abroad || (countries.length > 0 && !country))) {
+      setError(whichCountry)
       return false
     }
-    const f = await run<Flow>("kamra.checkin.save_guest_details", {
+    const f = await run("kamra.checkin.save_guest_details", {
       phone: details.phone,
       email: details.email,
       nationality: normalizeNationality(details.nationality),
@@ -561,102 +624,125 @@ export default function CheckInDialog(props: {
         residenceDirty && flow?.residence
           ? residence.where === "home"
             ? flow.residence.home_country
-            : residence.country.trim() || undefined
+            : country?.name ?? (abroad || undefined)
           : undefined,
       visa_type: details.visa_type,
       visa_number: details.visa_number,
       visa_expiry_date: details.visa_expiry_date || undefined,
-    }, false)
+    })
     if (f) {
       setDetailsDirty(false)
       setResidenceDirty(false)
       setScanned(null)
       // leave the masked numbers off the form so a re-save does not send bullets
-      setDetails((d) => ({ ...d, id_number: "", visa_number: "" }))
+      // and take the nationality the server read off the document
+      setDetails((d) => ({ ...d, id_number: "", visa_number: "", nationality: d.nationality || (f.guest.nationality ?? "") }))
     }
     return !!f
+  }
+
+  async function saveGuests() {
+    if (!guests.current?.dirty) return true
+    setBusy(true)
+    const refused = await guests.current.save()
+    setBusy(false)
+    setError(refused)
+    return !refused
+  }
+
+  /** The desk put something in this step that the server does not have. */
+  function unsaved(key: string): boolean {
+    if (!flow) return false
+    const kept = serverDrafts(flow)
+    switch (key) {
+      case "guest_ids":
+        return detailsDirty || !!guests.current?.dirty
+      case "billing_check":
+        return payer !== kept.payer
+      case "assign_room":
+        return !!room && !flow.room.room && !flow.room.entire_place
+      case "registration_card":
+        return !!signature || onPaper
+      case "room_charges":
+        return allowCharges !== kept.allowCharges || (allowCharges === false && !!chargesReason.trim())
+      default:
+        return false
+    }
+  }
+
+  /** Saves a step; false when it could not, with the reason on the screen. */
+  async function saveStep(key: string): Promise<boolean> {
+    if (!flow) return false
+    const later = () => run("kamra.checkin.skip_checkin_step", { step: key, reason: "Backfill after check-in" })
+    switch (key) {
+      case "guest_ids":
+        if (!(await saveDetails()) || !(await saveGuests())) return false
+        // complete when IDs are on file; otherwise soft-skip to finish later
+        return !!(await run("kamra.checkin.complete_checkin_step", { step: key })) || !!(await later())
+      case "billing_check":
+        return !!(await run("kamra.checkin.confirm_billing", { payer }))
+      case "assign_room": {
+        const ok = !!(await run("kamra.checkin.assign_checkin_room", { room: room || undefined }))
+        setChangeRoom(false)
+        return ok
+      }
+      case "registration_card": {
+        if (!signature && !onPaper) {
+          return !!(flow.grc.signed
+            ? await run("kamra.checkin.complete_checkin_step", { step: key, note: "Signed online" })
+            : await later())
+        }
+        const ok = !!(await run("kamra.checkin.sign_registration_card", signature ? { signature } : { on_paper: 1 }))
+        if (ok) {
+          setSignature("")
+          setOnPaper(false)
+        }
+        return ok
+      }
+      case "keys":
+        return !!(await run("kamra.checkin.issue_keys", { key_count: keyCount, key_cards: keyCards || undefined }))
+      case "guest_requests":
+        return !!(await run("kamra.checkin.log_checkin_requests", {
+          requests, note,
+          prices: Object.fromEntries(Object.entries(prices).filter(([k, v]) => requests.includes(k) && Number(v) > 0)),
+        }))
+      case "room_charges": {
+        const ok = !!(await run("kamra.checkin.set_room_charges", {
+          allowed: allowCharges === false ? 0 : 1,
+          reason: chargesReason || undefined,
+        }))
+        if (ok) setChargesReason("")
+        return ok
+      }
+      case "security_deposit":
+        return !!(flow.deposit.satisfied
+          ? await run("kamra.checkin.complete_checkin_step", { step: key })
+          : await later())
+      case "stay_info":
+        return !!(await run("kamra.checkin.complete_checkin_step", { step: key, note: "Told the guest" }))
+      default:
+        return !!(await run("kamra.checkin.complete_checkin_step", { step: key }))
+    }
   }
 
   async function onContinue() {
     if (!flow) return
     const key = nav.current
     if (key === "confirm") return confirm()
-    const s = flow.steps.find((x) => x.step_key === key)
-    if (s?.state === "done" && !(key === "guest_ids" && detailsDirty)) {
-      nav.next()
-      return
-    }
-    switch (key) {
-      case "guest_ids":
-        if (!(await saveDetails())) return
-        // complete when IDs are on file; otherwise soft-skip to finish later
-        if (!(await run("kamra.checkin.complete_checkin_step", { step: key }))) {
-          setError(null)
-          await run("kamra.checkin.skip_checkin_step", {
-            step: key,
-            reason: "Backfill after check-in",
-          })
-        }
-        return
-      case "billing_check":
-        await run("kamra.checkin.confirm_billing", { payer })
-        return
-      case "assign_room":
-        await run("kamra.checkin.assign_checkin_room", { room: room || undefined })
-        setChangeRoom(false)
-        return
-      case "registration_card":
-        if (signature) {
-          await run("kamra.checkin.sign_registration_card", { signature })
-        } else if (onPaper) {
-          await run("kamra.checkin.sign_registration_card", { on_paper: 1 })
-        } else if (flow.grc.signed) {
-          await run("kamra.checkin.complete_checkin_step", { step: key, note: "Signed online" })
-        } else {
-          await run("kamra.checkin.skip_checkin_step", {
-            step: key,
-            reason: "Backfill after check-in",
-          })
-        }
-        return
-      case "keys":
-        await run("kamra.checkin.issue_keys", { key_count: keyCount, key_cards: keyCards || undefined })
-        return
-      case "guest_requests":
-        await run("kamra.checkin.log_checkin_requests", {
-          requests, note,
-          prices: Object.fromEntries(Object.entries(prices).filter(([k, v]) => requests.includes(k) && Number(v) > 0)),
-        })
-        return
-      case "room_charges":
-        await run("kamra.checkin.set_room_charges", {
-          allowed: allowCharges === false ? 0 : 1,
-          reason: chargesReason || undefined,
-        })
-        return
-      case "security_deposit":
-        if (flow.deposit.satisfied) {
-          await run("kamra.checkin.complete_checkin_step", { step: key })
-        } else {
-          await run("kamra.checkin.skip_checkin_step", {
-            step: key,
-            reason: "Backfill after check-in",
-          })
-        }
-        return
-      case "stay_info":
-        await run("kamra.checkin.complete_checkin_step", { step: key, note: "Told the guest" })
-        return
-      default:
-        await run("kamra.checkin.complete_checkin_step", { step: key })
-    }
+    const done = flow.steps.find((x) => x.step_key === key)?.state === "done"
+    if ((done && !unsaved(key)) || (await saveStep(key))) nav.next()
+  }
+
+  /** To another step by any other way: what the desk put in this one is saved
+   *  as "Done, continue" does, and what cannot be saved stays in sight. */
+  async function leave(go: () => void) {
+    if (busy) return
+    if (!unsaved(nav.current) || (await saveStep(nav.current))) go()
   }
 
   async function onSkip() {
-    await run("kamra.checkin.skip_checkin_step", {
-      step: nav.current,
-      reason: "Backfill after check-in",
-    })
+    if (unsaved(nav.current)) return onContinue()
+    if (await run("kamra.checkin.skip_checkin_step", { step: nav.current, reason: "Backfill after check-in" })) nav.next()
   }
 
   async function confirm() {
@@ -687,6 +773,18 @@ export default function CheckInDialog(props: {
     ? `${flow?.room.room_type_name ?? ""} · ${r.check_in_date} → ${r.check_out_date} · ${tn(r.adults, "{n} adult", "{n} adults")}${r.children ? ` + ${r.children}` : ""}`
     : undefined
 
+  const securityDue = (flow?.deposit.security_due ?? 0) > 0
+  const stillToCollect = (amount: number) => (
+    <p
+      className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900"
+      data-testid="still-to-collect"
+    >
+      {t("{amount} still to collect", { amount: fmtMoney(amount) })}
+    </p>
+  )
+  // what a company or a group pays is not collected at the desk
+  const guestOwes = flow && payer !== "Company" && payer !== "Group" ? flow.billing.balance_due : 0
+  const leftAfter = guestOwes + (flow?.residence?.photo_missing_tax ?? 0)
   if (finished && flow) {
     return (
       <Sheet
@@ -726,6 +824,8 @@ export default function CheckInDialog(props: {
               </p>
             </div>
           </div>
+          {/* an early arrival was priced again: its bill says it */}
+          {!earlyTo && leftAfter > 0.009 && stillToCollect(leftAfter)}
           {(finished.keys?.message || keyMessage) && (
             <p className="flex items-start gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-sm text-zinc-700">
               <KeyRound className="mt-0.5 size-4 shrink-0 text-zinc-500" aria-hidden />
@@ -762,7 +862,7 @@ export default function CheckInDialog(props: {
                 {t("Close")}
               </Button>
               {!isConfirm && roomReady && (
-                <Button variant="ghost" disabled={busy} onClick={() => nav.goTo("confirm")}>
+                <Button variant="ghost" disabled={busy} onClick={() => leave(() => nav.goTo("confirm"))}>
                   {t("Skip to check-in")}
                 </Button>
               )}
@@ -770,7 +870,7 @@ export default function CheckInDialog(props: {
           }
           error={error}
           busy={busy || !flow}
-          onBack={nav.isFirst ? undefined : nav.back}
+          onBack={nav.isFirst ? undefined : () => leave(nav.back)}
           onSkip={optional ? onSkip : undefined}
           onContinue={onContinue}
           continueDisabled={isConfirm && (!!flow?.missing_required.length || (!!earlyTo && !early))}
@@ -791,7 +891,7 @@ export default function CheckInDialog(props: {
                     ? t("Check in to room {room}", { room: flow.room.room_number })
                     : t("Check in")
                 : nav.current === "security_deposit" && flow && !flow.deposit.satisfied && step?.state !== "done"
-                  ? t("Continue without deposit")
+                  ? securityDue ? t("Continue without deposit") : t("Continue without collecting")
                   : step?.state === "done"
                     ? t("Continue")
                     : t("Done, continue")
@@ -807,7 +907,8 @@ export default function CheckInDialog(props: {
       )}
       {flow && r && (
         <div className="space-y-5">
-          <StepFlowHeader steps={headerSteps} current={nav.current} onSelect={nav.goTo} />
+          <StepFlowHeader steps={headerSteps} current={nav.current}
+            onSelect={(key) => key !== nav.current && leave(() => nav.goTo(key))} />
 
           {r.vip ? (
             <p className="flex items-center gap-1.5 text-sm font-semibold text-amber-700">
@@ -911,11 +1012,7 @@ export default function CheckInDialog(props: {
                         type="button"
                         role="radio"
                         aria-checked={residence.where === where}
-                        onClick={() => {
-                          setResidence((r) => ({ ...r, where }))
-                          setResidenceDirty(true)
-                          setDetailsDirty(true)
-                        }}
+                        onClick={() => answerDocument({ ...residence, where })}
                         className={cn(
                           "rounded-lg border px-3 py-1.5 text-sm",
                           residence.where === where
@@ -927,25 +1024,16 @@ export default function CheckInDialog(props: {
                       </button>
                     ))}
                     {residence.where === "abroad" && (
-                      <>
-                        <input
-                          className={inputCls}
-                          list="checkin-residence-countries"
-                          aria-label={byDocument ? t("Country of the document") : t("Country of residence")}
-                          placeholder={byDocument ? t("Country of the document") : t("Country of residence")}
-                          value={residence.country}
-                          onChange={(e) => {
-                            setResidence((r) => ({ ...r, country: e.target.value }))
-                            setResidenceDirty(true)
-                            setDetailsDirty(true)
-                          }}
-                        />
-                        <datalist id="checkin-residence-countries">
-                          {countries.map((c) => (
-                            <option key={c} value={c} />
-                          ))}
-                        </datalist>
-                      </>
+                      <CountryInput
+                        className={inputCls}
+                        list="checkin-residence-countries"
+                        aria-label={byDocument ? t("Country of the document") : t("Country of residence")}
+                        placeholder={byDocument ? t("Country of the document") : t("Country of residence")}
+                        countries={countries}
+                        value={residence.country}
+                        onChange={(country) => answerDocument({ ...residence, country })}
+                        unknown={whichCountry}
+                      />
                     )}
                   </div>
                   <p className="mt-1 text-xs text-zinc-500">
@@ -960,7 +1048,6 @@ export default function CheckInDialog(props: {
                   [
                     ["phone", t("Phone"), "tel"],
                     ["email", t("Email"), "email"],
-                    ["nationality", t("Nationality"), "text"],
                   ] as const
                 ).map(([k, label, type]) => (
                   <label key={k} className="block">
@@ -973,19 +1060,22 @@ export default function CheckInDialog(props: {
                         setDetails((d) => ({ ...d, [k]: e.target.value }))
                         setDetailsDirty(true)
                       }}
-                      {...(k === "nationality" && {
-                        // pick from the list: the default is selected, so typing replaces it
-                        list: "checkin-nationalities",
-                        autoComplete: "off",
-                        onFocus: (e: FocusEvent<HTMLInputElement>) => e.target.select(),
-                        onBlur: (e: FocusEvent<HTMLInputElement>) => {
-                          const tidy = normalizeNationality(e.target.value)
-                          if (tidy !== e.target.value) setDetails((d) => ({ ...d, nationality: tidy }))
-                        },
-                      })}
                     />
                   </label>
                 ))}
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-zinc-500">{t("Nationality")}</span>
+                  <NationalityInput
+                    className={inputCls}
+                    list="checkin-nationalities"
+                    value={details.nationality}
+                    onChange={(nationality) => {
+                      nationalityTyped.current = true
+                      setDetails((d) => ({ ...d, nationality }))
+                      setDetailsDirty(true)
+                    }}
+                  />
+                </label>
                 <NationalityList id="checkin-nationalities" />
                 <label className="block">
                   <span className="mb-1 block text-xs font-medium text-zinc-500">{t("ID type")}</span>
@@ -1109,6 +1199,7 @@ export default function CheckInDialog(props: {
                 </div>
               )}
               <CheckInGuests
+                ref={guests}
                 key={flow.ids.occupants.map((o) => o.row).join(",")}
                 reservation={r.name}
                 guest={flow.guest.name}
@@ -1134,6 +1225,7 @@ export default function CheckInDialog(props: {
                     setResidence((r) => ({ where, country: where === "abroad" && r.where === "abroad" ? r.country : "" }))
                     setResidenceDirty(true)
                   }
+                  if (read.nationality) nationalityTyped.current = true
                   setScanned(read)
                   setDetailsDirty(true)
                 }}
@@ -1301,7 +1393,7 @@ export default function CheckInDialog(props: {
           {nav.current === "security_deposit" && (
             <div className="space-y-4">
               {!flow.deposit.satisfied && (
-                <TillCard till={flow.till} onOpened={load} purpose={t("to take the deposit")} />
+                <TillCard till={flow.till} onOpened={load} purpose={securityDue ? t("to take the deposit") : t("to take the payment")} />
               )}
               {flow.deposit.security.status !== "None" && (
                 <SecurityDepositPanel
@@ -1316,20 +1408,22 @@ export default function CheckInDialog(props: {
                   reservation={r.name}
                   deposit={flow.deposit.advance}
                   guestPhone={flow.guest.phone}
+                  virtualCard={flow.billing.collector === "Virtual card" ? flow.billing.channel || t("The OTA") : null}
                   onChanged={() => load()}
                 />
               )}
-              {flow.deposit.satisfied ? (
+              {securityDue ? (
+                <p className="text-sm font-medium text-rose-700">
+                  {t("Take the security deposit or waive it with a reason to continue.")}
+                </p>
+              ) : flow.deposit.security.status !== "None" && (
                 <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
                   {flow.deposit.security.status === "Waived"
                     ? t("Security deposit waived. Continue.")
                     : t("Security deposit is taken. Continue.")}
                 </p>
-              ) : (
-                <p className="text-sm font-medium text-rose-700">
-                  {t("Take the security deposit or waive it with a reason to continue.")}
-                </p>
               )}
+              {flow.deposit.advance_due > 0 && stillToCollect(flow.deposit.advance_due)}
             </div>
           )}
 
@@ -1551,6 +1645,7 @@ export default function CheckInDialog(props: {
                 />
               )}
               {photoMissing}
+              {guestOwes > 0.009 && stillToCollect(guestOwes)}
               {flow.missing_required.length > 0 ? (
                 <p className="text-sm font-medium text-rose-700">
                   {roomReady

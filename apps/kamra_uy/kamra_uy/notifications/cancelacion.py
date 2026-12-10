@@ -1,11 +1,14 @@
-"""La cancelación del correo de confirmación (HR-291), armada con los campos de la Property. Sin frappe.
+"""La cancelación del correo de confirmación (HR-291), armada con las condiciones de la reserva. Sin frappe.
 
-Dice lo que Kamra cobra (kamra.api._cancellation_terms, la vista previa de la cancelación, y kamra.no_show), con los mismos valores:
+Dice lo que Kamra cobra (kamra.api._cancellation_terms, la vista previa de la cancelación, y kamra.no_show), con los mismos valores,
+los que guarda la reserva desde que se vendió (HR-464, kamra.sold_terms; salen de la Property y de las temporadas de ese día):
 
 - `free_cancel_days` (N) y `cancellation_fee`: Kamra cobra solo si al cancelar quedan MENOS de N días para la llegada.
   Así que es gratis «hasta N días antes» y, después, lo de `cancellation_fee`: «Full Stay» (el 100 % de la estadía) o
   «First Night» (la primera noche). Con N = 0 no se cobra ni el mismo día de la llegada, y con «None» no se cobra
   nunca: en los dos casos, gratis «hasta el día de la llegada».
+- Si se vendió cuando ya quedaban menos de N días y el cargo es «Full Stay» (HR-468, kamra.sold_terms.late_cancel_days el día
+  de la venta), el plazo gratis no existió: en vez de los dos, la frase que la web le dijo antes de pagar.
 - `no_show_charge`: lo que se cobra si no llega («Full Stay», «First Night» o «None», nada).
 - Con tramos (`Property.cancellation_tiers`), Kamra cobra por ellos y no por N (HR-301): el correo dice cada banda, con
   lo que cobra `kamra.api.cancellation_tier_for` cada día que falte para la llegada. Manda la banda de `days_before` más
@@ -93,9 +96,10 @@ def _bandas(t: dict, idioma: str, filas) -> list[str]:
 
 
 def parrafos(idioma: str, dias, cargo, no_show, *, tramos=(),
-             no_reembolsable: bool = False) -> tuple[str, list[str]]:
+             no_reembolsable: bool = False, fuera_de_plazo: bool = False) -> tuple[str, list[str]]:
 	"""(titular, párrafos) de la cancelación en `idioma`: el de cancelar (o sus tramos) y el de no llegar, como
-	condiciones.md. `tramos`: las filas de Property.cancellation_tiers; vacío, la ventana de `free_cancel_days`."""
+	condiciones.md. `tramos`: las filas de Property.cancellation_tiers; vacío, la ventana de `free_cancel_days`.
+	`fuera_de_plazo`: se vendió con esa ventana ya pasada."""
 	t = CANCELACION[idioma]
 	n = int(dias or 0)
 	if n < 0:
@@ -111,7 +115,8 @@ def parrafos(idioma: str, dias, cargo, no_show, *, tramos=(),
 		if n == 0 or despues is None:
 			out.append(t["gratis_hasta_la_llegada"])
 		else:
-			plazo = (t["dia"] if n == 1 else t["dias"]).format(n=n)
-			out.append(f"{t['gratis_hasta'].format(dias=plazo)} {t['despues_' + despues]}")
+			plazo = _plazo(t, n)
+			out.append(t["fuera_de_plazo"].format(dias=plazo) if fuera_de_plazo
+			           else f"{t['gratis_hasta'].format(dias=plazo)} {t['despues_' + despues]}")
 	out.append(t[f"no_show_{sin_llegar or 'none'}"])
 	return t["titulo"], out

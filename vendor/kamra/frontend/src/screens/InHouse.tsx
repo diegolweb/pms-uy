@@ -10,7 +10,8 @@ import CheckInDialog from "../components/CheckInDialog"
 import CheckOutDialog from "../components/CheckOutDialog"
 import type { ShellContext } from "../AppShell"
 import { cn } from "../lib/utils"
-import { shiftDate } from "../lib/stay"
+import { reservationPath } from "../lib/routing"
+import { hotelToday, isUnpaid, shiftDate } from "../lib/stay"
 import { cur, fmtAmount } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
@@ -25,10 +26,6 @@ const TABS: { id: Tab; label: string; icon: typeof LogIn }[] = [
   { id: "departures", label: "Departures", icon: LogOut },
 ]
 
-const iso = (d: Date) => {
-  const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-  return z.toISOString().slice(0, 10)
-}
 // "" for a bad ?date= in the URL rather than an Invalid Date crash
 const shift = shiftDate
 const money = (n: number) =>
@@ -54,7 +51,7 @@ export default function InHouse() {
   const { refreshKey } = useOutletContext<ShellContext>()
   const [params, setParams] = useSearchParams()
   const tab = (TABS.some((x) => x.id === params.get("tab")) ? params.get("tab") : "arrivals") as Tab
-  const today = iso(new Date())
+  const today = hotelToday()
   const date = params.get("date") || today
   // expected arrivals over a range: date..until (one day when not set)
   const until = tab === "arrivals" && (params.get("until") ?? "") > date ? params.get("until")! : ""
@@ -227,17 +224,29 @@ export default function InHouse() {
                       <div className="flex items-center gap-2.5">
                         <Avatar name={row.guest_name} />
                         <div className="min-w-0">
-                          <div className="truncate font-medium text-zinc-900">{row.guest_name}</div>
+                          <div className="truncate font-medium text-zinc-900 print:whitespace-normal">{row.guest_name}</div>
                           <div className="text-xs text-zinc-500">
                             {t("{n} ad", { n: row.adults })}
                             {row.children ? translate(" + {v0} ch", { v0: String(row.children) }) : ""}
                             {row.eta && translate(" · ETA {v0}", { v0: String(row.eta) })}
+                            {row.status === "Checked In" && row.check_out_date < today && (
+                              <span className="font-medium text-rose-700">
+                                {" "}
+                                · {t("Overdue since {date}", { date: short(row.check_out_date) })}
+                              </span>
+                            )}
                           </div>
+                          {isUnpaid(row.status) && <Badge tone="amber">{t(row.status)}</Badge>}
                         </div>
                       </div>
                     </td>
                     <td className="px-3 py-2.5 tabular-nums">
-                      {row.room ? row.room.split("-").pop() : <span className="text-zinc-400">{t("Unassigned")}</span>}
+                      {row.room ? row.room.split("-").pop() : (
+                        <>
+                          {row.room_type_name ?? row.room_type}
+                          <span className="block text-xs text-zinc-500">{t("Unassigned")}</span>
+                        </>
+                      )}
                     </td>
                     <td className="hidden px-3 py-2.5 text-zinc-600 sm:table-cell">
                       {short(row.check_in_date)} - {short(row.check_out_date)}
@@ -253,12 +262,18 @@ export default function InHouse() {
                     </td>
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1.5">
-                        {tab === "arrivals" && date === today && (
+                        {tab === "arrivals" && isUnpaid(row.status) && (
+                          <Button variant="outline" className="px-2.5 py-1 text-xs"
+                            onClick={() => navigate(reservationPath(row.name))}>
+                            {t("Open reservation")}
+                          </Button>
+                        )}
+                        {tab === "arrivals" && date === today && row.status === "Confirmed" && (
                           <Button className="px-2.5 py-1 text-xs" onClick={() => setCheckingIn(row.name)}>
                             {t("Check in")}
                           </Button>
                         )}
-                        {tab !== "arrivals" && (
+                        {tab !== "arrivals" && row.status === "Checked In" && (
                           <Button
                             variant={tab === "departures" ? "primary" : "outline"}
                             className="px-2.5 py-1 text-xs"

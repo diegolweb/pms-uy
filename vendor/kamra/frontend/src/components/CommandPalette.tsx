@@ -27,6 +27,7 @@ import {
   UserCircle2,
 } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import { useAuth } from "../lib/auth"
 import { itemVisible, visibleApps, type AppNavItem } from "../lib/apps"
 import type { Can } from "../lib/can"
@@ -339,13 +340,7 @@ export function CommandPalette() {
         icon: Bed,
         onSelect: () => {
           setOpen(false)
-          // land on the guest's own screen (their stay, folio, journey),
-          // not a filtered list
-          navigate(
-            r.guest
-              ? `/guests/${encodeURIComponent(r.guest)}`
-              : `/reservations?q=${encodeURIComponent(r.name)}`,
-          )
+          navigate(reservationPath(r.name))
         },
       })),
     [reservations, navigate, t],

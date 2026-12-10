@@ -8,9 +8,19 @@ SETTINGS_INCOMPLETE = (
     "Faltan el código de la propiedad o la clave del servicio de cobros en los ajustes de la pasarela Mercado Pago."
 )
 UNAVAILABLE = "Mercado Pago no responde. Prueba de nuevo en unos minutos."
+# HR-454 (K-3): el mismo, a quien reserva en la web en portugués o en inglés
+UNAVAILABLE_WEB = {
+    "pt": "O Mercado Pago não responde. Tente novamente em alguns minutos.",
+    "en": "Mercado Pago is not responding. Please try again in a few minutes.",
+}
 LINK_FAILED = "No se pudo crear el enlace: {reason}."
 CURRENCY = "Solo se puede cobrar en pesos o en dólares."
 REFUND_REJECTED = "Mercado Pago rechazó la devolución: {reason}."
+# B-12: Mercado Pago no devuelve pasados 180 días de aprobado el pago
+REFUND_TOO_OLD = (
+	"Pasaron más de 180 días desde el cobro y Mercado Pago ya no lo devuelve. Devuélvelo por transferencia y apúntalo "
+	"en el folio con «Reembolsar dinero»."
+)
 REFUND_REQUESTED = "Devolución pedida a Mercado Pago. Aparecerá en el folio cuando la confirme."
 # HR-444: Mercado Pago no contestó o la deja en proceso; core la termina solo, una vez
 REFUND_PENDING = "Se está devolviendo: aparecerá en el folio cuando Mercado Pago la confirme. No la repitas."

@@ -5,12 +5,12 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import CallbackManager, add_to_date, get_datetime, now_datetime
+from frappe.utils import CallbackManager, add_to_date, get_datetime, now_datetime, nowdate
 
 from kamra import api, ledger, link_watch, localization, payments, public_api, reservation_state, settings, whatsapp
-from kamra.folio import open_folio
+from kamra.folio import open_folio, open_group_folio
 from kamra.reservation_state import expire_holds
-from kamra.tests.audit_fixtures import d
+from kamra.tests.audit_fixtures import d, make_room
 from kamra.tests.test_public_booking_payment import PROP, WebDepositCase
 
 
@@ -233,6 +233,17 @@ class TestTheTimeCountsFromWhenTheLinkIsSent(LinkCase):
 			self.run_at(hours)
 			self.assertEqual((self.field("status"), self.bells()), ("Confirmed", bells + 1))
 
+	def test_the_booking_screen_offers_other_dates_while_it_waits(self):
+		self.assertEqual(self.field("status"), "Pending Payment")
+		self.assertTrue(api.reservation_detail(self.name)["actions"]["can_amend"])
+		link = api.deposit_payment_link(self.name, amount=float(self.field("amount_after_tax")))
+		api.amend_stay(self.name, d(30), d(33), confirm_price=1)
+		self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": link["link_id"]}, ["state", "outdated"]),
+		                 ("Annulled", 1))
+		# amend_stay refuses a held one: the screen does not offer it
+		frappe.db.set_value("Reservation", self.name, "status", "Held")
+		self.assertFalse(api.reservation_detail(self.name)["actions"]["can_amend"])
+
 	def test_several_rooms_taken_at_the_desk_wait_as_one_does(self):
 		rooms = [{"room_type": self.rt, "count": 2, "adults": 2}]
 		group = api.create_group_booking(PROP, "UT Family", d(40), d(42), rooms, guest_name="UT Family",
@@ -260,6 +271,119 @@ class TestTheTimeCountsFromWhenTheLinkIsSent(LinkCase):
 		# the desk cancels what is left of the group, paid or not
 		api.group_cancel(group["group_booking"], waive_fee=1)
 		self.assertEqual(frappe.db.get_value("Group Booking", group["group_booking"], "status"), "Cancelled")
+
+
+	def three_rooms(self):
+		"""Three rooms of one group waiting, each with its own link sent; (group, rooms, what each was asked)."""
+		make_room(PROP, self.rt, "UT-W3")
+		out = api.create_group_booking(PROP, "UT Three", d(50), d(52), [{"room_type": self.rt, "count": 3, "adults": 2}],
+		                               guest_name="UT Three", phone="+910000045603")
+		rooms = out["created"]
+		self.assertEqual(len(rooms), 3, out["skipped"])
+		asked = [api.reservation_detail(r)["deposit"]["due"] for r in rooms]
+		self.assertGreater(min(asked), 0)
+		self.links = {r: api.deposit_payment_link(r)["link_id"] for r in rooms}
+		for link in self.links.values():
+			api.payment_link_sent(link)
+		return out["group_booking"], rooms, asked
+
+	def states(self, rooms):
+		return [frappe.db.get_value("Reservation", r, "status") for r in rooms]
+
+	def link_states(self, rooms):
+		return [frappe.db.get_value(payments.RECORD, {"link_id": self.links[r]}, "state") for r in rooms]
+
+	def test_money_on_the_group_bill_is_every_room_s(self):  # HR-452
+		group, rooms, asked = self.three_rooms()
+		bill = api.group_master_folio(group)["folio"]
+		api.add_folio_payment(bill, "Card", asked[0], kind="Advance")  # one room's worth, of all three
+		self.assertEqual(self.states(rooms), ["Pending Payment"] * 3)
+		self.assertEqual([frappe.db.get_value("Reservation", r, "advance_paid") for r in rooms], [0, 0, 0])
+		self.assertEqual([api.reservation_detail(r)["group_paid"] for r in rooms], [asked[0]] * 3)
+		self.run_at(25)
+		self.assertEqual(self.states(rooms), ["Pending Payment"] * 3)  # none is released with the group's money there
+		for self.name in rooms:
+			self.assertEqual(self.bells(), 1)
+		api.add_folio_payment(bill, "Card", sum(asked) - asked[0])
+		self.assertEqual(self.states(rooms), ["Confirmed"] * 3)
+		self.assertEqual(self.link_states(rooms), ["Annulled"] * 3)
+		self.run_at(24 * 5)
+		self.assertEqual(self.states(rooms), ["Confirmed"] * 3)
+		# given back, it leaves no room's own advance touched
+		api.refund_folio_payment(bill, asked[0], "Card", "UT change of plans")
+		self.assertEqual([frappe.db.get_value("Reservation", r, "advance_paid") for r in rooms], [0, 0, 0])
+
+	def test_a_room_that_pays_its_own_leaves_the_rest_to_the_group(self):  # HR-452
+		group, rooms, asked = self.three_rooms()
+		bill = api.group_master_folio(group)["folio"]
+		payments.settle_payment_link(bill, "lh_group", sum(asked[:2]))  # a link paid on the group's bill, too
+		self.assertEqual(self.states(rooms), ["Pending Payment"] * 3)
+		payments.settle_payment_link(self.folio(rooms[2]), self.links[rooms[2]], asked[2])
+		self.assertEqual(self.states(rooms), ["Pending Payment"] * 2 + ["Confirmed"])
+		expire_holds()
+		self.assertEqual(self.states(rooms), ["Confirmed"] * 3)
+		self.assertEqual(self.link_states(rooms), ["Annulled", "Annulled", "Paid"])
+
+
+class TestMoneyOnTheBillOfAHold(LinkCase):
+	"""The desk may take the booking's payment on its bill (the folio screen)
+	instead of on the booking: it is the same money."""
+
+	def setUp(self):
+		super().setUp()
+		self.due = self.booked["advance_due"]
+		self.bill = self.folio(self.name)
+
+	def pay(self, amount, mode="Card", **kw):
+		return api.add_folio_payment(self.bill, mode, amount, **kw)
+
+	def test_it_is_the_booking_s_payment_and_confirms_it(self):
+		self.pay(self.due, idempotency_key="ut-bill-1")
+		self.pay(self.due, idempotency_key="ut-bill-1")  # a double press
+		self.assertEqual((self.field("status"), self.field("hold_expires_on")), ("Confirmed", None))
+		self.assertAlmostEqual(self.field("advance_paid"), self.due)
+		self.assertEqual(api.reservation_detail(self.name)["deposit"]["due"], 0)
+		expire_holds()
+		self.assertEqual(self.field("status"), "Confirmed")
+
+	def test_in_another_currency_too_cents_short(self):
+		frappe.get_doc({"doctype": "Exchange Rate", "property": frappe.db.get_value("Folio", self.bill, "property"),
+		                "currency": "UYU", "rate_date": nowdate(), "buy_rate": 2, "sell_rate": 2.1}).insert(
+			ignore_permissions=True)
+		self.pay(round((self.due - 0.04) / 2, 2), "Cash", currency="UYU", kind="Advance")
+		self.assertEqual(self.field("status"), "Confirmed")
+
+	def test_a_part_is_counted_and_the_hold_is_kept_with_one_bell(self):
+		self.pay(100)
+		self.assertEqual((self.field("status"), self.field("advance_paid")), ("Pending Payment", 100))
+		self.lapse()
+		bells = self.bells()
+		expire_holds()
+		expire_holds()
+		self.assertEqual((self.field("status"), self.link_state(), self.bells()), ("Pending Payment", "Open", bells + 1))
+		self.pay(self.due - 100, "Cash")
+		self.assertEqual(self.field("status"), "Confirmed")
+
+	def test_a_security_deposit_is_not_the_booking_s_payment(self):
+		self.pay(self.due, kind="Security Deposit")
+		self.assertEqual((self.field("status"), self.field("advance_paid")), ("Pending Payment", 0))
+
+	def test_a_refund_leaves_the_books_even(self):
+		self.pay(self.due)
+		row = frappe.db.get_value("Folio Payment", {"parent": self.bill}, "name")
+		api.refund_folio_payment(self.bill, reason="UT change of plans", payment_row=row)
+		self.assertEqual((self.field("status"), self.field("advance_paid")), ("Confirmed", 0))
+		self.assertEqual(frappe.db.get_value("Folio", self.bill, "balance"), 0)
+		held = frappe.db.sql("select sum(credit - debit) from `tabFolio Ledger Entry` where folio = %s and ledger = 'Deposit'",
+		                     self.bill)[0][0]
+		self.assertAlmostEqual(held, 0)
+
+	def test_a_part_given_back_lets_the_hold_lapse(self):
+		self.pay(100)
+		api.refund_folio_payment(self.bill, 100, "Cash", "UT change of plans")
+		self.lapse()
+		expire_holds()
+		self.assertEqual((self.field("status"), self.field("advance_paid")), ("Cancelled", 0))
 
 
 class TestABookingThatChangesAnnulsItsOldLink(LinkCase):
@@ -313,6 +437,46 @@ class TestABookingThatChangesAnnulsItsOldLink(LinkCase):
 			api.deposit_payment_link(self.name, amount=self.total + 1)
 
 
+class TestACancelledBookingLeavesNoLink(LinkCase):
+	def setUp(self):
+		super().setUp()
+		api.confirm_pending_reservation(self.name)
+
+	def test_the_desk_cancels(self):
+		api.cancel_reservation(self.name)
+		self.assertEqual((self.cancelled, self.link_state()), (["lh_1"], "Annulled"))
+
+	def test_the_last_room_of_a_group_takes_the_link_of_its_bill(self):
+		res = frappe.get_doc("Reservation", self.name)
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT links",
+		                        "check_in_date": res.check_in_date, "check_out_date": res.check_out_date})
+		group.insert(ignore_permissions=True)
+		other = frappe.copy_doc(res)
+		other.update({"group_booking": group.name, "status": "Confirmed", "room": None})
+		other.insert(ignore_permissions=True)
+		res.db_set("group_booking", group.name)
+		frappe.db.set_value(payments.RECORD, {"link_id": "lh_1"}, "folio", open_group_folio(group.name))
+		api.cancel_reservation(other.name)
+		self.assertEqual(self.link_state(), "Open")  # a room is still to pay
+		api.cancel_reservation(self.name)
+		self.assertEqual((self.cancelled, self.link_state()), (["lh_1"], "Annulled"))
+
+	def test_one_already_paid_refuses_and_says_so(self):
+		self.live = {"status": "paid", "reference": "pay_late", "pending_since": None}
+		for state in ("Open", "Paid"):  # the second press finds the link marked as paid
+			frappe.db.set_value(payments.RECORD, {"link_id": "lh_1"}, "state", state)
+			frappe.db.savepoint("ut_cancel")
+			with self.assertRaisesRegex(payments.LinkAlreadyPaid, "was not cancelled"):
+				api.cancel_reservation(self.name)
+			frappe.db.rollback(save_point="ut_cancel")
+
+	def test_a_gateway_that_does_not_answer_never_keeps_it_alive(self):
+		self.live = None
+		bells = self.bells()
+		api.cancel_reservation(self.name)
+		self.assertEqual((self.field("status"), self.link_state(), self.bells()), ("Cancelled", "Open", bells + 1))
+
+
 class TestWhatIsLeftToPay(LinkCase):
 	"""stay_due before arrival: the booking's total and its real extras. What the
 	bill holds of the stay itself is in the total and is not counted again."""
@@ -339,7 +503,8 @@ class TestWhatIsLeftToPay(LinkCase):
 		self.voucher()
 		name, booked = self.again(voucher_code="UT444")
 		total = booked["amount_after_tax"]
-		self.assertLess(float(frappe.db.get_value("Folio", self.folio(name), "grand_total")), 0)
+		# the voucher goes on the bill with each night
+		self.assertEqual(float(frappe.db.get_value("Folio", self.folio(name), "grand_total")), 0)
 		self.assertEqual(api.stay_account(name), {"total": total, "paid": 0.0, "due": total})
 		# the guest's page keeps the link it was given
 		self.cancelled.clear()
@@ -357,7 +522,7 @@ class TestWhatIsLeftToPay(LinkCase):
 		name, booked = self.again(voucher_code="UT444", pets=1)
 		total = booked["amount_after_tax"]
 		types = {c.charge_type for c in frappe.get_doc("Folio", self.folio(name)).charges}
-		self.assertEqual(types, {"Discount", "Cleaning Fee", "Pet Charge"})
+		self.assertEqual(types, {"Cleaning Fee", "Pet Charge"})
 		self.assertEqual(api.stay_due(name), total)
 		self.assertEqual(len(ledger.force_advance_bill(name)["nights_posted"]), 3)
 		self.assertEqual(api.stay_due(name), total)

@@ -25,6 +25,7 @@
   "section_draft",
   "draft_id",
   "draft_at",
+  "draft_read_until",
   "draft_text",
   "draft_meta",
   "section_ids",
@@ -165,6 +166,14 @@
    "read_only": 1
   },
   {
+   "fieldname": "draft_read_until",
+   "fieldtype": "Datetime",
+   "label": "Draft Read Until",
+   "read_only": 1,
+   "hidden": 1,
+   "description": "The draft answers the guest messages up to this time (UTC)."
+  },
+  {
    "fieldname": "draft_text",
    "fieldtype": "Small Text",
    "label": "Draft Text",
@@ -263,7 +272,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-11-30 22:00:00.000000",
- "modified": "2026-12-02 10:00:00.000000",
+ "modified": "2026-12-08 22:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

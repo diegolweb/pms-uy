@@ -13,6 +13,7 @@ import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import type { NightRate, Restriction } from "../components/RateOptions"
+import { seasonChange } from "../components/RateOptions"
 
 /** "Min 2 · No arrival" - what one Rate Restriction asks, in short. */
 function restrictionText(r: Restriction, t: typeof translate) {
@@ -33,7 +34,12 @@ interface Calendar {
   days: number
   tax_inclusive: boolean
   levy_inclusive?: boolean
-  room_types: { room_type: string; code: string; name: string; base_price: number; nights: NightRate[] }[]
+  room_types: {
+    room_type: string; code: string; name: string; base_price: number
+    /** the base price for each party in a night's `others` */
+    base_others?: number[]
+    nights: NightRate[]
+  }[]
 }
 
 const shift = (iso: string, days: number) => {
@@ -43,7 +49,7 @@ const shift = (iso: string, days: number) => {
 }
 
 export default function RateCalendar() {
-  const { t } = useT()
+  const { t, tn } = useT()
   const [from, setFrom] = useState<string | undefined>(undefined)
   const [days, setDays] = useState(14)
   const [data, setData] = useState<Calendar | null>(null)
@@ -122,7 +128,9 @@ export default function RateCalendar() {
                     return (
                       <th key={x.date} className={cn("px-2 py-2 text-center font-medium", wk && "text-zinc-800")}>
                         <div>{d.toLocaleDateString(uiDateLocale(undefined), { weekday: "short" })}</div>
-                        <div className="tabular-nums">{x.date.slice(5)}</div>
+                        <div className="whitespace-nowrap tabular-nums">
+                          {d.toLocaleDateString(uiDateLocale(), { day: "numeric", month: "short" })}
+                        </div>
                       </th>
                     )
                   })}
@@ -131,9 +139,17 @@ export default function RateCalendar() {
               <tbody>
                 {data.room_types.map((r) => (
                   <tr key={r.room_type} className="border-b border-zinc-100">
-                    <td className="sticky start-0 bg-white px-3 py-2 font-medium">{r.name}</td>
+                    <td className="sticky start-0 bg-white px-3 py-2 font-medium">
+                      {r.name}
+                      {!!r.nights[0]?.others?.length && (
+                        <div className="text-xs font-normal text-zinc-500">
+                          {t("{n} guests", { n: [r.nights[0].others[0].adults - 1, ...r.nights[0].others.map((o) => o.adults)].join(" / ") })}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-2 py-2 text-end tabular-nums text-zinc-500">
                       {cur()}{n0(r.base_price)}
+                      {r.base_others?.map((p, k) => <div key={k} className="text-xs">{cur()}{n0(p)}</div>)}
                     </td>
                     {r.nights.map((x, i) => {
                       const up = x.rate > r.base_price
@@ -164,6 +180,9 @@ export default function RateCalendar() {
                             {(x.season || x.demand) && (
                               <span className="ms-1 inline-block size-1.5 rounded-full bg-current align-middle opacity-60" aria-hidden />
                             )}
+                            {x.others?.map((o) => (
+                              <span key={o.adults} className="block text-xs" title={tn(o.adults, "{n} guest", "{n} guests")}>{n0(o.rate)}</span>
+                            ))}
                           </button>
                         </td>
                       )
@@ -193,10 +212,12 @@ export default function RateCalendar() {
           <CardContent className="space-y-1.5 text-sm">
             <p>{t("BAR")}: <span className="font-medium tabular-nums">{cur()}{n0(picked.bar)}</span></p>
             {picked.season ? (
-              <p>
-                {t("Season")}: <span className="font-medium">{picked.season.label}</span> ({picked.season.change}) {"->"}{" "}
-                <span className="tabular-nums">{cur()}{n0(picked.after_season)}</span>
-              </p>
+              (picked.seasons ?? [{ ...picked.season, price: picked.after_season }]).map((s, k) => (
+                <p key={k}>
+                  {t("Season")}: <span className="font-medium">{s.label}</span> ({seasonChange(s)}) {"->"}{" "}
+                  <span className="tabular-nums">{cur()}{n0(s.price)}</span>
+                </p>
+              ))
             ) : (
               <p className="text-zinc-400">{t("No season covers this date.")}</p>
             )}
@@ -209,6 +230,11 @@ export default function RateCalendar() {
               <p className="text-zinc-400">{t("No busy-house rule applies ({p}% full).", { p: Math.round(picked.occupancy) })}</p>
             )}
             <p className="font-semibold">{t("Rate")}: <span className="tabular-nums">{cur()}{n0(picked.rate)}</span></p>
+            {picked.others?.map((o) => (
+              <p key={o.adults} className="font-semibold">
+                {tn(o.adults, "{n} guest", "{n} guests")}: <span className="tabular-nums">{cur()}{n0(o.rate)}</span>
+              </p>
+            ))}
             {(picked.restrictions ?? []).map((z) => (
               <p key={`${z.name}-${z.rate_plan}`} className="text-rose-700">
                 {t("Restriction")}: <span className="font-medium">{z.name}</span>
@@ -227,7 +253,7 @@ export default function RateCalendar() {
           {[
             ["/room-types", "BAR (base price)", "Set each room type's base rate, extra adult and child prices."],
             ["/seasons", "Seasons", "Raise or lower rates for dates, weekends or festivals."],
-            ["/rate-restrictions", "Stay restrictions", "Minimum and maximum nights, closed to arrival or departure, and stop-sell, per rate plan."],
+            ["/channel-restrictions", "Stay restrictions", "Minimum and maximum nights, closed to arrival or departure, and stop-sell, per rate plan."],
             ["/settings/revenue", "Busy-house rules", "Raise rates automatically as the house fills (hurdle tiers)."],
             ["/rate-plans", "Rate plans", "Corporate, package or member deals applied to a whole stay."],
             ["/vouchers", "Vouchers", "Discount codes with dates, minimum nights and use limits."],

@@ -11,3 +11,8 @@ kamra_uy.patches.v1_0.conocimiento_a_preguntas
 kamra_uy.patches.v1_0.huella_correo_confirmacion
 kamra_uy.patches.v1_0.sin_tope_efectivo
 kamra_uy.patches.v1_0.facturas_sin_permiso
+kamra_uy.patches.v1_0.correos_viejos_en_error
+kamra_uy.patches.v1_0.idioma_del_sitio
+kamra_uy.patches.v1_0.bebes_hasta_un_anio
+kamra_uy.patches.v1_0.sin_restaurante_ni_banquetes
+kamra_uy.patches.v1_0.extras_al_iva_de_su_factura

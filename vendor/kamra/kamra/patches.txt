@@ -46,3 +46,9 @@ kamra.patches.v48.fill_paid_amounts
 kamra.patches.v48.take_tax_out_of_meal_nights #2026-11-28
 kamra.patches.v48.record_current_payment_links
 kamra.patches.v48.links_count_from_when_sent
+kamra.patches.v48.forget_ari_days_the_provider_dropped
+kamra.patches.v48.settle_old_whatsapp_messages
+kamra.patches.v48.keep_infants_already_sold
+kamra.patches.v48.keep_the_terms_each_booking_was_sold_on
+kamra.patches.v48.group_bills_already_paid_pay_the_rooms #2026-12-09
+kamra.patches.v48.drop_the_indian_nationality_nobody_entered

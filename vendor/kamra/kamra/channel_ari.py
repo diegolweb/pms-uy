@@ -43,8 +43,10 @@ from kamra.kamra.doctype.channel_manager_connection.channel_manager_connection i
 	no_property_id_message,
 )
 
-ARI_HORIZON_DAYS = 500  # the full sync and the nightly sweep
-ARI_MAX_DAYS = 730  # a user's change is sent whole up to here
+# The days Channex keeps, today included. It answers "success" to a later one
+# and drops it, so none is sent nor recorded as sent: it goes out, with its
+# price and rules, the night it enters the window (nightly_sweep).
+ARI_HORIZON_DAYS = 500
 KINDS = ("availability", "restrictions")
 
 
@@ -59,12 +61,12 @@ def _now() -> float:
 
 
 def _clip(date_from, date_to) -> tuple[str, str] | None:
-	"""[date_from, date_to] inside [today, today + ARI_MAX_DAYS); None if
+	"""[date_from, date_to] inside [today, today + ARI_HORIZON_DAYS); None if
 	nothing is left."""
 	today = getdate(nowdate())
 	start = max(getdate(date_from or today), today)
-	end = min(getdate(date_to or add_days(today, ARI_HORIZON_DAYS - 1)),
-	          getdate(add_days(today, ARI_MAX_DAYS - 1)))
+	last = getdate(add_days(today, ARI_HORIZON_DAYS - 1))
+	end = min(getdate(date_to or last), last)
 	if end < start:
 		return None
 	return str(start), str(end)

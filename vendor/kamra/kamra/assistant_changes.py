@@ -125,7 +125,9 @@ def _route(reservation: str | None) -> str | None:
 	return f"/reservations?open={reservation}" if reservation else None
 
 
-def _bell(property: str, subject: str, request: str, module: str = "front-desk") -> None:
+def _bell(property: str, subject, request: str, module: str = "front-desk") -> None:
+	"""`subject`: the line, or a function that returns it in the desk's language
+	(the holder's page runs in the guest's)."""
 	from kamra.notifications import record
 	reservation = frappe.db.get_value(DT, request, "reservation") if request else None
 	record(property, module, subject, doctype=DT, name=request, route=_route(reservation))
@@ -195,8 +197,10 @@ def link(facts) -> tuple[int, str | None, str | None]:
 	if not guests:
 		return 0, None, "not_linked"
 	rows = frappe.get_all("Reservation", filters={
-		"property": facts.property, "guest": ("in", guests), "status": ("in", ACTIVE),
-		"check_out_date": (">=", nowdate())}, pluck="name", limit=2)
+		"property": facts.property, "guest": ("in", guests), "status": ("in", ACTIVE)},
+		# a guest still in house past their departure date has a stay now
+		or_filters=[["status", "=", "Checked In"], ["check_out_date", ">=", nowdate()]],
+		pluck="name", limit=2)
 	if len(rows) == 1:
 		return 1, rows[0], None
 	return 0, None, ("several_reservations" if rows else "not_linked")
@@ -222,8 +226,9 @@ def holder_email(reservation: str) -> str | None:
 	booking's confirmation went to that address. Without it, a mail about
 	this booking still in Frappe's mail queue - which Frappe clears after
 	30 days."""
-	guest = frappe.db.get_value("Reservation", reservation, "guest")
-	email = str(frappe.db.get_value("Guest", guest, "email") or "").strip().lower() if guest else ""
+	from kamra.guest_email import of_booking
+	email = of_booking(frappe.get_doc("Reservation", reservation)).lower() \
+		if frappe.db.exists("Reservation", reservation) else ""
 	if not email:
 		return None
 	for path in ac._hook_paths(EMAIL_HOOK):
@@ -287,6 +292,22 @@ def _stay_money(res) -> dict:
 	        "total": round(flt(res.amount_after_tax), 2)}
 
 
+def _must_leave_room(reservation: str, check_in: str, check_out: str) -> bool:
+	"""Whether a stay still to arrive takes the new dates without its room
+	number: that room is booked or blocked on them, but the type has a room
+	left every night, as the booking page counts (stays_left)."""
+	res = frappe.get_doc("Reservation", reservation)
+	if res.status != "Confirmed" or not res.room:
+		return False
+	res.check_in_date, res.check_out_date = check_in, check_out
+	if _quiet(res.validate_no_overlap) and not frappe.db.exists("Room Block", {
+			"room": res.room, "block_status": "Active",
+			"from_date": ("<", check_out), "to_date": (">", check_in)}):
+		return False
+	from kamra.siu.availability import stays_left
+	return stays_left(res.property, res.room_type, check_in, check_out, exclude=reservation) > 0
+
+
 def _dates_preview(reservation: str, check_in: str, check_out: str, window: int) -> tuple[str | None, dict | None]:
 	"""(code, preview) of new dates: priced as the save will price them
 	(nights kept at their booked rate, new nights at today's quote), and the
@@ -312,6 +333,8 @@ def _dates_preview(reservation: str, check_in: str, check_out: str, window: int)
 	from kamra.api import _reprice_preview
 	pv = _reprice_preview(res, check_in_date=check_in, check_out_date=check_out)
 	res._doc_before_save = before
+	if _must_leave_room(reservation, check_in, check_out):
+		res.room = None
 	for check in (res.validate_dates, res.validate_minimum_nights, res.validate_no_overlap,
 	              res.validate_type_capacity, res.validate_villa_lockout):
 		if not _quiet(check):
@@ -590,7 +613,7 @@ def execute(property: str, facts, request: str, *, by: str, auto: bool) -> dict:
 				_send_link(doc, facts, by, whatsapp=False)
 		_event(doc, "reply sent", by)
 		doc.save(ignore_permissions=True)
-		_bell(property, _("A guest gave booking reference {0}: {1}").format(
+		_bell(property, lambda: _("A guest gave booking reference {0}: {1}").format(
 			doc.reference, _reference_result(doc)), doc.name)
 		return {"state": "proposed", "code": REFERENCE_CHECKED}
 	level, reservation, link_code = link(facts)
@@ -645,7 +668,7 @@ def _snapshot(res) -> dict:
 		"amount_before_tax": flt(res.amount_before_tax), "tax_amount": flt(res.tax_amount),
 		"amount_after_tax": flt(res.amount_after_tax), "discount_amount": flt(res.get("discount_amount")),
 		"eta": res.get("eta"), "late_arrival": cint(res.get("late_arrival")),
-		"special_requests": res.get("special_requests"),
+		"special_requests": res.get("special_requests"), "room": res.get("room"),
 	}
 
 
@@ -659,7 +682,7 @@ def _applied(doc, by: str, what: str) -> None:
 	doc.update({"state": "applied", "applied_at": now_datetime(), "applied_by": by})
 	_event(doc, f"applied: {what}", by)
 	doc.save(ignore_permissions=True)
-	_bell(doc.property, _("Change applied by the assistant on {0}: {1}").format(doc.reservation, what), doc.name)
+	_bell(doc.property, lambda: _("Change applied by the assistant on {0}: {1}").format(doc.reservation, what), doc.name)
 	body = {"property": doc.property, "request": doc.name, "reservation": doc.reservation, "kind": doc.kind}
 	ac._after_commit(partial(ac._run_hooks, body, APPLIED_HOOK))
 
@@ -696,8 +719,12 @@ def _apply_dates(doc, by: str) -> str | None:
 	res.flags.ignore_permissions = True
 	frappe.db.savepoint("assistant_change")
 	from kamra.api import _amend_dates
+	note = doc.name
+	if _must_leave_room(res.name, data["check_in"], data["check_out"]):
+		note += f"; room {res.room} is taken on the new dates, assign another"
+		res.room = None
 	try:
-		_amend_dates(res, data["check_in"], data["check_out"], confirm_price=1, note=doc.name)
+		_amend_dates(res, data["check_in"], data["check_out"], confirm_price=1, note=note)
 	except frappe.ValidationError:
 		frappe.db.rollback(save_point="assistant_change")
 		frappe.local.message_log = []
@@ -710,6 +737,8 @@ def _cancel(doc, by: str, waive_fee: int = 0) -> float:
 	from kamra.api import UNSECURED_STATUSES, _do_cancel
 	res = frappe.get_doc("Reservation", doc.reservation)
 	doc.snapshot = json.dumps(_snapshot(res), default=str)
+	# told by its own bell and its own mail (_applied): not twice
+	res.flags.kamra_assistant_change = doc.name
 	out = _do_cancel(res, reason="Guest request", note=doc.name, waive_fee=waive_fee,
 	                 no_fee=res.status in UNSECURED_STATUSES)
 	return flt(out.get("fee"))
@@ -722,10 +751,14 @@ def _refund_task(doc, amount: float, why: str) -> None:
 		return
 	gateway = frappe.db.get_value("Payment Gateway Settings", {"property": doc.property, "enabled": 1},
 	                              "gateway") or _("the payment link")
-	subject = _("Refund {0} by {1}: {2}").format(_money(doc.property, amount), gateway, doc.reservation)
-	frappe.get_doc({"doctype": "Service Ticket", "property": doc.property, "subject": subject[:140],
-	                "description": f"{doc.name}: {why}", "category": "Front Desk", "priority": "Urgent",
-	                "reservation": doc.reservation, "source": "AI Agent"}).insert(ignore_permissions=True)
+	from kamra.notifications import in_desk_language
+	subject = in_desk_language(doc.property, lambda: _("Refund {0} by {1}: {2}").format(
+		_money(doc.property, amount), gateway, doc.reservation))
+	ticket = frappe.get_doc({"doctype": "Service Ticket", "property": doc.property, "subject": subject[:140],
+	                         "description": f"{doc.name}: {why}", "category": "Front Desk", "priority": "Urgent",
+	                         "reservation": doc.reservation, "source": "AI Agent"})
+	ticket.flags.kamra_told = True  # the bell below says the same
+	ticket.insert(ignore_permissions=True)
 	_bell(doc.property, subject, doc.name, module="finance")
 	_event(doc, f"refund task: {amount:.2f} ({why})", "system")
 
@@ -735,7 +768,7 @@ def _fail(doc, code: str, why: str, refund: float = 0.0) -> None:
 	_event(doc, f"failed: {why}", "system")
 	_refund_task(doc, refund, why)
 	doc.save(ignore_permissions=True)
-	_bell(doc.property, _("A change the guest confirmed could not be applied on {0}: {1}").format(
+	_bell(doc.property, lambda: _("A change the guest confirmed could not be applied on {0}: {1}").format(
 		doc.reservation, code), doc.name)
 
 
@@ -769,10 +802,14 @@ def _terms(doc) -> str:
 		         "their price and new nights are at today's price. If the total goes up you pay the "
 		         "difference before the change; if it goes down, the hotel refunds the difference.").format(
 			min_days(doc.property))
-	res = frappe.db.get_value("Reservation", doc.reservation, ["status", "check_in_date"], as_dict=True)
-	if res and res.status in ("Pending Payment", "Held"):
+	res = frappe.get_doc("Reservation", doc.reservation)
+	if res.status in ("Pending Payment", "Held"):
 		return _("This booking is not paid yet: cancelling it is free.")
-	days = cint(frappe.db.get_value("Property", doc.property, "free_cancel_days"))
+	from kamra import sold_terms
+	sold = sold_terms.of(res)
+	if sold["non_refundable"]:
+		return _("This booking is non-refundable: if you cancel, 100% of the stay is charged and there is no refund.")
+	days = sold["free_cancel_days"]
 	return _("Free cancellation up to {0} days before arrival; after that the hotel's cancellation fee "
 	         "applies. Refunds go back by the same means of payment.").format(days)
 
@@ -802,7 +839,7 @@ def confirm(doc, shown_total, return_url: str | None = None) -> dict:
 		doc.update({"state": "failed", "code": code})
 		_event(doc, f"failed at the holder's confirmation: {code}", "holder")
 		doc.save(ignore_permissions=True)
-		_bell(doc.property, _("A change the guest confirmed could not be applied on {0}: {1}").format(
+		_bell(doc.property, lambda: _("A change the guest confirmed could not be applied on {0}: {1}").format(
 			doc.reservation, code), doc.name)
 		return {"error": "unavailable" if code == "unavailable" else "stale"}
 	try:
@@ -823,20 +860,21 @@ def confirm(doc, shown_total, return_url: str | None = None) -> dict:
 			doc.update({"state": "needs_staff", "refund_due": flt(preview["refund"])})
 			_event(doc, "a cancellation with a fee: a person decides", "system")
 			doc.save(ignore_permissions=True)
-			_bell(doc.property, _("Cancellation with a fee to decide on {0}").format(doc.reservation), doc.name)
+			_bell(doc.property, lambda: _("Cancellation with a fee to decide on {0}").format(doc.reservation), doc.name)
 			return {"state": "needs_staff"}
 		doc.refund_due = flt(preview["refund"])  # all that was paid: no fee
 		_cancel(doc, "holder")
 		_log(doc, "cancelled free of charge")
 		_refund_task(doc, flt(doc.refund_due), _("cancelled free of charge"))
-		_applied(doc, "holder", _("cancelled free of charge"))
+		from kamra.notifications import in_desk_language
+		_applied(doc, "holder", in_desk_language(doc.property, lambda: _("cancelled free of charge")))
 		return {"state": "applied"}
 	difference = flt(preview["difference"])
 	if difference < -0.005:
 		doc.update({"state": "needs_staff", "refund_due": flt(preview["refund"])})
 		_event(doc, "the total goes down: a person applies it and refunds", "system")
 		doc.save(ignore_permissions=True)
-		_bell(doc.property, _("New dates with a refund to approve on {0}").format(doc.reservation), doc.name)
+		_bell(doc.property, lambda: _("New dates with a refund to approve on {0}").format(doc.reservation), doc.name)
 		return {"state": "needs_staff"}
 	if difference > 0.005:
 		return _ask_payment(doc, difference, return_url)
@@ -873,7 +911,7 @@ def holder_rejects(doc) -> dict:
 	doc.state = "rejected"
 	_event(doc, "the holder says it was not them", "holder")
 	doc.save(ignore_permissions=True)
-	_bell(doc.property, _("The guest says they did not ask for a change on {0}").format(doc.reservation), doc.name)
+	_bell(doc.property, lambda: _("The guest says they did not ask for a change on {0}").format(doc.reservation), doc.name)
 	return {"state": "rejected"}
 
 
@@ -1031,7 +1069,7 @@ def _recheck_cancel(doc, who: str) -> None:
 	doc.update({"state": "failed", "code": code})
 	_event(doc, f"failed when the desk applied it: {code}", who)
 	doc.save(ignore_permissions=True)
-	_bell(doc.property, _("A change the guest confirmed could not be applied on {0}: {1}").format(
+	_bell(doc.property, lambda: _("A change the guest confirmed could not be applied on {0}: {1}").format(
 		doc.reservation, code), doc.name)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the failed request; the 409 below rolls back the rest (nothing)
 	frappe.throw(_("The booking changed since the guest confirmed ({0}): nothing was charged or cancelled. "
@@ -1073,7 +1111,7 @@ def undo_change(request: str) -> dict:
 		if flt(doc.amount_due) > 0.005:
 			_refund_task(doc, flt(doc.amount_due), _("a paid change of dates was undone"))
 		if flt(doc.refund_due) > 0.005:
-			_bell(doc.property, _("A change with a refund was undone on {0}: the guest owes {1} again").format(
+			_bell(doc.property, lambda: _("A change with a refund was undone on {0}: the guest owes {1} again").format(
 				doc.reservation, _money(doc.property, doc.refund_due)), doc.name, module="finance")
 	doc.state = "undone"
 	_event(doc, "undone", who)
@@ -1096,6 +1134,10 @@ def _undo_dates(doc, snap: dict) -> None:
 	for key in ("amount_before_tax", "tax_amount", "amount_after_tax", "discount_amount"):
 		res.set(key, snap.get(key))
 	res.rate_lock_key = res.rate_lock_key_for(res.quote_inputs())  # the snapshot's rates stay locked
+	if snap.get("room") and not res.room:
+		res.room = snap["room"]  # left for the new dates; back to it if nobody took it
+		if not _quiet(res.validate_no_overlap):
+			res.room = None
 	res.flags.ignore_permissions = True
 	frappe.db.savepoint("assistant_change_undo")
 	try:

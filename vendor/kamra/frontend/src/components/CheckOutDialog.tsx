@@ -17,6 +17,8 @@ import ChangeCompany from "./ChangeCompany"
 import FolioDiscount from "./FolioDiscount"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+// the key of the collect line for the virtual card: marks its payment as the card's (channel_payments.VIRTUAL_CARD_KEY)
+import { VIRTUAL_CARD_KEY } from "./VirtualCardCheck"
 
 
 /* Guided check-out, one stay at a time:
@@ -143,13 +145,18 @@ interface Blocker {
 }
 
 interface RefundAction {
-  kind: "deposit" | "folio"
+  // virtual_card: what check-out took as the platform's virtual card beyond what it pays for, back to that card
+  kind: "deposit" | "folio" | "virtual_card"
   folio: string
   folio_type: string
   amount: number
-  source: "security_deposit" | "overpayment"
+  source: "security_deposit" | "overpayment" | "virtual_card"
   mode: string
+  // the payment it gives back (HR-461f): the guest's own, or the virtual card's charge
+  payment_row?: string
 }
+
+const refundKey = (r: RefundAction): string => r.kind + r.folio + (r.payment_row ?? "")
 
 export interface CheckoutContext {
   reservation: {
@@ -192,6 +199,8 @@ export interface CheckoutContext {
   deposit: { name: string; status: string; held: number; folio: string | null } | null
   collect: { folio: string; folio_type: string; amount: number; invoiced: boolean }[]
   refunds: RefundAction[]
+  // what the platform's virtual card owes, taken on its own line marked as the card's (HR-461f)
+  virtual_card: { amount: number; mode: string | null } | null
   pending_bills: PendingBill[]
   late_checkout: {
     checkout_time: string
@@ -212,6 +221,11 @@ export interface CheckoutContext {
     policy?: EarlyFee
     fees?: Record<EarlyFee, number>
     can_override?: boolean
+    /** the platform that collected the nights up to platform_until */
+    platform?: string | null
+    platform_until?: string | null
+    /** no night of the hotel's own: nothing to take off here */
+    only_platform?: boolean
   } | null
   companions: { name: string; guest_name: string; room_number: string | null }[]
   blockers: Blocker[]
@@ -345,14 +359,23 @@ export default function CheckOutDialog(props: {
     setPayLines((ls) => {
       if (!ctx.collect.length) return []
       if (ls.length === 0) {
-        return [{ id: newIdempotencyKey(), key: newIdempotencyKey(),
-          mode: ctx.payment_modes[0] || "Cash", amount: String(due), reference: "" }]
+        // the virtual card's part on a line of its own, by a card mode: what it pays is the card's,
+        // not the guest's, when money goes back (channel_payments.paid_by_the_guest)
+        const card = ctx.virtual_card && ctx.virtual_card.amount > 0.009
+          ? Math.min(ctx.virtual_card.amount, due) : 0
+        const guest = Math.round((due - card) * 100) / 100
+        return [
+          ...(card ? [{ id: newIdempotencyKey(), key: VIRTUAL_CARD_KEY + newIdempotencyKey(),
+            mode: ctx.virtual_card?.mode || ctx.payment_modes[0] || "Cash", amount: String(card), reference: "" }] : []),
+          ...(guest > 0.009 ? [{ id: newIdempotencyKey(), key: newIdempotencyKey(),
+            mode: ctx.payment_modes[0] || "Cash", amount: String(guest), reference: "" }] : []),
+        ]
       }
-      return ls.length === 1 ? [{ ...ls[0], amount: String(due) }] : ls
+      return ls.length === 1 && !ls[0].key.startsWith(VIRTUAL_CARD_KEY) ? [{ ...ls[0], amount: String(due) }] : ls
     })
     setRefundModes((prev) => {
       const next = { ...prev }
-      for (const r of ctx.refunds) next[r.kind + r.folio] ??= r.mode
+      for (const r of ctx.refunds) next[refundKey(r)] ??= r.mode
       return next
     })
     setRefundReason((r) => r || t("Refund of overpayment at check-out"))
@@ -526,7 +549,7 @@ export default function CheckOutDialog(props: {
     const reason = refundReason.trim()
     return run(async () => {
       for (const r of ctx?.refunds ?? []) {
-        const mode = refundModes[r.kind + r.folio] || r.mode
+        const mode = refundModes[refundKey(r)] || r.mode
         if (r.kind === "deposit") {
           await call("kamra.api.refund_security_deposit", {
             reservation: props.reservation, amount: r.amount, mode, note: reason,
@@ -534,6 +557,7 @@ export default function CheckOutDialog(props: {
         } else {
           await call("kamra.api.refund_folio_payment", {
             folio: r.folio, amount: r.amount, mode, reason,
+            ...(r.payment_row ? { payment_row: r.payment_row } : {}),
           })
         }
       }
@@ -1077,7 +1101,13 @@ export default function CheckOutDialog(props: {
                   <p className="font-medium text-zinc-900">
                     {t("Leaving early: {n} nights unused", { n: early.unused_nights ?? 0 })}
                   </p>
-                  <p>
+                  {early.platform && (
+                    <p>
+                      {t("{platform} collected the nights up to {date}: they stay on the bill and the platform makes any refund, not the hotel.", {
+                        platform: early.platform, date: early.platform_until ?? "" })}
+                    </p>
+                  )}
+                  {!early.only_platform && <><p>
                     {t("Booked to {booked}. Shortening ends the stay {date}: only the nights stayed are billed, and the room goes back on sale.", {
                       booked: early.booked_check_out, date: early.new_check_out })}
                   </p>
@@ -1116,7 +1146,7 @@ export default function CheckOutDialog(props: {
                     <p className="text-xs text-zinc-500">
                       {t("Or skip: every booked night stays on the bill.")}
                     </p>
-                  )}
+                  )}</>}
                 </div>
               )}
             </Section>
@@ -1280,7 +1310,9 @@ export default function CheckOutDialog(props: {
                     {payLines.map((l, i) => (
                       <div key={l.id} className="grid grid-cols-[1fr_7rem_auto] items-end gap-2 sm:grid-cols-[10rem_8rem_1fr_auto]">
                         <label className="block text-xs">
-                          <span className="mb-1 block text-zinc-500">{t("Payment mode")}</span>
+                          <span className="mb-1 block text-zinc-500">
+                            {l.key.startsWith(VIRTUAL_CARD_KEY) ? `${t("Payment mode")} · ${t("virtual card")}` : t("Payment mode")}
+                          </span>
                           <select className={inputCls} value={l.mode} onChange={(e) => updateLine(l.id, { mode: e.target.value })}>
                             {ctx.payment_modes.map((m) => <option key={m} value={m}>{t(m)}</option>)}
                           </select>
@@ -1332,18 +1364,20 @@ export default function CheckOutDialog(props: {
                 <Section title={t("The guest is owed {amount}", { amount: fmt(refundTotal) })}>
                   <ul className="mb-3 space-y-2 text-sm text-zinc-700">
                     {ctx.refunds.map((rf) => (
-                      <li key={rf.kind + rf.folio} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <li key={refundKey(rf)} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <span>
                           {rf.source === "security_deposit"
                             ? t("Security deposit held")
-                            : t("Paid more than the bill")}
+                            : rf.source === "virtual_card"
+                              ? `${t("Paid more than the bill")} · ${t("virtual card")}`
+                              : t("Paid more than the bill")}
                           <span className="ms-2 font-medium tabular-nums">{fmt(rf.amount)}</span>
                         </span>
                         <select
                           aria-label={t("Refund by")}
                           className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm"
-                          value={refundModes[rf.kind + rf.folio] || rf.mode}
-                          onChange={(e) => setRefundModes((m) => ({ ...m, [rf.kind + rf.folio]: e.target.value }))}
+                          value={refundModes[refundKey(rf)] || rf.mode}
+                          onChange={(e) => setRefundModes((m) => ({ ...m, [refundKey(rf)]: e.target.value }))}
                         >
                           {ctx.payment_modes.map((m) => <option key={m} value={m}>{t(m)}</option>)}
                         </select>

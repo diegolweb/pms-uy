@@ -38,6 +38,7 @@ class S:
 	min: float | None = None
 	max: float | None = None
 	unit: str = ""  # shown after a number input: min, %, days, x
+	off_warning: str = ""  # a check that stops sales: what turning it off does, asked first
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class Module:
 
 
 P = "property"
+BOOKING_OFF = "This also turns off the hotel's website: nobody can book online until it is on again. Turn it off?"
 SLA_HINT = "Minutes from creation until the task counts as overdue."
 
 MODULES: tuple[Module, ...] = (
@@ -105,7 +107,8 @@ MODULES: tuple[Module, ...] = (
 		"policies", "Stay policies", "Times, minimum stay and the money rules quoted at booking and enforced by cancel and the night audit.",
 		editors=("Hotel Admin", "Revenue Manager"), group="organisation",
 		sections=(
-			Section("times", "Check-in & check-out", "", (
+			Section("times", "Check-in & check-out",
+			        "The website and what the assistant knows have their own texts: change them too.", (
 				S("checkin_time", "Check-in time", "time", "14:00", P),
 				S("checkout_time", "Check-out time", "time", "11:00", P),
 				S("auto_check_in", "Check in arrivals automatically", "check", 0, P,
@@ -118,7 +121,9 @@ MODULES: tuple[Module, ...] = (
 				       "checked out; it is left for staff and flagged."),
 				S("minimum_nights", "Minimum stay", "number", 1, P, min=1, max=60, unit="nights"),
 			)),
-			Section("cancellation", "Cancellation & no-show", "", (
+			Section("cancellation", "Cancellation & no-show",
+			        "This is for new bookings: the ones already sold keep theirs. The website's terms and what "
+			        "the assistant knows have their own texts: change them too.", (
 				S("free_cancel_days", "Free cancellation until", "number", 1, P, min=0, max=365, unit="days before",
 				  hint="Cancellations earlier than this are always free."),
 				S("cancellation_fee", "Late cancellation fee", "select", "First Night", P, options=("None", "First Night", "Full Stay")),
@@ -605,7 +610,7 @@ MODULES: tuple[Module, ...] = (
 		         ("FAQ", "/booking-settings/faq"), ("SEO", "/booking-settings/seo")),
 		sections=(
 			Section("page", "Booking page", "", (
-				S("booking_engine_enabled", "Public booking page is live", "check", 1, P),
+				S("booking_engine_enabled", "Public booking page is live", "check", 1, P, off_warning=BOOKING_OFF),
 				S("booking_mode", "Booking mode", "select", "Instant", P, options=("Instant", "Request to Book")),
 				S("booking_links", "Booking links with a source tag", "check", 1,
 				  hint="Share links that open a room type, dates or plan. The link's src (or "
@@ -812,10 +817,8 @@ def can_edit(module: Module, roles: set | None = None) -> bool:
 
 
 def _enabled_modules(property: str) -> list:
-	from kamra.api import ALL_MODULES
-	raw = frappe.db.get_value("Property", property, "enabled_modules")
-	picked = [m.strip() for m in (raw or "").split(",") if m.strip()]
-	return picked or list(ALL_MODULES)
+	from kamra.api import running_modules
+	return running_modules(property)
 
 
 # --- endpoints ---------------------------------------------------------------
@@ -823,11 +826,19 @@ def _enabled_modules(property: str) -> list:
 def _spec_json(s: S, property: str | None = None) -> dict:
 	d = {"key": s.key, "label": s.label, "type": s.type, "default": _default(property, s),
 	     "hint": s.hint, "store": s.store}
-	for k in ("options", "options_source", "min", "max", "unit"):
+	for k in ("options", "options_source", "min", "max", "unit", "off_warning"):
 		v = getattr(s, k)
 		if v not in (None, "", ()):
 			d[k] = list(v) if isinstance(v, tuple) else v
 	return d
+
+
+def _used_settings(property: str, section: Section) -> list:
+	"""A section's settings but the ones the country pack never reads (India's
+	tax slabs elsewhere): a box that changes nothing is not shown."""
+	from kamra.localization import pack_for
+	unused = getattr(pack_for(property), "UNUSED_SETTINGS", ())
+	return [s for s in section.settings if s.key not in unused]
 
 
 @frappe.whitelist()
@@ -853,6 +864,8 @@ def settings_schema(property: str) -> dict:
 	assert_property_access(property)
 	roles = _roles()
 	enabled = _enabled_modules(property)
+	from kamra.kamra.doctype.property.property import LOCKED_WHILE_BOOKED, has_live_bookings
+	locked = list(LOCKED_WHILE_BOOKED) if has_live_bookings(property) else []
 	modules = []
 	for m in MODULES:
 		editable = can_edit(m, roles)
@@ -865,7 +878,8 @@ def settings_schema(property: str) -> dict:
 			"editors": list(m.editors), "can_edit": editable,
 			"related": [{"label": a, "to": b} for a, b in m.related],
 			"sections": [{"id": sec.id, "title": sec.title, "description": sec.description,
-			              "settings": [_spec_json(s, property) for s in sec.settings]} for sec in m.sections],
+			              "settings": [{**_spec_json(s, property), "locked": s.key in locked}
+			                           for s in _used_settings(property, sec)]} for sec in m.sections],
 			"values": _values(property, m),
 		})
 	return {

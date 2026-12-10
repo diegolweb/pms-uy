@@ -92,6 +92,51 @@ def matching(raw: str | None, property: str | None = None) -> tuple:
 	return ("in", forms)
 
 
+def same_line(digits: str) -> set[str]:
+	"""The digit strings (country code included, no +) that are this very
+	phone line: itself, and the forms Argentina and Brazil also write.
+	Nothing else: two numbers that only look alike are two people.
+	- Argentina: a mobile abroad is 54 9 + ten digits; people leave the 9 out,
+	  or write the 15 they dial at home.
+	- Brazil: mobiles got a 9 in front; WhatsApp still names many without it.
+	  Only before 6-9: with 2-5 the short form is a landline, someone else's."""
+	out = {digits}
+	if digits.startswith("54") and len(digits) in (12, 13):
+		national = digits[3:] if len(digits) == 13 and digits[2] == "9" else digits[2:]
+		if len(national) == 10:
+			out |= {"54" + national, "549" + national}
+			try:
+				home = phonenumbers.format_number(phonenumbers.parse("+549" + national, None),
+				                                  phonenumbers.PhoneNumberFormat.NATIONAL)
+			except phonenumbers.NumberParseException:
+				home = ""
+			home = "".join(c for c in home if c.isdigit()).lstrip("0")  # 11 15 2345 6789
+			if len(home) == 12:
+				out |= {"54" + home, "549" + home}
+	elif digits.startswith("55"):
+		area, rest = digits[2:4], digits[4:]
+		if len(rest) == 9 and rest[0] == "9" and rest[1] in "6789":
+			out.add("55" + area + rest[1:])
+		elif len(rest) == 8 and rest[0] in "6789":
+			out.add("55" + area + "9" + rest)
+	return out
+
+
+def guests_with(raw: str | None, property: str | None = None) -> list[str]:
+	"""The Guest profiles with this phone line, however it was written
+	(spaces, dashes, Argentina's and Brazil's 9), newest first. A number with
+	no country that the property's does not read is compared as typed."""
+	text = canonical(raw, region_for(property))
+	if not text:
+		return []
+	digits = "".join(c for c in text if c.isdigit())
+	if not text.startswith("+") or len(digits) < 8:
+		return frappe.get_all("Guest", filters={"phone": text}, pluck="name", order_by="creation desc")
+	return frappe.db.sql_list("""select name from `tabGuest`
+		where regexp_replace(phone, '[^0-9]', '') in %s order by creation desc""",
+		(tuple(sorted(same_line(digits))),))
+
+
 def flag(problem: str | None, doctype: str, name: str, property: str | None,
          where: str) -> None:
 	"""Leave a reviewable note when a number was kept as typed. The note

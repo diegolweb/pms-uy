@@ -176,6 +176,44 @@ class NoIndiaDefaultTestCase(AuditTestCase):
 		self.assertIsNone(header["service_code_label"])
 		self.assertIsNone(header["place_of_supply"])
 
+	# the other people staying, named at booking ---------------------------
+
+	def _named_at_booking(self, prop):
+		rt = make_room_type(prop, "OCC", base_price=1000)
+		res = make_reservation(prop, rt, d(1), d(3))
+		api.add_occupant_names(res.name, ["Ana Soto", "Luis Soto"])
+		return frappe.get_doc("Reservation", res.name)
+
+	def test_another_guest_named_at_booking_is_never_assumed_indian(self):
+		rows = self._named_at_booking(CHILE).occupants
+		self.assertEqual([o.nationality or "" for o in rows], ["", ""])
+		self.assertEqual({o.nationality for o in self._named_at_booking(INDIA).occupants}, {"Indian"})
+
+	def test_the_patch_drops_only_the_nationality_nobody_entered(self):
+		from kamra.patches.v48 import drop_the_indian_nationality_nobody_entered as patch_module
+
+		chile, india = self._named_at_booking(CHILE).occupants, self._named_at_booking(INDIA).occupants
+		for row in [*chile, *india]:
+			frappe.db.set_value("Stay Occupant", row.name, "nationality", "Indian")
+		frappe.db.set_value("Stay Occupant", chile[1].name, {"id_type": "Passport", "id_number": "P123"})
+		for _run in range(2):
+			patch_module.execute()
+			self.assertEqual([frappe.db.get_value("Stay Occupant", o.name, "nationality") or ""
+			                  for o in [*chile, *india]], ["", "Indian", "Indian", "Indian"])
+
+	def test_an_extra_with_no_tax_entered_takes_its_own_country_s(self):
+		frappe.db.set_value("Property", CHILE, "gst_rate_low", 19)
+		frappe.clear_document_cache("Property", CHILE)
+
+		def charged(prop, **fields):
+			name = frappe.get_doc({"doctype": "Experience", "property": prop, "price": 100,
+			                       "experience_name": f"UT Tour {frappe.generate_hash(length=6)}",
+			                       **fields}).insert(ignore_permissions=True).name
+			return float(frappe.db.get_value("Experience", name, "gst_rate"))
+
+		self.assertEqual((charged(CHILE), charged(CHILE, gst_rate=None), charged(INDIA)), (19, 19, 18))
+		self.assertEqual((charged(CHILE, gst_rate=0), charged(CHILE, gst_rate=10)), (0, 10))
+
 	# 5. amounts in words --------------------------------------------------
 
 	def test_amount_in_words_in_a_language(self):

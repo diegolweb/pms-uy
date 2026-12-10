@@ -2,7 +2,8 @@ import { useEffect, useId, useState } from "react"
 import { updateResource, serverError } from "../lib/resource"
 import { Button } from "./ui/button"
 import { t as translate, useUILanguage } from "../lib/i18n"
-import { normalizeNationality } from "../lib/nationalities"
+import { nationalityName, normalizeNationality } from "../lib/nationalities"
+import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
 
 const inputCls =
@@ -17,10 +18,10 @@ export default function EditableNationality(props: {
   /** inline: folio fact row; row: GRC label/value layout */
   variant?: "inline" | "row"
 }) {
-  useUILanguage()
+  const lang = useUILanguage()
   const listId = useId()
   const variant = props.variant ?? "inline"
-  const displayed = props.value?.trim() || "-"
+  const displayed = nationalityName(props.value, lang) || "-"
   const [editing, setEditing] = useState(false)
   const [val, setVal] = useState(props.value ?? "")
   const [busy, setBusy] = useState(false)
@@ -54,14 +55,12 @@ export default function EditableNationality(props: {
 
   const editor = editing ? (
     <span className="flex flex-wrap items-center gap-1 print:hidden">
-      <input
+      <NationalityInput
         className={inputCls}
         value={val}
-        onChange={(e) => setVal(e.target.value)}
+        onChange={setVal}
         placeholder={translate("Nationality")}
         list={listId}
-        autoComplete="off"
-        onFocus={(e) => e.target.select()}
       />
       <NationalityList id={listId} />
       <Button

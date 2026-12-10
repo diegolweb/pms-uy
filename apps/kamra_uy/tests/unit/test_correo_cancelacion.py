@@ -33,11 +33,12 @@ def _condiciones(idioma: str) -> tuple[str, list[str]]:
 
 @pytest.mark.parametrize("idioma", IDIOMAS)
 def test_con_la_politica_del_hotel_dice_lo_mismo_que_condiciones_md(idioma):
-	# los dos primeros textos del bloque: el de cancelar y el de no llegar. Los otros dos (el medio de la devolución y
-	# el correo y el WhatsApp del hotel para cancelar) son datos del hotel que kamra_uy (AGPL) no lleva: el contacto
+	# los dos primeros textos del bloque: el de cancelar y el de no llegar. El tercero (HR-464) dice que puede haber
+	# fechas no reembolsables, y el correo lo dice solo de las suyas. Los otros dos (el medio de la devolución y el
+	# correo y el WhatsApp del hotel para cancelar) son datos del hotel que kamra_uy (AGPL) no lleva: el contacto
 	# del correo sale de la Property, en su apartado «Contacto»
 	titulo, textos = _condiciones(idioma)
-	assert len(textos) == 4
+	assert len(textos) == 5
 	assert cancelacion.parrafos(idioma, 7, "Full Stay", "Full Stay") == (titulo, textos[:2])
 
 
@@ -238,6 +239,15 @@ def test_una_estadia_no_reembolsable_lo_dice():
 		                                                    no_reembolsable=True)
 		assert cancelar == esperado[idioma]
 		assert no_llega == _condiciones(idioma)[1][1]
+
+
+@pytest.mark.parametrize("idioma", IDIOMAS)
+def test_vendida_fuera_de_plazo_dice_la_frase_de_la_web(idioma):
+	# HR-468: la misma que `resumen.fuera-de-plazo`, antes de pagar; la de no llegar sigue
+	lineas = (RAIZ / "web" / "content" / idioma / "reservar.md").read_text(encoding="utf-8").splitlines()
+	(web,) = [x.partition(": ")[2] for x in lineas if x.startswith("- resumen.fuera-de-plazo: ")]
+	assert cancelacion.parrafos(idioma, 7, "Full Stay", "Full Stay", fuera_de_plazo=True)[1] == [
+		web.replace("{n}", "7"), _condiciones(idioma)[1][1]]
 
 
 def test_los_textos_no_llevan_cifras_fijas():

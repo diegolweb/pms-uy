@@ -4,7 +4,7 @@ nota de crédito al anularla.
 Cuándo (D-HR-32: la factura sale en el CHECK-IN, por la estancia entera):
 - `adjust_iva` (validate de la reserva en casa): pregunta a core qué IVA lleva cada noche (`determineIva`, con el
   documento, su país y si su copia está en el archivo: D-HR-74) y lo deja en `night_rates`, que es lo que Kamra cobra.
-  Si core no contesta, la reserva sigue con el IVA del paquete y el CFE lo vuelve a preguntar.
+  Si core no contesta, el de las reglas de Kamra (events._iva_without_core), y el CFE lo vuelve a preguntar.
 - `queue_task` (check-in, cierre de la cuenta, cuenta anulada, check-in deshecho): deja una tarea «Reconcile» en
   UY CFE dentro de la misma transacción y la encola tras el commit. Una tarea compara lo que debería estar facturado
   con lo que ya cubren los CFE y pide a core el CFE o la nota de crédito que falte (`model.reconcile`). Cada cargo
@@ -14,6 +14,8 @@ Cuándo (D-HR-32: la factura sale en el CHECK-IN, por la estancia entera):
 - `document_changed` (la foto, el número, el tipo o el país del documento de un huésped en casa, HR-447): el IVA de sus
   noches, también las ya cargadas en la cuenta, y una tarea «Document» que rehace la factura si el IVA cambió o si la
   del check-in quedó parada por el documento.
+- `document_changed` también al cambiar la empresa de la reserva o su RUT, y si core no contestó al cambiar la estancia de
+  un huésped en casa (HR-460; fiscal.events).
 - `process_reservation` (cola, barrido de kamra_uy.fiscal.sync cada 5 minutos o recepción con «Reintentar»): procesa
   en orden las filas pendientes de una reserva. Core caído deja la fila «Pending» con su error, visible en el folio, y
   nada impide facturar ni cerrar la cuenta.
@@ -45,6 +47,8 @@ ROOM_CHARGES = ("Room", "Extra Guests", "Discount")
 # lo que se cobra por noche, en la estancia (stay_lines) y en la cuenta: el descuento de la reserva se reparte entre
 # esas noches (HR-235)
 NIGHT_CHARGES = ("Room", "Extra Guests", "Meal Plan")
+# de ellas, las que rebaja el descuento de la reserva (kamra.pricing.quote): los huéspedes adicionales, no
+DISCOUNTED = ("Room", "Meal Plan")
 # la corrección de una noche ya cargada (kamra.folio.post_rate_lines): es de la noche de su `stay_date`
 RATE_ADJUSTMENT = "Rate Adjustment"
 # las tareas que facturan la estancia entera, con el huésped en casa; las demás, lo que dicen las cuentas
@@ -127,12 +131,15 @@ def keep_document_country(res) -> None:
 	Sin ganchos: no cambia nada de lo ya decidido."""
 	g = frappe.db.get_value("Guest", res.guest, ["id_type", "uy_document_country", "nationality"],
 	                        as_dict=True) if res.get("guest") else None
-	if not g or g.uy_document_country:
-		return
-	code = guest_document_country(g, res)
+	code = guest_document_country(g, res) if g else None
 	name = frappe.db.get_value("Country", {"code": code.lower()}, "name") if code else None
-	if name:
-		frappe.db.set_value("Guest", res.guest, "uy_document_country", name, update_modified=False)
+	if not name:
+		return
+	values = {} if g.uy_document_country else {"uy_document_country": name}
+	if not g.nationality and code in model.DEMONYM_OF:  # nadie la escribió: la del documento (HR-458)
+		values["nationality"] = model.DEMONYM_OF[code]
+	if values:
+		frappe.db.set_value("Guest", res.guest, values, update_modified=False)
 
 
 def _adult(occupant, adult_age: int) -> bool:
@@ -329,7 +336,8 @@ def stay_lines(res) -> list[dict]:
 	discount = model.dec(res.get("discount_amount"))
 	if discount <= 0:
 		return lines
-	pieces = dict(spread(-discount, _night_amounts(lines))) or {str(start): model.money(-discount)}
+	off = [ln for ln in lines if ln["line_id"].split(":")[1] in DISCOUNTED]
+	pieces = dict(spread(-discount, _night_amounts(off))) or {str(start): model.money(-discount)}
 	out = []
 	for key, night in by_night:
 		out += night
@@ -340,15 +348,31 @@ def stay_lines(res) -> list[dict]:
 
 
 def _adjusted_night(c) -> str | None:
-	"""La noche que corrige un cargo «Rate Adjustment» (None: no es uno)."""
-	return str(c.get("stay_date")) if c.charge_type == RATE_ADJUSTMENT and c.get("stay_date") else None
+	"""La noche que corrige un cargo: un «Rate Adjustment», o unos huéspedes adicionales cobrados a otra tasa (None: no es
+	uno)."""
+	return str(c.get("stay_date")) if c.charge_type in (RATE_ADJUSTMENT, "Extra Guests") and c.get("stay_date") else None
+
+
+def _corrected(c) -> tuple:
+	"""De qué es una corrección, para sumarla con las suyas: (reserva, noche, lo que corrige)."""
+	return c.get("reservation"), _adjusted_night(c), "Room" if c.charge_type == RATE_ADJUSTMENT else c.charge_type
+
+
+def _is_voucher(c) -> bool:
+	"""Si un cargo es del descuento de la reserva: el de una noche (en `stay_date`) o el único de una cuenta abierta antes
+	de HR-448, con lo que lo quita al pasarlo a noche a noche (kamra.folio.sync_voucher)."""
+	from kamra.folio import VOUCHER_LINE
+
+	return c.charge_type == "Discount" and bool(
+		c.get("stay_date") or (c.get("auto_posted") and (c.description or "").startswith(VOUCHER_LINE)))
 
 
 def _charge_line(c) -> dict:
 	night = _adjusted_night(c)
-	return {"line_id": c.name, "kind": "room" if night else model.kind_for(c.charge_type),
-	        "date": night or str(c.posting_date),
-	        "amount": model.money(c.amount), "description": c.description or c.charge_type or ""}
+	day = night or str(c.posting_date)
+	return {"line_id": c.name, "kind": "room" if night else model.kind_for(c.charge_type), "date": day,
+	        "amount": model.money(c.amount),
+	        "description": model.charge_text(c.charge_type, c.description, day, bool(c.get("auto_posted")))}
 
 
 def _live(reservation: str | None) -> bool:
@@ -399,10 +423,11 @@ def owner(charge, folio, rooms: set[str], payer: str | None = None) -> str:
 
 def account_lines(folios: list, reservation: str | None = None, rooms: set[str] | None = None) -> list[dict]:
 	"""Lo de las cuentas, cargo a cargo; con `reservation`, solo los cargos de esa reserva (`owner`, con las
-	habitaciones de su grupo, `rooms`). El descuento de la reserva (que Kamra pone en el folio en un solo cargo, con la
-	fecha del check-in) se reparte como en stay_lines: entre las noches que siguen cobradas en estas cuentas (sin las
-	anuladas), proporcional al importe de cada una; cada trozo lleva `charge`, el cargo del folio de donde sale. Sin
-	ninguna noche en las cuentas, el descuento va como está. La corrección de una noche (`RATE_ADJUSTMENT`) es de esa
+	habitaciones de su grupo, `rooms`). El descuento de la reserva, que Kamra pone con cada noche, se suma y se reparte
+	como en stay_lines: entre las noches que siguen cobradas en estas cuentas (sin las anuladas), proporcional al importe
+	de cada una, así que sin cambios sale lo mismo que en el check-in, céntimo a céntimo; cada trozo lleva `charge`, el
+	cargo del folio de donde sale. Otro descuento se reparte igual, cargo a cargo. Sin ninguna noche en las cuentas, el
+	descuento va como está. Un cargo anulado y su anulación suman 0 y no son líneas. La corrección de una noche (`RATE_ADJUSTMENT`) es de esa
 	noche, con su IVA; la que solo le cambió el IVA (la quita y la vuelve a poner, HR-447) suma 0 y no es una línea."""
 	from kamra.folio import voided_rows
 
@@ -419,20 +444,31 @@ def account_lines(folios: list, reservation: str | None = None, rooms: set[str] 
 	for f in folios:
 		for c in charges(f):
 			if _adjusted_night(c):
-				key = (c.get("reservation"), _adjusted_night(c))
-				adjusted[key] = adjusted.get(key, Decimal(0)) + model.dec(c.amount)
+				adjusted[_corrected(c)] = adjusted.get(_corrected(c), Decimal(0)) + model.dec(c.amount)
 	for f in folios:
 		voided = voided_rows(f)
 		for c in charges(f):
-			if c.charge_type in NIGHT_CHARGES and model.dec(c.amount) > 0 and c.name not in voided:
-				day = str(c.posting_date)
+			if c.name in voided or c.get("reversal_of"):
+				continue
+			day = str(c.get("stay_date") or c.posting_date)
+			if c.charge_type == RATE_ADJUSTMENT and c.get("stay_date") \
+					or c.charge_type in DISCOUNTED and model.dec(c.amount) > 0:
 				nights[day] = nights.get(day, Decimal(0)) + model.dec(c.amount)
+	voucher = {}  # {noche: su cargo}, en el orden de las cuentas
+	off = Decimal(0)
 	lines = []
 	for f in folios:
+		voided = voided_rows(f)
 		for c in charges(f):
+			if c.name in voided or c.get("reversal_of"):
+				continue
+			if _is_voucher(c):
+				off += Decimal(str(c.amount or 0))
+				voucher.setdefault(str(c.get("stay_date") or ""), c)
+				continue
 			if abs(float(c.amount or 0)) < 0.005:
 				continue
-			if _adjusted_night(c) and abs(adjusted[(c.get("reservation"), _adjusted_night(c))]) < CENT:
+			if _adjusted_night(c) and abs(adjusted[_corrected(c)]) < CENT:
 				continue
 			line = _charge_line(c)
 			pieces = spread(c.amount, nights) if c.charge_type == "Discount" else []
@@ -441,6 +477,12 @@ def account_lines(folios: list, reservation: str | None = None, rooms: set[str] 
 				continue
 			lines += [{**line, "line_id": f"{c.name}:{day}", "date": day, "amount": piece, "charge": c.name}
 			          for day, piece in pieces]
+	if abs(off) >= model.CENT / 2:
+		first = next(iter(voucher.values()))
+		for day, piece in spread(off, nights) or [(str(first.get("stay_date") or first.posting_date), model.money(off))]:
+			c = voucher.get(day) or first
+			lines.append({**_charge_line(c), "line_id": f"{c.name}:{day}", "date": day, "amount": piece,
+			              "description": texts.DISCOUNT, "charge": c.name})
 	return lines
 
 
@@ -456,19 +498,28 @@ def determine(client: CoreClient, core_property: str, res, lines: list[dict], in
 # ── ajuste de IVA de la estancia (validate) ─────────────────────────────────────────────────────────────────────
 def apply_room_rates(res, rates: dict[str, Decimal]) -> bool:
 	"""Deja en `night_rates` el IVA que decidió el motor (lo que Kamra cobra cada noche) y corrige el total de
-	impuestos de la reserva. True si cambió algo. Una reserva de precio total (la de una plataforma o un importe escrito
+	impuestos de la reserva, también el de los huéspedes adicionales de la noche, que la cuenta cobra a esa tasa y sin el
+	vale (HR-448). True si cambió algo. Una reserva de precio total (la de una plataforma o un importe escrito
 	por recepción) no trae desglose: lo que cuesta sin IVA es su total menos el IVA que ya lleve (HR-438)."""
 	base = Decimal(str(res.amount_before_tax or 0)) or (
 		Decimal(str(res.amount_after_tax or 0)) - Decimal(str(res.tax_amount or 0)))
-	nights = res.get("night_rates") or []
+	nights = res.held_night_rows()  # sin las que la reserva de precio total guarda de antes de acortarla
+	extra = Decimal(str(res.get("over_capacity_charge") or 0))
 	# con un vale, la base de las noches es la tarifa menos su parte del descuento: el IVA, igual (HR-377)
 	subtotal = sum((Decimal(str(r.rate or 0)) + Decimal(str(r.meal_amount or 0)) for r in nights), Decimal(0))
 	factor = discount_factor(subtotal, res.discount_amount)
 
-	def nights_iva() -> Decimal:
-		iva = sum((Decimal(str(r.rate or 0)) * Decimal(str(r.gst_rate or 0)) / 100 for r in nights), Decimal(0))
-		return (iva * factor).quantize(CENT, rounding=ROUND_HALF_UP)
+	def nights_iva(rows=nights) -> Decimal:
+		iva = sum((Decimal(str(r.rate or 0)) * Decimal(str(r.gst_rate or 0)) / 100 for r in rows), Decimal(0))
+		extras = sum((extra * Decimal(str(r.gst_rate or 0)) / 100 for r in rows), Decimal(0))
+		return ((iva * factor).quantize(CENT, rounding=ROUND_HALF_UP)
+		        + extras.quantize(CENT, rounding=ROUND_HALF_UP))
 
+	had_tax = Decimal(str(res.tax_amount or 0))
+	if not res.amount_before_tax and not had_tax:
+		# sin desglose, el IVA que lleva el total es el de las noches que añadió el hotel (HR-451)
+		had_tax = nights_iva([r for r in nights if str(getdate(r.stay_date)) in rates])
+		base -= had_tax
 	before, changed = nights_iva(), False
 	for row in nights:
 		rate = rates.get(str(getdate(row.stay_date)))
@@ -479,7 +530,7 @@ def apply_room_rates(res, rates: dict[str, Decimal]) -> bool:
 	if changed:
 		# al céntimo, como uy_tax.quote_with_rates: la reserva dice lo mismo que su cotización. El IVA de las noches se
 		# redondea antes y después del cambio: la ida y vuelta del documento deja el total de partida (HR-438)
-		tax = (Decimal(str(res.tax_amount or 0)) + nights_iva() - before).quantize(CENT, rounding=ROUND_HALF_UP) + 0
+		tax = (had_tax + nights_iva() - before).quantize(CENT, rounding=ROUND_HALF_UP) + 0
 		if abs(tax) <= CENT and not any(r.gst_rate for r in nights):
 			# el céntimo que el reparto de un total puesto a mano dejó en el IVA: sin IVA en ninguna noche, es del precio
 			base, tax = base + tax, Decimal(0)
@@ -515,22 +566,24 @@ def annul_outdated_links(reservation: str, was_total) -> None:
 	annul(frappe.get_doc("Reservation", reservation), was_total)
 
 
-def readjust(reservation: str) -> bool:
+def readjust(reservation: str, decide=None) -> bool:
 	"""Lo mismo para una reserva ya guardada con el huésped en casa (cambió su documento): todas sus noches, las que
-	faltan por cobrar y las ya cargadas."""
+	faltan por cobrar y las ya cargadas. `decide` pone el IVA en la reserva en memoria: core (`adjust_iva`) o, si no
+	contesta, las reglas de Kamra (events._iva_without_core)."""
 	from kamra.folio import correct_night_tax
 
 	res = frappe.get_doc("Reservation", reservation)
-	adjust_iva(res)
+	(decide or adjust_iva)(res)
 	_save_room_rates(res)
 	correct_night_tax(res)
 	return True
 
 
-def document_changed(reservation: str) -> None:
-	"""La factura de un huésped en casa cuyo documento cambió (HR-447): una tarea «Document» compara la estancia con lo
-	facturado y, si cambió el IVA o el documento, salen la nota de crédito y la factura que toca, sin esperar a la
-	salida; si no, «Not needed». Se crea siempre, también con la del check-in «Pending»: puede estar calculándose ya con
+def document_changed(reservation: str, reason: str = texts.REASON_DOCUMENT) -> None:
+	"""La factura de un huésped en casa cuyo documento, o la empresa a la que se factura (HR-460), cambió (HR-447): una
+	tarea «Document» compara la estancia con lo facturado y, si cambió el IVA, el documento o el RUT, salen la nota de
+	crédito y la factura que toca, sin esperar a la salida; si no, «Not needed». También repite el IVA que core no pudo
+	dar al cambiar la estancia (events.on_reservation_update). Se crea siempre, también con la del check-in «Pending»: puede estar calculándose ya con
 	los datos de antes. Lo que core rechazó (parado, «Needs attention») no está facturado: se retira y lo rehace la
 	tarea."""
 	if not _rows(reservation, kind="Reconcile", purpose=["in", list(STAY_TASKS)]):
@@ -539,7 +592,7 @@ def document_changed(reservation: str) -> None:
 	                 purpose=["in", list(STAY_TASKS)]):
 		if not row.core_cfe_id:
 			frappe.db.set_value(DOCTYPE, row.name, {"status": "Not needed", "error": texts.REDONE})
-	queue_task(frappe.get_doc("Reservation", reservation), "Document", reason=texts.REASON_DOCUMENT)
+	queue_task(frappe.get_doc("Reservation", reservation), "Document", reason=reason)
 
 
 # ── tareas y CFE ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -664,17 +717,27 @@ def _desired(task, res, client, core_property, inputs, currency) -> tuple[list[d
 def _posted_at_other_rate(folios: list, desired: list[dict]) -> int:
 	"""Los cargos del folio que Kamra cobró a otra tasa que la del CFE (el descuento repartido, si algún trozo va a
 	otra). Una noche corregida cuenta con sus correcciones: lo que suman ella y sus «Rate Adjustment»."""
+	from kamra.folio import voided_rows
+
 	rates: dict[str, set[Decimal]] = {}
 	for ln in desired:
 		rates.setdefault(ln.get("charge") or ln["line_id"], set()).add(Decimal(ln["rate"]))
 	fixes: dict[tuple, list] = {}
 	for f in folios:
+		voided = voided_rows(f)
 		for c in f.charges:
+			if c.name in voided or c.get("reversal_of"):
+				continue
 			if _adjusted_night(c):
-				fixes.setdefault((c.get("reservation"), _adjusted_night(c)), []).append(c)
+				fixes.setdefault(_corrected(c), []).append(c)
+			elif _is_voucher(c) and c.get("stay_date"):
+				fixes.setdefault((c.get("reservation"), str(c.stay_date), "Discount"), []).append(c)
 
 	def charged(c) -> Decimal:
-		rows = [c, *fixes.get((c.get("reservation"), str(c.posting_date)), [])] if c.charge_type == "Room" else [c]
+		if _is_voucher(c) and c.get("stay_date"):
+			rows = fixes[(c.get("reservation"), str(c.stay_date), "Discount")]
+		else:
+			rows = [c, *fixes.get((c.get("reservation"), str(c.posting_date), c.charge_type), [])]
 		base = sum((model.dec(r.amount) for r in rows), Decimal(0))
 		if len(rows) == 1 or not base:
 			return Decimal(str(c.gst_rate or 0))
@@ -685,17 +748,102 @@ def _posted_at_other_rate(folios: list, desired: list[dict]) -> int:
 	           if c.name in rates and not _adjusted_night(c) and rates[c.name] != {charged(c)})
 
 
-def _with_other_document(reservation: str, buyer: dict) -> set[str]:
-	"""Los CFE de la reserva que salieron con otro documento del huésped que el de ahora (un número mal escrito y luego
-	corregido, HR-447). El que salió sin documento, o a un RUT, vale."""
-	if not buyer.get("doc_number"):
-		return set()
-	out = set()
-	for row in _invoiced(reservation, "name", "request_json"):
-		was = json.loads(row.request_json or "{}").get("buyer") or {}
-		if was.get("doc_number") and any(was.get(k) != buyer[k] for k in ("doc_type", "country", "doc_number")):
-			out.add(row.name)
-	return out
+# ── lo cargado en la cuenta, con el IVA de su factura (HR-448d) ─────────────────────────────────────────────────────
+# lo que no es la estancia ni la corrige: un consumo, un servicio. Lo de la estancia lleva el IVA de su noche (night_rates)
+_NOT_EXTRAS = (*NIGHT_CHARGES, *model.ROOM_KINDS, RATE_ADJUSTMENT, "Allowance", "Opening Balance", "Room Levy")
+
+
+def _is_extra(charge_type: str | None) -> bool:
+	return bool(charge_type) and charge_type not in _NOT_EXTRAS and model.kind_for(charge_type) != "room"
+
+
+def _nearest_night(rates: dict[str, Decimal], day: str) -> Decimal:
+	nights = sorted(rates)
+	return rates[day] if day in rates else rates[nights[-1] if day > nights[-1] else nights[0]]
+
+
+def account_rates(res, lines: list[dict]) -> dict[str, Decimal] | None:
+	"""{line_id: tasa} que el CFE dará a cada línea cargada en la cuenta de la reserva (`line_id`, `kind`, `date`): la de
+	core, la misma petición que _desired; con core caído o sin respuesta, la de la noche de ese día de las reglas que
+	Kamra usa sin core (residence.iva_rates_in_house: lo cargado en la cuenta del pasajero es hospedaje, y core le da
+	la tasa de la noche; un día fuera de la estancia, la de la noche más cercana). None si no se puede saber (sin el
+	país del documento): queda la de Kamra, y el aviso de otra tasa del folio (_posted_at_other_rate) lo dice."""
+	if not lines:
+		return {}
+	try:
+		inputs = guest_inputs(res)
+		core_property, client = client_for(res.property, INLINE_TIMEOUT)
+		desired, _version = determine(client, core_property, res, lines, inputs, _currency(res.property), [])
+		return {ln["line_id"]: Decimal(str(ln["rate"])) for ln in desired}
+	except Exception:
+		from kamra_uy.booking import residence
+
+		local = residence.iva_rates_in_house(res)
+		if not local:
+			return None
+		return {ln["line_id"]: _nearest_night(local, ln["date"]) for ln in lines}
+
+
+def charge_rate(property: str, charge_type: str, description: str, is_alcohol: int, rate: float, folio: str,
+                reservation: str | None, posting_date) -> float:
+	"""El gancho `kamra_charge_tax_rate` (kamra.api._resolve_charge_gst): lo que se carga en la cuenta de una estancia
+	en Uruguay lleva el IVA con el que saldrá en su CFE, no el de la comida de la localización (22 %): el minibar de un
+	alojado es hospedaje (iva-rules.uy.yaml, las reglas `*_cuenta`), y la cuenta cobra lo que se factura. Lo de la estancia
+	(las noches y lo suyo) y la cuenta corriente de una empresa, como venía."""
+	if not is_uruguay(property) or not _is_extra(charge_type):
+		return rate
+	f = frappe.db.get_value("Folio", folio, ["name", "folio_type", "reservation", "group_booking"], as_dict=True)
+	if not f or f.folio_type == "Account":
+		return rate
+	own = reservation or f.reservation
+	if f.folio_type == "Group" and not (own and own in _staying(group_rooms(frappe._dict(group_booking=f.group_booking)))):
+		own = group_payer(frappe.get_doc("Folio", folio))
+	if not own or not _live(own):
+		return rate
+	res = frappe.get_doc("Reservation", own)
+	day = str(getdate(posting_date)) if posting_date else str(getdate())
+	found = (account_rates(res, [{"line_id": "charge", "kind": model.kind_for(charge_type), "date": day,
+	                              "amount": "1.00"}]) or {}).get("charge")
+	return rate if found is None else float(found)
+
+
+def correct_extra_tax(res, reason: str) -> int:
+	"""Lo cargado en las cuentas abiertas de la reserva a otra tasa que la que le da ahora su CFE (cambió el documento o
+	la empresa después de cargarlo): se anula y se vuelve a cargar igual, con esa tasa (kamra.folio.void_charge y
+	kamra.api._post_folio_charge, que la toma de charge_rate). Como las noches (kamra.folio.correct_night_tax): la cuenta
+	cobra lo que se factura. Devuelve cuántos corrigió."""
+	from kamra.api import _post_folio_charge
+	from kamra.folio import void_charge, voided_rows
+
+	extras = []
+	for name in frappe.get_all("Folio", pluck="name", order_by="creation asc", filters={
+			"reservation": res.name, "status": "Open", "folio_type": ["not in", ["Account", "Group"]]}):
+		f = frappe.get_doc("Folio", name)
+		voided, corrected = voided_rows(f), {c.get("corrects_row") for c in f.charges}
+		extras += [(f.name, c) for c in f.charges
+		           if _is_extra(c.charge_type) and model.dec(c.amount) > 0 and c.name not in voided
+		           and not c.get("reversal_of") and c.name not in corrected
+		           and (c.get("reservation") or res.name) == res.name]
+	rates = account_rates(res, [{"line_id": c.name, "kind": model.kind_for(c.charge_type),
+	                             "date": str(getdate(c.posting_date)), "amount": model.money(c.amount)}
+	                            for _f, c in extras]) or {}
+	fixed = 0
+	for folio, c in extras:
+		if c.name not in rates or rates[c.name] == model.dec(c.gst_rate):
+			continue
+		void_charge(folio, c.name, reason)
+		_post_folio_charge(folio, c.charge_type, c.description, float(c.amount), float(rates[c.name]),
+		                   is_alcohol=int(c.get("is_alcohol") or 0), reservation=res.name)
+		fixed += 1
+	return fixed
+
+
+def _to_someone_else(reservation: str, buyer: dict) -> set[str]:
+	"""Los CFE de la reserva que salieron a nombre de otro: con otro documento del huésped que el de ahora (un número mal
+	escrito y luego corregido, HR-447), al huésped y ahora es la empresa, al revés, o a otro RUT (HR-460). El que salió al
+	huésped sin documento vale mientras siga siendo para él."""
+	return {row.name for row in _invoiced(reservation, "name", "request_json")
+	        if model.other_buyer(json.loads(row.request_json or "{}").get("buyer") or {}, buyer)}
 
 
 def _needs_number(supplement: list[dict], inputs: dict) -> bool:
@@ -717,18 +865,22 @@ def _run_task(task, res, client, core_property) -> None:
 		from kamra.folio import correct_night_tax
 
 		if apply_room_rates(res, model.room_rate_by_date(desired)):
-			# core no contestó en el check-in (events.on_reservation_validate) y las noches seguían con el IVA de la
-			# cotización, 0 (HR-239): el folio cobra lo que factura este CFE, noche a noche
+			# core no contestó en el check-in (events.on_reservation_validate) y decide otro IVA que el que Kamra puso sin
+			# él: el folio cobra lo que factura este CFE, noche a noche
 			_save_room_rates(res)
 		# las que la cuenta ya cargó a otra tasa, también las cargadas antes de llegar (HR-447): la reserva y la cuenta
 		# acaban en el mismo total
 		correct_night_tax(res)
+		# y lo que no es la estancia, cargado en la cuenta antes de que cambiara su IVA (HR-448d)
+		correct_extra_tax(res, (task.reason or "").strip() or texts.REASON_STAY)
 	have = covered(res.name)
-	wrong = _with_other_document(res.name, inputs["buyer"]) if task.purpose == "Document" else set()
-	plan = model.reconcile(desired, [c for c in have if c["row"] not in wrong])
-	# lo facturado con el documento equivocado se devuelve entero y sale otra vez con el bueno
+	wrong = _to_someone_else(res.name, inputs["buyer"]) if task.purpose == "Document" else set()
+	# una factura intermedia con el huésped en casa no lleva notas de crédito (abajo): nada que volver a facturar entero
+	credits_go = task.purpose in STAY_TASKS or res.status != "Checked In"
+	plan = model.reconcile(desired, [c for c in have if c["row"] not in wrong], reissue=credits_go)
+	# lo facturado a quien no era se devuelve entero y sale otra vez con el bueno
 	plan["credits"] += model.reconcile([], [c for c in have if c["row"] in wrong])["credits"]
-	if task.purpose not in STAY_TASKS and res.status == "Checked In":
+	if not credits_go:
 		# una factura intermedia con el huésped en casa: lo que falta se cobra al salir, sin notas de crédito a medias
 		plan["credits"] = []
 	created = []

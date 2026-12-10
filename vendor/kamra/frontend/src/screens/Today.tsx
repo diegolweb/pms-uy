@@ -23,6 +23,7 @@ import {
   type RoomRow,
   type Snapshot,
 } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import {
@@ -43,6 +44,8 @@ import PlatformCollections from "../components/PlatformCollections"
 import { serverError } from "../lib/resource"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import { listDate } from "../lib/localDates"
+import { dayOf, hotelToday, isUnpaid } from "../lib/stay"
 import CheckOutDialog from "../components/CheckOutDialog"
 import RoomDrawer, { type RoomTab } from "../components/RoomDrawer"
 import RoomChangeDialog from "../components/RoomChangeDialog"
@@ -214,7 +217,13 @@ function PaymentChip({ row }: { row: ReservationRow }) {
         {inr0(due)} {t("due")}
       </Badge>
     )
-  if (due > 0) return <Badge tone="zinc">{t("Unpaid")}</Badge>
+  if (due > 0)
+    return (
+      <Badge tone="zinc">
+        {t("Unpaid")} · {cur()}
+        {inr0(due)}
+      </Badge>
+    )
   return null
 }
 
@@ -226,17 +235,17 @@ function SourceBadge({ row }: { row: ReservationRow }) {
   return <Badge tone="zinc">{t(row.source)}</Badge>
 }
 
-// Illustrative micro-trend for the KPI sparklines until a history endpoint
-// lands; the headline value itself is always real.
-const mkTrend = (n: number, up = true) =>
-  Array.from({ length: 8 }, (_, i) => {
-    const b = Math.max(1, Math.abs(n))
-    const t = i / 7
-    return b * (0.78 + (up ? t : 1 - t) * 0.3 + Math.sin(i * 1.6) * 0.05)
-  })
+/** "13 jun", as In House writes a stay. */
+const shortDay = (d: string) =>
+  dayOf(d).toLocaleDateString(uiDateLocale(undefined), { day: "numeric", month: "short" })
+
+/** When "Good evening" starts, where it is later than in English. */
+const EVENING_FROM: Record<string, number> = { es: 20, pt: 18 }
 
 function ReservationList(props: {
   rows: ReservationRow[]
+  /** the hotel's day: a departure before it is overdue */
+  today?: string
   empty: string
   action: (row: ReservationRow) => React.ReactNode
   /** pick stays for a bulk action (BulkStays) */
@@ -244,24 +253,27 @@ function ReservationList(props: {
   onToggle?: (name: string) => void
 }) {
   const { t, tn } = useT()
+  const [copied, setCopied] = useState<string | null>(null)
   if (props.rows.length === 0) {
     return <p className="px-1 py-3 text-sm text-zinc-400">{translate(props.empty)}</p>
   }
   return (
     <ul className="divide-y divide-zinc-100">
       {props.rows.map((row) => (
-        <li key={row.name} className="flex items-center gap-3 py-2.5">
+        <li key={row.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
           {props.onToggle && (
             <input type="checkbox" className="size-4 shrink-0 accent-brand-600"
               checked={props.selected?.includes(row.name) ?? false}
               onChange={() => props.onToggle?.(row.name)}
               aria-label={t("Select {name}", { name: row.guest_name })} />
           )}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-sm font-medium">
+          <div className="min-w-48 flex-1">
+            {/* the name whole, on screen and on paper; the badges go under it if they don't fit */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="min-w-0 break-words text-sm font-medium">
                 {row.guest_name}
               </span>
+              {isUnpaid(row.status) && <Badge tone="amber">{t(row.status)}</Badge>}
               <SourceBadge row={row} />
               <PaymentChip row={row} />
               {row.precheckin_status === "Submitted" && (
@@ -271,11 +283,18 @@ function ReservationList(props: {
             <div className="mt-0.5 text-xs text-zinc-500">
               {row.room
                 ? t("Room {n}", { n: row.room.split("-").pop() ?? "" })
-                : t("Unassigned")}{" "}
-              · {tn(row.nights, "{n} night", "{n} nights")} ·{" "}
+                : `${row.room_type_name ?? row.room_type} · ${t("Unassigned")}`}{" "}
+              · {shortDay(row.check_in_date)} - {shortDay(row.check_out_date)} ·{" "}
+              {tn(row.nights, "{n} night", "{n} nights")} ·{" "}
               {t("{n} ad", { n: row.adults })}
               {row.children ? translate(" + {v0} ch", { v0: String(row.children) }) : ""}
               {row.eta && translate(" · ETA {v0}", { v0: String(row.eta) })}
+              {row.status === "Checked In" && props.today && row.check_out_date < props.today && (
+                <span className="font-medium text-rose-700">
+                  {" "}
+                  · {t("Overdue since {date}", { date: shortDay(row.check_out_date) })}
+                </span>
+              )}
               {row.booked_by_name && (
                 <span
                   title={
@@ -308,9 +327,13 @@ function ReservationList(props: {
                     className="ml-2 font-medium text-brand-700 hover:underline"
                     onClick={(e) => {
                       e.stopPropagation()
-                      navigator.clipboard.writeText(
-                        `${window.location.origin}/checkin/${row.precheckin_token}`,
-                      )
+                      navigator.clipboard
+                        .writeText(`${window.location.origin}/checkin/${row.precheckin_token}`)
+                        .then(() => {
+                          setCopied(row.name)
+                          setTimeout(() => setCopied((c) => (c === row.name ? null : c)), 2500)
+                        })
+                        .catch(() => {})
                     }}
                     title={
                       (row.contact_preference === "Booker" && row.booked_by_name
@@ -325,12 +348,13 @@ function ReservationList(props: {
                           : t("Copy the self check-in link - send to the guest"))
                     }
                   >
-                    {t("copy check-in link")}
+                    {copied === row.name ? t("Copied") : t("copy check-in link")}
                   </button>
                 )}
             </div>
           </div>
-          {props.action(row)}
+          {/* under the stay when both don't fit on the line */}
+          <div className="ms-auto shrink-0">{props.action(row)}</div>
         </li>
       ))}
     </ul>
@@ -345,7 +369,7 @@ type BulkResult = { reservation: string; done?: number; error?: string }
  *  one at a time (kamra.api.bulk_stays); one that fails is listed with why
  *  and the rest still go through. */
 function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "selected" | "onToggle"> & {
-  actions: { key: BulkAction; label: string; confirm?: string }[]
+  actions: { key: BulkAction; label: string; confirm?: string; offer?: (row: ReservationRow) => boolean }[]
   onDone: () => void
 }) {
   const { t } = useT()
@@ -390,7 +414,8 @@ function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "se
       {live.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-2 py-1.5 text-sm">
           <span className="font-medium">{t("{n} selected", { n: live.length })}</span>
-          {props.actions.map((a) => confirming === a.key ? (
+          {props.actions.filter((a) => props.rows.every((r) =>
+            !live.includes(r.name) || !a.offer || a.offer(r))).map((a) => confirming === a.key ? (
             <span key={a.key} className="flex items-center gap-1.5">
               <span>{a.confirm}</span>
               <Button disabled={busy} onClick={() => void run(a.key)}>{busy ? t("Working…") : t("Yes")}</Button>
@@ -453,11 +478,12 @@ function relDay(
   t: (s: string, vars?: Record<string, string | number>) => string,
   today?: string,
 ) {
-  const base = today ? new Date(today + "T00:00:00") : new Date()
+  const base = new Date((today ?? hotelToday()) + "T00:00:00")
   const d = Math.round(
     (new Date(dateStr + "T00:00:00").getTime() - base.getTime()) / 86_400_000,
   )
-  if (d <= 0) return t("Today")
+  if (d < 0) return t("Overdue since {date}", { date: shortDay(dateStr) })
+  if (d === 0) return t("Today")
   if (d === 1) return t("Tomorrow")
   return t("In {n} days", { n: d })
 }
@@ -469,7 +495,7 @@ function InHouseTable({
   rows: ReservationRow[]
   today?: string
 }) {
-  const { t, tn } = useT()
+  const { t, tn, lang } = useT()
   const navigate = useNavigate()
   if (!rows.length) {
     return (
@@ -497,10 +523,14 @@ function InHouseTable({
                 <span className="block text-xs text-zinc-500">
                   {row.room ? t("Room {room}", { room: row.room.split("-").pop() ?? "" }) : t("No room yet")}
                   {" · "}
-                  {t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
+                  {today && row.check_out_date < today
+                    ? relDay(row.check_out_date, t, today)
+                    : t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
                 </span>
               </span>
-              {due > 0 ? (
+              {row.balance_due == null ? (
+                <span className="shrink-0 text-sm text-zinc-400">—</span>
+              ) : due > 0 ? (
                 <span className="shrink-0 tabular-nums text-sm text-amber-700">
                   {cur()}
                   {inr0(due)} {t("Due")}
@@ -549,7 +579,9 @@ function InHouseTable({
                   <SourceBadge row={row} />
                 </td>
                 <td className="py-2.5">
-                  {due > 0 ? (
+                  {row.balance_due == null ? (
+                    <span className="text-zinc-400">—</span>
+                  ) : due > 0 ? (
                     <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-700">
                       {cur()}
                       {inr0(due)}
@@ -565,9 +597,9 @@ function InHouseTable({
                 </td>
                 <td className="py-2.5 pe-1 text-end">
                   <div className="tabular-nums text-zinc-600">
-                    {row.check_out_date}
+                    {listDate(row.check_out_date, lang)}
                   </div>
-                  <div className="text-[11px] text-zinc-400">
+                  <div className={cn("text-[11px]", today && row.check_out_date < today ? "text-rose-700" : "text-zinc-400")}>
                     {relDay(row.check_out_date, t, today)}
                   </div>
                 </td>
@@ -725,6 +757,7 @@ export default function Today() {
     const arriving = !occupied
       ? (snap?.arrivals ?? []).find((r) => r.room === room.name)
       : undefined
+    const unpaid = !!arriving && isUnpaid(arriving.status)
     // held out of service today (Room Blocks): shown as on the full board
     const blocked = !occupied && !!room.block
     const item = "flex w-full items-center px-3 py-2.5 text-start hover:bg-zinc-50"
@@ -739,7 +772,9 @@ export default function Today() {
             (stay
               ? t("{guest} · check out or open registration", { guest: stay.guest_name })
               : arriving
-                ? t("{guest} arrives today · check in", { guest: arriving.guest_name })
+                ? unpaid
+                  ? `${arriving.guest_name} · ${t(arriving.status)}`
+                  : t("{guest} arrives today · check in", { guest: arriving.guest_name })
                 : blocked
                   ? t("Out of service")
                   : t("Housekeeping: {status} · click to change", {
@@ -773,7 +808,7 @@ export default function Today() {
             {occupied
               ? t("Occupied")
               : arriving
-                ? t("Arriving")
+                ? unpaid ? t(arriving.status) : t("Arriving")
                 : blocked
                   ? t("Out of service")
                   : t(room.housekeeping_status)}
@@ -825,7 +860,7 @@ export default function Today() {
                     {t("Check out")}
                   </button>
                   <button role="menuitem" className={cn(item, "text-zinc-700")}
-                    onClick={() => { setRoomMenu(null); navigate(`/reservations/${stay.name}`) }}>
+                    onClick={() => { setRoomMenu(null); navigate(reservationPath(stay.name)) }}>
                     {t("Extend stay")}
                   </button>
                   <button role="menuitem" className={cn(item, "text-zinc-700")} onClick={() => openRoom("billing")}>
@@ -842,8 +877,12 @@ export default function Today() {
               {arriving && (
                 <div className="py-1">
                   <button role="menuitem" className={cn(item, "font-medium text-zinc-800")}
-                    onClick={() => { setRoomMenu(null); setCheckingIn(arriving.name) }}>
-                    {t("Check in")}
+                    onClick={() => {
+                      setRoomMenu(null)
+                      if (unpaid) navigate(reservationPath(arriving.name))
+                      else setCheckingIn(arriving.name)
+                    }}>
+                    {unpaid ? t("Open reservation") : t("Check in")}
                   </button>
                 </div>
               )}
@@ -912,7 +951,7 @@ export default function Today() {
   ]
   const hh = new Date().getHours()
   const greeting =
-    hh < 12 ? t("Good morning") : hh < 17 ? t("Good afternoon") : t("Good evening")
+    hh < 12 ? t("Good morning") : hh < (EVENING_FROM[lang] ?? 17) ? t("Good afternoon") : t("Good evening")
   const prettyDate = snap?.date
     ? new Date(snap.date + "T00:00:00").toLocaleDateString(uiDateLocale(undefined), {
         weekday: "short",
@@ -932,22 +971,18 @@ export default function Today() {
           icon={<LogIn className="size-4" />}
           label={t("Arrivals")}
           value={arrivalsN}
-          spark={mkTrend(arrivalsN)}
           to="/in-house?tab=arrivals"
         />
         <StatCard
           icon={<LogOut className="size-4" />}
           label={t("Departures")}
           value={departuresN}
-          spark={mkTrend(departuresN, false)}
-          sparkColor="var(--color-amber-600)"
           to="/in-house?tab=departures"
         />
         <StatCard
           icon={<Users className="size-4" />}
           label={t("In-house")}
           value={inhouseN}
-          spark={mkTrend(inhouseN)}
           to="/in-house?tab=in-house"
         />
         <StatCard
@@ -976,7 +1011,6 @@ export default function Today() {
                   amount: `${cur()}${inr0(revpar)}`,
                 }))
           }
-          spark={mkTrend(revenue)}
           to="/dashboard"
         />}
         <StatCard
@@ -1019,13 +1053,18 @@ export default function Today() {
         <CardContent className="pt-1">
           <BulkStays
             rows={snap?.arrivals ?? []}
+            today={snap?.today}
             empty={t("No arrivals expected today.")}
             onDone={() => void refresh()}
             actions={[
-              { key: "check_in", label: t("Check in") },
+              { key: "check_in", label: t("Check in"), offer: (r) => r.status === "Confirmed" },
               { key: "cancel", label: t("Cancel"), confirm: t("Cancel these bookings under the cancellation policy?") },
             ]}
-            action={(row) => (
+            action={(row) => isUnpaid(row.status) ? (
+              <Button variant="outline" onClick={() => navigate(reservationPath(row.name))}>
+                {t("Open reservation")}
+              </Button>
+            ) : (
               <span className="flex items-center gap-1">
                 {snap?.business_date && row.check_in_date <= snap.business_date && (
                   <Button
@@ -1058,6 +1097,7 @@ export default function Today() {
         <CardContent className="pt-1">
           <BulkStays
             rows={snap?.departures ?? []}
+            today={snap?.today}
             empty={t("No departures due today.")}
             onDone={() => void refresh()}
             actions={[{ key: "check_out", label: t("Check out") }]}
@@ -1145,7 +1185,7 @@ export default function Today() {
           </Link>
         </CardHeader>
         <CardContent className="pt-1">
-          <InHouseTable rows={snap?.in_house ?? []} today={snap?.date} />
+          <InHouseTable rows={snap?.in_house ?? []} today={snap?.today} />
         </CardContent>
       </Card>
     ),

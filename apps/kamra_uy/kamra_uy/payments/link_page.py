@@ -37,6 +37,8 @@ import frappe
 from frappe.rate_limiter import rate_limit
 from frappe.utils import date_diff, get_system_timezone
 
+from kamra import sold_terms
+from kamra.guest_email import is_relay, of_booking
 from kamra.public_api import GUEST_AGENT, _hold_is_live
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import card, mercadopago
@@ -161,7 +163,7 @@ def _log(link: _Link | None, what: str, secrets: tuple[str, ...] = ()) -> None:
 
 
 def _forbidden(reply: dict) -> dict:
-	"""`invalid`, `replaced` y `annulled`: 403, sin nada de la reserva."""
+	"""Los de `rules.FORBIDDEN`: 403, sin nada de la reserva."""
 	frappe.local.response.http_status_code = 403
 	return reply
 
@@ -210,11 +212,27 @@ def _renew(link: _Link) -> bool:
 	return True
 
 
+def _gone(link_id: str) -> str:
+	"""Por qué ningún folio tiene ya el enlace: `replaced`, `annulled` u `outdated` (HR-456: se anuló porque la reserva
+	cambió). Si la reserva se canceló, la cuenta se cerró o no queda nada por pagar, el hotel no manda otro: `annulled`."""
+	from kamra.payments import folio_account
+
+	row = frappe.db.get_value("Payment Link Record", {"link_id": link_id}, ["state", "outdated", "folio"], as_dict=True)
+	if not row or row.state != "Annulled":
+		return "replaced"
+	if not row.outdated or not frappe.db.exists("Folio", row.folio):
+		return "annulled"
+	folio = frappe.get_doc("Folio", row.folio)
+	if rules.local_refusal(frappe.db.get_value("Reservation", folio.reservation, "status"), folio.status):
+		return "annulled"
+	return "outdated" if (folio_account(folio) or {}).get("due") else "annulled"
+
+
 def _inspect(token: str, renew: bool = True) -> _Link:
 	"""El enlace del token con el primer rechazo de D-S418-3 que le aplique (`code`, None si se puede pagar).
 
 	_Refused solo con `invalid` (forma o firma; o un folio sin reserva, que nunca tiene página), `annulled` (ningún folio
-	tiene ese enlace y su Payment Link Record está anulado: recepción lo anuló, HR-429) y `replaced` (ningún folio lo
+	tiene ese enlace y su Payment Link Record está anulado: recepción lo anuló, HR-429), `outdated` (HR-456) y `replaced` (ningún folio lo
 	tiene: recepción mandó otro). Después, en su orden: `cancelled`, `closed` (sin preguntar a core),
 	`paid`, `payment_in_process`, `expired`, `paid_since`, `unavailable` (core no contesta, o la propiedad ya no cobra con
 	Mercado Pago) y `changed` (HR-444: pide más de lo que queda por pagar ahora; nunca se cobra de más)."""
@@ -224,8 +242,7 @@ def _inspect(token: str, renew: bool = True) -> _Link:
 	link_id, cents = parsed
 	folio_name, link_id = _folio_of(link_id)
 	if not folio_name:
-		state = frappe.db.get_value("Payment Link Record", {"link_id": link_id}, "state")
-		raise card._Refused("annulled" if state == "Annulled" else "replaced")
+		raise card._Refused(_gone(link_id))
 	folio = frappe.get_doc("Folio", folio_name)
 	if not folio.reservation:
 		raise card._Refused("invalid")
@@ -263,12 +280,19 @@ def _payable_link(token: str) -> _Link:
 	return link
 
 
+def _asks_email(guest_email: str) -> bool:
+	"""Si la página pide el correo a quien paga: la reserva no tiene uno que valga, o es el de relevo de la plataforma."""
+	return not is_payer_email(guest_email) or is_relay(guest_email)
+
+
 def _reservation(link: _Link) -> dict:
 	"""Los datos de la reserva que enseña la página (D-S418-5): nunca el email, el teléfono ni el documento. HR-424: solo
-	si el huésped tiene un email con que cobrar (`has_email`): con él, la página no lo pide y `pay` usa el de la reserva."""
+	si la reserva tiene un email con que cobrar (`has_email`; HR-454: el mismo al que sale el correo del pago, que en una
+	directa nunca es el de relevo de una plataforma): con él, la página no lo pide y `pay` usa el de la reserva. HR-466: el
+	de relevo tampoco vale en una de plataforma: la página pide el suyo y el recibo va ahí."""
 	res = link.res
-	guest = frappe.db.get_value("Guest", res.guest, ["first_name", "email"], as_dict=True) if res.guest else None
-	first_name = guest.first_name if guest else None
+	first_name = frappe.db.get_value("Guest", res.guest, "first_name") if res.guest else None
+	sold = sold_terms.of(res)
 	return {
 		"name": res.name,
 		"property_name": frappe.get_cached_value("Property", res.property, "property_name") or res.property,
@@ -281,7 +305,12 @@ def _reservation(link: _Link) -> dict:
 		"adults": int(res.adults or 0),
 		"children": int(res.children or 0),
 		"first_name": first_name or None,
-		"has_email": is_payer_email(guest.email if guest else None),
+		# HR-464: se vendió sin devolución; la de una plataforma, no: manda la política de la plataforma
+		"non_refundable": res.source != "OTA" and sold["non_refundable"],
+		# HR-468: los días gratis con que se vendió, si hoy ya pasaron y cancelar cuesta el 100 %; al alojado, no
+		"late_cancel_days": 0 if res.source == "OTA" or res.status in ("Checked In", "Checked Out")
+		else sold_terms.late_cancel_days(sold, res.check_in_date),
+		"has_email": not _asks_email(of_booking(res)),
 		**_totals(link),
 		"currency": card._currency(res),
 	}
@@ -333,7 +362,7 @@ def view(token: str) -> dict:
 	challenge: bool (HR-455: el último intento espera la verificación del banco; no está cobrado y se puede pagar de nuevo),
 	card: bool, public_key, charge: {amount, currency, exchange_rate, rate_as_of} | None, equivalents: [{amount, currency}],
 	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; sin ella y pagable, `mp_url`, la
-	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid`, `replaced` y `annulled` (HR-429): 403 y {code}. Un
+	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid`, `replaced`, `annulled` y `outdated`: 403 y {code}. Un
 	fallo inesperado: 503 y {code: unavailable}, con su Error Log sin el token (la página lo trata como el fallo del
 	servidor de hoy)."""
 	link = None
@@ -376,12 +405,12 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 
 	Sin importe: core cobra el del enlace. `charge_amount`/`charge_currency` son los pesos que enseñó `view`, solo para
 	que core compare (`charge_changed` si cambiaron, sin cobrar). Si el enlace no se puede pagar, su código de D-S418-3
-	sin llamar al cobro; `invalid`, `replaced` y `annulled`, con 403."""
+	sin llamar al cobro; `invalid`, `replaced`, `annulled` y `outdated`, con 403."""
 	secrets = (token, card_token, identification_number, payer_email)
 	link = None
 	try:
 		link = _payable_link(token)
-		guest_email = (frappe.db.get_value("Guest", link.res.guest, "email") if link.res.guest else "") or ""
+		guest_email = of_booking(link.res)
 		email = payer_email or guest_email
 		secrets = (*secrets, email)
 		try:
@@ -392,7 +421,7 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 		except ValueError as error:
 			_log(link, f"los datos de la tarjeta no pasan: {error}", secrets)
 			return card._failed("invalid")
-		remembered = not is_payer_email(guest_email)
+		remembered = _asks_email(guest_email) and not is_relay(body["payer"]["email"])
 		if remembered:
 			# HR-427: sin correo del huésped (la página lo pidió: `has_email` falso), el recibo va al que escribió
 			_remember_payer_email(link, body["payer"]["email"])
@@ -421,8 +450,8 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 @rate_limit(limit=10, seconds=3600)
 def wallet(token: str) -> dict:
 	"""La dirección de Mercado Pago para pagar este enlace con el saldo de la cuenta: {url, code}. Vuelve a la vuelta del
-	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid`, `replaced` y
-	`annulled`, con 403."""
+	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid`, `replaced`,
+	`annulled` y `outdated`, con 403."""
 	link = None
 	try:
 		link = _payable_link(token)

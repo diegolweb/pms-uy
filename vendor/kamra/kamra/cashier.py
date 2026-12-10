@@ -6,6 +6,7 @@ caller's open session. Agents bypass the session gate (same rule as PIN)."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import frappe
@@ -189,7 +190,9 @@ def _recompute_session_totals(session: str, persist: bool = True) -> dict[str, f
 				other += amt
 		elif kind == "Refund":
 			# refunds reduce the mode bucket (amount stored negative)
-			if mode in CASH_MODES:
+			if mode == "Foreign Cash":
+				foreign += amt
+			elif mode in CASH_MODES:
 				cash += amt
 			elif mode in CARD_MODES:
 				card += amt
@@ -211,6 +214,29 @@ def _recompute_session_totals(session: str, persist: bool = True) -> dict[str, f
 		"foreign_cash": foreign, "paid_outs": paid_outs, "drops": drops, "petty_cash": petty,
 		"opening_float": opening, "expected_cash": expected,
 	}
+
+
+def fx_note(currency: str, fx_amount: float, rate) -> str:
+	"""What a till entry of foreign money says in its notes; _foreign_money reads it back."""
+	return f"{currency} {fx_amount:,.2f} @ {rate}"
+
+
+_FX_NOTE = re.compile(r"^([A-Z]{3}) (-?[\d,]+\.\d{2}) @ ")
+
+
+def _foreign_money(session: str) -> dict[str, float]:
+	"""{currency: amount} of the foreign notes the session took, less the ones it
+	gave back or sold: what is in the drawer besides the hotel's own cash."""
+	out: dict[str, float] = {}
+	for notes in frappe.get_all("Cashier Transaction", filters={
+			"session": session, "mode": "Foreign Cash", "kind": ("in", ("Payment", "Refund"))}, pluck="notes"):
+		said = _FX_NOTE.match(notes or "")
+		if said:
+			out[said[1]] = out.get(said[1], 0.0) + float(said[2].replace(",", ""))
+	for x in frappe.get_all("Exchange Transaction", filters={"session": session},
+	                        fields=["currency", "direction", "fx_amount"]):
+		out[x.currency] = out.get(x.currency, 0.0) + (1 if x.direction == "Buy" else -1) * float(x.fx_amount or 0)
+	return {c: round(v, 2) for c, v in sorted(out.items()) if abs(v) >= 0.005}
 
 
 def record_cashier_txn(
@@ -282,6 +308,7 @@ def session_as_dict(name: str, persist: bool = True) -> dict[str, Any]:
 	)
 	d = doc.as_dict()
 	d["totals"] = totals
+	d["foreign_money"] = _foreign_money(name)
 	d["transactions"] = txns
 	d["cashier_id"] = frappe.db.get_value("Cashier", doc.cashier, "cashier_id")
 	from kamra.localization import cash_denominations, pack_for
@@ -746,6 +773,7 @@ def session_report(session: str):
 
 	- `totals`: cash, card, upi, other, foreign_cash, paid_outs, drops,
 	  petty_cash, opening_float, expected_cash, recomputed from transactions
+	- `foreign_money`: {currency: amount} of the foreign notes in the drawer
 	- `by_method`: one row per payment mode, Cash first: mode, receipts,
 	  refunds, net, system, counted, variance. Only Cash is counted: its
 	  system is the expected drawer (float + cash - paid outs - drops -
@@ -814,75 +842,58 @@ def session_report(session: str):
 	return d
 
 
-def _card_networks(property: str, date, to) -> list[dict]:
-	"""Card money received, split by card network. Card payments taken without
-	a network (older records, or a caller that sends none) count as "Not recorded"."""
-	rows = frappe.db.sql(
+def _collected(property: str, date, to) -> list[dict]:
+	"""Money that came in (less refunds) by mode and card network: every
+	payment on a bill, taken at a till or not (a payment link, a platform that
+	collects), plus what a till took with no bill behind it (an outlet bill, a
+	walk-in). A bill moved to a company's account was not collected, nor was
+	cash taken out, moved to the safe or exchanged."""
+	return frappe.db.sql(
 		"""
-		SELECT COALESCE(NULLIF(card_network, ''), 'Not recorded') AS network,
-		       COUNT(*) AS txns, COALESCE(SUM(amount), 0) AS total
-		FROM `tabCashier Transaction`
-		WHERE property = %(property)s AND business_date BETWEEN %(date)s AND %(to)s
-		  AND mode = 'Card' AND kind NOT IN ('Paid Out', 'Drop', 'Petty Cash')
-		GROUP BY network ORDER BY total DESC
+		SELECT mode, network, COUNT(*) AS txns, COALESCE(SUM(amount), 0) AS total
+		FROM (
+			SELECT fp.mode, NULLIF(fp.card_network, '') AS network, fp.amount
+			FROM `tabFolio Payment` fp
+			JOIN `tabFolio` f ON fp.parent = f.name AND fp.parenttype = 'Folio'
+			WHERE f.property = %(property)s AND fp.posting_date BETWEEN %(date)s AND %(to)s
+			  AND IFNULL(fp.mode, '') != 'Company Credit'
+			UNION ALL
+			SELECT mode, NULLIF(card_network, '') AS network, amount
+			FROM `tabCashier Transaction`
+			WHERE property = %(property)s AND business_date BETWEEN %(date)s AND %(to)s
+			  AND IFNULL(folio, '') = '' AND kind IN ('Payment', 'Refund')
+		) money
+		GROUP BY mode, network
 		""",
 		{"property": property, "date": date, "to": to}, as_dict=True,
 	)
-	return [{"network": r.network, "txns": int(r.txns), "total": float(r.total)} for r in rows]
 
 
 @frappe.whitelist()
 @require_perm("Cashier Session", "view_cash_summary")
 def cash_summary_v2(property: str, date: str | None = None,
                     to_date: str | None = None):
-	"""Unified FO + POS cash for a business date, or date..to_date
-	(replaces folio-only summary)."""
+	"""What was collected on a business date, or date..to_date, per payment
+	mode, front office and outlets together (_collected). Card money is split
+	by network too; a payment without one counts as "Not recorded"."""
 	date = date or get_business_date(property)
-	to = _range_end(date, to_date)
-	# Prefer cashier transactions when sessions exist for the day
-	rows = frappe.db.sql(
-		"""
-		SELECT mode, kind, COUNT(*) AS txns, COALESCE(SUM(amount), 0) AS total
-		FROM `tabCashier Transaction`
-		WHERE property = %(property)s AND business_date BETWEEN %(date)s AND %(to)s
-		GROUP BY mode, kind
-		ORDER BY total DESC
-		""",
-		{"property": property, "date": date, "to": to}, as_dict=True,
-	)
-	if rows:
-		by_mode: dict[str, dict] = {}
+	rows = _collected(property, date, _range_end(date, to_date))
+
+	def grouped(rows, key, name):
+		out: dict[str, dict] = {}
 		for r in rows:
-			if r.kind in ("Paid Out", "Drop", "Petty Cash"):
-				continue
-			m = r.mode or "Other"
-			slot = by_mode.setdefault(m, {"mode": m, "txns": 0, "total": 0.0})
-			slot["txns"] += int(r.txns or 0)
-			slot["total"] += float(r.total or 0)
-		modes = sorted(by_mode.values(), key=lambda x: -x["total"])
-		return {
-			"date": date,
-			"modes": modes,
-			"grand_total": float(sum(m["total"] for m in modes)),
-			"card_networks": _card_networks(property, date, to),
-			"source": "cashier",
-		}
-	# Fallback: folio payments (legacy) — inline to avoid circular import
-	folio_rows = frappe.db.sql(
-		"""
-		SELECT fp.mode, COUNT(*) AS txns, COALESCE(SUM(fp.amount), 0) AS total
-		FROM `tabFolio Payment` fp
-		JOIN `tabFolio` f ON fp.parent = f.name
-		WHERE f.property = %(property)s AND fp.posting_date BETWEEN %(date)s AND %(to)s
-		GROUP BY fp.mode ORDER BY total DESC
-		""",
-		{"property": property, "date": date, "to": to}, as_dict=True,
-	)
+			slot = out.setdefault(r[key] or name, {"txns": 0, "total": 0.0})
+			slot["txns"] += int(r.txns)
+			slot["total"] = round(slot["total"] + float(r.total), 2)
+		return sorted(out.items(), key=lambda kv: -kv[1]["total"])
+
+	modes = [{"mode": k, **v} for k, v in grouped(rows, "mode", "Other")]
 	return {
 		"date": date,
-		"modes": folio_rows,
-		"grand_total": float(sum(r.total for r in folio_rows)),
-		"source": "folio",
+		"modes": modes,
+		"grand_total": round(sum(m["total"] for m in modes), 2),
+		"card_networks": [{"network": k, **v} for k, v in grouped(
+			[r for r in rows if r.mode == "Card"], "network", "Not recorded")],
 	}
 
 

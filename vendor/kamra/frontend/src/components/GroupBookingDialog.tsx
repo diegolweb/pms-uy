@@ -41,6 +41,8 @@ interface Guest {
 interface Prices {
   rows: { room_type: string; room_type_name: string; rooms: number; room_nights: number;
           group_rate: boolean; rate: number; before_tax: number; tax: number; levy: number; total: number }[]
+  /** a closed date, a minimum stay or a night without a price, per room type */
+  notes?: string[]
   nights: number
   before_tax: number
   tax: number
@@ -591,6 +593,9 @@ export default function GroupBookingDialog(props: {
                     })}
                   </span>
                 )}
+                {(prices?.notes ?? []).map((n) => (
+                  <span key={n} role="status" className="mt-1 block text-amber-800">{n}</span>
+                ))}
               </div>
             </div>
           ) : step === 3 ? (

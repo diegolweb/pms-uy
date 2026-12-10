@@ -13,17 +13,23 @@ front-desk bell once; the first pass of a connection fills the index quietly.
 Channex's message_count is not a message counter: it also rises with no new
 message (a Booking.com "no reply needed" mark, among others), so a new guest
 message is told by the time of the list's last message (HR-428).
+
+A guest message is answered by a person, or by the assistant, not by whatever
+comes after it (HR-453): platforms post automatic messages in the hotel's name
+the same second, and a guest writes again while the desk is sending. So when
+the list's last message is not the guest's, the thread is read, and the index
+keeps answered_guest_at: the guest messages up to then are answered.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import cint, get_datetime, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
 
@@ -38,13 +44,24 @@ _ERROR = "kamra:ota_msgs_error:{connection}"
 # the Airbnb listings Channex maps to the hotel, per connection and channel (HR-409)
 _LISTINGS = "kamra:channex_airbnb_listings:{connection}:{channel}"
 LISTINGS_TTL = 600
+# the newest message `thread` showed each user: what their reply answers (HR-453)
+_SHOWN = "kamra:ota_msgs_shown:{thread}:{user}"
+SHOWN_TTL = 12 * 3600
+# nobody reads a message and answers it faster: a hotel message this close to the guest's is no answer to it
+ANSWER_GAP = timedelta(seconds=10)
+# threads indexed before answered_guest_at, read once each, so many per pass
+RECHECKS_PER_PASS = 10
+# such a thread with no booking counts as open while its guest wrote in these days
+RECHECK_DAYS = 30
+READ_MESSAGES = 100
 _SCOPE = {"thread": DT}
 # what a browser may show from Kamra's own origin: raster images; anything
 # else a guest sends is handed over as a download
 _INLINE = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}
 _EXTENSIONS = dict(_INLINE, **{"application/pdf": ".pdf"})
 _FIELDS = ["name", "provider", "reservation", "channex_booking_id", "message_count",
-           "last_message_at", "last_sender", "is_closed", "no_reply_needed"]
+           "last_message_at", "last_sender", "is_closed", "no_reply_needed", "notified_guest_at",
+           "answered_guest_at"]
 
 
 def platform(provider: str | None) -> str:
@@ -81,6 +98,88 @@ def _utc(value) -> datetime | None:
 	except ValueError:
 		return None
 	return stamp.astimezone(timezone.utc).replace(tzinfo=None) if stamp.tzinfo else stamp
+
+
+def _utc_now() -> datetime:
+	return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _local_to_utc(value) -> datetime | None:
+	"""A Kamra datetime (the site's time, naive) as naive UTC."""
+	if not value:
+		return None
+	from zoneinfo import ZoneInfo
+
+	from frappe.utils import get_system_timezone
+	stamp = get_datetime(value).replace(tzinfo=ZoneInfo(get_system_timezone()))
+	return stamp.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _unanswered(row) -> bool:
+	"""Does the guest wait for the hotel in this thread? By who spoke last
+	until a hotel message has been read or sent here (answered_guest_at)."""
+	if cint(row.no_reply_needed):
+		return False
+	if not row.answered_guest_at:
+		return row.last_sender == "guest"
+	return bool(row.notified_guest_at) and \
+		get_datetime(row.notified_guest_at) > get_datetime(row.answered_guest_at)
+
+
+def sort_out(items: list[dict], *, answered=None, since=None, mine=()) -> frappe._dict:
+	"""A thread's messages (read_thread) told apart (HR-453). `answered`: the
+	guest messages up to then were already answered; `since`: the hotel's
+	messages up to then are already in `answered`; `mine`: the ids of the
+	assistant's own. All in naive UTC. Gives
+	- guest: the guest's latest message, and guest_at, its time;
+	- answered: up to when the guest is answered. A hotel message answers what
+	  the guest had written ANSWER_GAP before it, not what crossed it;
+	- waiting: the guest's latest message is later than that;
+	- staff_at: the latest reply by a person, not the assistant's;
+	- automatic: the ids of the hotel's messages that answer nothing and come
+	  with one of the guest's: the platform's own, or an auto-reply."""
+	timed = [(at, m) for at, m in ((_utc(m["inserted_at"]), m) for m in items) if at]
+	guests = [(at, m) for at, m in timed if m["sender"] == "guest"]
+	out = frappe._dict(guest=None, guest_at=None, answered=answered, waiting=False, staff_at=None,
+	                   automatic=set())
+	if guests:
+		out.guest_at, out.guest = max(guests, key=lambda g: g[0])
+	upto = None
+	for at, m in sorted(((at, m) for at, m in timed if m["sender"] == "property"), key=lambda p: p[0]):
+		reach = at - ANSWER_GAP
+		answers = any(g <= reach and (not upto or g > upto) for g, _m in guests)
+		upto = reach
+		if m["id"] not in mine and not answers and any(abs(g - at) < ANSWER_GAP for g, _m in guests):
+			out.automatic.add(m["id"])
+			continue
+		if since and at <= since:
+			continue
+		out.answered = max(out.answered or reach, reach)
+		if m["id"] not in mine:
+			out.staff_at = at
+	out.waiting = bool(out.guest_at and (not out.answered or out.guest_at > out.answered))
+	return out
+
+
+def sent_values(thread: str, created: dict, answers=None) -> dict:
+	"""The index after a message sent from Kamra: one message more, already
+	told of (the next pass does not take it for a reply from outside), and up
+	to when it answers the guest: `answers` (naive UTC) if known, else
+	ANSWER_GAP before it."""
+	row = frappe.db.get_value(DT, thread, ["message_count", "answered_guest_at"], as_dict=True) or frappe._dict()
+	count = cint(row.message_count) + 1
+	reach = answers or (_utc(created.get("inserted_at")) or _utc_now()) - ANSWER_GAP
+	if row.answered_guest_at:
+		reach = max(reach, get_datetime(row.answered_guest_at))
+	return {"last_sender": "property", "message_count": count, "notified_count": count,
+	        "no_reply_needed": 0, "answered_guest_at": reach,
+	        "last_message_at": _local(created.get("inserted_at")) or now_datetime()}
+
+
+def shown_until(thread: str) -> datetime | None:
+	"""The newest message of the thread this user has had on screen (naive UTC)."""
+	value = frappe.cache.get_value(_SHOWN.format(thread=thread, user=frappe.session.user))
+	return _utc(value) if value else None
 
 
 def _new_guest_message(existing, last: dict, count: int, notified: int) -> bool:
@@ -244,9 +343,35 @@ def _airbnb_hotel_thread(conn, item: dict, booking_id: str, existing) -> bool:
 		return False
 
 
-def _sync_thread(conn, item: dict, quiet: bool) -> bool:
+def _stay_is_over(reservation: str | None, guest_at: datetime) -> bool:
+	"""A thread nobody needs to look back at: its stay ended or fell through,
+	or, with no booking, the guest wrote more than RECHECK_DAYS ago."""
+	stay = frappe.db.get_value("Reservation", reservation, ["status", "check_out_date"], as_dict=True) \
+		if reservation else None
+	if not stay:
+		return guest_at < _utc_now() - timedelta(days=RECHECK_DAYS)
+	return stay.status in ("Cancelled", "No Show", "Checked Out") or \
+		bool(stay.check_out_date and getdate(stay.check_out_date) < getdate(nowdate()))
+
+
+def _read_for_index(conn, thread: str, last: dict) -> list[dict]:
+	"""The thread's messages, with the list's last one even if the read did
+	not bring it. Channex's errors propagate."""
+	items = read_thread(conn, thread, limit=READ_MESSAGES)
+	at = _utc(last.get("inserted_at"))
+	if at and not any(m["sender"] == last.get("sender") and _utc(m["inserted_at"]) == at for m in items):
+		items.append({"id": str(last.get("id") or ""), "sender": last.get("sender"),
+		              "text": str(last.get("message") or ""), "inserted_at": last.get("inserted_at"),
+		              "attachments": list(last.get("attachments") or [])})
+	return items
+
+
+def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) -> bool:
 	"""Upsert one thread of Channex's list into the index; True when it rang
-	the bell (a new guest message, outside the quiet first pass)."""
+	the bell (a new guest message, outside the quiet first pass). `rechecks`
+	collects the threads read only because they were indexed before
+	answered_guest_at: RECHECKS_PER_PASS at most."""
+	from kamra import assistant_conversations as ac
 	from kamra.channels import channex
 	tid = str(item.get("id") or "")
 	try:
@@ -259,7 +384,7 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 	count = cint(attrs.get("message_count"))
 	booking_id = channex._related_id(item, "booking")
 	provider = str(attrs.get("provider") or "")
-	existing = frappe.db.get_value(DT, tid, _FIELDS + ["property", "notified_count", "notified_guest_at"], as_dict=True)
+	existing = frappe.db.get_value(DT, tid, _FIELDS + ["property", "notified_count"], as_dict=True)
 	if provider == "AirBNB" and not _airbnb_hotel_thread(conn, item, booking_id, existing):
 		return False  # not positively the hotel's (a host's own listing): never indexed
 	if existing and existing.property != conn.property:
@@ -270,44 +395,56 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 		reservation = _reservation_for(conn.name, booking_id) or reservation
 	notified = cint(existing.notified_count) if existing else 0
 	no_reply = cint(existing.no_reply_needed) if existing else 0
-	guest_new = sender == "guest" and _new_guest_message(existing, last, count, notified)
-	if guest_new:
-		no_reply = 0  # the guest wrote again
 	# the guest message told of last (or seen in the quiet pass): it never goes back
 	told_at = get_datetime(existing.notified_guest_at) if existing and existing.notified_guest_at else None
-	guest_at = _utc(last.get("inserted_at")) if sender == "guest" else None
+	answered = get_datetime(existing.answered_guest_at) if existing and existing.answered_guest_at else None
+	before = _local_to_utc(existing.last_message_at) if existing else None  # the last message of the previous pass
+	last_message_at = _latest(attrs.get("last_message_received_at"), last.get("inserted_at"))
+	guest_at = staff_at = guest_message = None  # guest_message: the one to tell of
+	if sender == "guest":
+		guest_at = _utc(last.get("inserted_at"))
+		if _new_guest_message(existing, last, count, notified):
+			no_reply = 0  # the guest wrote again
+			guest_message = last
+			guest_at = guest_at or _utc_now()  # Channex gave no time: it waits for an answer all the same
+	elif sender and not quiet:
+		# the last message is the hotel's or the platform's: is the guest answered, or did
+		# that one only come with (or cross) theirs? The thread says (HR-453)
+		grew = not existing or count > notified
+		recheck = not grew and not answered and rechecks is not None and len(rechecks) < RECHECKS_PER_PASS
+		if recheck:
+			rechecks.append(tid)
+		if grew or recheck:
+			items = _read_for_index(conn, tid, last)
+			last_message_at = _latest(attrs.get("last_message_received_at"),
+			                          *(m["inserted_at"] for m in items))
+			seen = sort_out(items, answered=answered, since=before if answered else None,
+			                mine=ac.assistant_message_ids(conn.property, tid))
+			guest_at = seen.guest_at
+			if seen.staff_at and (not before or seen.staff_at > before):
+				staff_at = seen.staff_at
+			first_read = existing and not answered
+			# a thread with nothing answered yet is marked as read, before its first message
+			answered = seen.answered or min(
+				(at for at in (_utc(m["inserted_at"]) for m in items) if at), default=_utc_now()) - ANSWER_GAP
+			# read for the first time: what earlier passes saw is old news, it waits with no bell
+			known = max((at for at in (told_at, before) if at), default=None) if first_read else told_at
+			if guest_at and (not known or guest_at > known):
+				no_reply = 0
+				if seen.waiting:
+					guest_message = {"message": seen.guest["text"], "attachments": seen.guest["attachments"],
+					                 "inserted_at": seen.guest["inserted_at"]}
+			elif first_read and seen.waiting and _stay_is_over(reservation, guest_at):
+				answered = guest_at  # indexed long ago and over: it does not come back to the desk
 	if guest_at and (not told_at or guest_at > told_at):
 		told_at = guest_at
-	rang = False
-	staff_at = None
-	if quiet:
-		notified = count
-	else:
-		if guest_new:
-			# the connected assistant hears of it (kamra.assistant_conversations); in
-			# Auto it answers, and the bell waits for it (watch_pending, escalate)
-			from kamra.assistant_conversations import ota_guest_message
-			if ota_guest_message(conn.property, tid, str(attrs.get("provider") or ""), reservation,
-			                     count, last):
-				from kamra.notifications import record
-				record(conn.property, "front-desk",
-				       _("New message from {0}: {1}").format(
-				           platform(provider),
-				           _bell_guest(reservation, provider, provider == "AirBNB" and not booking_id)),
-				       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
-				rang = True
-		elif sender == "property" and count > notified:
-			# the hotel answered outside Kamra (the extranet, the Airbnb app), unless
-			# the message is the assistant's own (HR-384: it does not pause itself)
-			from kamra.assistant_conversations import outside_reply_at
-			staff_at = outside_reply_at(conn, tid, last)
-		notified = max(notified, count)
 	values = {
-		"connection": conn.name, "provider": str(attrs.get("provider") or ""),
+		"connection": conn.name, "provider": provider,
 		"channex_booking_id": booking_id, "reservation": reservation, "message_count": count,
-		"last_message_at": _latest(attrs.get("last_message_received_at"), last.get("inserted_at")),
+		"last_message_at": last_message_at,
 		"last_sender": sender, "is_closed": cint(bool(attrs.get("is_closed"))),
-		"no_reply_needed": no_reply, "notified_count": notified, "notified_guest_at": told_at,
+		"no_reply_needed": no_reply, "notified_count": count if quiet else max(notified, count),
+		"notified_guest_at": told_at, "answered_guest_at": answered,
 	}
 	if not existing:
 		frappe.get_doc(dict(values, doctype=DT, thread_id=tid, property=conn.property)).insert(
@@ -315,10 +452,24 @@ def _sync_thread(conn, item: dict, quiet: bool) -> bool:
 	elif any(str(existing.get(k) or "") != str(v or "") for k, v in values.items()
 	         if k in existing):
 		frappe.db.set_value(DT, tid, values)
+	if quiet:
+		return False
 	if staff_at:
-		from kamra.assistant_conversations import staff_replied
-		staff_replied(conn.property, "ota", tid, source="external", at=staff_at)
-	return rang
+		# the hotel answered outside Kamra (the extranet, the Airbnb app): before telling of a
+		# guest message that crossed it, so that one rings and the assistant stays out
+		ac.staff_replied(conn.property, "ota", tid, source="external",
+		                 at=_local(staff_at.isoformat() + "+00:00"))
+	# the connected assistant hears of it (kamra.assistant_conversations); in
+	# Auto it answers, and the bell waits for it (watch_pending, escalate)
+	if not guest_message or not ac.ota_guest_message(conn.property, tid, provider, reservation, count,
+	                                                 guest_message):
+		return False
+	from kamra.notifications import record
+	record(conn.property, "front-desk",
+	       _("New message from {0}: {1}").format(
+	           platform(provider), _bell_guest(reservation, provider, provider == "AirBNB" and not booking_id)),
+	       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
+	return True
 
 
 def pull_messages(connection: str) -> dict:
@@ -338,14 +489,20 @@ def pull_messages(connection: str) -> dict:
 
 	quiet = not frappe.db.exists(DT, {"connection": conn.name})
 	out = {"threads": 0, "rang": 0}
+	rechecks: list[str] = []
 	try:
 		for page in range(1, MAX_PAGES + 1):
 			rows, meta = channex.fetch_message_threads(conn, page=page)
 			for item in rows:
+				frappe.db.savepoint("ota_thread")
 				try:
-					out["rang"] += _sync_thread(conn, item, quiet)
+					out["rang"] += _sync_thread(conn, item, quiet, rechecks)
 					out["threads"] += 1
+				except (channex.ChannexMessagingOff, channex.ChannexRateLimited):
+					raise  # reading a thread: the whole pass stops, as for the list
 				except Exception as exc:
+					# nothing half-written: the next pass takes this thread again
+					frappe.db.rollback(save_point="ota_thread")
 					_log_error(conn, exc, str(item.get("id") or ""))
 			limit = cint(meta.get("limit")) or channex.MESSAGE_PAGE_LIMIT
 			if not rows or page * limit >= cint(meta.get("total")):
@@ -453,7 +610,7 @@ def _rows_out(rows: list, previews: dict) -> list[dict]:
 			"room_type": types.get(stay.room_type) if stay else None,
 			"last_at": str(r.last_message_at) if r.last_message_at else None,
 			"last_sender": r.last_sender or None,
-			"unanswered": r.last_sender == "guest" and not cint(r.no_reply_needed),
+			"unanswered": _unanswered(r),
 			"no_reply_needed": bool(cint(r.no_reply_needed)),
 			"is_closed": bool(cint(r.is_closed)),
 			"preview": previews.get(r.name, ""),
@@ -526,6 +683,10 @@ def thread(property: str, thread: str):
 		return {"thread": head, "messages": [], "app_missing": True}
 	except channex.ChannexError as exc:
 		_channex_failure(exc)
+	newest = max((str(m["inserted_at"]) for m in items if m["inserted_at"]), default=None)
+	if newest:  # what this user's reply will answer (HR-453)
+		frappe.cache.set_value(_SHOWN.format(thread=row.name, user=frappe.session.user), newest,
+		                       expires_in_sec=SHOWN_TTL)
 	messages = []
 	for m in items:
 		at = _local(m["inserted_at"])
@@ -551,10 +712,9 @@ def reply(property: str, thread: str, text: str):
 		created = channex.send_thread_message(conn, row.name, text)
 	except channex.ChannexError as exc:
 		_channex_failure(exc, row.provider, sending=True)
-	count = cint(row.message_count) + 1
-	at = _local(created.get("inserted_at")) or now_datetime()
-	frappe.db.set_value(DT, row.name, {"last_sender": "property", "message_count": count,
-		"notified_count": count, "no_reply_needed": 0, "last_message_at": at})
+	values = sent_values(row.name, created, shown_until(row.name))
+	at = values["last_message_at"]
+	frappe.db.set_value(DT, row.name, values)
 	frappe.cache.delete_value(_LIVE.format(connection=conn.name))
 	from kamra.assistant_conversations import staff_replied
 	staff_replied(property, "ota", row.name, source="kamra", at=at, text=text)  # the assistant steps back 24 h
@@ -578,6 +738,8 @@ def no_reply_needed(property: str, thread: str):
 		except channex.ChannexError as exc:
 			_channex_failure(exc, row.provider, sending=True)
 	frappe.db.set_value(DT, row.name, "no_reply_needed", 1)
+	from kamra.assistant_conversations import drop_no_reply_proposal
+	drop_no_reply_proposal(property, row.name)
 	return {"ok": True}
 
 
@@ -654,5 +816,5 @@ def for_reservation(property: str, reservation: str):
 			"channex_booking_id": ("in", list(bookings))}, fields=_FIELDS) if r.name not in seen]
 	rows.sort(key=lambda r: str(r.last_message_at or ""), reverse=True)
 	return [{"thread": r.name, "provider": r.provider, "platform": platform(r.provider),
-	         "unanswered": r.last_sender == "guest" and not cint(r.no_reply_needed),
+	         "unanswered": _unanswered(r),
 	         "last_at": str(r.last_message_at) if r.last_message_at else None} for r in rows]

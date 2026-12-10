@@ -21,7 +21,7 @@ premailer (frappe.email.email_body.inline_style_in_html). Los textos del paquete
 HR-374: la hoja de correo de Frappe le pone a cada celda su letra del sistema (-apple-system, Segoe UI…) y premailer la
 mete en línea, así que las filas de un cuerpo salían en otra letra que los párrafos. Cada tabla y celda del cuerpo lleva
 la pila de la identidad en línea (premailer no pisa lo que ya está en línea). Y en pt y en, el texto con que el enlace de
-WhatsApp del pie abre el chat va en su idioma (texts.BORRADORES: hasta su OK, el de la web, en español).
+WhatsApp del pie abre el chat va en su idioma (texts.BORRADORES, el mismo que en la web: D-HR-130).
 """
 
 from __future__ import annotations
@@ -317,7 +317,7 @@ def a_texto(html: str) -> str:
 	p = _ATexto()
 	p.feed(html or "")
 	p.close()
-	return p.texto()
+	return p.texto().replace("\xa0", " ")
 
 
 def texto(cuerpo_html: str, idioma: str | None = None) -> str:
@@ -382,5 +382,22 @@ def solo_texto(cola, texto_: str) -> None:
 	msg = Parser(policy=SMTP).parsestr(cola.message)
 	msg.clear_content()
 	msg.set_content(texto_, subtype="plain", charset="utf-8", cte="quoted-printable")
+	cola.message = msg.as_string()
+	cola.update_db(message=cola.message)
+
+
+def con_texto(cola, texto_: str) -> None:
+	"""HR-454: el correo que `frappe.sendmail` acaba de encolar, con `texto_` en su parte text/plain: la que saca Frappe del
+	HTML pierde los enlaces (el del recibo). La parte HTML no se toca."""
+	from email.parser import Parser
+	from email.policy import SMTP
+
+	if not cola or not getattr(cola, "name", None) or not cola.get("message"):
+		return
+	msg = Parser(policy=SMTP).parsestr(cola.message)
+	parte = next((p for p in msg.walk() if p.get_content_type() == "text/plain" and not p.get_filename()), None)
+	if parte is None:
+		return
+	parte.set_content(texto_, subtype="plain", charset="utf-8", cte="quoted-printable")
 	cola.message = msg.as_string()
 	cola.update_db(message=cola.message)

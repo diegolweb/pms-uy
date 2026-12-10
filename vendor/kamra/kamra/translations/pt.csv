@@ -47,6 +47,8 @@ maximum stay of {0} nights,estadia máxima de {0} noites
 These dates allow a stay of at most 1 night.,"Para essas datas, a estadia máxima é de 1 noite."
 These dates allow a stay of at most {0} nights.,"Para essas datas, a estadia máxima é de {0} noites."
 These dates need a stay of at least {0} nights.,"Para essas datas, a estadia mínima é de {0} noites."
+{0} needs a stay of at least {1} nights.,{0} exige uma estadia de pelo menos {1} noites.
+These dates,Estas datas
 These dates need a stay of at least {0} nights ({1}).,"Para essas datas, a estadia mínima é de {0} noites ({1})."
 Departures are not possible on {0}.,Não é possível encerrar a estadia no dia {0}.
 Arrivals are not possible on {0}.,Não é possível chegar no dia {0}.
@@ -124,6 +126,9 @@ A deposit is taken before arrival - this booking is {0}. Take in-house payments 
 Unknown module(s): {0},Módulo(s) desconhecido(s): {0}
 Only a Revenue Manager or Hotel Admin can change a group rate.,Só um gerente de receita ou um administrador do hotel pode alterar uma tarifa de grupo.
 Every rooming list row needs a guest name.,Cada linha da rooming list precisa do nome de um hóspede.
+"Every room of this type is booked on {0}, counting the stays with no room number yet. Move or cancel one before holding the room.","Todos os quartos deste tipo estão reservados em {0}, contando as estadias que ainda não têm número. Mova ou cancele uma antes de reter o quarto."
+"Room is booked ({0}, {1}, arriving {2}) during this window. Move or cancel that stay before holding the room.","O quarto está reservado ({0}, {1}, chega em {2}) nesse período. Mova ou cancele essa estadia antes de reter o quarto."
+Waiting for payment,Aguardando o pagamento
 "Times are HH:MM, e.g. 10:00.","Os horários são HH:MM, ex.: 10:00."
 Idempotency key already used,Chave de idempotência já usada
 Confirm the new price,Confirmar o novo preço
@@ -244,6 +249,7 @@ A {0} line can't be corrected here. Room nights change through the stay's rate; 
 This idempotency_key was already used for another correction.,Esta idempotency_key já foi usada em outra correção.
 The lock system did not answer. Cancel the keys at the encoder.,O sistema de fechaduras não respondeu. Cancele as chaves no codificador.
 This payment is already refunded in full.,Este pagamento já foi reembolsado integralmente.
+Foreign currency is given back as Cash or Bank Transfer only.,Outra moeda só é devolvida em dinheiro ou por transferência.
 "A security deposit is refunded from the stay's deposit (refund_deposit), not from the bill.","O depósito caução é devolvido pelo depósito da estadia (refund_deposit), não pela conta."
 That payment is not on this folio.,Esse pagamento não está neste fólio.
 Say why the check-in is being reversed.,Diga por que o check-in está sendo desfeito.
@@ -417,6 +423,7 @@ the link went to the booking's email,o link foi para o e-mail da reserva
 note added,nota adicionada
 the payment link,o link de pagamento
 This booking is not paid yet: cancelling it is free.,Esta reserva ainda não foi paga: cancelar não tem custo.
+"This booking is non-refundable: if you cancel, 100% of the stay is charged and there is no refund.","Esta reserva não é reembolsável: se cancelar, é cobrado 100% da estadia e não há devolução."
 Change request not found.,Solicitação de alteração não encontrada.
 That change request is no longer open.,Essa solicitação de alteração não está mais aberta.
 Changes of this kind are off for this conversation.,Esse tipo de alteração está desligado para esta conversa.
@@ -594,14 +601,21 @@ The link of {0} was already paid: the price was not changed. Wait for the paymen
 Total changed from {0} to {1}.,Total alterado de {0} para {1}.
 Reason: {0},Motivo: {0}
 Payment link of {0} annulled.,Link de pagamento de {0} anulado.
+The link of {0} was already paid: the booking was not cancelled. Wait for the payment to show on it and cancel it then.,O link de {0} já foi pago: a reserva não foi cancelada. Espere o pagamento aparecer nela e cancele depois.
+The link of {0} was already paid: give the payment back once it shows on the booking.,O link de {0} já foi pago: devolva o pagamento quando ele aparecer na reserva.
+"The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","O hóspede pagou ao {0}. Cobre {1}{2:,.2f} no cartão virtual, não do hóspede."
+"What was charged to the virtual card of {0} goes back to that card, not to the guest.","O que foi cobrado no cartão virtual de {0} é devolvido a esse cartão, não ao hóspede."
 {0} changed this booking: the total set by hand ({1}) is no longer valid; it is now {2}.,{0} modificou esta reserva: o total definido manualmente ({1}) não vale mais; agora é {2}.
 {0} cancelled this booking and the guest is in house: the stay goes on. Talk to the guest and settle it with the platform.,{0} cancelou esta reserva e o hóspede está hospedado: a estadia continua. Fale com o hóspede e resolva com a plataforma.
+"It is not clear what {0} charges for this cancellation: the hotel's policy was applied ({1}). If it was waived on the platform, take the charge off and refund it.","Não está claro o que {0} cobra por este cancelamento: foi aplicada a política do hotel ({1}). Se foi perdoado na plataforma, retire a cobrança e devolva-a."
+"{0} now charges {1} for this cancellation, less than what is on the folio: take the difference off and refund it.","{0} agora cobra {1} por este cancelamento, menos do que está na conta: retire a diferença e devolva-a."
 "{0} changed this booking and room {1} is taken on the new dates: it stays confirmed as {2}, without a room number. Assign it one.","{0} modificou esta reserva e o quarto {1} está ocupado nas novas datas: continua confirmada em {2}, sem número de quarto. Atribua um."
 "{0} changed this booking and there is no room left for it: it is now in Booking requests. Find it a room, or settle it with the platform.",{0} modificou esta reserva e não há mais quarto para ela: está em «Pedidos de reserva». Encontre um quarto ou resolva com a plataforma.
 OVERBOOKED ({0}).,OVERBOOKING ({0}).
 "{0} changed the stay of {1}, in house in room {2}: it now ends on {3}.","{0} modificou a estadia de {1}, no quarto {2}: agora sai em {3}."
 Booking {0} had that room and now has room {1}.,A reserva {0} tinha esse quarto e passa para o {1}.
 Booking {0} had that room and is left without one: find it another.,A reserva {0} tinha esse quarto e fica sem número: encontre outro.
+"This booking is paid and its room is no longer free on its dates: it is confirmed without a room number. Assign it another.","Esta reserva está paga e o quarto dela já não está livre nessas datas: fica confirmada, sem número de quarto. Atribua outro."
 Find a room of another type for one of the arrivals.,Encontre um quarto de outra categoria para uma das chegadas.
 {0} changed this stay in another currency: its price was left as it was. Check it.,{0} modificou esta estadia em outra moeda: o preço ficou como estava. Confira.
 {0} changed this booking to {1} and the guest is in house in room {2}: the guest stays there. Move them if it was agreed.,{0} mudou esta reserva para {1} e o hóspede está no quarto {2}: continua lá. Mude-o de quarto se foi combinado.
@@ -613,6 +627,8 @@ The link of {0} was already paid: nothing was changed. Wait for the payment to s
 The link of {0} was already paid with the amount before this change.,O link de {0} já foi pago com o valor de antes desta alteração.
 The payment link of {0} could not be annulled: annul it on the booking.,Não foi possível anular o link de pagamento de {0}: anule-o na reserva.
 The booking changed and {0} is left to pay: send a new link.,A reserva mudou e falta pagar {0}: envie outro link.
+Released: the guest went back and made another booking instead of paying this one.,Liberada: o hóspede voltou atrás e fez outra reserva em vez de pagar esta.
+"The guest's payment is being processed: the room is kept until it is settled, at most until {0}.","O pagamento do hóspede está em processamento: o quarto fica reservado até que se resolva, no máximo até {0}."
 Released: the guest's payment was not approved in time. Its payment link was annulled.,Reserva cancelada: o pagamento do hóspede não foi aprovado a tempo. O link de pagamento foi anulado.
 Only {0} is left to pay on this booking.,Nesta reserva só falta pagar {0}.
 A payment for this booking is already being processed.,Já há um pagamento desta reserva em processamento.
@@ -622,3 +638,104 @@ A payment for this booking is already being processed.,Já há um pagamento dest
 "The payment link sent to this {0} guest expired unpaid. The booking stays as it is: send another link, or sort it out on the platform.","O link de pagamento deste hóspede do {0} venceu sem ser pago. A reserva continua igual: envie outro link ou resolva na plataforma."
 "The link is valid for {0} hours.","O link vale por {0} horas."
 "This payment link has expired: create a new one.","Este link de pagamento venceu: crie um novo."
+"New booking - {0}, {1}","Nova reserva - {0}, {1}"
+"NO ROOM - {0} sold a booking to {1}, {2}, and there is no room left: find one, or settle it with the platform.","SEM QUARTO - {0} vendeu uma reserva a {1}, {2}, e não há vaga: encontre um quarto ou resolva com a plataforma."
+"To review - {0} sold a booking to {1}, {2}: it is in Booking requests.","Para revisar - {0} vendeu uma reserva a {1}, {2}: está em Pedidos de reserva."
+{0} changed the booking of {1}: {2},{0} alterou a reserva de {1}: {2}
+"dates {0} (before, {1})","datas {0} (antes, {1})"
+"room type {0} (before, {1})","quarto {0} (antes, {1})"
+"guests {0} (before, {1})","hóspedes {0} (antes, {1})"
+"total {0} (before, {1})","total {0} (antes, {1})"
+"Booking cancelled - {0}, {1}","Reserva cancelada - {0}, {1}"
+Checked in - {0},Check-in feito - {0}
+Checked out - {0},Check-out feito - {0}
+Room {0} is empty - needs cleaning,O quarto {0} ficou livre - precisa de limpeza
+New task: {0},Nova tarefa: {0}
+Laundry to collect,Lavanderia para recolher
+Table {0},Mesa {0}
+New order: {0},Novo pedido: {0}
+Food,Comida
+"Banquet - {0}: {1}, {2}","Evento - {0}: {1}, {2}"
+New request: {0},Nova solicitação: {0}
+Request resolved: {0},Solicitação resolvida: {0}
+{0}: checked,{0}: verificada
+{0}: done,{0}: feita
+Refund - {0} - {1},Reembolso - {0} - {1}
+Security deposit received - {0} - {1},Depósito de garantia recebido - {0} - {1}
+Payment received - {0} - {1},Pagamento recebido - {0} - {1}
+Charge posted - {0} {1} - {2},Cobrança registrada - {0} {1} - {2}
+Order ready,Pedido pronto
+Low stock - {0}: {1} left (minimum {2}),Estoque baixo - {0}: {1} (mínimo {2})
+Price changed - {0} {1}: {2} to {3},Preço alterado - {0} {1}: de {2} para {3}
+Rate added,Tarifa adicionada
+Rate changed,Tarifa alterada
+Rate plan changed - {0},Plano de tarifas alterado - {0}
+Room {0} marked out of order,Quarto {0} marcado fora de serviço
+No-show - {0},Não comparecimento - {0}
+Day-use past checkout ({0}) - {1},Uso diurno após a hora de saída ({0}) - {1}
+Night audit failed - {0},O fechamento do dia falhou - {0}
+Night audit held - {0},O fechamento do dia está retido - {0}
+Night audit behind - {0},O fechamento do dia está atrasado - {0}
+Cash,Dinheiro
+Bank Transfer,Transferência Bancária
+Payment Link,Link de pagamento
+Card,Cartão
+Checkout Clean,Limpeza de check-out
+Stayover Clean,Limpeza de permanência
+Deep Clean,Limpeza Profunda
+Inspection,Inspeção
+Maintenance,Manutenção
+Room Service,Serviço de quarto
+Delivery,Entrega
+{0} changed what the hotel had on this booking. {1}. Check it with the guest.,{0} alterou o que o hotel tinha nesta reserva. {1}. Confirme com o hóspede.
+{0} changed this booking with the guest in house and this was left as it was. {1}. Check it with the guest.,{0} alterou esta reserva com o hóspede hospedado e isto ficou como estava. {1}. Confirme com o hóspede.
+{0}: {1} (it was {2}),"{0}: {1} (antes, {2})"
+{0}: {1} ({2} says {3}),{0}: {1} ({2} diz {3})
+{0} changed this booking after the guest left: nothing was changed here. Check it on the platform.,{0} alterou esta reserva depois da saída do hóspede: nada foi alterado aqui. Confira na plataforma.
+"{0} changed this stay and room {1}, where the guest is, is blocked from {2} to {3}. Move the guest, or the block.","{0} alterou esta estadia e o quarto {1}, onde está o hóspede, está bloqueado de {2} a {3}. Mude o hóspede de quarto ou mova o bloqueio."
+"{0} had already sold this booking and it was entered, but: {1} Settle it with the guest or the platform.","{0} já tinha vendido esta reserva e ela foi registrada, mas: {1} Resolva com o hóspede ou com a plataforma."
+"{0} sold this booking to a guest on the blacklist: it is in Booking requests. Accept it, or cancel it on the platform too.",{0} vendeu esta reserva a um hóspede da lista negra: está em «Pedidos de reserva». Aceite-a ou cancele também na plataforma.
+"Room {0} is blocked from {1} to {2}. Choose another room, or release the block first.",O quarto {0} está bloqueado de {1} a {2}. Escolha outro quarto ou libere o bloqueio antes.
+Room blocked,Quarto bloqueado
+"For another room of the same booking, use the reference {0}.","Para outro quarto da mesma reserva, use a referência {0}."
+"Its time to pay is over, but {0} is already paid on its bill, so it was not cancelled. Collect the rest or confirm it.","O prazo para pagar acabou, mas na conta já há {0}: não foi cancelada. Cobre o que falta ou confirme-a."
+"It is too early to close {0}: the guests still to arrive ({1}) would be marked as no-shows. The day closes on its own at {2}; before that, only the hotel's administration can close it, with a reason.","Ainda não se pode fechar o dia {0}: os hóspedes que faltam chegar ({1}) ficariam como não comparecidos. O dia fecha sozinho às {2}; antes disso, só a administração pode fechá-lo, com um motivo."
+Too early to close the day,Ainda não se pode fechar o dia
+No show - full stay fee,Não comparecido: cobra-se a estadia completa
+No show - first night fee,Não comparecido: cobra-se a primeira noite
+No show - fee waived ({0}),"Não comparecido, sem cobrança ({0})"
+No show - no fee,"Não comparecido, sem cobrança"
+Held as a late arrival ({0}),Aguarda-se como chegada tardia ({0})
+flagged late arrival,marcada como chegada tardia
+the whole stay is paid,a estadia está paga por inteiro
+ETA {0} is after the audit ({1}),"chega às {0}, depois do fechamento ({1})"
+"Left as it is (arrivals check in automatically, No Shows are set by hand)",Fica igual (o check-in é automático e os não comparecidos são marcados à mão)
+Stays Due In until the next audit (one day later),Continua pendente de chegar até o próximo fechamento (um dia depois)
+"the document, signature and online check-in of the guest before were removed","foram removidos o documento, a assinatura e o pré-check-in do hóspede anterior"
+{0} guests,{0} hóspedes
+"The guest wanted to correct their details with the payment under way, and they were not changed. They typed: {0}",O hóspede quis corrigir seus dados com o pagamento em processamento e eles não foram alterados. Escreveu: {0}
+{0} has no price on the night of {1}: it comes to 0 or less. Correct it in Seasons or in the room type before selling it.,{0} não tem preço na noite de {1}: sai a 0 ou menos. Corrija em Temporadas ou no tipo de quarto antes de vender.
+Night without a price,Noite sem preço
+{0} would be sold at {1} on {2}. Check the value: a night cannot cost 0 or less.,{0} seria vendido a {1} em {2}. Revise o valor: uma noite não pode custar 0 ou menos.
+"{0} would cost {1} on {2}, below the lowest price in Rate guardrails ({3}).","{0} custaria {1} em {2}, abaixo do preço mais baixo dos limites de tarifas ({3})."
+"{0} would cost {1} on {2}, above the highest price in Rate guardrails ({3}).","{0} custaria {1} em {2}, acima do preço mais alto dos limites de tarifas ({3})."
+Rate guardrails,Limites de tarifas
+The lowest price is above the highest one.,O preço mais baixo é maior que o mais alto.
+{0} is not a day of the week.,{0} não é um dia da semana.
+Write the value of the season: without it there is no price.,Escreva o valor da temporada: sem ele não há preço.
+The price per night must be above 0.,O preço por noite tem que ser maior que 0.
+{0} charges by the number of guests: write the price of the extra person too.,{0} cobra conforme o número de pessoas: escreva também o preço da terceira pessoa.
+The price of the extra person cannot be below 0.,O preço da terceira pessoa não pode ser menor que 0.
+That season is at another property.,Essa temporada é de outra propriedade.
+Seasons missing from {0} to {1}: those nights are sold at the base price ({2} nights in the next {3} months),Faltam temporadas de {0} a {1}: essas noites são vendidas ao preço base ({2} noites nos próximos {3} meses)
+"{0} collected this stay: the platform makes any refund, not the hotel.","{0} cobrou esta estadia: se houver devolução, quem a faz é a plataforma, não o hotel."
+"Its time to pay is over, but {0} is already paid on the group's bill, so it was not cancelled. Collect the rest or confirm it.","O prazo para pagar acabou, mas na conta do grupo já há {0}: não foi cancelada. Cobre o que falta ou confirme-a."
+"The guest also paid the link of {0}, and the group's bill already covers this room: give one of the two back.","O hóspede pagou também o link de {0} e a conta do grupo já cobre este quarto: devolva um dos dois pagamentos."
+"Only Finance or a Hotel Admin sets a company's rate plan, credit and billing rules.","A tarifa, o crédito e as regras de faturamento de uma empresa são definidos por Finanças ou pela administração do hotel."
+The currency can't change while there are live bookings: every price would keep its number.,A moeda não pode mudar enquanto houver reservas ativas: cada preço manteria o seu número.
+The property can't be renamed while there are live bookings: the systems connected to it know it by this name.,O nome da propriedade não pode mudar enquanto houver reservas ativas: os sistemas conectados a conhecem por este nome.
+"That rate is far from the market, where 1 {0} is {1} {2}. Check it.","Esse câmbio está longe do mercado, onde 1 {0} são {1} {2}. Confira."
+"The stay still ends on {0}, as it was shortened: the nights up to {1} are on sale. If the guest stays, change the dates now.","A estadia continua terminando em {0}, porque foi encurtada: as noites até {1} estão à venda. Se o hóspede ficar, mude as datas agora."
+"To free the room of a guest who leaves early, use Check out.","Para liberar o quarto de um hóspede que sai antes, use «Check-out»."
+"The last room of the group: the group's bill is settled here.","É o último quarto do grupo: a fatura do grupo é quitada aqui."
+"The group's bill pays this room. It is settled when its last room leaves.","A fatura do grupo paga este quarto. É quitada quando sai o último."

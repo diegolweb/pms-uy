@@ -7,8 +7,9 @@ import json
 from unittest.mock import patch
 
 import frappe
+from kamra import api as kamra_api
 from kamra import folio as folio_mod
-from kamra.tests.audit_fixtures import d, make_guest, make_reservation
+from kamra.tests.audit_fixtures import d, make_guest, make_reservation, make_room
 
 from kamra_uy.booking import residence
 from kamra_uy.fiscal import api, connector, forfeit
@@ -275,3 +276,53 @@ class TestForfeit(FiscalCase):
 		old, new = self.forfeits(res)
 		self.assertEqual((old.status, new.status), ("Not needed", "Sent"))
 		self.assertEqual(self.sent_forfeits()[-1]["buyer"]["doc_number"], "48765431")
+
+	def group_of_three(self, main_room: bool, paid_first: bool):
+		"""Tres habitaciones de un grupo, pagadas en la cuenta del GRUPO, y la primera cancelada fuera de plazo: (la
+		cancelada, la cuenta del grupo). `main_room`: la cancelada es la principal."""
+		gb = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT Grupo Con Cargo",
+		                     "check_in_date": d(3), "check_out_date": d(5), "status": "Confirmed"}).insert(
+			ignore_permissions=True)
+		stays = [make_reservation(PROP, self.rt, d(3), d(5), room=make_room(PROP, self.rt, f"GC{n}"), group_booking=gb.name,
+		                          guest=make_guest(f"UT Grupo {n}", residence_country="Argentina", id_type="Passport",
+		                                           uy_document_country="Argentina", id_number=f"GC{n}")) for n in (1, 2, 3)]
+		if main_room:
+			kamra_api.set_group_master(gb.name, stays[0].name)
+		bill = kamra_api.group_master_folio(gb.name)["folio"]
+		total = round(sum(float(r.amount_after_tax) for r in stays), 2)
+		steps = [lambda: kamra_api.add_folio_payment(bill, "Cash", total, kind="Advance"),
+		         lambda: kamra_api.cancel_reservation(stays[0].name)]
+		for step in steps if paid_first else reversed(steps):
+			step()
+		return frappe.get_doc("Reservation", stays[0].name), bill
+
+	def test_the_fee_of_a_room_whose_group_paid_is_billed_once_and_credited_if_it_is_taken_off(self):
+		"""HR-461c: lo pagado en la cuenta del grupo paga el cargo de la que no viene, antes o después de cancelarla y
+		también si es la principal, así que su comprobante sale; si el gerente quita el cargo, sale la nota de crédito."""
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 7, "cancellation_fee": "Full Stay"})
+		frappe.clear_document_cache("Property", PROP)
+		self._stack.enter_context(patch("kamra.api.nowdate", return_value=d(0)))
+		for main_room, paid_first in ((False, True), (False, False), (True, True), (True, False)):
+			with self.subTest(main_room=main_room, paid_first=paid_first):
+				frappe.db.savepoint("ut_grupo")
+				sent = len(self.sent_forfeits())
+				res, bill = self.group_of_three(main_room, paid_first)
+				fee = round(float(res.amount_after_tax), 2)
+				forfeit.process(res.name)
+				forfeit.process(res.name)
+				[row] = self.forfeits(res)
+				self.assertEqual((row.kind, row.status), ("Original", "Sent"))
+				[body] = self.sent_forfeits()[sent:]
+				self.assertEqual([ln["unit_amount"] for ln in body["lines"]], [f"{fee:.2f}"])
+
+				folio = connector._guest_folio(res.name)
+				for c in forfeit.forfeit_charges([c.as_dict() for c in frappe.get_doc("Folio", folio).charges]):
+					kamra_api.void_folio_charge(folio, c["name"], "Exonerado por el Gerente")
+				forfeit.process(res.name)
+				_original, credit = self.forfeits(res)
+				self.assertEqual((credit.kind, credit.status), ("Credit note", "Sent"))
+				# el dinero del cargo vuelve a la cuenta donde se pagó
+				self.assertEqual(float(frappe.db.get_value("Folio", folio, "balance")), 0.0)
+				self.assertAlmostEqual(-float(frappe.db.get_value("Folio", bill, "balance")), 3 * fee, 2)
+				frappe.db.rollback(save_point="ut_grupo")
+				frappe.local.document_cache = {}

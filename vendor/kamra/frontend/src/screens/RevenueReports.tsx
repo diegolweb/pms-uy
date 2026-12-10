@@ -111,13 +111,13 @@ function BudgetVsActual() {
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex-wrap gap-x-4 gap-y-2">
         <div>
           <CardTitle className="flex items-center gap-2">
             <Target className="size-4 text-brand-600" aria-hidden />{translate("Budget vs Actual")}</CardTitle>
           <p className="mt-0.5 text-xs text-zinc-400">{translate("Month-to-date performance against your targets.")}</p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button variant="outline" onClick={() => setPeriod((p) => shiftMonth(p, -1))}>
             <ChevronLeft className="size-4" />
           </Button>
@@ -137,7 +137,7 @@ function BudgetVsActual() {
           </div>
         )}
         {data && (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead>
               <tr className="border-b border-zinc-200 text-left text-xs font-medium uppercase tracking-wider text-zinc-500">
                 <th className="py-2 pr-3">{translate("Metric")}</th>
@@ -197,7 +197,7 @@ function BudgetVsActual() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
         {data && (
           <div className="mt-3 space-y-1 text-xs text-zinc-500">
@@ -261,7 +261,7 @@ function Contribution() {
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex-wrap gap-x-4 gap-y-2">
         <div>
           <CardTitle>{translate("Contribution analysis")}</CardTitle>
           <p className="mt-0.5 text-xs text-zinc-400">{translate("Who brings the business - revenue and share by channel.")}</p>
@@ -301,7 +301,7 @@ function Contribution() {
           <p className="py-6 text-center text-sm text-zinc-400">{translate("No bookings in this window.")}</p>
         )}
         {data && data.rows.length > 0 && (
-          <table className="w-full text-sm">
+          <div className="overflow-x-auto"><table className="w-full text-sm">
             <thead>
               <tr className="border-b border-zinc-200 text-left text-xs font-medium uppercase tracking-wider text-zinc-500">
                 <th className="py-2 pr-3">{translate(BY_OPTIONS.find((o) => o.key === by)?.label.replace("By ", ""))}</th>
@@ -346,7 +346,7 @@ function Contribution() {
                 <td className="py-2 text-right">100%</td>
               </tr>
             </tfoot>
-          </table>
+          </table></div>
         )}
       </CardContent>
     </Card>

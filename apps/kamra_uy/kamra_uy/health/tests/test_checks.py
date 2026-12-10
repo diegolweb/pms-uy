@@ -19,6 +19,7 @@ from kamra.tests.audit_fixtures import AuditTestCase
 from kamra_uy import health
 from kamra_uy.fiscal import connector
 from kamra_uy.health import beat, checks
+from kamra_uy.payments import estado
 from kamra_uy.payments.tests.fixtures import CODE, PROP, gateway_settings, make_uy_property
 
 CORE = "http://core.test"
@@ -69,10 +70,12 @@ class HealthCase(AuditTestCase):
 
 	def setUp(self):
 		super().setUp()
-		for doctype in ("Channel ARI Outbox", "Channel Booking Revision", "UY CFE", "Error Log"):
+		for doctype in ("Channel ARI Outbox", "Channel Booking Revision", "UY CFE", "Error Log", "Email Queue",
+		                "Scheduled Job Log"):
 			frappe.db.delete(doctype)
 		frappe.db.set_value("Channel Manager Connection", {"active": 1}, "active", 0)
 		frappe.cache.delete_value(checks.CACHE_KEY)
+		frappe.cache.delete_value(estado.KEY)
 		self.now = now_datetime()
 		self.conf = self._stack.enter_context(patch.dict(frappe.local.conf, {"hr_core_base_url": CORE}))
 		self.core = FakeCore()
@@ -84,6 +87,7 @@ class HealthCase(AuditTestCase):
 		self.site_dir = tempfile.mkdtemp(prefix="hr21-latido-")
 		self.real_beat_path = beat.path
 		self._stack.enter_context(patch.object(beat, "path", return_value=os.path.join(self.site_dir, beat.FILE)))
+		self._stack.enter_context(patch.object(beat, "vigia_path", return_value=os.path.join(self.site_dir, beat.VIGIA_FILE)))
 		beat.heartbeat()
 
 	def tearDown(self):
@@ -92,6 +96,12 @@ class HealthCase(AuditTestCase):
 
 	def signal(self, name: str) -> dict:
 		return checks.report(self.now)["signals"][name]
+
+	def call(self, token: str | None = None, user: str = "Guest") -> dict:
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- test fixture
+		headers = {checks.TOKEN_HEADER: token} if token else {}
+		with patch.object(frappe, "get_request_header", side_effect=lambda key, default=None: headers.get(key, default)):
+			return health.status()
 
 	def connection(self, **fields) -> str:
 		make_uy_property()
@@ -110,11 +120,11 @@ class SchedulerTestCase(HealthCase):
 
 	def test_a_beat_within_the_frappe_tick_is_green(self):
 		# Frappe 16 encola los cron cada 4 min (DEFAULT_SCHEDULER_TICK): un latido de hace 6 min es normal
-		beat._write(add_to_date(self.now, minutes=-6).isoformat())
+		beat._write(beat.path(), add_to_date(self.now, minutes=-6).isoformat())
 		self.assertEqual(self.signal("programador")["status"], "ok")
 
 	def test_a_beat_older_than_one_and_three_quarter_ticks_is_red(self):
-		beat._write(add_to_date(self.now, minutes=-8).isoformat())
+		beat._write(beat.path(), add_to_date(self.now, minutes=-8).isoformat())
 		got = self.signal("programador")
 		self.assertEqual(got["status"], "fail")
 		self.assertIn("hace 8 min", got["detail"])
@@ -122,13 +132,13 @@ class SchedulerTestCase(HealthCase):
 
 	def test_a_short_tick_never_goes_below_five_minutes(self):
 		self.tick.return_value = 60
-		beat._write(add_to_date(self.now, minutes=-4).isoformat())
+		beat._write(beat.path(), add_to_date(self.now, minutes=-4).isoformat())
 		self.assertEqual(self.signal("programador")["status"], "ok")
-		beat._write(add_to_date(self.now, minutes=-6).isoformat())
+		beat._write(beat.path(), add_to_date(self.now, minutes=-6).isoformat())
 		self.assertEqual(self.signal("programador")["status"], "fail")
 
 	def test_the_threshold_comes_from_site_config(self):
-		beat._write(add_to_date(self.now, minutes=-8).isoformat())
+		beat._write(beat.path(), add_to_date(self.now, minutes=-8).isoformat())
 		self.conf["hr_health_scheduler_minutes"] = 10
 		self.assertEqual(self.signal("programador")["status"], "ok")
 
@@ -194,13 +204,22 @@ class AriTestCase(HealthCase):
 	def outbox(self, conn: str, status: str, minutes: int, **fields) -> str:
 		today = frappe.utils.nowdate()
 		values = {"doctype": "Channel ARI Outbox", "connection": conn, "property": PROP, "status": status,
-		          "kinds": "availability", "date_from": today, "date_to": today, "detail": "Rejected: x"}
+		          "kinds": "availability", "date_from": today, "date_to": today,
+		          "detail": "Rejected: x" if status == "Failed" else None}
 		name = frappe.get_doc({**values, **fields}).insert(ignore_permissions=True).name
 		self.backdate("Channel ARI Outbox", name, minutes, "modified")
 		return name
 
 	def test_without_an_active_channex_connection_it_is_off(self):
 		self.assertEqual(self.signal("ari")["status"], "off")
+
+	def test_a_value_channex_rejects_with_a_good_answer_is_red_until_a_clean_pass(self):  # HR-451
+		conn = self.connection(last_push_status="OK: 3 availability, 0 restrictions")
+		self.outbox(conn, "Sent", 60, detail="Rejected: rp-1 2026-12-24 (rate: is invalid)")
+		self.assertEqual(self.signal("ari")["status"], "fail")
+		self.outbox(conn, "Sent", 5, reason="Nightly sweep",
+		            sent_at=frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-5))
+		self.assertEqual(self.signal("ari")["status"], "ok")
 
 	def test_sent_rows_and_an_ok_push_are_green(self):
 		conn = self.connection(last_push_status="OK: 3 availability, 0 restrictions")
@@ -282,6 +301,20 @@ class CfeTestCase(HealthCase):
 		key = next(h.get("Authorization") for _m, url, h in self.core.calls if "/v1/fiscal/cfe" in url)
 		self.assertTrue(key.startswith("Bearer "))
 
+	def test_without_a_provider_only_the_overdue_ones_are_red(self):
+		# HR-454 (K-2): sin Gsoft, cada factura nace en contingencia y recepción copia después su número del portal
+		by_hand = {"error": {"code": "provider_not_configured", "message": "x"}}
+		self.core.cfes["contingency"] = [_cfe("contingency", 600, overdue=False, **by_hand)]
+		self.assertEqual(self.signal("cfe")["status"], "ok")
+		self.core.cfes["contingency"].append(_cfe("contingency", 3000, overdue=True, **by_hand))
+		got = self.signal("cfe")
+		self.assertEqual(got["status"], "fail")
+		self.assertIn("1 en contingencia, 1 fuera de plazo", got["detail"])
+		# con proveedor, una sola en contingencia es que algo falló
+		self.core.cfes["contingency"] = [_cfe("contingency", 1, overdue=False,
+		                                      error={"code": "provider_unavailable", "message": "x"})]
+		self.assertEqual(self.signal("cfe")["status"], "fail")
+
 	def test_core_not_answering_is_red(self):
 		self.core.down = True
 		got = self.signal("cfe")
@@ -317,6 +350,102 @@ class ErrorsTestCase(HealthCase):
 		self.assertIn("5 errores", got["detail"])
 		self.assertIn("5 veces", got["detail"])
 		self.assertNotIn("juana", got["detail"])
+
+
+	def test_a_deploys_refusals_and_the_mail_queue_do_not_count(self):
+		# HR-454 (K-7): «Session Stopped» es la pantalla abierta durante un despliegue; la cola tiene su señal
+		for i in range(6):
+			frappe.get_doc({"doctype": "Error Log", "method": "Session Stopped", "error": "x"}).insert()
+			frappe.get_doc({"doctype": "Error Log", "method": f"SMTPConnectError {i}", "error": "x",
+			                "reference_doctype": "Email Queue", "reference_name": "x"}).insert()
+		self.assertEqual(self.signal("errores")["status"], "ok")
+
+
+class MailTestCase(HealthCase):
+	"""HR-454: la cola de correo de verdad con un SMTP que falla."""
+
+	def setUp(self):
+		super().setUp()
+		self._stack.enter_context(patch.object(frappe, "are_emails_muted", return_value=False))
+
+	def mail(self, status: str, minutes: int, retry: int = 3) -> str:
+		doc = frappe.get_doc({"doctype": "Email Queue", "status": status, "retry": retry, "sender": "h@example.com",
+		                      "message": "Subject: x\n\nx", "recipients": [{"recipient": "a@example.com"}]})
+		name = doc.insert(ignore_permissions=True).name
+		self.backdate("Email Queue", name, minutes)
+		return name
+
+	def test_sent_and_recent_mails_are_green(self):
+		self.mail("Sent", 600)
+		self.mail("Not Sent", 10)
+		self.assertEqual(self.signal("correo")["status"], "ok")
+
+	def test_a_mail_stuck_for_half_an_hour_is_red(self):
+		for status in ("Not Sent", "Error"):
+			frappe.db.delete("Email Queue")
+			self.mail(status, 31)
+			got = self.signal("correo")
+			self.assertEqual(got["status"], "fail", status)
+			self.assertIn("1 correo sin salir", got["detail"])
+			self.assertNotIn("example.com", got["detail"])
+
+	def test_the_ones_in_error_before_the_retries_do_not_count(self):
+		from kamra_uy.patches.v1_0 import correos_viejos_en_error
+
+		self.mail("Error", 45)
+		correos_viejos_en_error.execute()
+		self.assertEqual(self.signal("correo")["status"], "ok")
+
+	def test_muted_is_off(self):
+		self.mail("Not Sent", 45)
+		with patch.object(frappe, "are_emails_muted", return_value=True):
+			self.assertEqual(self.signal("correo")["status"], "off")
+
+
+class PaymentsTestCase(HealthCase):
+	def test_two_charges_in_a_row_without_an_answer_are_red_and_one_that_answers_clears_it(self):
+		from kamra_uy.core.client import CoreError
+
+		def attempt(error=None):
+			with estado.intento():
+				if error:
+					raise error
+
+		make_uy_property()
+		gateway_settings()
+		down = CoreError(503, "upstream_unavailable", "Mercado Pago no responde", retryable=True)
+		with self.assertRaises(CoreError):
+			attempt(down)
+		self.assertEqual(self.signal("cobros")["status"], "ok")
+		with self.assertRaises(CoreError):
+			attempt(down)
+		got = self.signal("cobros")
+		self.assertEqual(got["status"], "fail")
+		self.assertIn("2 intentos", got["detail"])
+		attempt()
+		self.assertEqual(self.signal("cobros")["status"], "ok")
+
+
+class JobsTestCase(HealthCase):
+	def test_a_daily_job_that_failed_is_red_until_it_ends_well(self):
+		from kamra_uy.health import trabajos
+
+		trabajos.ensure_logs()
+		job = frappe.db.get_value("Scheduled Job Type", {"method": "kamra.channel_ari.nightly_sweep"},
+		                          ["name", "create_log"], as_dict=True)
+		self.assertEqual(job.create_log, 1)
+		self.assertEqual(self.signal("trabajos")["status"], "ok")
+
+		def ran(status: str, minutes: int) -> None:
+			log = frappe.get_doc({"doctype": "Scheduled Job Log", "scheduled_job_type": job.name, "status": status})
+			self.backdate("Scheduled Job Log", log.insert(ignore_permissions=True).name, minutes)
+
+		ran("Failed", 60)
+		got = self.signal("trabajos")
+		self.assertEqual(got["status"], "fail")
+		self.assertIn("nightly_sweep", got["detail"])
+		ran("Complete", 1)
+		self.assertEqual(self.signal("trabajos")["status"], "ok")
 
 
 class DiskTestCase(HealthCase):
@@ -360,7 +489,8 @@ class ReportTestCase(HealthCase):
 	def test_every_signal_is_there(self):
 		report = checks.report(self.now)
 		self.assertEqual(set(report["signals"]),
-		                 {"programador", "revisiones", "ari", "cfe", "errores", "disco", "core", "conserje"})
+		                 {"programador", "revisiones", "ari", "cfe", "correo", "cobros", "trabajos", "errores", "disco",
+		                  "core", "conserje", "vigia"})
 		self.assertEqual(report["status"], "ok")
 
 	def test_one_red_signal_makes_it_red(self):
@@ -375,12 +505,6 @@ class ReportTestCase(HealthCase):
 
 
 class EndpointTestCase(HealthCase):
-	def call(self, token: str | None = None, user: str = "Guest") -> dict:
-		frappe.set_user(user)  # nosemgrep: frappe-setuser -- test fixture
-		headers = {checks.TOKEN_HEADER: token} if token else {}
-		with patch.object(frappe, "get_request_header", side_effect=lambda key, default=None: headers.get(key, default)):
-			return health.status()
-
 	def test_it_is_whitelisted_for_guests_and_only_for_get(self):
 		self.assertIn(health.status, frappe.guest_methods)
 		self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func[health.status], ["GET"])
@@ -411,6 +535,27 @@ class EndpointTestCase(HealthCase):
 		self.assertEqual(self.call()["status"], "ok")
 		frappe.cache.delete_value(checks.CACHE_KEY)
 		self.assertEqual(self.call()["status"], "fail")
+
+
+class VigiaBeatTestCase(HealthCase):
+	"""HR-462: cada consulta con el token deja la hora; si el vigía deja de mirar, la página pública lo dice."""
+
+	def public(self, minutes_later: int) -> str:
+		frappe.cache.delete_value(checks.CACHE_KEY)
+		later = add_to_date(now_datetime(), minutes=minutes_later)
+		return checks.public_view(checks.report(later))["signals"]["vigia"]["status"]
+
+	def test_the_watcher_that_stops_looking_turns_red(self):
+		self.conf["hr_health_token"] = TOKEN
+		self.call()
+		self.call("otro-token")
+		self.call(user="Administrator")
+		self.assertEqual(self.public(60), "off")  # nadie con el token: todavía no hay vigía
+		self.call(TOKEN)
+		self.assertEqual(self.public(1), "ok")
+		self.assertEqual(self.public(12), "fail")
+		self.call()  # que mire otro no cuenta
+		self.assertEqual(self.public(12), "fail")
 
 
 class BeatTestCase(HealthCase):

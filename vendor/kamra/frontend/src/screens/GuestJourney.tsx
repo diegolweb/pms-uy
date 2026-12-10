@@ -19,6 +19,7 @@ import { Download,
 } from "lucide-react"
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom"
 import { call, guestSearch, setGuestBlacklist, type GuestHit } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import { useAuth } from "../lib/auth"
 import { serverError, updateResource } from "../lib/resource"
 import type { ShellContext } from "../AppShell"
@@ -35,7 +36,7 @@ import {
 } from "../components/ui/card"
 import { cn } from "../lib/utils"
 import { cur, fmtAmount } from "../lib/money"
-import { t as translate, useUILanguage } from "../lib/i18n"
+import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
 
 /** Guest profile hub - the person is the center, stays hang off them.
@@ -100,6 +101,28 @@ interface Journey {
 
 const inr = (n: number) =>
   fmtAmount(n)
+
+/** An event in the reader's language: the server writes the title in English,
+ *  so a stay's own events are told again from the stay. */
+function eventText(e: Journey["timeline"][number], stays: ResRow[]): { title: string; detail: string } {
+  const r = stays.find((x) => x.name === e.reference)
+  if (r && e.type === "booking")
+    return {
+      title: [
+        `${translate("Booked")} ${r.room_type?.split("-").pop() ?? ""}`.trim(),
+        tn(r.nights || 0, "{n} night", "{n} nights"),
+      ].join(" · "),
+      detail: [
+        `${r.check_in_date} → ${r.check_out_date}`,
+        translate("via {name}", { name: r.channel || translate(r.source) }),
+        r.company,
+      ].filter(Boolean).join(" · "),
+    }
+  if (r && e.type === "check_in")
+    return { title: translate("Checked in · Room {n}", { n: r.room?.split("-").pop() ?? "-" }), detail: e.detail }
+  if (e.type === "agent") return { title: e.title.split(" · ").map((x) => translate(x)).join(" · "), detail: e.detail }
+  return { title: translate(e.title), detail: e.detail }
+}
 
 const eventIcon = {
   booking: CalendarPlus,
@@ -561,6 +584,7 @@ export default function GuestJourney() {
               <ol className="relative ml-3 space-y-5 border-l border-zinc-200 pb-1">
                 {timeline.map((e, i) => {
                   const Icon = eventIcon[e.type]
+                  const said = eventText(e, reservations)
                   return (
                     <li key={i} className="relative pl-8">
                       <span
@@ -574,14 +598,14 @@ export default function GuestJourney() {
                       <div className="flex flex-wrap items-baseline gap-x-3">
                         {e.reference && e.type !== "agent" ? (
                           <Link
-                            to={`/reservations?q=${encodeURIComponent(e.reference)}`}
+                            to={reservationPath(e.reference)}
                             className="text-sm font-medium text-brand-700 hover:underline"
                             title={translate("Open {v0}", { v0: String(e.reference) })}
                           >
-                            {translate(e.title)}
+                            {said.title}
                           </Link>
                         ) : (
-                          <span className="text-sm font-medium">{translate(e.title)}</span>
+                          <span className="text-sm font-medium">{said.title}</span>
                         )}
                         {e.amount ? (
                           <span className="text-sm text-zinc-500">
@@ -593,9 +617,9 @@ export default function GuestJourney() {
                           {e.ts.slice(0, 16)}
                         </span>
                       </div>
-                      {e.detail && (
+                      {said.detail && (
                         <p className="mt-0.5 text-sm text-zinc-500">
-                          {e.detail}
+                          {said.detail}
                         </p>
                       )}
                     </li>
@@ -609,7 +633,7 @@ export default function GuestJourney() {
         <div className="space-y-4">
           {/* key on the saved values so the form resets after a save */}
           <GuestDocuments
-            key={`${guest.id_type}|${guest.id_number}|${guest.id_place_of_issue}|${guest.id_issue_date}|${guest.id_expiry_date}`}
+            key={`${guest.id_type}|${guest.id_number}|${data.documents.id.country}|${guest.id_place_of_issue}|${guest.id_issue_date}|${guest.id_expiry_date}`}
             guestId={guest.name} docs={data.documents} onSaved={load} />
           <Card>
             <CardHeader>

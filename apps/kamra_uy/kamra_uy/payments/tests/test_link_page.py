@@ -18,10 +18,11 @@ from kamra import api as kamra_api
 from kamra import payments as kamra_payments
 from kamra import public_api
 from kamra.folio import open_folio
+from kamra.guest_email import RELAY_DOMAINS
 from kamra.tests.audit_fixtures import d, make_guest, make_reservation, make_room
 
 from kamra_uy.core.client import CoreError
-from kamra_uy.notifications import confirmation
+from kamra_uy.notifications import confirmation, texts
 from kamra_uy.payments import link_page, webhook
 from kamra_uy.payments.tests.fixtures import PROP, CobrosCase, event, signed
 from kamra_uy.pure import link_page as rules
@@ -256,12 +257,12 @@ class TestLinkPage(CobrosCase):
 		return view["code"], view["reservation"]["total"], view["reservation"]["paid"], view["reservation"]["pending"]
 
 	def test_with_a_voucher_the_page_shows_and_charges_the_discounted_total(self):
-		# HR-444 (L-3): la cuenta empieza con la línea del cupón: ni el total es ese descuento ni lo pendiente la resta otra vez
+		# HR-444 (L-3) y HR-448: el cupón va con cada noche; la cuenta nace a 0 y lo pendiente es el total con descuento
 		voucher = frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "voucher_code": "UT444PAGE",
 		                          "discount_type": "Percent", "value": 10, "min_nights": 1, "max_uses": 0}).insert(
 			ignore_permissions=True).name
 		res, folio = self.booking(status="Confirmed", voucher=voucher)
-		self.assertLess(float(frappe.db.get_value("Folio", folio, "grand_total")), 0)
+		self.assertEqual(float(frappe.db.get_value("Folio", folio, "grand_total")), 0)
 		total = round(float(frappe.db.get_value("Reservation", res, "amount_after_tax")), 2)
 		token = kamra_api.deposit_payment_link(res, amount=total)["url"].partition("#t=")[2]
 		self.assertEqual(self.totals(token), (None, total, 0.0, total))
@@ -283,6 +284,22 @@ class TestLinkPage(CobrosCase):
 		left = round(float(res.amount_after_tax) - half, 2)
 		token = kamra_api.folio_payment_link(folio, amount=left)["url"].partition("#t=")[2]
 		self.assertEqual(self.totals(token), (None, round(float(res.amount_after_tax), 2), half, left))
+
+	def test_hr468_it_says_when_cancelling_already_costs_the_whole_stay(self):
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 7, "cancellation_fee": "Full Stay"})
+		res, _, _, token = self.desk_link()  # llega d(5)
+
+		def days(today: str) -> int:
+			with patch("kamra.sold_terms.nowdate", return_value=today):
+				return link_page.view(token)["reservation"]["late_cancel_days"]
+
+		self.assertEqual([days(d(n)) for n in (-20, -2, -1, 5)], [0, 0, 7, 7])
+		# la de una plataforma, por las condiciones de la plataforma; y al alojado, la llegada ya pasó
+		for field, value in (("source", "OTA"), ("status", "Checked In")):
+			before = frappe.db.get_value("Reservation", res, field)
+			frappe.db.set_value("Reservation", res, field, value)
+			self.assertEqual(days(d(5)), 0, value)
+			frappe.db.set_value("Reservation", res, field, before)
 
 	def test_an_expired_link_is_expired(self):
 		_, _, out, token = self.desk_link()
@@ -333,6 +350,7 @@ class TestLinkPage(CobrosCase):
 		self.assertEqual(view["charge"], {"amount": 73690.40, "currency": "UYU", "exchange_rate": "40.7129",
 		                                  "rate_as_of": "2026-12-03"})
 		self.assertEqual(view["reservation"]["name"], res)
+		self.assertIs(view["reservation"]["non_refundable"], False)
 		# HR-424: solo si el huésped tiene email (un sí/no); el email, nunca
 		self.assertIs(view["reservation"].pop("has_email"), True)
 		text = frappe.as_json(view)
@@ -366,13 +384,13 @@ class TestLinkPage(CobrosCase):
 			            "\n".join(str(p.get_content()) for p in parts)))
 		return out
 
-	def paid_on_the_page(self, res: str, folio: str, token: str, payer_email: str) -> list:
+	def paid_on_the_page(self, res: str, folio: str, token: str, payer_email: str, amount: str = "1810.00") -> list:
 		"""`pay` con `payer_email` y el aviso `payment.approved` de core de ese enlace: lo encolado por ese pago."""
 		before = len(self.mails(res))
 		self.assertEqual(self.pay(token, payer_email=payer_email)["status"], "approved")
 		link_id = frappe.db.get_value("Folio", folio, "payment_link_id")
 		self.payment_id = str(uuid.uuid4())
-		body = event("payment.approved", folio, link_id=link_id, payment_id=self.payment_id, amount="1810.00")
+		body = event("payment.approved", folio, link_id=link_id, payment_id=self.payment_id, amount=amount)
 		self.assertEqual(webhook.receive(*signed(body))["status"], "Applied")
 		self.assertFalse(frappe.db.get_value("Folio", folio, link_page.PAYER_EMAIL_FIELD))  # llegó: se borra
 		return self.mails(res)[before:]
@@ -430,6 +448,40 @@ class TestLinkPage(CobrosCase):
 		self.assertNotIn("confirmada", message.lower())  # D-HR-112: su pago, no una reserva confirmada
 		self.assertNotIn("check-in", message.lower())  # ni la factura ni la hora del check-in, que ya pasó
 		self.assertEqual(frappe.db.get_value("Reservation", res, "status"), "Checked In")
+
+	def test_hr454_a_direct_booking_on_a_relay_profile_asks_for_an_email_and_its_payment_mail_arrives(self):
+		# vino por Booking y vuelve directo: su ficha lleva el correo de relevo, al que una directa nunca escribe
+		self.outbox()
+		res, folio, _, token = self.desk_link(amount=1810)
+		frappe.db.set_value("Guest", frappe.db.get_value("Reservation", res, "guest"), "email",
+		                    f"rlopez.482913@{RELAY_DOMAINS[0]}")
+		frappe.db.set_value("Reservation", res, {confirmation.SENT_FIELD: None, confirmation.SENT_TO_FIELD: None})
+		self.assertIs(link_page.view(token)["reservation"]["has_email"], False)
+		((to, _, _),) = self.paid_on_the_page(res, folio, token, "vuelve-directo-454-ut@example.com")
+		self.assertEqual(to, ["vuelve-directo-454-ut@example.com"])
+
+	def test_hr466_whoever_pays_our_link_gets_the_receipt_whatever_the_platform_collects(self):
+		"""G-8 (D-HR-129): Airbnb y la tarjeta virtual de Booking, al correo que dio al pagar; nunca al de relevo. Lo que
+		cobra la plataforma sigue sin correo (test_pago_a_mano, S17)."""
+		self.outbox()
+		payer = "paga-una-noche-mas-466-ut@example.com"
+		for n, (channel, collect) in enumerate((("Airbnb", "OTA"), ("Booking.com", "Virtual card"), ("Booking.com", ""),
+		                                        ("Booking.com", "Hotel"))):
+			with self.subTest(channel=channel, collect=collect):
+				res, folio = self.booking(status="Confirmed", check_in_date=d(20 + 5 * n), check_out_date=d(22 + 5 * n),
+				                          source="OTA", channel=channel, ota_collect=collect,
+				                          ota_ref=f"UT-466-{uuid.uuid4().hex[:8]}")
+				kamra_api.add_folio_charge(folio, "Laundry", "UT", 50)
+				_, _, token = kamra_api.folio_payment_link(folio, amount=50)["url"].partition("#t=")
+				frappe.db.set_value("Guest", frappe.db.get_value("Reservation", res, "guest"), "email",
+				                    f"rlopez.482913@{RELAY_DOMAINS[0]}")
+				self.assertIs(link_page.view(token)["reservation"]["has_email"], False)  # la página pide el suyo
+				((to, _, message),) = self.paid_on_the_page(res, folio, token, payer, "50.00")  # uno por pago
+				self.assertEqual(to, [payer])
+				row = frappe.db.get_value("Folio Payment", {"parent": folio, "reference": self.payment_id}, "name")
+				self.assertIn(frappe.db.get_value("UY Receipt", {"payment_row": row, "kind": "Receipt"}, "access_key"), message)
+				# la habitación que cobró la plataforma no sale como pendiente de pago
+				self.assertEqual(texts.PAGO["es"]["pendiente"] in message, collect in ("", "Hotel"))
 
 	def test_pay_sends_core_no_amount_and_the_same_card_token_gives_the_same_key(self):
 		_, _, out, token = self.desk_link(amount=1810)

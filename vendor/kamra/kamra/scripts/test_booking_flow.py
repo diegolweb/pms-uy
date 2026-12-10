@@ -136,11 +136,12 @@ def run_tests():
 		print(f"Reservation with 5yo child amount: {res.amount_before_tax} (Expected: 7400)")
 		assert int(res.amount_before_tax) == 7400, "Free child was charged!"
 
-		# Update occupant age to 10 (exceeds free_child_age of 6)
+		# The stay was sold with an infant: an age corrected on the register later
+		# does not re-price it
 		res.occupants[0].age = 10
 		res.save(ignore_permissions=True)
-		print(f"Reservation with 10yo child amount: {res.amount_before_tax} (Expected: 8400)")
-		assert int(res.amount_before_tax) == 8400, "Chargeable child was not charged!"
+		print(f"Reservation after correcting the age: {res.amount_before_tax} (Expected: 7400)")
+		assert int(res.amount_before_tax) == 7400, "An age on the register re-priced a sold stay!"
 		print("✅ Test 2: Free Child Age logic excludes ≤6 from charges perfectly!")
 
 		# Test 3: Bidirectional Villa ↔ Room Lockout

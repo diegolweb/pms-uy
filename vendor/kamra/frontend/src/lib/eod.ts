@@ -27,6 +27,8 @@ export interface Check {
   history_days?: number
   min_history_days?: number
   outcomes?: Record<string, number>
+  /** arrivals: the day would close before its time with guests still to come */
+  early?: { no_shows: number; closes_at: string; may_override: number }
   mismatches?: number
   acknowledgement?: Acknowledgement | null
   exception?: boolean

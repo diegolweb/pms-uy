@@ -341,25 +341,33 @@ def _verify_signature(secret: str, body: dict) -> bool:
 
 
 def _resolve_caller(guest_phone: str | None, property: str | None) -> tuple[str | None, str | None]:
-	"""Best-effort: find a guest by E.164 phone, then their active reservation."""
+	"""Best-effort: the guest with this phone and their stay. Of several
+	profiles with one number (someone else in the family booked), the one with
+	a stay now or to come; when that still leaves different people, nobody:
+	one guest must not be answered about another's booking."""
 	if not guest_phone:
 		return None, None
-	from kamra import phone as phone_mod
-	guest = frappe.db.get_value("Guest", {"phone": phone_mod.matching(guest_phone, property)}, "name")
-	if not guest:
-		return None, None
+	from frappe.utils import nowdate
 
-	filters = {"guest": guest, "status": ("in", ["Confirmed", "Checked In"])}
+	from kamra import phone as phone_mod
+	guests = phone_mod.guests_with(guest_phone, property)
+	if not guests:
+		return None, None
+	filters = {"guest": ("in", guests), "status": ("in", ["Confirmed", "Checked In"])}
 	if property:
 		filters["property"] = property
-	res = frappe.get_all(
-		"Reservation",
-		filters=filters,
-		pluck="name",
-		order_by="check_in_date asc",
-		limit=1,
-	)
-	return guest, (res[0] if res else None)
+	# a guest still in house past their departure date has a stay now
+	current = [["status", "=", "Checked In"], ["check_out_date", ">=", nowdate()]]
+	stays = frappe.get_all("Reservation", filters=filters, or_filters=current, fields=["name", "guest"],
+	                       order_by="check_in_date asc, creation asc")
+	candidates = {s.guest for s in stays} or set(guests)
+	if len(candidates) > 1:
+		names = frappe.get_all("Guest", filters={"name": ("in", list(candidates))}, pluck="full_name")
+		if len({" ".join(str(n or "").casefold().split()) for n in names}) > 1:
+			return None, None
+	if stays:
+		return stays[0].guest, stays[0].name
+	return guests[0], None
 
 
 def _routing_hint(property: str, guest: str | None, reservation: str | None) -> dict:

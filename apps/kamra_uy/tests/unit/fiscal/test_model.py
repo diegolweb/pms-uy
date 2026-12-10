@@ -268,6 +268,41 @@ def test_lines_fully_credited_disappear_from_coverage() -> None:
     assert model.coverage(originals, [{"references": "CFE-1", "lines": [{"line_id": "a", "amount": "100.00"}]}]) == []
 
 
+def _with_voucher(nights=5, off="-19.00", rate="10"):
+    """5 noches de 190 con su parte del cupón, como las factura el check-in."""
+    out = []
+    for i in range(nights):
+        day = f"2026-12-{20 + i}"
+        out += [{"line_id": f"{day}:Room", "date": day, "kind": "room", "amount": "190.00", "description": "Noche"},
+                {"line_id": f"{day}:Discount", "date": day, "kind": "room", "amount": off, "description": "Descuento"}]
+    return model.with_rates(out, _determined(rate, ids=[ln["line_id"] for ln in out]))
+
+
+def _invoiced(lines, fx=Decimal(1)):
+    return [{"row": "CFE-1", "lines": model.convert_lines(model.reconcile(lines, [])["supplement"], fx)}]
+
+
+@pytest.mark.parametrize("fx", ["1", "40.137"])
+def test_a_stay_with_a_voucher_is_covered_by_its_net(fx) -> None:
+    # HR-448 (I-2): sin cambios, nada; una noche menos, su neto; anulada, el neto entero y nada más
+    originals = _invoiced(_with_voucher(), Decimal(fx))
+    covered = model.coverage(originals, [])
+    assert model.reconcile(_with_voucher(), covered) == {"supplement": [], "credits": []}
+
+    def returned(plan, key):
+        assert plan["supplement"] == []
+        [credit] = plan["credits"]
+        assert all(Decimal(ln["amount"]) > 0 for ln in credit["lines"])
+        return sum(Decimal(ln.get(key) or ln["amount"]) for ln in credit["lines"])
+
+    assert returned(model.reconcile(_with_voucher(4), covered), "source_amount") == Decimal("171.00")
+    whole = model.reconcile([], covered)
+    assert returned(whole, "source_amount") == Decimal("855.00")
+    invoiced = sum(Decimal(ln["unit_amount"]) for ln in originals[0]["lines"])
+    assert returned(whole, "amount") == invoiced
+    assert model.coverage(originals, [{"references": "CFE-1", "lines": whole["credits"][0]["lines"]}]) == []
+
+
 # ── petición de CFE ───────────────────────────────────────────────────────────────────────────────────────────────
 def test_the_cfe_request_has_the_business_key_buyer_and_rules_version() -> None:
     lines = model.reconcile(_desired(), [])["supplement"]
@@ -769,3 +804,17 @@ def test_the_annex_stays_only_with_the_part_that_has_the_export_nights() -> None
     export, rest = model.split_request(body, [EXPORT, TAXED], [
         {"type": "e-factura-exportacion", "line_ids": ["n1"]}, {"type": "e-factura", "line_ids": ["m1"]}])
     assert export["body"]["guests_annex"] == annex and "guests_annex" not in rest["body"]
+
+
+def test_what_the_account_charges_is_named_in_spanish_with_its_date() -> None:
+    # HR-460: en el cierre, las mismas palabras que en el check-in
+    assert model.charge_text("Room", "Room 129 · TRIPLE", "2027-01-05", True) == "Alojamiento 05-01-2027 · TRIPLE"
+    assert model.charge_text("Rate Adjustment", "Rate correction: night of 2027-01-05 at 90.00", "2027-01-05", True) == \
+        "Ajuste de la noche del 05-01-2027"
+    assert model.charge_text("Early Departure", "Early departure: 1 of 2", "2027-01-06", True) == "Salida anticipada 06-01-2027"
+    assert model.charge_text("Misc", "Traslado al aeropuerto", "2027-01-06", False) == "Traslado al aeropuerto 06-01-2027"
+
+
+def test_a_stopped_task_does_not_say_it_retries_by_itself() -> None:
+    block = model.desk_block([], [{"status": "Needs attention", "error": "x"}], "/facturas")
+    assert (block["state"], block["text"]) == ("attention", model.NEEDS_ATTENTION)

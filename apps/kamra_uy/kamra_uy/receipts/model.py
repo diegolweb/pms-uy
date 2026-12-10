@@ -20,7 +20,7 @@ from datetime import date, datetime
 from html import escape
 
 from kamra_uy.notifications.formato import importe
-from kamra_uy.receipts.texts import MONEDAS, TEXTOS
+from kamra_uy.receipts.texts import MEDIO, MEDIOS, MONEDAS, TEXTOS
 
 RECEIPT, REFUND = "Receipt", "Refund"
 # las de kamra.payments.settle_payment_link: el dinero que llega antes que el huésped es un anticipo de la reserva
@@ -77,6 +77,18 @@ def charged(row_currency: str | None, fx_amount, home_currency: str | None) -> d
 	return {"currency": currency, "amount": round(abs(float(fx_amount)), 2)}
 
 
+# el modo de pago de Kamra de lo que registra recepción → receipts.texts.MEDIOS
+_MEDIO_DE = {"Cash": "efectivo", "Foreign Cash": "efectivo", "Bank Transfer": "transferencia", "Card": "tarjeta",
+             "Tarjeta local": "tarjeta", "Tarjeta extranjera": "tarjeta"}
+
+
+def medio(mode: str | None, lang: str) -> tuple[str, str] | None:
+	"""(rótulo, valor) del medio con que pagó en recepción («Medio de pago», «Efectivo»), o None: el enlace, la web y lo
+	que cobra una plataforma no lo dicen."""
+	clave = _MEDIO_DE.get(mode or "")
+	return (MEDIO[lang], MEDIOS[lang][clave]) if clave else None
+
+
 def _dia(valor) -> date:
 	if isinstance(valor, datetime):
 		return valor.date()
@@ -122,7 +134,10 @@ def view(r: dict, lang: str | None = None) -> dict:
 	if extra:
 		nombre = MONEDAS[lang].get(extra["currency"], extra["currency"])
 		valor = -extra["amount"] if float(r["amount"] or 0) < 0 else extra["amount"]
-		filas.append((t["cobrado"].format(moneda=nombre), importe(valor, extra["currency"], lang)))
+		filas.append((t["devuelto" if refund else "cobrado"].format(moneda=nombre), importe(valor, extra["currency"], lang)))
+	con = medio(r.get("mode"), lang)
+	if con:
+		filas.append(con)
 	return {
 		"lang": lang,
 		"titulo": t["devolucion"] if refund else t["recibo"],

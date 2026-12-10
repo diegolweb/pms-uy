@@ -135,6 +135,10 @@ def book(property: str, uy_resident=None, **kwargs):
 	declared = require(property, uy_resident)
 	with declaring(declared):
 		data = frappe.call(public_api.book, property=property, **kwargs)
+	if isinstance(data, dict):  # HR-454: la que nace confirmada, con un cupón del 100 %: su correo y la copia al hotel
+		from kamra_uy.notifications import confirmation
+
+		confirmation.tras_reservar(data.get("reservation"), repetida=bool(data.get("idempotent_replay")))
 	return with_breakdown(data)
 
 
@@ -249,12 +253,18 @@ def with_breakdown(data):
 def on_reservation_update(doc, method=None) -> None:
 	"""on_update de Reservation: al entrar en casa, si core (con el documento) cambió el IVA de lo declarado, la
 	diferencia a cobrar o a devolver, apuntada en la cuenta del huésped. Nunca para el check-in."""
+	_home_nationality(doc)
 	before = doc.get_doc_before_save()
 	if doc.status != "Checked In" or (before and before.status == "Checked In") or not before:
 		return
 	if not doc.get(FIELD) or not applies(doc.property):
 		return
-	diff = Decimal(str(flt(doc.tax_amount))) - Decimal(str(flt(before.tax_amount)))
+	_note_difference(doc, doc.get(FIELD), flt(before.tax_amount))
+
+
+def _note_difference(doc, declared: str, was_tax: float) -> None:
+	"""La nota en la cuenta (o en la reserva, si aún no tiene) con la diferencia de IVA frente a lo declarado."""
+	diff = Decimal(str(flt(doc.tax_amount))) - Decimal(str(was_tax))
 	if abs(diff) < uy_tax.CENT:
 		return
 	sp = "kamra_uy_residence"
@@ -265,7 +275,7 @@ def on_reservation_update(doc, method=None) -> None:
 		if diff > 0 and _copy_missing(doc, document_country(doc)):
 			text = NOTE_COPY.format(amount=amount)
 		else:
-			text = NOTE.format(declared=DECLARED_TEXT.get(doc.get(FIELD), doc.get(FIELD)),
+			text = NOTE.format(declared=DECLARED_TEXT.get(declared, declared),
 			                   word=COLLECT_WORD if diff > 0 else REFUND_WORD, amount=amount)
 		folio = connector._guest_folio(doc.name)
 		frappe.get_doc({"doctype": "Comment", "comment_type": "Comment",
@@ -276,6 +286,15 @@ def on_reservation_update(doc, method=None) -> None:
 		frappe.log_error(title="kamra_uy: diferencia de IVA en el check-in")
 
 
+def _home_nationality(doc) -> None:
+	"""Quien declara documento uruguayo es uruguayo mientras nadie escriba otra cosa; de quien declara documento
+	extranjero, o no dice nada, no se supone ninguna nacionalidad (kamra.localization.likely_nationality, HR-458)."""
+	if doc.get("guest") and doc.get(FIELD) == uy_tax.RESIDENT and applies(doc.property) \
+			and not frappe.db.get_value("Guest", doc.guest, "nationality"):
+		frappe.db.set_value("Guest", doc.guest, "nationality", model.DEMONYM_OF[model.HOME_COUNTRY],
+		                    update_modified=False)
+
+
 def drop_photo_note(reservation: str) -> None:
 	"""Quita de la cuenta la nota de la foto que faltaba (NOTE_COPY) en cuanto ya no falta: la foto llegó o el documento
 	resultó uruguayo (HR-447)."""
@@ -283,11 +302,17 @@ def drop_photo_note(reservation: str) -> None:
 	country = document_country(res)
 	if not country or _copy_missing(res, country):
 		return
+	_drop_notes(reservation, NOTE_COPY)
+
+
+def _drop_notes(reservation: str, note: str) -> int:
 	folios = frappe.get_all("Folio", filters={"reservation": reservation}, pluck="name")
-	for name in frappe.get_all("Comment", pluck="name", filters={
-			"reference_doctype": ["in", ["Folio", "Reservation"]], "reference_name": ["in", [*folios, reservation]],
-			"comment_type": "Comment", "content": ["like", NOTE_COPY.split("{")[0] + "%"]}):
+	names = frappe.get_all("Comment", pluck="name", filters={
+		"reference_doctype": ["in", ["Folio", "Reservation"]], "reference_name": ["in", [*folios, reservation]],
+		"comment_type": "Comment", "content": ["like", note.split("{")[0] + "%"]})
+	for name in names:
 		frappe.delete_doc("Comment", name, ignore_permissions=True)
+	return len(names)
 
 
 # ── recepción (HR-304, HR-346): lo que el paquete de Uruguay le da a Kamra (kamra.localization, «residence») ───────
@@ -336,6 +361,16 @@ def _copy_missing(res, country: str | None) -> bool:
 	return not connector.document_copy(res, frappe.db.get_value("Guest", res.guest, "id_file") if res.get("guest") else None)
 
 
+def iva_rates_in_house(res) -> dict[str, Decimal] | None:
+	"""El IVA de cada noche de un huésped en casa por su documento, sin preguntar a core (HR-460): el extranjero con su
+	foto, como no residente; el uruguayo y el extranjero sin ella, como residente. None sin el país del documento."""
+	country = document_country(res)
+	if not country:
+		return None
+	foreign = country != model.HOME_COUNTRY and not _copy_missing(res, country)
+	return iva_rates(res, uy_tax.NON_RESIDENT if foreign else uy_tax.RESIDENT)
+
+
 def photo_missing_tax(reservation: str, country: str | None, declared: str | None) -> float | None:
 	"""Cuánto IVA lleva la estancia solo porque falta la foto del documento extranjero: lo que se suma en el check-in, o
 	ya sumado con el huésped en casa. None si la foto está, si el documento es uruguayo o si no cambia nada (fuera de
@@ -367,6 +402,28 @@ def declare(reservation: str, resident: bool) -> None:
 		frappe.throw(AT_HOME_DECLARED)
 	doc.set(FIELD, uy_tax.RESIDENT if resident else uy_tax.NON_RESIDENT)
 	doc.save()
+
+
+def by_document(reservation: str) -> None:
+	"""Antes del check-in, con el documento delante (kamra.checkin, HR-458): la reserva lleva el IVA de ese documento,
+	dijera lo que dijera al reservar, y «Quién paga» ya lo enseña. Si contradice lo declarado, queda la nota de la
+	diferencia; si recepción lo corrige y vuelve a lo declarado, la nota se va. La foto que falta no entra aquí: de eso
+	avisa `photo_missing_tax`. Con el permiso del check-in, que también guarda la reserva."""
+	doc = frappe.get_doc("Reservation", reservation)
+	country = document_country(doc) if _has_field() and applies(doc.property) else None
+	if doc.status in AT_HOME or country is None:
+		return
+	was, was_tax = doc.get(FIELD), flt(doc.tax_amount)
+	now = uy_tax.RESIDENT if country == model.HOME_COUNTRY else uy_tax.NON_RESIDENT
+	if was == now:
+		return
+	doc.set(FIELD, now)
+	doc.save(ignore_permissions=True)
+	back_to_declared = _drop_notes(reservation, NOTE)
+	# a devolver, solo si ya pagó más que el total nuevo
+	if was and not back_to_declared and (flt(doc.tax_amount) > was_tax
+	                                     or flt(doc.advance_paid) > flt(doc.amount_after_tax)):
+		_note_difference(doc, was, was_tax)
 
 
 def on_new_booking(doc, resident: bool) -> None:
@@ -430,8 +487,9 @@ def save_country(guest: str, country: str) -> None:
 	if not name:
 		frappe.throw(UNKNOWN_COUNTRY.format(country=value))
 	doc = frappe.get_doc("Guest", guest)
-	if doc.get("uy_document_country") != name:
-		doc.uy_document_country = name
+	nationality = doc.nationality or model.DEMONYM_OF.get(connector._iso(name))  # sin escribir, la del documento (HR-458)
+	if doc.get("uy_document_country") != name or doc.nationality != nationality:
+		doc.uy_document_country, doc.nationality = name, nationality
 		doc.save()
 
 

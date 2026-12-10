@@ -12,10 +12,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import frappe
+from frappe import _
 from frappe.utils import flt, get_datetime, getdate, now_datetime
 
-from kamra.notifications import record, room_no
+from kamra.notifications import in_desk_language, record, room_no
 from kamra.settings import get_setting
+
+_OVERDUE = "Day-use past checkout ({0}) - {1}"
 
 OVERSTAY_NEXT_HOUR = "Next hour"
 OVERSTAY_NEXT_BLOCK = "Next block"
@@ -265,21 +268,26 @@ def alert_overdue_day_use(property: str | None = None) -> list[str]:
 			continue
 		if not is_due_out(res, now=now):
 			continue
-		if _already_alerted(res.name):
+		if _already_alerted(res):
 			continue
 		etd = hhmm(res.planned_check_out_time) or ""
-		subject = (f"Day-use past checkout ({etd}) - {res.guest_name}"
-		           + (f" · Room {room_no(res.room)}" if res.room else ""))
-		record(res.property, "front-desk", subject,
+
+		def say(res=res, etd=etd):
+			return (_(_OVERDUE).format(etd, res.guest_name)
+			        + (" - " + _("Room {0}").format(room_no(res.room)) if res.room else ""))
+
+		record(res.property, "front-desk", say,
 		       doctype="Reservation", name=res.name,
 		       route=f"/reservations?open={res.name}")
 		alerted.append(res.name)
 	return alerted
 
 
-def _already_alerted(reservation: str) -> bool:
-	return bool(frappe.db.exists("Kamra Notification", {
+def _already_alerted(res) -> bool:
+	# the line is written in the desk's language
+	starts = {t.partition("(")[0] for t in (_OVERDUE, in_desk_language(res.property, lambda: _(_OVERDUE)))}
+	return any(frappe.db.exists("Kamra Notification", {
 		"reference_doctype": "Reservation",
-		"reference_name": reservation,
-		"subject": ("like", "Day-use past checkout%"),
-	}))
+		"reference_name": res.name,
+		"subject": ("like", f"{start}%"),
+	}) for start in starts)

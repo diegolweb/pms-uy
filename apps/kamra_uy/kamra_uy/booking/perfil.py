@@ -41,9 +41,9 @@ def guest_for_web_booking(property: str, guest_name: str, phone: str | None = No
 		if not (g.email or "").strip():
 			return g.name
 	parts = name.split(" ", 1)
-	from kamra.localization import pack_for
+	from kamra.localization import likely_nationality, pack_for
 
-	nationality = getattr(pack_for(property), "DEFAULT_NATIONALITY", None)
+	nationality = likely_nationality(pack_for(property))
 	guest = frappe.get_doc({"doctype": "Guest", "first_name": parts[0],
 	                        "last_name": parts[1] if len(parts) > 1 else "",
 	                        "phone": stored, "nationality": nationality or None}).insert(ignore_permissions=True)

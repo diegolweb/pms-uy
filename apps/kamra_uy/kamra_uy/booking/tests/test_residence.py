@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import getdate, nowdate
-from kamra.tests.audit_fixtures import (AuditTestCase, d, make_guest, make_property, make_reservation, make_room,
+from kamra.tests.audit_fixtures import (TODAY, AuditTestCase, d, make_guest, make_property, make_reservation, make_room,
                                         make_room_type)
 
 from kamra_uy.booking import residence
@@ -308,6 +308,19 @@ class TestResidence(AuditTestCase):
 			residence.drop_photo_note(res.name)
 			self.assertNotIn(note, self.notes(res))
 
+	def test_la_nota_de_la_foto_se_va_tambien_con_el_check_in_deshecho(self):
+		# HR-458: deshecho el check-in, la foto llega antes de volver a entrar
+		from kamra.localization import guest_document_changed
+		with patch.object(residence, "document_country", return_value="AR"):
+			res = self.check_in(uy_tax.NON_RESIDENT, 10)
+			[note] = [n for n in self.notes(res) if "IVA" in n]
+			frappe.db.set_value("Reservation", res.name, "status", "Confirmed")
+			guest_document_changed(reservation=res.name)
+			self.assertIn(note, self.notes(res))  # sigue faltando
+			frappe.db.set_value("Guest", res.guest, "id_file", "/private/files/ut-foto.png")
+			guest_document_changed(reservation=res.name)
+			self.assertNotIn(note, self.notes(res))
+
 	def test_si_el_documento_dice_extranjero_el_folio_apunta_lo_que_hay_que_devolver(self):
 		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True):
 			res = self.check_in(uy_tax.RESIDENT, 0)
@@ -468,6 +481,107 @@ class TestResidenceAtTheDesk(AuditTestCase):
 		                      ({"nationality": "Uruguayan"}, {residence.FIELD: uy_tax.NON_RESIDENT})):
 			with self.assertRaises(residence.ResidenceRequiredError):
 				self.check_in(make_guest("UT Cédula Dudosa", id_type="National ID", **guest), **fields)
+
+	# --- «Quién paga» lleva ya el IVA del documento, y a la salida no se debe nada (HR-458) ---
+
+	def today(self):
+		self.at(TODAY, "kamra.folio", "kamra.business_date", "kamra.ledger")
+		frappe.db.set_value("Property", PROP, "business_date", TODAY)
+		frappe.clear_document_cache("Property", PROP)
+
+	def who_pays(self, flow) -> tuple:
+		b = flow["billing"]
+		return tuple(round(float(b[k]), 2) for k in ("stay_total", "advance_paid", "balance_due"))
+
+	def in_and_out(self, res):
+		"""Entra con lo que core decide con su documento (10 % por noche) y sale en su día
+		sin deber ni que le deban nada."""
+		from kamra import api
+
+		def fake_core(doc, timeout=None):
+			connector.apply_room_rates(doc, {str(getdate(r.stay_date)): Decimal(10) for r in doc.night_rates})
+			return {}
+
+		with patch.object(connector, "adjust_iva", side_effect=fake_core):
+			api.check_in(res.name)
+			# irse antes es otra cosa: no paga las noches que no usa (HR-448, D-HR-65)
+			frappe.db.set_value("Property", PROP, "business_date", res.check_out_date)
+			frappe.clear_document_cache("Property", PROP)
+			api.check_out(res.name)
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked Out")
+
+	def test_dijo_extranjero_y_trae_documento_uruguayo(self):
+		from kamra import api, checkin
+
+		self.today()
+		res = make_reservation(PROP, self.rt, d(0), d(2), room=self.room, source="Website",
+		                       guest=make_guest("UT Dijo Extranjero", id_type="Passport", id_number="X1"),
+		                       payment_policy="Full", advance_due=200, **{residence.FIELD: uy_tax.NON_RESIDENT})
+		api.record_advance(res.name, 200, "Cash")
+		self.assertEqual(self.who_pays(checkin.checkin_flow(res.name)), (200, 200, 0))
+		notes = lambda: [n for n in frappe.get_all("Comment", pluck="content", filters={  # noqa: E731
+			"comment_type": "Comment", "reference_name": ["in", [res.name, connector._guest_folio(res.name)]]})
+		                 if n.startswith("IVA")]
+		flow = checkin.save_guest_details(res.name, residence_country="Uruguay")
+		self.assertEqual(self.who_pays(flow), (220, 200, 20))
+		# el paso del pago lo pide, y la nota dice qué cambió
+		self.assertEqual((flow["deposit"]["advance_due"], flow["deposit"]["satisfied"]), (20, False))
+		self.assertIn("«documento extranjero»", "".join(notes()))
+		# recepción se había equivocado: vuelve a lo de antes, sin nota
+		self.assertEqual(self.who_pays(checkin.save_guest_details(res.name, residence_country="Argentina")), (200, 200, 0))
+		self.assertEqual(notes(), [])
+		checkin.save_guest_details(res.name, residence_country="Uruguay")
+		api.record_advance(res.name, 20, "Cash")
+		self.assertEqual(self.who_pays(checkin.checkin_flow(res.name)), (220, 220, 0))
+		self.in_and_out(res)
+
+	def test_el_uruguayo_de_una_plataforma_que_ya_cobro_debe_solo_su_iva(self):
+		from kamra import api, checkin
+
+		self.today()
+		out = api.create_booking(property=PROP, room_type=self.rt, check_in_date=d(0), check_out_date=d(2),
+		                         guest_name="UT Plataforma Cobrada", phone=f"+5989963{uuid.uuid4().int % 10000:04d}",
+		                         adults=2, room=self.room, booked_via="Airbnb", ota_total=200,
+		                         ota_ref=f"UT458-{uuid.uuid4().hex[:8]}")
+		res = frappe.get_doc("Reservation", out["reservation"])
+		res.db_set({"ota_collect": "OTA", "is_pay_at_hotel": 0})
+		self.assertEqual(self.who_pays(checkin.checkin_flow(res.name)), (200, 200, 0))
+		flow = checkin.save_guest_details(res.name, id_type="National ID", id_number="12345672")
+		self.assertEqual(self.who_pays(flow), (220, 200, 20))
+		# lo paga antes de entrar: es suyo, no de lo que cobró la plataforma
+		api.record_advance(res.name, 20, "Cash")
+		self.assertEqual(self.who_pays(checkin.checkin_flow(res.name)), (220, 220, 0))
+		self.in_and_out(res)
+
+	def test_sin_reserva_previa_se_cobra_con_el_iva_de_su_documento(self):
+		from kamra import api, checkin
+
+		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True):
+			out = api.walk_in(property=PROP, room_type=self.rt, room=self.room, guest_name="UT Sin Reserva",
+			                  check_out_date=str(getdate(nowdate()) + timedelta(days=1)), tax_resident="1",
+			                  id_type="National ID", id_number="12345672", payment_mode="Cash", payment_amount=110,
+			                  defer_check_in=1)
+			self.assertEqual(float(out["amount_after_tax"]), 110)
+			self.assertEqual(self.who_pays(checkin.checkin_flow(out["reservation"])), (110, 110, 0))
+
+	def test_nadie_nace_uruguayo_sin_decirlo(self):
+		# HR-458: con documento extranjero o sin decir nada, sin nacionalidad; la del documento, en cuanto se sabe
+		from kamra import checkin
+		from kamra.api import _find_or_create_guest
+
+		def nationality(name):
+			return frappe.db.get_value("Guest", name, "nationality")
+
+		for declared, at_booking, country, at_desk in (
+				(uy_tax.NON_RESIDENT, None, "Argentina", "Argentine"), (None, None, "Brazil", "Brazilian"),
+				(uy_tax.RESIDENT, "Uruguayan", "Uruguay", "Uruguayan")):
+			guest = _find_or_create_guest(f"UT Nace {country}", None, PROP)
+			self.assertIsNone(nationality(guest))
+			res = make_reservation(PROP, self.rt, d(0), d(2), guest=guest, room=make_room(
+				PROP, self.rt, f"N{uuid.uuid4().hex[:5]}"), **({residence.FIELD: declared} if declared else {}))
+			self.assertEqual(nationality(guest), at_booking)
+			checkin.save_guest_details(res.name, nationality=at_booking or "", residence_country=country)
+			self.assertEqual(nationality(guest), at_desk)
 
 	def test_el_flujo_del_check_in_la_pide_y_la_guarda_en_el_huesped(self):
 		from kamra import checkin

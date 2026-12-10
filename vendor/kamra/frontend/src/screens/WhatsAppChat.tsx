@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { MessageCircle, Mic, Send, Settings2 } from "lucide-react"
 import { Link, useSearchParams } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
+import { useReplyDrafts } from "../lib/replyDrafts"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { Button } from "../components/ui/button"
 import { cn } from "../lib/utils"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import { UnansweredDot } from "../components/OtaMessagesCard"
 import {
   AiMark,
   AssistantPanel,
@@ -31,6 +33,7 @@ interface Thread {
   last_direction: "Inbound" | "Outbound"
   last_status: string
   last_at: string
+  unanswered: boolean
 }
 interface Msg {
   name: string
@@ -63,12 +66,18 @@ export default function WhatsAppChat() {
   const [params, setParams] = useSearchParams()
   const [threads, setThreads] = useState<Thread[]>([])
   const [active, setActive] = useState<string | null>(null)
-  const [msgs, setMsgs] = useState<Msg[]>([])
-  const [sessionOpen, setSessionOpen] = useState(false)
-  const [draft, setDraft] = useState("")
+  // the messages carry their number: one's are never shown under another's name
+  const [read, setRead] = useState<{ number: string; messages: Msg[]; session_open: boolean } | null>(null)
+  const shown = read?.number === active ? read : null
+  const msgs = shown?.messages ?? []
+  const sessionOpen = shown?.session_open ?? false
+  const { draft, setDraft, sent: draftSent } = useReplyDrafts(active)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  // null until the first list: the ones waiting if there are any, else all
+  const [filter, setFilter] = useState<"unanswered" | "all" | null>(null)
+  const sending = useRef(false) // two quick presses of Enter are one reply
   const bottomRef = useRef<HTMLDivElement>(null)
   const { states: aiStates, load: loadAiStates } = useAssistantStates("whatsapp")
   const assistant = useAssistant("whatsapp", active)
@@ -79,17 +88,21 @@ export default function WhatsAppChat() {
   const wanted = whatsappKey(params.get("number") ?? "")
   const wantedRef = useRef(wanted)
   wantedRef.current = wanted
+  const activeRef = useRef(active)
+  activeRef.current = active
 
   const loadThreads = useCallback(() => {
     call<Thread[]>("kamra.whatsapp.threads", { property })
       .then((t) => {
         setThreads(t)
         setLoaded(true)
+        setFilter((f) => f ?? (t.some((th) => th.unanswered) ? "unanswered" : "all"))
         setActive(
           (a) =>
             a ??
-            t.find((th) => wantedRef.current && whatsappKey(th.number) === wantedRef.current)?.number ??
-            t[0]?.number ??
+            (wantedRef.current
+              ? t.find((th) => whatsappKey(th.number) === wantedRef.current)?.number
+              : t[0]?.number) ??
             null,
         )
       })
@@ -97,16 +110,27 @@ export default function WhatsAppChat() {
     loadAiStates()
   }, [property, loadAiStates])
 
+  // also with the inbox open on another: that one closes at once, and a
+  // conversation newer than the list asks for it again
   useEffect(() => {
-    if (!wanted || (active && whatsappKey(active) === wanted)) return
+    if (!wanted || (activeRef.current && whatsappKey(activeRef.current) === wanted)) return
     const match = threads.find((th) => whatsappKey(th.number) === wanted)
-    if (match) setActive(match.number)
-  }, [wanted, threads, active])
+    setActive(match?.number ?? null)
+    setError(null)
+    if (!match && loaded) loadThreads()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted])
 
   function open(number: string) {
     setActive(number)
+    setError(null)
     setParams({ number: whatsappKey(number) }, { replace: true })
   }
+
+  // an error belongs to the conversation it was for (what was being written is kept by it: useReplyDrafts)
+  useEffect(() => {
+    setError(null)
+  }, [active])
 
   const loadThread = useCallback(() => {
     if (!active) return
@@ -114,11 +138,8 @@ export default function WhatsAppChat() {
       "kamra.whatsapp.thread",
       { property, number: active },
     )
-      .then((d) => {
-        setMsgs(d.messages)
-        setSessionOpen(d.session_open)
-      })
-      .catch((e) => setError(serverError(e)))
+      .then((d) => activeRef.current === active && setRead({ number: active, ...d }))
+      .catch((e) => activeRef.current === active && setError(serverError(e)))
   }, [property, active])
 
   useEffect(() => {
@@ -136,18 +157,36 @@ export default function WhatsAppChat() {
   }, [msgs.length])
 
   async function sendReply() {
-    if (!draft.trim() || !active) return
+    if (!draft.trim() || !active || sending.current) return
+    const number = active
+    sending.current = true
     setBusy(true)
     setError(null)
     try {
       await call("kamra.whatsapp.reply", {
         property,
-        number: active,
+        number,
         text: draft.trim(),
       })
-      setDraft("")
+      draftSent(number, draft)
       loadThread()
+      loadThreads()
       assistant.reload() // the server paused the assistant and dropped its draft
+    } catch (e) {
+      if (activeRef.current === number) setError(serverError(e))
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
+  }
+
+  async function markNoReply() {
+    if (!active) return
+    setBusy(true)
+    setError(null)
+    try {
+      await call("kamra.whatsapp.no_reply_needed", { property, number: active })
+      loadThreads()
     } catch (e) {
       setError(serverError(e))
     } finally {
@@ -155,7 +194,9 @@ export default function WhatsAppChat() {
     }
   }
 
-  const activeThread = threads.find((t) => t.number === active)
+  const activeThread = threads.find((t) => whatsappKey(t.number) === whatsappKey(active ?? ""))
+  const unanswered = threads.filter((th) => th.unanswered)
+  const listed = filter === "unanswered" ? unanswered : threads
 
   return (
     <div className="space-y-4">
@@ -187,20 +228,41 @@ export default function WhatsAppChat() {
           </p>
         </div>
       ) : (
+        <>
+        <div className="flex gap-2">
+          {(["unanswered", "all"] as const).map((f) => (
+            <button
+              key={f}
+              onClick={() => setFilter(f)}
+              className={cn(
+                "rounded-full border px-3 py-1 text-sm transition",
+                filter === f
+                  ? "border-brand-600 bg-brand-600 font-semibold text-white"
+                  : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50",
+              )}
+            >
+              {f === "unanswered" ? t("Unanswered ({n})", { n: unanswered.length }) : t("All conversations")}
+            </button>
+          ))}
+        </div>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="rounded-2xl border border-zinc-200 bg-white">
+            {loaded && listed.length === 0 && (
+              <p className="p-6 text-center text-sm text-zinc-500">{t("No unanswered messages.")}</p>
+            )}
             <ul className="max-h-[70vh] divide-y divide-zinc-100 overflow-y-auto">
-              {threads.map((thread) => (
+              {listed.map((thread) => (
                 <li key={thread.number}>
                   <button
                     onClick={() => open(thread.number)}
                     className={cn(
                       "w-full px-4 py-3 text-left transition hover:bg-zinc-50",
-                      active === thread.number && "bg-brand-50/60",
+                      whatsappKey(active ?? "") === whatsappKey(thread.number) && "bg-brand-50/60",
                     )}
                   >
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="flex min-w-0 items-center text-sm font-semibold text-zinc-800">
+                        {thread.unanswered && <UnansweredDot />}
                         <span className="truncate">{thread.guest_name}</span>
                         {withDesk(aiStates, "whatsapp", thread.number) && <HandoffPill />}
                       </span>
@@ -312,15 +374,16 @@ export default function WhatsAppChat() {
               />
             )}
             <div className="border-t border-zinc-100 p-3">
-              {!sessionOpen && (
+              {shown && !sessionOpen && (
                 <p className="mb-2 text-xs text-amber-700">
                   {t("No guest message in the last 24 hours - WhatsApp only delivers templates outside the session window. A guest writing to you reopens it.")}
                 </p>
               )}
               {error && <p className="mb-2 text-xs text-rose-600">{translate(error)}</p>}
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
-                  className="flex-1 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+                  key={active}
+                  className="min-w-0 flex-1 basis-48 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
                   placeholder={t("Reply to the guest…")}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
@@ -331,10 +394,14 @@ export default function WhatsAppChat() {
                   <Send className="size-4" aria-hidden />
                   {t("Send")}
                 </Button>
+                <Button variant="outline" disabled={busy || !activeThread?.unanswered} onClick={markNoReply}>
+                  {t("No reply needed")}
+                </Button>
               </div>
             </div>
           </div>
         </div>
+        </>
       )}
     </div>
   )

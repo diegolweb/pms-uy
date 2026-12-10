@@ -31,6 +31,22 @@ def get_business_date(property: str) -> str:
 	return str(bd) if bd else nowdate()
 
 
+def hotel_today(property: str | None, today: str | None = None) -> str:
+	"""The day the front desk is in: after midnight it is still yesterday
+	until the night audit closes it, or is due (night_audit_time), whichever
+	comes first. Any other time, the calendar date `today`.
+
+	Arrivals, departures and what can be sold tonight are counted on it. Money
+	is dated with get_business_date, which waits for the close however late."""
+	today = str(today or nowdate())
+	if not property or get_business_date(property) != str(add_days(today, -1)):
+		return today
+	from kamra.folio import audit_clock, audit_due_at
+	now = audit_clock(property)
+	night = str(now.date()) == today and now < audit_due_at(property, today)
+	return str(add_days(today, -1)) if night else today
+
+
 def ensure_business_date(property: str) -> str:
 	"""Seed business_date if blank, then return it."""
 	bd = frappe.db.get_value("Property", property, "business_date")

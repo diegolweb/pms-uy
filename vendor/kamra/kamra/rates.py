@@ -38,11 +38,17 @@ def _season_label(s) -> dict:
 def explain_night(property: str, rt, date, adults: int = 2, children: int = 0,
                   occupancy: float | None = None, small_ok: bool = True) -> dict:
 	"""One night, layer by layer. `rt` is the Room Type document."""
-	from kamra.pricing import (_dec, active_season, demand_adjust, forecast_occupancy,
-	                           occupancy_rate, package_covering_date, season_adjust)
+	from kamra.pricing import (_dec, demand_adjust, forecast_occupancy, occupancy_rate,
+	                           package_covering_date, season_stack, season_stack_rate,
+	                           seasons_between)
 	bar = occupancy_rate(rt, adults, children, date, allow_small_group=small_ok)
-	season = active_season(property, date, rt.name)
-	after_season = season_adjust(property, date, bar, rt.name, adults=adults, children=children)
+	stack = season_stack(seasons_between(property, date, date), date, rt.name)
+	season = stack[0] if stack else None
+	# from the one that sets the night to the one on top, with the price after each
+	steps = [{**_season_label(s), "price": float(_dec(season_stack_rate(
+		stack[i:], date, bar, rt, adults=adults, children=children)))}
+		for i, s in reversed(list(enumerate(stack)))]
+	after_season = season_stack_rate(stack, date, bar, rt, adults=adults, children=children)
 	occ = forecast_occupancy(property, date) if occupancy is None else occupancy
 	final, tier = demand_adjust(property, rt.name, date, after_season, occupancy=occ)
 	pkg = package_covering_date(property, date, rt.name)
@@ -50,6 +56,7 @@ def explain_night(property: str, rt, date, adults: int = 2, children: int = 0,
 		"date": str(date),
 		"bar": float(_dec(bar)),
 		"season": _season_label(season) if season else None,
+		"seasons": steps,
 		"package": {
 			"name": pkg.name,
 			"label": pkg.package_name,
@@ -69,6 +76,36 @@ def explain_night(property: str, rt, date, adults: int = 2, children: int = 0,
 	}
 
 
+def _stay_rules(property: str, room_type: str, start, end) -> list[dict]:
+	"""What limits a stay of this room type between two dates: the two kinds of
+	stay restriction and the seasons' minimum nights, the rules a quote obeys.
+	`says` is what the calendar shows of each."""
+	from kamra.channel_restrictions import restriction_rows
+	out = [{"start": r.date_from, "end": r.date_to, "days": r.days_of_week, "says": {
+		"name": r.note or _("Stay restriction"), "rate_plan": r.rate_plan or None,
+		"min_nights": max(int(r.min_stay_arrival or 0), int(r.min_stay_through or 0)),
+		"max_nights": int(r.max_stay or 0), "closed_to_arrival": bool(r.closed_to_arrival),
+		"closed_to_departure": bool(r.closed_to_departure), "stop_sell": bool(r.stop_sell)}}
+		for r in restriction_rows(property, start, end, room_type) if not r.disabled]
+	for s in frappe.get_all(
+			"Season", filters={"property": property, "disabled": 0, "minimum_nights": (">", 1),
+			                   "start_date": ("<=", end), "end_date": (">=", start),
+			                   "room_type": ("in", [room_type, "", None])},
+			fields=["season_name", "start_date", "end_date", "days_of_week", "minimum_nights"]):
+		out.append({"start": s.start_date, "end": s.end_date, "days": s.days_of_week, "says": {
+			"name": s.season_name, "rate_plan": None, "min_nights": int(s.minimum_nights),
+			"max_nights": 0, "closed_to_arrival": False, "closed_to_departure": False,
+			"stop_sell": False}})
+	return out
+
+
+def _on(rule: dict, date) -> bool:
+	from kamra.pricing import days_cover
+	day = getdate(date)
+	return (getdate(rule["start"]) <= day <= getdate(rule["end"])
+	        and days_cover(rule["days"], day.strftime("%a").lower()))
+
+
 @frappe.whitelist()
 @require_perm("Rate Plan", "view_rates")
 def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
@@ -78,13 +115,14 @@ def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
 	quote uses; nothing here sets a price."""
 	assert_property_access(property)
 	from kamra.pricing import (
+		_dec,
 		forecast_occupancy,
+		occupancy_rate,
 		rates_include_levy,
 		rates_include_tax,
-		restriction_rules,
-		rules_on,
 		small_group_allows_stay,
 	)
+	from kamra.seasons import priced_by_person
 	start = getdate(from_date) if from_date else getdate(frappe.utils.nowdate())
 	days = max(1, min(int(days or 14), 31))
 	dates = [add_days(start, i) for i in range(days)]
@@ -93,22 +131,25 @@ def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
 	for rt in frappe.get_all("Room Type", filters={"property": property, "disabled": 0},
 	                         pluck="name", order_by="base_price asc"):
 		doc = frappe.get_doc("Room Type", rt)
-		rules = restriction_rules(property, rt, None, dates[0], dates[-1], any_plan=True)
+		rules = _stay_rules(property, rt, dates[0], dates[-1])
+		# where more guests pay more, the price of each party above the base too
+		base = int(doc.base_occupancy or 2)
+		parties = (range(max(base, int(adults)) + 1, int(doc.adults_capacity) + 1)
+		           if priced_by_person(doc) else ())
 		nights = []
 		for d in dates:
 			small_ok = small_group_allows_stay(doc, d, add_days(d, 1))
 			night = explain_night(property, doc, d, int(adults), int(children),
 			                      occupancy=occ[str(d)], small_ok=small_ok)
-			# every plan's Rate Restrictions on this date (#530); blank plan = all
-			night["restrictions"] = [{
-				"name": r.restriction_name, "rate_plan": r.rate_plan or None,
-				"min_nights": int(r.min_nights or 0), "max_nights": int(r.max_nights or 0),
-				"closed_to_arrival": bool(r.closed_to_arrival),
-				"closed_to_departure": bool(r.closed_to_departure),
-				"stop_sell": bool(r.stop_sell)} for r in rules_on(rules, d)]
+			night["others"] = [{"adults": n, "rate": explain_night(
+				property, doc, d, n, int(children), occupancy=occ[str(d)], small_ok=small_ok)["rate"]}
+				for n in parties]
+			# everything that limits a stay on this date, every plan (#530); blank plan = all
+			night["restrictions"] = [r["says"] for r in rules if _on(r, d)]
 			nights.append(night)
 		rows.append({"room_type": doc.name, "code": doc.room_type_code,
 		             "name": doc.room_type_name, "base_price": float(doc.base_price or 0),
+		             "base_others": [float(_dec(occupancy_rate(doc, n, 0))) for n in parties],
 		             "nights": nights})
 	return {"from": str(start), "days": days, "tax_inclusive": bool(rates_include_tax(property)),
 	        "levy_inclusive": bool(rates_include_levy(property)),

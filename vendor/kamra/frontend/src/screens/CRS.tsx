@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Link } from "react-router-dom"
 import { Search, BedDouble, MapPin, Loader2, Plus, X, Printer, ExternalLink } from "lucide-react"
 import { call, newIdempotencyKey, setCurrentProperty } from "../lib/api"
-import { toFullPath } from "../lib/routing"
+import { reservationPath, toFullPath } from "../lib/routing"
 import { Badge } from "../components/ui/badge"
 import { serverError } from "../lib/resource"
 import { Card, CardContent } from "../components/ui/card"
@@ -130,7 +130,7 @@ const statusLabel = (s: string) => ({
 /** Open a leg in Reservations at its own property (deposit, dates, cancel). */
 function openLeg(property: string, reservation: string) {
   setCurrentProperty(property)
-  window.location.assign(toFullPath(`/reservations?q=${encodeURIComponent(reservation)}`))
+  window.location.assign(toFullPath(reservationPath(reservation)))
 }
 
 export default function CRS() {

@@ -26,6 +26,14 @@ from kamra.authz import require_perm
 DECLINE_REASON = "Other"
 
 
+def _expired(res) -> bool:
+	"""The arrival has passed. A platform's sale may have come in late: its
+	guest can still come while there are nights left."""
+	if res.source == "OTA":
+		return getdate(res.check_out_date) <= getdate(nowdate())
+	return getdate(res.check_in_date) < getdate(nowdate())
+
+
 def _availability(res) -> dict:
 	"""Can this request be accepted right now? {rooms_free, can_accept,
 	blocker}. Read-only: the same checks accept enforces."""
@@ -33,7 +41,7 @@ def _availability(res) -> dict:
 	from kamra.siu.availability import free_to_sell
 
 	ci, co = str(res.check_in_date), str(res.check_out_date)
-	if getdate(ci) < getdate(nowdate()):
+	if _expired(res):
 		return {"rooms_free": 0, "can_accept": False,
 		        "blocker": _("The arrival date has passed.")}
 	conflict = villa_lockout_conflict(res.property, res.room_type, ci, co,
@@ -110,7 +118,7 @@ def accept_booking_request(reservation: str, room: str | None = None):
 
 	res = _load_request(reservation)
 	ci, co = str(res.check_in_date), str(res.check_out_date)
-	if getdate(ci) < getdate(nowdate()):
+	if _expired(res):
 		frappe.throw(_("The arrival date of {0} has passed - decline it.").format(
 			res.name), title=_("Request expired"))
 	# Property before sellable units and the room type, the same order as
@@ -242,13 +250,25 @@ def _email_ready() -> bool:
 		"Email Account", {"enable_outgoing": 1, "default_outgoing": 1}))
 
 
+def _already_written(res, email: str) -> bool:
+	"""Whether saving the decision has queued the guest an email about it."""
+	mails = frappe.get_all("Email Queue", pluck="name", filters={
+		"reference_doctype": "Reservation", "reference_name": res.name,
+		"creation": (">=", res.modified)})
+	return bool(mails) and bool(frappe.db.exists(
+		"Email Queue Recipient", {"parent": ("in", mails), "recipient": email}))
+
+
 def _notify_guest(res, *, accepted: bool, reason: str | None = None) -> list[str]:
 	"""Tell the guest by the paths the property has configured. Returns the
-	channels used. OTA guests are the OTA's to message - skipped."""
+	channels used. OTA guests are the OTA's to message - skipped. One email:
+	none here when the country app wrote to them as the booking was saved."""
+	from kamra.guest_email import of_booking
+
 	if res.source == "OTA":
 		return []
-	g = frappe.db.get_value("Guest", res.guest, ["phone", "email"],
-	                        as_dict=True) or {}
+	phone = frappe.db.get_value("Guest", res.guest, "phone")
+	email = of_booking(res)
 	prop_name = frappe.db.get_value(
 		"Property", res.property, "property_name") or res.property
 	ci, co = str(res.check_in_date), str(res.check_out_date)
@@ -265,18 +285,20 @@ def _notify_guest(res, *, accepted: bool, reason: str | None = None) -> list[str
 	used = []
 	# WhatsApp: the accept confirmation already goes out as the booking
 	# confirmation template (Reservation.on_update); a decline goes out here
-	if not accepted and g.get("phone"):
+	if not accepted and phone:
 		from kamra import whatsapp
 		if whatsapp.has_connection(res.property):
 			frappe.enqueue(
 				"kamra.agents_channels.send_outbound", queue="short",
 				enqueue_after_commit=True, property=res.property,
-				channel="WhatsApp", to=g["phone"], body=body)
+				channel="WhatsApp", to=phone, body=body)
 			used.append("whatsapp")
-	if g.get("email") and _email_ready():
+	if email and _already_written(res, email):
+		used.append("email")
+	elif email and _email_ready():
 		try:
 			frappe.sendmail(
-				recipients=[g["email"]], subject=subject,
+				recipients=[email], subject=subject,
 				message=frappe.utils.escape_html(body),
 				reference_doctype="Reservation", reference_name=res.name)
 			used.append("email")

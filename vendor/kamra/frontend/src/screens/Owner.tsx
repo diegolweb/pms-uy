@@ -26,6 +26,8 @@ interface Day {
   other_revenue: number
   allowances: number
   total_revenue: number
+  /** a span of days: the last one counted, the last the night audit closed */
+  through?: string
 }
 
 interface Snapshot {
@@ -37,7 +39,8 @@ interface Snapshot {
   collections: { grand_total: number; modes: { mode: string; total: number }[] }
   outlook: { date: string; booked: number; occupancy_pct: number }[]
   guest_balances: number
-  open_folios: number
+  owing_folios: number
+  paid_ahead: number
   city_ledger: number
   city_ledger_overdue: number
   audits: { name: string; business_date: string; status: string; has_pack: boolean }[] | null
@@ -221,6 +224,9 @@ export default function Owner() {
         <>
           <Section title={t("Revenue")}>
             <div className="text-3xl font-semibold tabular-nums text-zinc-900">{money(d.total_revenue)}</div>
+            {d.through && (
+              <p className="mt-1 text-xs text-zinc-500">{t("Counted up to {d}", { d: day(d.through, { day: "numeric", month: "long" }) })}</p>
+            )}
             <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
               <Figure label={t("Occupancy")} value={`${d.occupancy_pct}%`} />
               <Figure
@@ -274,10 +280,11 @@ export default function Owner() {
             <div className="my-2 border-t border-zinc-100" />
             <div className="text-xs text-zinc-400">{t("Balances as of now")}</div>
             <Line
-              label={t("Guest balances ({n} open bills)", { n: snap.open_folios })}
+              label={t("Guests owe ({n} bills)", { n: snap.owing_folios })}
               value={money(snap.guest_balances)}
               to={apps.has("finance") ? "/billing" : undefined}
             />
+            <Line label={t("Paid ahead by guests")} value={money(snap.paid_ahead)} />
             <Line
               label={t("Company accounts (city ledger)")}
               value={money(snap.city_ledger)}

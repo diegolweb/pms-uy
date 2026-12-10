@@ -791,14 +791,14 @@ def _fetch_no_shows_cancels(property: str, from_date: str, to_date: str,
 
 def _fetch_occupancy_by_day(property: str, from_date: str, to_date: str,
                             **_) -> list[dict]:
-	from kamra.reports import _day_stats
+	from kamra.reports import day_figures
 
 	total_rooms = frappe.db.count("Room", {"property": property}) or 0
 	rows = []
 	d = getdate(from_date)
 	end = getdate(to_date)
 	while d <= end and len(rows) < MAX_ROWS:
-		rows.append(_day_stats(property, str(d), total_rooms))
+		rows.append(day_figures(property, str(d), total_rooms))
 		d = getdate(add_days(d, 1))
 	return rows
 
@@ -1393,8 +1393,11 @@ def _numeric_totals(payload: dict) -> dict[str, float]:
 		if c.get("type") != "number":
 			continue
 		cid = c["id"]
-		# averages (occ %, ADR) use mean; counts/sums use sum
-		if cid in ("occupancy_pct", "adr", "revpar", "revpax",
+		# a rate (occ %, ADR) comes from the totals behind it (rates_of), other
+		# averages use the mean; counts/sums use sum
+		if cid in (payload.get("rates") or {}):
+			totals[cid] = payload["rates"][cid]
+		elif cid in ("occupancy_pct", "adr", "revpar", "revpax",
 		           "clean_minutes", "resolution_minutes", "response_minutes",
 		           "turnaround_hours"):
 			vals = [_num(r.get(cid)) for r in payload["rows"]
@@ -1474,6 +1477,10 @@ def _run_dataset(
 	safe_sort = [s for s in (sort or []) if s.get("field") in allowed]
 
 	rows = _apply_filters(rows, safe_filters)
+	rates = None
+	if dataset_id == "occupancy_by_day":
+		from kamra.reports import rates_of
+		rates = {k: v for k, v in rates_of(rows).items() if k in allowed}
 	if safe_group:
 		rows = _apply_group(rows, safe_group, col_ids, ds.get("averages", ()))
 	rows = _apply_sort(rows, safe_sort)
@@ -1496,6 +1503,7 @@ def _run_dataset(
 		"rows": rows,
 		"row_count": len(rows),
 		"truncated": len(rows) >= MAX_ROWS,
+		**({"rates": rates} if rates else {}),
 	}
 	if compare and ds.get("needs_range"):
 		pf, pt = _previous_range(from_date, to_date)

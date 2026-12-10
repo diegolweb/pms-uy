@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react"
 import { Camera, FileX2, ImageOff, ShieldCheck, Trash2, Upload, UserRound } from "lucide-react"
 import { guestFile, idDocumentImage, removeGuestFile, saveGuestFile, type GuestFileKind } from "../lib/api"
 import { serverError, updateResource } from "../lib/resource"
+import { findCountry, useCountries } from "../lib/countries"
 import { useT, t as translate } from "../lib/i18n"
 import { useLocale } from "../lib/money"
 import { cn } from "../lib/utils"
@@ -16,12 +17,17 @@ import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 import CameraCapture from "./CameraCapture"
+import CountryInput from "./CountryInput"
 
 
 export interface GuestDocs {
   id: {
     type: string | null
     number: string | null
+    /** the country that issued it and the Guest field that keeps it, where the
+        tax or the invoice goes by it; null elsewhere */
+    country?: string | null
+    country_field?: string | null
     place_of_issue: string | null
     issue_date: string | null
     expiry_date: string | null
@@ -47,11 +53,12 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
   docs: GuestDocs
   onSaved: () => void
 }) {
-  const { t } = useT()
+  const { t, lang } = useT()
   const idTypes = useLocale().id_types
   const id = docs.id
   const [type, setType] = useState(id.type ?? "")
   const [number, setNumber] = useState(id.number ?? "")
+  const [country, setCountry] = useState(id.country ?? "")
   const [place, setPlace] = useState(id.place_of_issue ?? "")
   const [issued, setIssued] = useState(id.issue_date ?? "")
   const [expires, setExpires] = useState(id.expiry_date ?? "")
@@ -61,15 +68,26 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
   const [scanBusy, setScanBusy] = useState(false)
 
   const dirty =
-    type !== (id.type ?? "") || number !== (id.number ?? "") || place !== (id.place_of_issue ?? "") ||
+    type !== (id.type ?? "") || number !== (id.number ?? "") || country !== (id.country ?? "") || place !== (id.place_of_issue ?? "") ||
     issued !== (id.issue_date ?? "") || expires !== (id.expiry_date ?? "")
 
+  const countryField = id.country_field
+  const countries = useCountries(!!countryField)
+
   async function save() {
+    // typed, not picked: the server only takes a country's exact name
+    const found = findCountry(countries, country, lang)
+    const picked = found?.name ?? country.trim()
+    if (picked && countries.length && !found) {
+      setErr(t("Pick the country that issued the guest's document."))
+      return
+    }
     setBusy(true)
     try {
       await updateResource("Guest", guestId, {
         id_type: type, id_number: number, id_place_of_issue: place,
         id_issue_date: issued || null, id_expiry_date: expires || null,
+        ...(countryField ? { [countryField]: picked || null } : {}),
       })
       setErr(null)
       onSaved()
@@ -128,6 +146,14 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
             <span className={label}>{t("ID number")}</span>
             <input className={input} value={number} onChange={(e) => setNumber(e.target.value)} />
           </label>
+          {countryField && (
+            <label className="block text-sm">
+              <span className={label}>{t("Country of the document")}</span>
+              <CountryInput list="guest-document-countries" className={input} countries={countries}
+                value={country} onChange={setCountry}
+                unknown={t("Pick the country that issued the guest's document.")} />
+            </label>
+          )}
           <label className="block text-sm">
             <span className={label}>{t("Place of issue")}</span>
             <input className={input} value={place} onChange={(e) => setPlace(e.target.value)} />

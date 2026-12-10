@@ -60,10 +60,11 @@
         <h3>{{ it.title }} · reserva {{ it.reservation }}{% if it.guest_name %} · {{ it.guest_name }}{% endif %}</h3>
         <p class="muted">Pedida el {{ it.created }}{% if it.state %} · {{ it.state }}{% endif %}</p>
         <p>Para: {{ it.buyer.name or "Consumidor final" }}{% if it.buyer.rut %} · RUT {{ it.buyer.rut }}{% endif %}{% if it.buyer.doc_number %} · documento {{ it.buyer.doc_number }}{% if it.buyer.country %} ({{ it.buyer.country }}){% endif %}{% endif %}</p>
+        {% if it.corrects %}<p data-testid="fp-corrects"><strong>{{ it.corrects }}</strong>{% if it.reason %}<br>Motivo: {{ it.reason }}{% endif %}</p>{% endif %}
         {% if it.lines %}
           <table>
             <thead><tr><th>Concepto</th><th>Importe ({{ it.currency }})</th><th>IVA</th></tr></thead>
-            <tbody>{% for ln in it.lines %}<tr><td>{{ ln.description }}</td><td>{{ ln.amount }}</td><td>{{ ln.rate }} %</td></tr>{% endfor %}</tbody>
+            <tbody>{% for ln in it.lines %}<tr><td>{{ ln.description }}</td><td>{{ ln.amount }}</td><td>{% if ln.rate is not none %}{{ ln.rate }} %{% endif %}</td></tr>{% endfor %}</tbody>
           </table>
         {% endif %}
         {% if it.total %}<p><strong>Total: {{ it.currency }} {{ it.total }}</strong></p>{% endif %}
@@ -82,6 +83,29 @@
         {% endif %}
       </div>
     {% endfor %}
+
+    {% if recorded %}
+      <details class="no-print" data-testid="fp-recorded">
+        <summary>Ya registradas: corregir un número mal copiado ({{ recorded | length }})</summary>
+        <p class="muted">{% if day %}Las de ese día.{% else %}Las últimas. Para una anterior, elija arriba el día en que se pidió.{% endif %}</p>
+        {% for it in recorded %}
+          <div class="item" data-testid="fp-recorded-item" data-name="{{ it.name }}">
+            <h3>{{ it.title }} {{ it.serie }}-{{ it.number }} · reserva {{ it.reservation }}{% if it.guest_name %} · {{ it.guest_name }}{% endif %}</h3>
+            {% if it.total %}<p class="muted">{{ it.currency }} {{ it.total }}</p>{% endif %}
+            <form class="fp-record" data-name="{{ it.name }}">
+              <label>Dónde se hizo<select name="via">{% for v, label in vias %}<option value="{{ v }}"{% if v == it.via %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+              <label>Tipo<select name="type_code">{% for c in it.codes %}<option value="{{ c }}"{% if c == it.code %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+              <label>Serie<input name="serie" size="3" maxlength="2" value="{{ it.serie }}" required></label>
+              <label>Número<input name="number" size="8" maxlength="7" inputmode="numeric" value="{{ it.number }}" required></label>
+              <label>Fecha y hora de emisión<input type="datetime-local" name="issued_at" value="{{ it.issued_at }}" required></label>
+              <label>Motivo de la corrección<input name="correction_reason" size="24" maxlength="500" required></label>
+              <button type="submit" class="btn btn-default btn-sm">Corregir</button>
+              <span class="fp-msg" role="status"></span>
+            </form>
+          </div>
+        {% endfor %}
+      </details>
+    {% endif %}
   {% endif %}
 </div>
 <script>

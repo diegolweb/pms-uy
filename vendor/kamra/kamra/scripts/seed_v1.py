@@ -111,6 +111,8 @@ def execute():
 				"end_date": add_days(today, 10),
 				"adjustment_type": "Absolute",
 				"adjustment_value": 9999,
+				# the suite charges by the number of guests: a fixed price needs the extra person's too
+				"extra_adult_price": frappe.db.get_value("Room Type", ste, "extra_adult_price"),
 				"priority": 30,
 				"disabled": 0,
 			},

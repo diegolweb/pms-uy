@@ -128,6 +128,9 @@ class Server {
     this.refundAsks = []
     this.refundableAsks = 0
     this.unknown = []
+    // what folio_invoice adds for a guest in house and for the desk's refund
+    this.extra = {}
+    this.deskRefunds = []
     // the answer to each refund_via_gateway, in order; the last one repeats
     this.refundAnswers = [{ status: "pending", message: "Refund asked of the gateway." }]
   }
@@ -150,7 +153,10 @@ class Server {
       case "kamra.api.whoami":
         return reply({ user: "desk@example.com", full_name: "Desk", roles: this.roles })
       case "kamra.api.folio_invoice":
-        return reply(invoice(this.payments, this.status))
+        return reply({ ...invoice(this.payments, this.status), ...this.extra })
+      case "kamra.api.refund_folio_payment":
+        this.deskRefunds.push(params)
+        return reply({ ok: true })
       case "kamra.api.property_locale":
         return reply(LOCALE)
       case "kamra.languages.enabled_ui_languages":  // Kamra 2.8 (#630): the languages the site offers
@@ -239,6 +245,36 @@ async function opened(server, opts) {
 }
 
 // --- the tests ------------------------------------------------------------------
+
+describe("A guest in house, whose nights come one by one", () => {
+  const PAID = [{ row: "row-gw", reference: GATEWAY_REF, mode: "Card", posting_date: "2026-11-18", left: 1150.5 },
+    { row: "row-cash", reference: null, mode: "Cash", posting_date: "2026-11-18", left: 300 }]
+
+  test("the link is for what they will owe at check-out, though the bill is in credit today", async () => {
+    const server = new Server()
+    server.payments = [{ payment_kind: "Advance", posting_date: "2026-11-18", mode: "Cash", amount: 2627, reference: null }]
+    server.extra = { at_checkout: { due: 209, credit: 0 }, refundable: PAID }
+    const page = await opened(server)
+    await page.getByText("Left to pay at check-out").waitFor()
+    assert.equal(await page.getByRole("button", { name: /Refund money/ }).count(), 0)
+    await page.getByRole("button", { name: "Payment link" }).click()
+    assert.equal(await page.getByRole("spinbutton", { name: "Amount" }).inputValue(), "209")
+  })
+
+  test("a refund at the desk says which payment it gives back, the gateway's last", async () => {
+    const server = new Server()
+    server.extra = { at_checkout: { due: 0, credit: 500 }, refundable: PAID }
+    const page = await opened(server)
+    await page.getByRole("button", { name: /Refund money/ }).click()
+    const which = page.getByRole("combobox", { name: "Payment to refund" })
+    assert.equal(await which.inputValue(), "row-cash")
+    await page.getByPlaceholder(/deposit returned/).fill("paid twice")
+    await page.getByRole("button", { name: "Refund", exact: true }).last().click()
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Payment to refund"]'))
+    const [{ payment_row, amount, mode }] = server.deskRefunds
+    assert.deepEqual({ payment_row, amount, mode }, { payment_row: "row-cash", amount: 300, mode: "Cash" })
+  })
+})
 
 describe("Refund through the gateway on the folio", () => {
   test("only the payment the gateway posted has a Refund button", async () => {

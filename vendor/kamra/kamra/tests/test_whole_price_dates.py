@@ -172,17 +172,36 @@ class TestWholePriceDates(IntegrationTestCase):
 		self.amend(res, 10, 12)
 		self.assertAlmostEqual(self.total(res), before, delta=0.01)
 
-	def test_a_night_already_billed_stays_in_the_total(self):
+	def test_a_night_billed_ahead_comes_off_the_total_with_its_line(self):  # HR-448e
 		prop, rt = self.hotel()
 		res = self.sold(prop, rt, first=0)
 		api.check_in(res.name, room=self.reload(res).room)
 		post_room_night(self.reload(res), self.day[0])
 		post_room_night(self.reload(res), self.day[1])
-		# both sold nights are on the bill: dropping one leaves its line, and its money
+		# both sold nights are on the bill: dropping one voids its line, and its money comes off the total
+		preview = api.amend_stay_preview(res.name, self.day[0], self.day[1])
+		self.assertAlmostEqual(preview["new_amount"], SOLD / 2, delta=0.01)
 		self.amend(res, 0, 1)
-		self.assertAlmostEqual(self.total(res), SOLD, delta=0.01)
+		self.assertAlmostEqual(self.total(res), SOLD / 2, delta=0.01)
+		self.assertAlmostEqual(self.on_the_bill(res), SOLD / 2, delta=0.01)
 		self.amend(res, 0, 2)
 		self.assertAlmostEqual(self.total(res), SOLD, delta=0.01)
+
+	def test_a_total_typed_by_hand_billed_ahead_and_left_early(self):  # HR-448e
+		from kamra.ledger import force_advance_bill
+		prop, rt = self.hotel(currency="USD", room=100, levy=0, tax=10)
+		res = self.sold(prop, rt, first=0, nights=3, total=290)
+		api.check_in(res.name, room=self.reload(res).room)
+		force_advance_bill(res.name, "entire")
+		api.early_departure(res.name, "Flight moved", fee="None")
+		# the booking, the bill and what the guest pays: the one night slept
+		self.assertAlmostEqual(self.total(res), 290 / 3, delta=0.005)
+		self.assertAlmostEqual(self.on_the_bill(res), self.total(res), delta=0.005)
+
+	def on_the_bill(self, res):
+		from kamra.folio import NOT_VOIDED
+		return flt(frappe.db.sql("SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc "
+		                         "WHERE fc.reservation = %s AND " + NOT_VOIDED, res.name)[0][0])
 
 	def test_a_change_that_brings_its_own_total_is_left_alone(self):
 		"""A channel's modify sends the whole new price and its nights with it."""

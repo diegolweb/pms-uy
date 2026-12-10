@@ -67,6 +67,11 @@ def _cancelled_now(doc) -> bool:
 		return False
 	if doc.get("status") != "Cancelled" or doc.get(SENT_FIELD) or confirmation._quiet():
 		return False
+	if doc.flags.get("kamra_assistant_change"):
+		from kamra.assistant_changes import holder_email
+
+		if holder_email(doc.name):
+			return False  # HR-454: la pidió el huésped a la IA: se lo dice «Cambio aplicado», con lo que se le devuelve
 	before = doc.get_doc_before_save()
 	return bool(before) and before.get("status") == "Confirmed"
 
@@ -79,7 +84,11 @@ def _hotel_copy_due(doc) -> bool:
 	if confirmation._loading() or frappe.flags.get(confirmation.HOTEL_QUIET):
 		return False
 	before = doc.get_doc_before_save()
-	return bool(before) and before.get("status") == "Confirmed"
+	if not before:
+		return False
+	# HR-454: la vendida sin confirmar por la que el hotel ya recibió su «Nueva Reserva» (o la perdió al cambiar de fechas)
+	return before.get("status") == "Confirmed" or (before.get("status") == "Requested" and bool(
+		doc.get(confirmation.HOTEL_FIELD)) and confirmation.de_plataforma(doc))
 
 
 def on_reservation_update(doc, method=None) -> None:
@@ -98,11 +107,13 @@ def send(res) -> bool:
 	try:
 		mail = None if frappe.db.get_value("Reservation", res.name, SENT_FIELD, for_update=True) else compose(res)
 		if mail:
-			frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
-			                sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
-			                reference_name=res.name)
+			confirmation.encolar(mail, res)
 			sent = now_datetime()
 			frappe.db.set_value("Reservation", res.name, SENT_FIELD, sent, update_modified=False)
+	except confirmation.CorreoNoValido:
+		frappe.db.rollback(save_point=_SAVEPOINT)
+		confirmation.avisa_correo_no_valido(res)
+		return False
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		frappe.log_error(title=LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
@@ -214,8 +225,13 @@ def compose_for_the_hotel(res) -> dict:
 
 def cancelada_el(cuando) -> str:
 	"""«Cancelada el dd/mm/aaaa a las hh:mm (hora de Uruguay).» de `cuando`, que Kamra guarda en la hora del sistema."""
-	momento = get_datetime(cuando)
+	return CANCELADA_EL.format(**cuando_fue(cuando))
+
+
+def cuando_fue(momento) -> dict:
+	"""{fecha: dd/mm/aaaa, hora: hh:mm}, en la hora de Uruguay, de un momento en la hora del sistema."""
+	momento = get_datetime(momento)
 	if momento.tzinfo is None:
 		momento = momento.replace(tzinfo=ZoneInfo(get_system_timezone() or "UTC"))
 	local = momento.astimezone(ZoneInfo(URUGUAY))
-	return CANCELADA_EL.format(fecha=local.strftime("%d/%m/%Y"), hora=local.strftime("%H:%M"))
+	return {"fecha": local.strftime("%d/%m/%Y"), "hora": local.strftime("%H:%M")}

@@ -1,7 +1,7 @@
 """/facturas (HR-304): las facturas (CFE) que el sistema aún no emitió, mientras no hay conexión con Gsoft,
 con lo que hay que copiar en el portal de Factura Express, y el formulario para registrar la serie y el número que dio
 el portal (fiscal.api.record_manual): así, al conectar Gsoft, no salen dos veces. Arriba, las reservas cuya factura
-espera a la residencia del huésped. Solo personal del hotel (Front Desk, Finance, Hotel Admin o un administrador) y
+espera a la residencia del huésped; abajo, las ya registradas a mano, para corregir un número mal copiado (HR-460). Solo personal del hotel (Front Desk, Finance, Hotel Admin o un administrador) y
 solo las propiedades de Uruguay que puede ver."""
 
 from __future__ import annotations
@@ -50,9 +50,9 @@ def get_context(context):
 		property = None
 	context.property = property
 	context.choices = [] if property else choices
-	context.items, context.residence_missing, context.number_missing = [], [], []
+	context.items, context.residence_missing, context.number_missing, context.recorded = [], [], [], []
 	if property:
 		data = api.pending(property, context.day or None)
 		context.items, context.residence_missing = data["items"], data["residence_missing"]
-		context.number_missing = data["number_missing"]
+		context.number_missing, context.recorded = data["number_missing"], data["recorded"]
 	return context

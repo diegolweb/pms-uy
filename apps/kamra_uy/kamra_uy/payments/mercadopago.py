@@ -16,10 +16,10 @@ from datetime import UTC
 from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import get_datetime, get_system_timezone, get_url, now_datetime
+from frappe.utils import date_diff, get_datetime, get_system_timezone, get_url, now_datetime, nowdate
 
 from kamra_uy.core.client import DEFAULT_TIMEOUT, CoreClient, CoreError, core_base_url
-from kamra_uy.payments import texts
+from kamra_uy.payments import estado, texts
 from kamra_uy.pure.core_signature import verify
 from kamra_uy.pure.payments import (
 	CURRENCIES,
@@ -56,8 +56,14 @@ def _throw(error: CoreError, failed_text: str):
 	if error.code == "not_configured":
 		frappe.throw(error.detail or texts.NOT_CONFIGURED)
 	if error.retryable or error.status is None:
-		frappe.throw(texts.UNAVAILABLE)
+		frappe.throw(_unavailable())
 	frappe.throw(failed_text.format(reason=error.detail or error.code))
+
+
+def _unavailable() -> str:
+	"""Lo lee el huésped en la web (en el idioma de su página) y recepción (en el de su usuario)."""
+	lang = str(getattr(frappe.local, "lang", None) or "")[:2] if getattr(frappe.local, "request", None) else ""
+	return texts.UNAVAILABLE_WEB.get(lang, texts.UNAVAILABLE)
 
 
 def _aware(value):
@@ -102,7 +108,8 @@ def create_link(settings, *, amount: float, currency: str, reference: str, descr
 	except ValueError as e:
 		frappe.throw(texts.LINK_FAILED.format(reason=e))
 	try:
-		link = _client(settings).post(LINKS_PATH, body, str(uuid.uuid4()))
+		with estado.intento():
+			link = _client(settings).post(LINKS_PATH, body, str(uuid.uuid4()))
 	except CoreError as e:
 		_throw(e, texts.LINK_FAILED)
 	if guest_page and folio.reservation:
@@ -187,7 +194,8 @@ def link_status(settings, link_id: str) -> dict | None:
 
 def card_payment(settings, link_id: str, body: dict, idempotency_key: str) -> dict:
 	"""Cobra el enlace con el token de una tarjeta (`POST …/card-payments`, HR-221). CoreError si core no lo cobra."""
-	return _client(settings, CARD_TIMEOUT).post(_link_path(link_id, "/card-payments"), body, idempotency_key)
+	with estado.intento():
+		return _client(settings, CARD_TIMEOUT).post(_link_path(link_id, "/card-payments"), body, idempotency_key)
 
 
 def wallet_link(settings, link_id: str, idempotency_key: str, return_url: str | None = None) -> dict:
@@ -197,7 +205,8 @@ def wallet_link(settings, link_id: str, idempotency_key: str, return_url: str | 
 	La `idempotency_key` tiene que ir con el cuerpo (`wallet_idempotency_key(link_id, return_url)`): con otra vuelta y
 	la misma clave, core da 409 `idempotency_conflict` (HR-238)."""
 	body = {"return_url": return_url} if return_url else {}
-	return _client(settings).post(_link_path(link_id, "/wallet"), body, idempotency_key)
+	with estado.intento():
+		return _client(settings).post(_link_path(link_id, "/wallet"), body, idempotency_key)
 
 
 def test_link(link_id: str) -> str:
@@ -240,6 +249,7 @@ def verify_webhook(settings, payload: bytes, headers: dict) -> dict | None:
 
 
 REFUND_KEY_SECONDS = 7 * 24 * 3600
+REFUND_DAYS = 180  # los de Mercado Pago para devolver, desde que aprueba el pago
 
 
 def _unanswered_key(reference: str, amount) -> str:
@@ -260,6 +270,9 @@ def refund(settings, *, reference: str, amount: float, reason: str, idempotency_
 	Si core no contesta, nadie sabe si la pidió: su clave se guarda y la siguiente devolución del mismo pago por el mismo
 	importe la usa, aunque venga de otra pulsación, hasta que haya respuesta o llegue su aviso (`refund_settled`). Una rechazada no salió: volver a pulsar pide
 	otra, así que esa pulsación ya no repite su clave."""
+	paid_on = frappe.db.get_value("Folio Payment", {"reference": reference, "payment_kind": ["!=", "Refund"]}, "posting_date")
+	if paid_on and date_diff(nowdate(), paid_on) > REFUND_DAYS:
+		frappe.throw(texts.REFUND_TOO_OLD)
 	body = {"amount": money_text(amount), "reason": (reason or "").strip()[:500]}
 	unanswered = _unanswered_key(reference, amount)
 	refused = f"kamra_uy_refund_refused:{reference}:{idempotency_key}"

@@ -23,6 +23,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils import validate_email_address
 
 from kamra.authz import IT_ADMIN, require_perm, restricted_properties
+from kamra.localization import pack_for
 
 ROLES = (
 	("Hotel Admin", "Hotel Admin",
@@ -234,6 +235,9 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 		user = frappe.get_doc({
 			"doctype": "User", "email": email, "first_name": full_name,
 			"user_type": "System User", "send_welcome_email": 0, "enabled": 1,
+			# without one the server answers them in the site's language, or in
+			# English: the desk's, where the country pack says which
+			"language": getattr(pack_for(property), "DESK_LANGUAGE", None),
 		})
 
 	if not it:

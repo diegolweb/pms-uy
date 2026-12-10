@@ -112,6 +112,54 @@ class TestStaysWithoutARoom(_Case):
 		self.assertEqual(self.page(), (1, True))
 		self.assertEqual(self.calendar(), [2, 1])
 
+	def rooms(self):
+		return [frappe.db.get_value("Room", {"room_type": self.room_type, "room_number": n}) for n in ("101", "102")]
+
+	def test_stays_like_stairs_leave_a_room_every_night(self):
+		"""101 is taken the first night and 102 the second: no room is free for
+		both, but the page sells what the calendar and the channels do, and the
+		booking is saved without a room number."""
+		first, second = self.rooms()
+		self.stay(room=first, co=self.day(11))
+		self.stay(room=second, ci=self.day(11))
+		self.assertEqual((self.page(), self.calendar(), self.channel()), ((1, True), [1, 1], [1, 1]))
+		out = book(self.property, self.room_type, self.ci, self.co, "Stairs Guest", "+91 98765 00002")
+		self.assertIsNone(frappe.db.get_value("Reservation", out["reservation"], "room"))
+		self.assertEqual(self.page(), (0, False))
+
+	def test_blocked_rooms_like_stairs_leave_nothing(self):
+		"""Nobody can be moved out of a blocked room: the guest would have to
+		change rooms halfway."""
+		first, second = self.rooms()
+		for room, start, end in ((first, self.ci, self.day(11)), (second, self.day(11), self.co)):
+			frappe.get_doc({"doctype": "Room Block", "property": self.property, "room": room,
+				"from_date": start, "to_date": end, "block_status": "Active",
+				"reason": "Maintenance"}).insert(ignore_permissions=True)
+		self.assertEqual(self.page(), (0, False))
+
+	def test_a_guest_in_house_and_a_blocked_room_leave_one_room_for_one_stay(self):
+		"""201 has its guest until the second night and 203 is blocked from the
+		fourth: both leave a room every night, but only 202 takes nights 2 to 4,
+		and it is sold once."""
+		triple = self.make_type("TRP", "Triple", ["201", "202", "203"])
+		first, last = (frappe.db.get_value("Room", {"room_type": triple, "room_number": n}) for n in ("201", "203"))
+		guest = self.stay(room_type=triple, room=first, ci=self.day(0), co=self.day(2))
+		frappe.db.set_value("Reservation", guest.name, "status", "Checked In")
+		frappe.get_doc({"doctype": "Room Block", "property": self.property, "room": last,
+			"from_date": self.day(3), "to_date": self.day(5), "block_status": "Active",
+			"reason": "Maintenance"}).insert(ignore_permissions=True)
+		nights = {"ci": self.day(1), "co": self.day(4)}
+		self.assertEqual(self.page(triple, **nights), (1, True))
+		self.stay(room_type=triple, **nights)
+		self.assertEqual(self.page(triple, **nights), (0, False))
+		# what 201 and 203 can still take whole is sold
+		self.assertEqual(self.page(triple, ci=self.day(2), co=self.day(4)), (1, True))
+		self.assertEqual(self.page(triple, ci=self.day(1), co=self.day(3)), (1, True))
+
+	def test_an_out_of_order_room_is_not_counted(self):
+		frappe.db.set_value("Room", self.rooms()[0], "housekeeping_status", "Out of Order")
+		self.assertEqual(self.page(), (1, True))
+
 	def test_a_departure_on_the_arrival_day_takes_nothing(self):
 		self.stay(ci=self.day(8), co=self.ci)
 		self.assertEqual(self.page(), (2, True))

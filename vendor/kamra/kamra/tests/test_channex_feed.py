@@ -549,7 +549,7 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 
 	def test_a_cancel_gets_in_past_a_change_that_cannot(self):
 		code = "UT-PAST-" + frappe.generate_hash(length=6)
-		stuck = self.change(code, adults=9)
+		stuck = self.change(code, adults=1, room_type_id="rt-nobody-mapped")
 		self.assertEqual(self.deliver(self.rev(code=code), stuck), {"acked": 1, "failed": 1, "skipped": 0})
 		self.pull()
 		# the desk is told once, with the booking's number, and not once a minute
@@ -558,6 +558,8 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		cancel = self.rev(code=code, status="cancelled")
 		self.assertEqual(self.deliver(cancel), {"acked": 1, "failed": 1, "skipped": 0})
 		self.assertEqual(self.stay_of(code).status, "Cancelled")
+		# it counts as acked at once: Channex may not give it again (30 minutes)
+		self.assertEqual((self.row(stuck).status, self.row(stuck).acked_at), ("Acked", None))
 		# the stuck change is out of date: acked, never applied
 		self.assertEqual(self.pull(), {"acked": 1, "failed": 0, "skipped": 0})
 		self.assertEqual(self.fake.acks()[-2:], [cancel["id"], stuck["id"]])
@@ -682,6 +684,64 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.put(a, special_requests="Extra towels")
 		self.put(b, eta="20:00")
 
+	def waiting(self, status, room, start=1, nights=1):
+		"""A booking of the desk that waits for its payment, with its room."""
+		return frappe.get_doc({"doctype": "Reservation", "property": self.property, "room": room, "status": status,
+			"room_type": frappe.db.get_value("Room", room, "room_type"), "adults": 2,
+			"guest": frappe.get_doc({"doctype": "Guest", "first_name": "Waits"}).insert(ignore_permissions=True).name,
+			"check_in_date": add_days(nowdate(), start), "check_out_date": add_days(nowdate(), start + nights),
+		}).insert(ignore_permissions=True).name
+
+	def pays(self, name):
+		"""Its payment link is paid: (status, advance paid, room)."""
+		from kamra.folio import open_folio
+		from kamra.payments import settle_payment_link
+		folio = open_folio(frappe.get_doc("Reservation", name))
+		self.assertTrue(settle_payment_link(folio, "link-" + name, 50, reference="pay-" + name))
+		self.assertEqual(frappe.db.count("Folio Payment", {"parent": folio, "reference": "pay-" + name}), 1)
+		return frappe.db.get_value("Reservation", name, ["status", "advance_paid", "room"])
+
+	def test_a_booking_that_waits_for_its_payment_gives_way_and_its_payment_confirms_it(self):
+		sup, only = self.superior()
+		free = frappe.get_doc({"doctype": "Room", "property": self.property, "room_type": self.room_type,
+			"room_number": "103"}).insert(ignore_permissions=True).name
+		for i, status in enumerate(("Pending Payment", "Held")):
+			with self.subTest(status, room="another is free"):
+				frappe.db.savepoint("gives_way")
+				a, room = f"UT-WAIT-{i}-" + frappe.generate_hash(length=6), self.number("101")
+				name = self.in_house(a, room)
+				other, third = self.waiting(status, room), self.waiting(status, self.number("102"))
+				self.assertEqual(self.deliver(self.change(a, 0, 2))["failed"], 0)
+				self.assertEqual((self.stay_of(a).room, self.stay_of(a).nights), (room, 2))
+				self.assertEqual(frappe.db.get_value("Reservation", other, ["status", "room"]), (status, free))
+				self.assertEqual(frappe.db.get_value("Reservation", third, "room"), self.number("102"))
+				self.assertIn(f"{other} had that room and now has room 103", self.bells(name))
+				self.assertNotIn("OVERBOOKED", self.bells(name))
+				self.assertEqual(self.pays(other), ("Confirmed", 50, free))
+				frappe.db.rollback(save_point="gives_way")
+			with self.subTest(status, room="none is free"):
+				frappe.db.savepoint("gives_way")
+				a = f"UT-NONE-{i}-" + frappe.generate_hash(length=6)
+				name = self.in_house(a, only, room_type_id="rt-sup")
+				other = self.waiting(status, only)
+				self.assertEqual(self.deliver(self.change(a, 0, 2, "rt-sup"))["failed"], 0)
+				self.assertEqual((self.stay_of(a).room, self.stay_of(a).nights), (only, 2))
+				self.assertEqual(frappe.db.get_value("Reservation", other, ["status", "room"]), (status, None))
+				self.assertIn("OVERBOOKED", self.bells(name))
+				self.assertIn(f"{other} had that room and is left without one", self.bells(name))
+				self.assertEqual(self.pays(other), ("Confirmed", 50, None))
+				frappe.db.rollback(save_point="gives_way")
+
+	def test_a_payment_gets_in_when_the_room_is_not_free_any_more(self):
+		room = self.number("101")
+		for i, status in enumerate(("Pending Payment", "Held")):
+			with self.subTest(status):
+				other = self.waiting(status, self.number("102"), start=5 * i + 1)
+				self.waiting("Confirmed", room, start=5 * i + 1)
+				frappe.db.set_value("Reservation", other, "room", room)  # however it came to be
+				self.assertEqual(self.pays(other), ("Confirmed", 50, None))
+				self.assertEqual(self.bells(other).count("sin número de habitación. Asígnele otra."), 1)
+
 	def test_a_guest_in_house_stays_in_house_whatever_the_platform_changes(self):
 		self.superior()
 		code = "UT-STAY-" + frappe.generate_hash(length=6)
@@ -695,6 +755,258 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 			self.assertEqual((doc.status, doc.room, doc.room_type, float(doc.amount_after_tax)),
 			                 ("Checked In", room, self.room_type, 200.0))
 			self.assertGreater(len(self.bells(name)), before)
+
+	# ── HR-451: what the desk did is not undone by the platform ──
+
+	def forget(self, name):
+		"""As a booking from before what the platform sent was kept."""
+		frappe.db.set_value("Reservation", name, "ota_sent", None, update_modified=False)
+
+	def state(self, code, start=0, nights=8):
+		doc = self.stay_of(code)
+		return (doc.status, doc.room or None, str(doc.check_in_date), str(doc.check_out_date), doc.adults,
+		        float(doc.amount_after_tax), [(str(r.stay_date), float(r.rate)) for r in doc.stay_night_rows()],
+		        cm._sellable_by_night(self.property, self.room_type, add_days(nowdate(), start),
+		                              add_days(nowdate(), start + nights)))
+
+	def test_a_note_of_the_platform_undoes_nothing_the_desk_changed(self):
+		"""Extended, cut short or moved by the desk, with the guest still to come
+		and in house (an early arrival too): then the platform sends the whole
+		booking again because the guest wrote a note."""
+		frappe.db.set_value("Property", self.property, {"whole_price_follows_dates": 1, "country": "Uganda"})
+		room = self.number("101")
+		for forget in (False, True):
+			for what, start, desk in (
+					("extended", 10, {"check_out_date": 15, "adults": 1}), ("cut short", 10, {"check_out_date": 12}),
+					("moved", 10, {"check_in_date": 12, "check_out_date": 15}),
+					("in house, extended", 0, {"check_out_date": 5}), ("in house, cut short", 0, {"check_out_date": 2}),
+					("in house, came a day early", 1, {"check_in_date": 0})):
+				with self.subTest(what, from_history=forget):
+					code = "UT-DESK-" + frappe.generate_hash(length=6)
+					self.deliver(self.change(code, start, 3, status="new"))
+					name = self.put(code, room=room)
+					self.put(code, special_requests="Quiet room please\nArrival time: 15:00\nCot confirmed by the desk", **{
+						k: v if k == "adults" else add_days(nowdate(), v) for k, v in desk.items()})
+					if what.startswith("in house"):
+						self.put(code, status="Checked In")
+					if forget:
+						self.forget(name)
+					before = self.state(code, start)
+					self.assertEqual(self.deliver(self.change(code, start, 3, notes="We bring a bike"))["failed"], 0)
+					self.assertEqual(self.state(code, start), before)
+					notes = self.stay_of(code).special_requests
+					self.assertIn("Cot confirmed by the desk", notes)
+					self.assertIn("We bring a bike", notes)
+					self.assertNotIn("Quiet room", notes)
+					self.assertEqual(self.bells(name).count("changed"), 0)
+					frappe.db.set_value("Reservation", name, "status", "Cancelled")
+
+	def test_what_the_platform_does_change_gets_in_over_the_desks_and_is_told(self):
+		frappe.db.set_value("Property", self.property, {"whole_price_follows_dates": 1, "country": "Uganda"})
+		code = "UT-BOTH-" + frappe.generate_hash(length=6)
+		self.deliver(self.change(code, 10, 3, status="new"))
+		name = self.put(code, check_out_date=add_days(nowdate(), 15))
+		before = float(self.stay_of(code).amount_after_tax)
+		self.assertGreater(before, 300.0)
+		# another price for the same nights: the desk's two nights stay, at theirs
+		dearer = self.change(code, 10, 3)
+		dearer.update(amount="330.00")
+		dearer["rooms"][0].update(amount="330.00", days={d: "110.00" for d in dearer["rooms"][0]["days"]})
+		self.deliver(dearer)
+		doc = self.stay_of(code)
+		self.assertEqual((doc.nights, float(doc.amount_after_tax)), (5, before + 30))
+		self.assertNotIn("what the hotel had", self.bells(name))
+		# the departure, which the desk had changed too: the platform's, told once
+		told = self.bells(name).count("changed")
+		self.deliver(self.change(code, 10, 4))
+		doc = self.stay_of(code)
+		self.assertEqual((doc.nights, float(doc.amount_after_tax)), (4, 400.0))
+		self.assertIn("what the hotel had on this booking. Check-out", self.bells(name))
+		self.assertIn("Total: ", self.bells(name))
+		self.assertEqual(self.bells(name).count("changed"), told + 1)
+
+	def test_in_house_the_arrival_never_moves_and_a_shorter_stay_is_told(self):
+		code = "UT-SHORT-" + frappe.generate_hash(length=6)
+		name = self.in_house(code, self.number("101"), nights=4)
+		self.deliver(self.change(code, 0, 2))
+		doc = self.stay_of(code)
+		self.assertEqual((doc.status, doc.nights, float(doc.amount_after_tax)), ("Checked In", 2, 200.0))
+		self.assertIn("Check-out", self.bells(name))
+		self.deliver(self.change(code, 1, 3))  # arrives tomorrow, says the platform
+		doc = self.stay_of(code)
+		self.assertEqual((str(doc.check_in_date), doc.nights), (nowdate(), 4))
+		self.assertIn("Check-in", self.bells(name))
+
+	def test_a_change_after_the_guest_left_touches_nothing_and_is_told(self):
+		code = "UT-LEFT-" + frappe.generate_hash(length=6)
+		name = self.in_house(code, self.number("101"), nights=2)
+		frappe.db.set_value("Reservation", name, "status", "Checked Out")
+		before = self.state(code)
+		self.deliver(self.change(code, 0, 2, notes="Thanks"))
+		self.assertNotIn("changed", self.bells(name))
+		self.assertEqual(self.deliver(self.change(code, 0, 4)), {"acked": 1, "failed": 0, "skipped": 0})
+		self.assertEqual(self.state(code), before)
+		self.assertIn("after the guest left", self.bells(name))
+
+	def test_a_sale_kamra_would_refuse_gets_in_and_the_desk_knows(self):
+		"""Too many guests, the arrival of yesterday, a blacklisted number."""
+		frappe.db.set_value("Property", self.property, "country", "Uganda")  # the desk's language: English
+		crowd, late, listed = ("UT-SOLD-" + frappe.generate_hash(length=6) for _ in range(3))
+		self.assertEqual(self.deliver(self.change(crowd, 10, 2, adults=5, status="new"),
+		                              self.change(late, -1, 2, status="new")), {"acked": 2, "failed": 0, "skipped": 0})
+		self.assertEqual([(self.stay_of(c).status, self.stay_of(c).adults) for c in (crowd, late)],
+		                 [("Confirmed", 5), ("Confirmed", 2)])
+		self.assertEqual(cm._sellable_by_night(self.property, self.room_type, add_days(nowdate(), 10),
+		                                       add_days(nowdate(), 11)), [1])
+		self.assertIn("already sold", self.bells(self.stay_of(crowd).name))
+		self.assertIn("already sold", self.bells(self.stay_of(late).name))
+		# a change that brings too many guests, too
+		self.deliver(self.change(late, -1, 3, adults=5))
+		self.assertEqual((self.stay_of(late).adults, self.stay_of(late).nights), (5, 3))
+		frappe.get_doc({"doctype": "Guest", "first_name": "Listed", "phone": "+59899111222",
+			"blacklisted": 1}).insert(ignore_permissions=True)
+		self.assertEqual(self.deliver(self.change(listed, 10, 2, status="new", phone="+598 99 111 222"))["failed"], 0)
+		doc = self.stay_of(listed)
+		self.assertEqual(doc.status, "Requested")
+		self.assertIn("blacklist", self.bells(doc.name))
+		self.deliver(self.rev(code=listed, status="cancelled"))
+		self.assertEqual(self.stay_of(listed).status, "Cancelled")
+
+	def test_each_booking_is_in_the_name_of_who_stays(self):
+		frappe.db.set_value("Property", self.property, "country", "Uganda")  # the desk's language: English
+		a, b, two = ("UT-NAME-" + frappe.generate_hash(length=6) for _ in range(3))
+
+		def who(code):
+			return self.stay_of(code).guest_name
+
+		def customer(name, surname, phone="+598 99 333 444"):
+			return {"name": name, "surname": surname, "phone": phone, "mail": ""}
+
+		# one phone, two people
+		self.deliver(self.change(a, 10, 2, status="new", customer=customer("Ana", "Prueba")),
+		             self.change(b, 20, 2, status="new", customer=customer("Beto", "Ensayo")))
+		self.assertEqual((who(a), who(b)), ("Ana Prueba", "Beto Ensayo"))
+		# the platform changes the name: the booking follows, and the desk knows
+		name = self.stay_of(a).name
+		self.deliver(self.change(a, 10, 2, customer=customer("Carla", "Muestra")))
+		self.assertEqual(who(a), "Carla Muestra")
+		self.assertIn("Carla Muestra", self.bells(name))
+		# the desk wrote the whole name: a later change of the platform keeps it
+		full = frappe.get_doc({"doctype": "Guest", "first_name": "Carla Inés", "last_name": "Muestra"}).insert(
+			ignore_permissions=True)
+		self.put(a, guest=full.name)
+		self.deliver(self.change(a, 10, 3, customer=customer("Carla", "Muestra")))
+		self.assertEqual(self.stay_of(a).guest, full.name)
+		# each room has its own guest
+		one = self.change(two, 30, 2)["rooms"][0]
+		self.deliver(self.rev(code=two, customer=customer("Dora", "Reserva"), rooms=[
+			dict(one, guests=[{"name": "Dora", "surname": "Reserva"}]),
+			dict(one, guests=[{"name": "Elías", "surname": "Otro"}])]))
+		self.assertEqual((who(two + "-0"), who(two + "-1")), ("Dora Reserva", "Elías Otro"))
+		self.assertEqual(self.stay_of(two + "-1").booked_by_name, "Dora Reserva")
+
+	def test_the_papers_of_the_guest_before_leave_with_them(self):
+		"""The document, the signature and the online check-in are of who handed
+		them in: none is on the booking, or on the bill, of the next guest."""
+		import base64
+		import io
+
+		from PIL import Image
+
+		from kamra.id_documents import _existing, store_id_document
+		code = "UT-PAPERS-" + frappe.generate_hash(length=6)
+		self.deliver(self.change(code, 10, 2, status="new"))
+		name = self.put(code, precheckin_token="old" + frappe.generate_hash(length=29), precheckin_status="Submitted",
+		                precheckin_consent=1, precheckin_signature="data:image/png;base64,AAAA",
+		                checkin_steps='{"registration_card": {"state": "done"}, "keys": {"state": "done"}}')
+		frappe.db.set_value("Property", self.property, "country", "Uganda")  # the desk's language: English
+		photo = io.BytesIO()
+		Image.new("RGB", (320, 200), "white").save(photo, format="PNG")
+		store_id_document(self.stay_of(code), "data:image/png;base64," + base64.b64encode(photo.getvalue()).decode(), "Guest")
+		was = self.stay_of(code)
+		self.assertTrue(was.id_document)
+		self.deliver(self.change(code, 10, 2, notes="A cot"))  # the same guest keeps them
+		self.assertEqual(self.stay_of(code).id_document, was.id_document)
+		self.deliver(self.change(code, 10, 2, customer={"name": "Carla", "surname": "Muestra", "phone": "", "mail": ""}))
+		doc = self.stay_of(code)
+		self.assertEqual((doc.guest_name, doc.precheckin_status), ("Carla Muestra", "Not Started"))
+		self.assertNotEqual(doc.precheckin_token, was.precheckin_token)
+		for field in ("id_document", "id_document_source", "id_document_on", "id_document_discarded",
+		              "precheckin_signature", "precheckin_consent", "precheckin_on"):
+			self.assertFalse(doc.get(field), field)
+		self.assertEqual(list(json.loads(doc.checkin_steps)), ["keys"])
+		self.assertEqual(_existing(name), [])
+		self.assertIn("of the guest before were removed", self.bells(name))
+
+	def test_a_room_the_desk_keyed_is_not_one_the_guest_dropped(self):
+		from kamra.api import create_booking
+		code = "UT-OWN-" + frappe.generate_hash(length=6)
+		room = self.change(code, 10, 2)["rooms"][0]
+		self.deliver(self.change(code, 10, 2, status="new"))
+		create_booking(self.property, self.room_type, str(add_days(nowdate(), 10)), str(add_days(nowdate(), 12)),
+		               "Ana Prueba", booked_via="Booking.com", ota_ref=code + "-1", ota_total=200, assign_room=0)
+		self.deliver(self.change(code, 10, 2, notes="A cot"))
+		self.assertEqual([r.status for r in self.reservations(code)], ["Confirmed", "Confirmed"])
+		# one the platform did send is released when it drops it, also from before ota_sent was kept
+		for forget in (False, True):
+			with self.subTest(from_before=forget):
+				two = "UT-SENT-" + frappe.generate_hash(length=6)
+				rooms = [dict(room, checkin_date=str(add_days(nowdate(), 20)), checkout_date=str(add_days(nowdate(), 21)),
+				              days={str(add_days(nowdate(), 20)): "100.00"}, amount="100.00") for _ in range(2)]
+				self.deliver(self.rev(code=two, rooms=rooms))
+				if forget:
+					for r in self.reservations(two):
+						self.forget(r.name)
+				self.deliver(self.change(two, 20, 1))
+				self.assertEqual(sorted(r.status for r in self.reservations(two)), ["Cancelled", "Confirmed"])
+				self.deliver(self.rev(code=two, status="cancelled"))
+
+	def test_the_sale_completes_what_the_desk_keyed_from_its_email(self):
+		from kamra.api import create_booking
+		sup, _room = self.superior()
+		one, two = ("UT-KEYED-" + frappe.generate_hash(length=6) for _ in range(2))
+
+		def key(ref, room_type, **kw):
+			return create_booking(self.property, room_type, str(add_days(nowdate(), 10)), str(add_days(nowdate(), 12)),
+			                      "Ana Prueba", booked_via="Booking.com", ota_ref=ref, assign_room=0, **kw)["reservation"]
+
+		name = key(one, self.room_type, ota_total=200)
+		self.deliver(self.change(one, 10, 2, status="new", payment_collect="ota", payment_type="credit_card"))
+		doc = self.stay_of(one)
+		self.assertEqual((doc.name, doc.ota_collect, float(doc.amount_after_tax), float(doc.commission_amount)),
+		                 (name, "Virtual card", 200.0, 15.0))
+		self.assertTrue(frappe.db.get_value("Guest", doc.guest, "phone"))
+		self.put(one, check_out_date=add_days(nowdate(), 13))  # and the desk's changes since stay
+		self.deliver(self.change(one, 10, 2, notes="Late"))
+		self.assertEqual(self.stay_of(one).nights, 3)
+		# two rooms, keyed in the other order than the sale has them
+		names = {key(two, sup), key(two + "-1", self.room_type)}
+		room = self.change(two, 10, 2)["rooms"][0]
+		self.deliver(self.rev(code=two, rooms=[room, dict(room, room_type_id="rt-sup")]))
+		rows = self.reservations(two)
+		self.assertEqual(({r.name for r in rows}, [r.ota_ref for r in rows], {r.status for r in rows}),
+		                 (names, [two + "-0", two + "-1"], {"Confirmed"}))
+		self.assertEqual([self.stay_of(r.ota_ref).room_type for r in rows], [self.room_type, sup])
+
+	def test_a_blocked_room_takes_no_new_night_but_an_in_house_guest_keeps_it(self):
+		from kamra.kamra.doctype.reservation.reservation import InventoryRefused
+		a, b = ("UT-BLOCK-" + frappe.generate_hash(length=6) for _ in range(2))
+		room = self.number("101")
+		name = self.in_house(a, room, nights=2)
+		frappe.get_doc({"doctype": "Room Block", "property": self.property, "room": room, "reason": "Maintenance",
+			"from_date": add_days(nowdate(), 2), "to_date": add_days(nowdate(), 4)}).insert(ignore_permissions=True)
+		self.assertRaises(InventoryRefused, self.put, a, check_out_date=add_days(nowdate(), 3))  # extend over it
+		self.deliver(self.change(b, 3, 2, status="new"))
+		self.assertRaises(InventoryRefused, self.put, b, room=room)  # move there, or hand it out at check-in
+		# the platform already agreed it: the guest stays there and the desk is told
+		self.assertEqual(self.deliver(self.change(a, 0, 3))["failed"], 0)
+		doc = self.stay_of(a)
+		self.assertEqual((doc.status, doc.room, doc.nights), ("Checked In", room, 3))
+		self.assertIn("blocked", self.bells(name))
+		self.put(a, eta="20:00")  # and can still be worked on
+		from kamra.api import _available_rooms_raw
+		day = str(add_days(nowdate(), 3))
+		self.assertNotIn(room, [r.name for r in _available_rooms_raw(self.property, self.room_type, day, day)])
 
 	def test_the_connection_says_since_when_channex_does_not_answer(self):
 		def since():
@@ -719,9 +1031,13 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual(self.pull(), {"acked": 1, "failed": 0, "skipped": 0})
 		self.assertEqual([(r.ota_ref, r.status) for r in self.reservations(code)],
 			[(code + "-0", "Confirmed"), (code + "-1", "Confirmed")])
-		self.fake.serve(self.rev(code=code, status="cancelled"))
+		# the platform's one fee is shared by the two (HR-466)
+		self.fake.serve(self.rev(code=code, status="cancelled", services=[
+			{"type": "Cancellation Fee", "name": "Cancellation Fee", "total_price": "75.01"}]))
 		self.assertEqual(self.pull(), {"acked": 1, "failed": 0, "skipped": 0})
 		self.assertEqual([r.status for r in self.reservations(code)], ["Cancelled", "Cancelled"])
+		fees = [float(frappe.db.get_value("Reservation", r.name, "cancellation_fee")) for r in self.reservations(code)]
+		self.assertEqual((round(sum(fees), 2), max(fees) - min(fees) < 0.02), (75.01, True))
 
 	def test_rate_limit_pauses_the_connection(self):
 		self.fake.serve(self.rev())

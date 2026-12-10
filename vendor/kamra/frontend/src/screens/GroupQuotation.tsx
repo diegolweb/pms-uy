@@ -50,7 +50,8 @@ interface Quote {
     attrition_pct: number
     deposit_due: number
   }
-  prices: { rows: PriceRow[]; nights: number; before_tax: number; tax: number; levy: number; total: number }
+  /** notes: a closed date or a minimum stay on these dates, for the desk: not printed */
+  prices: { rows: PriceRow[]; notes?: string[]; nights: number; before_tax: number; tax: number; levy: number; total: number }
   issued_on: string
 }
 
@@ -87,6 +88,12 @@ export default function GroupQuotation() {
           <Printer className="size-4" aria-hidden />{translate("Print / Save as PDF")}
         </Button>
       </div>
+
+      {(prices.notes ?? []).map((n) => (
+        <p key={n} role="status" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 print:hidden">
+          {n}
+        </p>
+      ))}
 
       <div className="space-y-6 rounded-xl border border-zinc-200 bg-white p-8 text-sm print:border-0 print:p-0">
         <header className="flex items-start justify-between gap-6">

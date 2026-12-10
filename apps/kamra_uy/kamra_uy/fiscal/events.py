@@ -6,9 +6,13 @@ que pare el check-in, el cierre o la anulación (como los ganchos de factura ele
 
 from __future__ import annotations
 
-import frappe
+import re
+from decimal import Decimal
 
-from kamra_uy.fiscal import connector, forfeit, texts
+import frappe
+from frappe.utils import getdate
+
+from kamra_uy.fiscal import connector, forfeit, model, texts
 
 # lo que, si cambia con el huésped en casa, cambia el IVA de las noches
 IVA_INPUTS = ("status", "check_in_date", "check_out_date", "guest", "id_document", "id_document_discarded",
@@ -32,16 +36,46 @@ def _changed(doc, fields) -> bool:
 	return before is None or any(before.get(f) != doc.get(f) for f in fields)
 
 
+def _platform_took_iva(doc) -> dict[str, Decimal]:
+	"""El IVA que tenía cada noche, si una plataforma mandó otro precio (kamra.channel_manager): entra sin IVA, también
+	en las noches que ya lo llevaban. Vacío si no cambió el de ninguna."""
+	before = doc.get_doc_before_save()
+	if not before or not doc.flags.get("kamra_from_channel"):
+		return {}
+	was, now = ({str(getdate(r.stay_date)): Decimal(str(r.gst_rate or 0)) for r in d.get("night_rates") or []}
+	            for d in (before, doc))
+	return was if any(was.get(night, 0) != rate for night, rate in now.items()) else {}
+
+
 def on_reservation_validate(doc, method=None):
 	"""El IVA de cada noche, antes de que Kamra abra el folio y cobre nada (handle_check_in va en on_update)."""
-	if doc.status != "Checked In" or not _changed(doc, IVA_INPUTS) or not connector.is_uruguay(doc.property):
+	if doc.status != "Checked In" or not connector.is_uruguay(doc.property):
+		return
+	was = _platform_took_iva(doc)
+	if not was and not _changed(doc, IVA_INPUTS):
 		return
 	try:
 		connector.adjust_iva(doc)
 	except Exception:
-		# core caído: las noches siguen con el IVA de la cotización (0, HR-239); la tarea del CFE del check-in lo vuelve
-		# a preguntar y se lo pone (connector._run_task)
+		if was:
+			connector.apply_room_rates(doc, was)  # el que ya se había decidido, noche a noche
+		# core caído: mientras vuelve, el IVA de las reglas que Kamra ya usa al reservar, también en el check-in (HR-458): se
+		# puede ir antes, y la cuenta se cobra con el IVA con el que saldrá la factura
 		frappe.log_error(title="kamra_uy fiscal: ajuste de IVA en el check-in")
+		_safe("IVA de la estancia sin core", _iva_without_core, doc)
+		before = doc.get_doc_before_save()
+		if before is not None and before.status == "Checked In":
+			# en el check-in lo repite su tarea del CFE (connector._run_task); ya alojado, una al guardar (HR-460,
+			# on_reservation_update)
+			doc.flags.uy_iva_unasked = True
+
+
+def _iva_without_core(doc) -> None:
+	from kamra_uy.booking import residence
+
+	rates = residence.iva_rates_in_house(doc)
+	if rates:
+		connector.apply_room_rates(doc, rates)
 
 
 def on_reservation_update(doc, method=None):
@@ -53,6 +87,11 @@ def on_reservation_update(doc, method=None):
 		_safe("CFE del check-in", connector.queue_task, doc, "Check-in")
 	elif was == "Checked In" and doc.status in ("Confirmed", "Cancelled", "No Show"):
 		_safe("check-in deshecho", connector.queue_task, doc, "Void", None, texts.REASON_CHECK_IN_UNDONE)
+	elif doc.status == "Checked In" and connector.is_uruguay(doc.property):
+		if doc.flags.pop("uy_iva_unasked", None):
+			_safe("IVA de la estancia, otra vez", connector.document_changed, doc.name, texts.REASON_STAY)
+		elif before.get("company") != doc.get("company"):
+			_safe("factura a otra empresa", connector.document_changed, doc.name, texts.REASON_COMPANY)
 
 
 def on_folio_update(doc, method=None):
@@ -101,8 +140,57 @@ def on_document_changed(reservation: str):
 	check-in, HR-447). El IVA de sus noches y su comprobante, también el que esperaba a ese dato (HR-304)."""
 	from kamra_uy.booking import residence
 
-	was_total = frappe.db.get_value("Reservation", reservation, "amount_after_tax")
-	_safe("ajuste de IVA del huésped", connector.readjust, reservation)
-	_safe("factura con el documento corregido", connector.document_changed, reservation)
+	_redo(reservation, texts.REASON_DOCUMENT)
 	_safe("nota de la foto que faltaba", residence.drop_photo_note, reservation)
+
+
+def on_arriving_document_changed(reservation: str):
+	"""Lo mismo con el check-in deshecho: la nota de la foto que faltaba se va cuando llega, antes de volver a entrar."""
+	from kamra_uy.booking import residence
+
+	_safe("nota de la foto que faltaba", residence.drop_photo_note, reservation)
+
+
+def on_stay_company_changed(reservation: str):
+	"""La empresa a la que se factura a un huésped en casa cambió por donde Kamra la escribe sin eventos
+	(kamra.api.change_stay_company), o se corrigió su RUT: el IVA de sus noches (con RUT es el 10 % todo el año) y la nota
+	de crédito y la factura a nombre de quien toca (HR-460)."""
+	_redo(reservation, texts.REASON_COMPANY)
+
+
+def _redo(reservation: str, reason: str) -> None:
+	was_total = frappe.db.get_value("Reservation", reservation, "amount_after_tax")
+	if not _safe("ajuste de IVA del huésped", connector.readjust, reservation):
+		# core caído (HR-460): se puede ir antes de que vuelva, y la cuenta se cobra con el IVA con el que saldrá la factura.
+		# La tarea de abajo se lo pregunta otra vez
+		_safe("IVA del huésped sin core", connector.readjust, reservation, _iva_without_core)
+	_safe("factura con los datos corregidos", connector.document_changed, reservation, reason)
 	_safe("enlaces de pago de antes", connector.annul_outdated_links, reservation, was_total)
+
+
+# ── la ficha de la empresa (HR-460) ──────────────────────────────────────────────────────────────────────────────
+def only_uruguay() -> bool:
+	"""Si todas las propiedades son de Uruguay: la ficha de la empresa no es de ninguna, y fuera lleva otro número."""
+	names = frappe.get_all("Property", pluck="name")
+	return bool(names) and all(connector.is_uruguay(n) for n in names)
+
+
+def on_company_validate(doc, method=None):
+	"""Un RUT mal escrito no se guarda: la factura saldría a nombre del huésped sin que nadie lo viera. Solo el que se
+	acaba de escribir: lo guardado de antes no impide tocar lo demás."""
+	rut = (doc.get("gstin") or "").strip()
+	before = doc.get_doc_before_save()
+	if not rut or (before and (before.get("gstin") or "").strip() == rut) or not only_uruguay():
+		return
+	if not model.valid_rut(re.sub(r"[\s.\-/]", "", rut)):
+		frappe.throw(texts.BAD_RUT.format(rut=rut))
+
+
+def on_company_update(doc, method=None):
+	"""Se corrigió el RUT de una empresa con huéspedes en casa: sus facturas, al bueno."""
+	before = doc.get_doc_before_save()
+	if not before or (before.get("gstin") or "") == (doc.get("gstin") or ""):
+		return
+	for name in frappe.get_all("Reservation", filters={"company": doc.name, "status": "Checked In"}, pluck="name"):
+		if connector.is_uruguay(frappe.db.get_value("Reservation", name, "property")):
+			on_stay_company_changed(name)

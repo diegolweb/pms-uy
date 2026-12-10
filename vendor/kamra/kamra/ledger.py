@@ -12,7 +12,8 @@ from decimal import ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import Any
 
 import frappe
-from frappe.utils import getdate, now_datetime, nowdate
+from frappe import _
+from frappe.utils import add_days, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm, require_roles
 from kamra.business_date import get_business_date
@@ -281,12 +282,20 @@ ADVANCE_APPLIED = "Advance applied to the stay"
 
 
 def _advance_held(folio: str, payment_row: str) -> float:
-	"""What of one Advance payment still sits in the Deposit ledger."""
+	"""What of one Advance payment still sits in the Deposit ledger: a refund of
+	it given back before arrival left from there too, under its own line - the
+	one it names (refund_of), or the gateway's, by the payment's reference
+	(payments.gateway_refund_reference)."""
+	reference = frappe.db.get_value("Folio Payment", payment_row, "reference")
+	rows = [payment_row] + [r.name for r in frappe.get_all(
+		"Folio Payment", filters={"parent": folio, "parenttype": "Folio", "payment_kind": "Refund"},
+		fields=["name", "refund_of", "reference"]) if r.refund_of == payment_row or (reference and (
+			(rest := (r.reference or "").partition(":")[2]) == reference or rest.startswith(reference + ":")))]
 	return round(float(frappe.db.sql(
 		"""SELECT COALESCE(SUM(credit - debit), 0) FROM `tabFolio Ledger Entry`
 		   WHERE ledger = 'Deposit' AND source_doctype = 'Folio Payment'
-		     AND source_name = %s AND folio = %s""",
-		(payment_row, folio))[0][0] or 0), 2)
+		     AND source_name IN %s AND folio = %s""",
+		(tuple(rows), folio))[0][0] or 0), 2)
 
 
 def transfer_advances_to_guest(reservation: str,
@@ -324,6 +333,55 @@ def transfer_advances_to_guest(reservation: str,
 					source_name=row, business_date=business_date)
 			moved += held
 	return moved
+
+
+ADVANCE_HELD_AGAIN = "Check-in reversed: advance held again"
+
+
+def return_advances_to_deposit(reservation: str) -> float:
+	"""The check-in was undone: the guest is not in house, so each Advance
+	payment is a liability again. What transfer_advances_to_guest moved goes
+	back by the same two legs, and the next check-in moves it again. Returns
+	the amount moved."""
+	code = PAYMENT_CODES["Advance"][0]
+	if not frappe.db.exists("Transaction Code", code):
+		code = None
+	moved = 0.0
+	for folio in frappe.get_all("Folio", filters={"reservation": reservation},
+	                            fields=["name", "property"]):
+		rows = frappe.get_all("Folio Payment", pluck="name", filters={
+			"parent": folio.name, "parenttype": "Folio", "payment_kind": "Advance"})
+		for row in rows:
+			applied = round(float(frappe.db.sql(
+				"""SELECT COALESCE(SUM(credit - debit), 0) FROM `tabFolio Ledger Entry`
+				   WHERE ledger = 'Guest' AND source_doctype = 'Folio Payment'
+				     AND source_name = %s AND folio = %s""",
+				(row, folio.name))[0][0] or 0), 2)
+			if applied <= 0.005:
+				continue
+			for ledger, debit, credit in (("Guest", applied, 0),
+			                              ("Deposit", 0, applied)):
+				write_ledger_entry(
+					property=folio.property, folio=folio.name, ledger=ledger,
+					debit=debit, credit=credit, description=ADVANCE_HELD_AGAIN,
+					transaction_code=code, source_doctype="Folio Payment",
+					source_name=row)
+			moved += applied
+	return moved
+
+
+def rows_posted_by(folios: list[str], source_doctype: str, moment) -> set[str]:
+	"""The charge or payment rows of these folios that were on the bill by
+	`moment`. A row has no time of its own (Frappe gives a child row its
+	folio's creation); its first ledger entry does. A row that never reached
+	the ledger is not in the set: nobody can tell when it came."""
+	if not folios or not moment:
+		return set()
+	return {r[0] for r in frappe.db.sql(
+		"""SELECT source_name FROM `tabFolio Ledger Entry`
+		   WHERE folio IN %(folios)s AND source_doctype = %(source)s
+		   GROUP BY source_name HAVING MIN(creation) <= %(moment)s""",
+		{"folios": tuple(folios), "source": source_doctype, "moment": moment})}
 
 
 def _charge_ledger_net(folio: str, charge_row_name: str) -> float:
@@ -673,10 +731,12 @@ def transfer_to_city_ledger(folio: str, company: str | None = None,
 	# reads what the first left (a locking read, not the request's snapshot)
 	locked = float(frappe.db.get_value("Folio", folio, "balance", for_update=True) or 0)
 	doc = frappe.get_doc("Folio", folio)
-	balance = float(doc.balance or 0)
+	# money moves in cents: a group's bill may hold half a cent of a room whose
+	# nights are not all posted yet (folio._booked_rounding), not the company's
+	balance = float(Decimal(str(doc.balance or 0)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 	if locked <= 0:
 		frappe.throw("No balance to transfer to city ledger.")
-	if abs(locked - balance) > 0.005:
+	if abs(locked - float(doc.balance or 0)) > 0.005:
 		frappe.throw(frappe._("This bill changed while it was being moved to the "
 		                      "company's account. Try again."))
 	company = _transfer_company(doc, company)
@@ -2132,6 +2192,28 @@ def list_exchange_rates(property: str):
 	return {"business_date": today, "rates": latest}
 
 
+FX_MAX_OFF_MARKET = 0.25  # a typed rate further than this from the market is a typing mistake
+
+
+def _check_near_market(property: str, currency: str, *rates) -> None:
+	"""Refuse a typed rate far from the market: the rate the wrong way round
+	(40.71 for 1/40.71) would turn 4,000 pesos into 162,840 dollars. The market
+	is the last rate fetched in the past month; a currency never fetched has
+	nothing to compare with and its rate is taken."""
+	market = frappe.db.get_value(
+		"Exchange Rate",
+		{"property": property, "currency": currency, "source": "Online", "market_rate": (">", 0),
+		 "rate_date": (">", add_days(get_business_date(property), -30))},
+		"market_rate", order_by="rate_date desc")
+	market = float(market or 0)
+	if not market or all(abs(float(r) / market - 1) <= FX_MAX_OFF_MARKET for r in rates):
+		return
+	home = home_currency(property)
+	one, many, shown = (home, currency, 1 / market) if market < 1 else (currency, home, market)
+	frappe.throw(_("That rate is far from the market, where 1 {0} is {1} {2}. Check it.").format(
+		one, f"{shown:.2f}", many))
+
+
 @frappe.whitelist(methods=["POST"])
 @require_perm("Exchange Rate", "set_rates")
 def upsert_exchange_rate(property: str, currency: str, buy_rate: float,
@@ -2148,6 +2230,7 @@ def upsert_exchange_rate(property: str, currency: str, buy_rate: float,
 		frappe.throw(f"{currency} is this hotel's own currency.")
 	if float(buy_rate or 0) <= 0 or float(sell_rate or 0) <= 0:
 		frappe.throw("Buy and sell rates must be above zero.")
+	_check_near_market(property, currency, buy_rate, sell_rate)
 	bd = get_business_date(property)
 	existing = frappe.db.get_value(
 		"Exchange Rate",
@@ -2258,14 +2341,19 @@ def _fetch_rates(property: str, only_missing: bool = False) -> dict:
 	existing = {r.currency: r for r in frappe.get_all(
 		"Exchange Rate",
 		filters={"property": property, "rate_date": bd, "currency": ["in", wanted]},
-		fields=["name", "currency", "source"])}
+		fields=["name", "currency", "source", "buy_rate", "sell_rate"])}
 	out = {"business_date": str(bd), "updated": [], "kept_manual": [],
 	       "not_offered": [], "as_of": None}
 	skip_key = f"kamra:fx_not_offered:{property}:{bd}"
 	source = _rates_source(property)
 	if only_missing:
 		skipped = set(frappe.cache.get_value(skip_key) or ())
-		wanted = [c for c in wanted if c not in existing and c not in skipped]
+		# a pack's official rate moves while the business date stands (past
+		# midnight, a quote published late): its rows follow it. The open feed
+		# is only asked for a missing one.
+		official = source is not market_rates
+		wanted = [c for c in wanted if c not in skipped and (
+			c not in existing or (official and existing[c].source == "Online"))]
 		if not wanted:
 			return out
 		mids, out["as_of"] = _market_rates_hourly(home, source)
@@ -2287,6 +2375,9 @@ def _fetch_rates(property: str, only_missing: bool = False) -> dict:
 		          "market_rate": round(mid, 9), "source": "Online",
 		          "set_by": frappe.session.user}
 		if row:
+			if only_missing and all(abs(float(row[k] or 0) - values[k]) < 5e-10
+			                        for k in ("buy_rate", "sell_rate")):
+				continue
 			doc = frappe.get_doc("Exchange Rate", row.name)
 			doc.update(values)
 			doc.save(ignore_permissions=True)
@@ -2321,19 +2412,23 @@ def _market_rates_hourly(home: str, source: Callable[[str], tuple[dict, str | No
                          ) -> tuple[dict, str | None]:
 	"""market_rates for the scheduler: one provider call per source and
 	home currency an hour, however many properties share it (the provider
-	asks for no more than about hourly). A failure is not cached."""
+	asks for no more than about hourly). Kept a little under the hour, so
+	the next hourly run asks again, and never past midnight: a new day may
+	have a new rate. A failure is not cached."""
 	key = f"kamra:fx_market:{source.__module__}:{home}"
+	today = nowdate()
 	hit = frappe.cache.get_value(key)
-	if hit:
+	if hit and hit[2:] == [today]:
 		return hit[0], hit[1]
 	mids, as_of = source(home)
-	frappe.cache.set_value(key, [mids, as_of], expires_in_sec=3600)
+	frappe.cache.set_value(key, [mids, as_of, today], expires_in_sec=3300)
 	return mids, as_of
 
 
 def auto_fetch_exchange_rates():
 	"""Hourly: for properties that turned on the daily fetch, fill in any
-	listed currency with no rate yet for the business date. Runs again
+	listed currency with no rate yet for the business date, and bring the
+	rows of a pack's official source up to its current rate. Runs again
 	next hour if the provider was down, and after the night audit rolls
 	the date."""
 	from kamra.settings import get_setting
@@ -2462,11 +2557,15 @@ def fx_to_home(fx_amount, rate) -> float:
 
 
 def home_to_fx(amount, rate) -> float:
-	"""Home amount -> foreign amount shown to the guest. Rounded UP to the
-	cent so paying the shown figure always settles the bill; any extra is
-	change, given back in home currency."""
-	return float((_money(amount) / _money(rate)).quantize(
-		Decimal("0.01"), rounding=ROUND_UP))
+	"""Home amount -> foreign amount shown to the guest. To the nearest cent
+	when paying that settles the bill (a foreign cent worth less than a home
+	one), else rounded UP so paying the shown figure always does; any extra
+	is change, given back in home currency."""
+	exact = _money(amount) / _money(rate)
+	near = exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+	if fx_to_home(near, rate) >= round_cents(amount):
+		return float(near)
+	return float(exact.quantize(Decimal("0.01"), rounding=ROUND_UP))
 
 
 def payment_rate(property: str, currency: str) -> dict:

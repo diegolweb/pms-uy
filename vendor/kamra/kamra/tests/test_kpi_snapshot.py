@@ -24,6 +24,7 @@ from kamra.tests.audit_fixtures import (
 	YESTERDAY,
 	AuditTestCase,
 	d,
+	guest_folio,
 	make_property,
 	make_reservation,
 	make_room,
@@ -65,6 +66,24 @@ class KPISnapshotTestCase(AuditTestCase):
 		                 flash["collections"]["grand_total"])
 		self.assertEqual(snap["revenue_by_group"]["rooms"], flash["today"]["room_revenue"])
 		self.assertIn("ar_balance", snap)
+
+	def test_collections_are_every_payment_with_or_without_a_till(self):
+		from kamra import api, cashier, payments
+		folio = guest_folio(self.res.name)
+
+		def collected(start=YESTERDAY):
+			return manager_flash(PROP_A, YESTERDAY, start)["collections"]["grand_total"]
+		payments.settle_payment_link(folio, "ut-link", 1000, reference="ut-pay")
+		self.assertEqual(collected(), 1000)
+		till = cashier.open_session(PROP_A, 500)["name"]
+		api.add_folio_payment(folio, "Card", 220)  # the first money at the desk
+		self.assertEqual((collected(), collected(d(-10))), (1220, 1220))
+		# at the till with no bill behind it: an outlet bill counts, cash taken out does not
+		cashier.record_cashier_txn(PROP_A, "Payment", "Cash", 50, session=till)
+		cashier.record_cashier_txn(PROP_A, "Paid Out", "Cash", -30, session=till)
+		self.assertEqual(collected(), 1270)
+		folio_mod.run_night_audit(PROP_A)
+		self.assertEqual(self.snaps()[0]["collections"]["grand_total"], 1270)
 
 	def test_snapshot_is_written_once(self):
 		folio_mod.run_night_audit(PROP_A)

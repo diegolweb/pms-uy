@@ -7,7 +7,7 @@ speaks a gateway's API itself.
 """
 
 import frappe
-from frappe.utils import now_datetime, nowdate
+from frappe.utils import now_datetime
 
 from kamra.authz import require_perm, require_roles
 
@@ -51,8 +51,9 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	folio = frappe.get_doc("Folio", folio_name)
 	if folio.status == "Closed":
 		frappe.throw("Folio is closed.")
-	amount = float(amount) if amount else float(folio.balance or 0)
-	if amount <= 0:
+	amount = float(amount) if amount else (
+		most_a_link_may_charge(folio) if in_house_bill(folio) else float(folio.balance or 0))
+	if not amount or amount <= 0:
 		frappe.throw("Nothing due on this folio.")
 	pack = loc.pack_for(folio.property)
 	if not loc.payment_gateways(pack):
@@ -110,6 +111,13 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	           channel="API")
 	return {"url": url, "link_id": link_id, "amount": amount,
 	        "currency": currency, "test_mode": bool(settings.test_mode)}
+
+
+def in_house_bill(folio) -> bool:
+	"""The own bill of a guest in house: its nights come one by one, so what is
+	left to pay is what they will owe at check-out, not today's balance."""
+	return bool(folio.reservation and (folio.folio_type or "Guest") == "Guest" and frappe.db.get_value(
+		"Reservation", folio.reservation, "status") == "Checked In")
 
 
 def link_end(property: str):
@@ -230,7 +238,8 @@ def _paid_per_gateway(name: str) -> None:
 	frappe.db.after_rollback.add(mark_and_keep)
 
 
-def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False) -> dict:
+def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False,
+               outdated: bool = False) -> dict:
 	"""Take a link out of use: the gateway stops charging it and whoever
 	opens it is told it is no longer valid. `state` is Annulled (the desk did
 	it) or Replaced (a newer link for the same folio). Already annulled or
@@ -240,7 +249,8 @@ def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False) -
 	here (the gateway keeps it until it expires, as before). A payment that
 	still lands is posted as any other and flagged (settle_payment_link). A
 	booking held for a link that had been sent waits for the next one, with no
-	end (_wait_for_a_new_link), unless `keep_hold`."""
+	end (_wait_for_a_new_link), unless `keep_hold`. `outdated`: the booking's
+	total changed and the link asked for the one before."""
 	from kamra import localization as loc
 
 	name = frappe.db.get_value(RECORD, {"link_id": link_id}, "name")
@@ -261,7 +271,7 @@ def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False) -
 				_paid_per_gateway(row.name)
 				raise
 	row.db_set({"state": state, "annulled_by": frappe.session.user,
-	            "annulled_at": now_datetime()}, update_modified=False)
+	            "annulled_at": now_datetime(), "outdated": int(outdated)}, update_modified=False)
 	if frappe.db.get_value("Folio", row.folio, "payment_link_id") == link_id:
 		frappe.db.set_value("Folio", row.folio, {
 			"payment_link_id": None, "payment_link_url": None, "payment_link_amount": 0,
@@ -371,7 +381,7 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False) -> dict:
 		if any(abs(link["amount"] - amount) < 0.005 for amount in right):
 			continue
 		try:
-			annul_link(link["link_id"])
+			annul_link(link["link_id"], outdated=True)
 		except LinkAlreadyPaid:
 			frappe.clear_last_message()  # the gateway's words: the desk reads its own
 			text = frappe._("The link of {0} was already paid: nothing was changed. Wait for the "
@@ -401,6 +411,63 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False) -> dict:
 		record(res.property, "front-desk", f"{res.name}: {out['notice']}", doctype="Reservation",
 		       name=res.name, route=f"/reservations?open={res.name}")
 	return out
+
+
+def _links_of_ended_group(res) -> list[tuple]:
+	"""[(link, amount)] a guest can still pay on the bill of a group whose last
+	room is this one, cancelled: nobody is left to pay for."""
+	group = res.get("group_booking")
+	if not group or frappe.db.exists("Reservation", {
+			"group_booking": group, "name": ("!=", res.name), "status": ("not in", ("Cancelled", "No Show"))}):
+		return []
+	bills = frappe.get_all("Folio", filters={"group_booking": group, "folio_type": "Group"}, pluck="name")
+	return [(r.link_id, r.amount) for r in frappe.get_all(
+		RECORD, filters={"folio": ("in", bills or [""]), "state": "Open"}, fields=["link_id", "amount"],
+		order_by="creation asc")]
+
+
+def annul_links_of_cancelled(res, refuse_paid: bool = True) -> None:
+	"""A cancelled booking leaves no link the guest can still pay. One that was
+	paid and whose money is not on the booking yet refuses the cancellation
+	(LinkAlreadyPaid), or with `refuse_paid` off rings the desk. A gateway that
+	does not answer never keeps a booking alive: the desk is told to annul it."""
+	from kamra.api import _open_stay_links
+	from kamra.localization import money_text
+	from kamra.notifications import record
+
+	links = [(x["link_id"], x["amount"]) for x in _open_stay_links(res.name)] + _links_of_ended_group(res)
+	# one the gateway already said was paid (_paid_per_gateway) is not open any more
+	known = [] if links else frappe.get_all(RECORD, filters={
+		"reservation": res.name, "state": "Paid"}, fields=["link_id", "amount"], limit=1, order_by="creation desc")
+	if known and unsettled_payment(res.name)["state"] == "paid":
+		links = [(known[0].link_id, known[0].amount)]
+	lines, alarm = [], False
+	for link_id, amount in links:
+		shown = money_text(res.property, amount)
+		try:
+			annul_link(link_id, keep_hold=True)
+			lines.append(frappe._("Payment link of {0} annulled.").format(shown))
+		except LinkAlreadyPaid:
+			frappe.clear_last_message()  # the gateway's words: the desk reads its own
+			if refuse_paid:
+				frappe.throw(frappe._("The link of {0} was already paid: the booking was not cancelled. Wait for "
+				                      "the payment to show on it and cancel it then.").format(shown),
+				             exc=LinkAlreadyPaid)
+			alarm = True
+			lines.append(frappe._("The link of {0} was already paid: give the payment back once it shows on "
+			                      "the booking.").format(shown))
+		except Exception:
+			frappe.clear_last_message()
+			alarm = True
+			lines.append(frappe._("The payment link of {0} could not be annulled: annul it on the "
+			                      "booking.").format(shown))
+	if not lines:
+		return
+	text = " ".join(lines)
+	res.add_comment("Comment", text)
+	if alarm:
+		record(res.property, "front-desk", f"{res.name}: {text}", doctype="Reservation",
+		       name=res.name, route=f"/reservations?open={res.name}")
 
 
 def folio_account(folio) -> dict | None:
@@ -445,7 +512,8 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
                         fx: dict | None = None) -> bool:
 	"""Post money received through a link, once per link payment. Money that
 	arrives before the guest does is an Advance on the booking: it counts
-	toward the deposit and confirms a held booking.
+	toward the deposit and confirms a held booking. On a group's bill it is every
+	room's (kamra.group_deposit), not the main room's own.
 
 	A gateway may report how the guest paid (mode) and which payment this
 	is (reference): a link can be paid more than once, so the payment's own
@@ -455,6 +523,7 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 	may say so (fx: currency, fx_amount, exchange_rate): the row keeps it,
 	as a desk FX payment does, and amount stays the property-currency
 	value the link asked for."""
+	from kamra.business_date import get_business_date
 	key = reference or link_id
 	folio = frappe.get_doc("Folio", folio_name)
 	if amount <= 0 or any(p.reference == key for p in folio.payments):
@@ -464,7 +533,8 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 	pre_arrival = bool(res and res.status in (
 		"Confirmed", "Pending Payment", "Held"))
 	folio.append("payments", {
-		"posting_date": nowdate(),
+		# the hotel's day, as its refund and the till count it
+		"posting_date": get_business_date(folio.property),
 		"payment_kind": "Advance" if pre_arrival else "Payment",
 		"mode": mode or "Payment Link",
 		"amount": amount,
@@ -485,7 +555,7 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 	except Exception:
 		from kamra.privacy import guest_traceback
 		frappe.log_error(title="ledger payment-link write failed", message=guest_traceback(folio))
-	if pre_arrival:
+	if pre_arrival and folio.folio_type != "Group":
 		frappe.db.set_value("Reservation", res.name, "advance_paid",
 		                    float(res.advance_paid or 0) + amount)
 		if res.status in ("Pending Payment", "Held"):
@@ -494,6 +564,8 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 			# would fail its timestamp check and undo advance_paid.
 			res.reload()
 			_confirm_status(res)
+	from kamra.group_deposit import money_came_in
+	money_came_in(folio.name)
 	from kamra.savings import log_action
 	log_action("payment_received", "Folio", folio.name, folio.property,
 	           minutes_saved=3,
@@ -584,19 +656,27 @@ def refunded_for_payment(folio, payment_reference: str) -> float:
 
 
 def record_gateway_refund(folio_name: str, reference: str, amount: float,
-                          mode: str, reason: str) -> dict:
+                          mode: str, reason: str, fx: dict | None = None) -> dict:
 	"""Post money that already went back through the gateway - a refund or a
 	chargeback - once per reference (see gateway_refund_reference).
 
 	Unlike a desk refund there is no till (nothing left the drawer), no PIN
 	and no guest-credit check: the money is gone, the folio has to say so.
-	A pre-arrival deposit is released from Deposit and advance_paid drops,
-	as with a desk refund. A closed folio is left alone."""
+	as with a desk refund. A closed folio is left alone, unless what was paid on
+	it is on its group's bill: it counts there. `fx` is what went back
+	in the currency the guest was charged in (see settle_payment_link)."""
+	from kamra.group_money import bill_with_money_of, settle_folio
 	if float(amount) <= 0:
 		frappe.throw(frappe._("Refund amount must be positive."))
+	settle_folio(folio_name)
 	doc = frappe.get_doc("Folio", folio_name)
 	if doc.status == "Closed":
-		return {"posted": False, "reason": "folio_closed"}
+		if any(p.reference == reference for p in doc.payments):
+			return {"posted": False, "reason": "duplicate"}
+		bill = bill_with_money_of(doc, reference)
+		if not bill:
+			return {"posted": False, "reason": "folio_closed"}
+		doc = frappe.get_doc("Folio", bill)
 	if any(p.reference == reference for p in doc.payments):
 		return {"posted": False, "reason": "duplicate"}
 	from kamra.api import _prearrival_advance_refund_ledger
@@ -612,6 +692,7 @@ def record_gateway_refund(folio_name: str, reference: str, amount: float,
 		"amount": -float(amount),
 		"reference": reference,
 		"currency": currency,
+		**({**_fx_fields(fx), "fx_amount": -float(fx["fx_amount"])} if _fx_fields(fx) else {}),
 	})
 	from kamra.folio import _recalculate
 	_recalculate(doc)
@@ -624,11 +705,14 @@ def record_gateway_refund(folio_name: str, reference: str, amount: float,
 	except Exception:
 		from kamra.privacy import guest_traceback
 		frappe.log_error(title="ledger gateway-refund write failed", message=guest_traceback(doc))
-	if ledger == "Deposit" and doc.reservation:
+	if ledger == "Deposit" and doc.reservation and doc.folio_type != "Group":
 		paid = float(frappe.db.get_value(
 			"Reservation", doc.reservation, "advance_paid") or 0)
 		frappe.db.set_value("Reservation", doc.reservation, "advance_paid",
 		                    max(0.0, round(paid - float(amount), 2)))
+	from kamra.group_deposit import money_went_out
+	if money_went_out(doc.name):
+		doc.reload()
 	from kamra.savings import log_action
 	log_action("folio_refund", "Folio", doc.name, doc.property,
 	           rationale=f"{money_text(doc.property, amount)} returned at the "
@@ -668,12 +752,13 @@ def gateway_refunds(folio: str) -> dict:
 	gateway = _refunding_provider(doc.property) if doc.status != "Closed" else None
 	if not gateway:
 		return {"gateway": None, "payments": []}
+	from kamra.api import _left_of_payment
 	out = []
 	for p in doc.payments:
 		if (p.payment_kind == "Refund" or float(p.amount or 0) <= 0 or not p.reference
 				or p.idempotency_key != gateway_payment_key(p.reference)):
 			continue
-		left = round(float(p.amount) - refunded_for_payment(doc, p.reference), 2)
+		left = _left_of_payment(doc, p)
 		if left > 0.005:
 			out.append({"reference": p.reference, "amount": float(p.amount), "left": left})
 	return {"gateway": gateway[0].gateway, "payments": out}
@@ -718,7 +803,8 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 	             and float(p.amount or 0) > 0), None)
 	if not paid:
 		frappe.throw(frappe._("No gateway payment {0} on this folio.").format(reference))
-	left = float(paid.amount) - refunded_for_payment(doc, reference)
+	from kamra.api import _left_of_payment
+	left = _left_of_payment(doc, paid)
 	if amount > left + 0.005:
 		frappe.throw(frappe._("Only {0} of this payment is left to refund.").format(
 			loc.money_text(doc.property, left)))

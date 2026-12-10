@@ -19,6 +19,10 @@ export interface Restriction {
   stop_sell: boolean
 }
 
+/** What a season does to the price: "+10%", or the price it sets. */
+export const seasonChange = (s: { change: string; type?: string; value?: number }) =>
+  s.type === "Absolute" ? translate("set to {price}", { price: `${cur()}${n0(s.value ?? 0)}` }) : s.change
+
 export interface NightRate {
   date: string
   /** the Rate Restrictions on this date, every plan (rate calendar only) */
@@ -26,7 +30,11 @@ export interface NightRate {
   bar: number
   after_season: number
   rate: number
-  season: { label: string; change: string } | null
+  season: { label: string; change: string; type?: string; value?: number } | null
+  /** every season that makes the price, from the one that sets it up, with the price after each */
+  seasons?: { label: string; change: string; type?: string; value?: number; price: number }[]
+  /** the price of each larger party, where more guests pay more (rate calendar only) */
+  others?: { adults: number; rate: number }[]
   demand: { premium_pct: number; min_rate: number; from_occupancy: number } | null
   occupancy: number
 }
@@ -313,7 +321,7 @@ export function RateOptions({
               )}
               {x.season && (
                 <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-800">
-                  {x.season.label} {x.season.change}
+                  {x.season.label} {seasonChange(x.season)}
                 </span>
               )}
               {x.demand && !typed && (

@@ -2,7 +2,7 @@
 
 El CFE en dólares lleva el dólar interbancario comprador billete del BCU (serie 2225, TCC) del último día hábil ANTERIOR
 al día de la operación: el que toma Gsoft. Se pide al BCU (`kamra_uy.pure.bcu.fiscal_quote`) y nunca sale del Exchange
-Rate de Kamra: esa es la cotización de la caja, con el margen de la casa, por fecha de negocio y tecleable a mano.
+Rate de Kamra: esa es la cotización de la caja, por fecha de negocio y tecleable a mano (sin margen desde HR-466: la misma).
 
 Sin cotización (el BCU no contesta o el día anterior todavía no está publicado), `fiscal_rate` da None y `quote` lanza
 FxPendingError: la fila del CFE queda «Pending» y el barrido de kamra_uy.fiscal.sync la reintenta cada 5 minutos. Nadie

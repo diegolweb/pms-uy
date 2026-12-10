@@ -17,6 +17,7 @@ import { Button } from "./ui/button"
 import type { RoomDetail } from "../lib/rooms"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
 
 
 const inputCls =
@@ -258,6 +259,9 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
   const [pay, setPay] = useState({ folio: "", mode: locale().payment_modes[0] ?? "Cash", amount: "", reference: "", network: "", last4: "" })
   // one key per Collect press: a retry after a lost response replays (#550)
   const [payKey, setPayKey] = useState(newIdempotencyKey)
+  // a card payment charged to the platform's virtual card carries its mark (HR-461g)
+  const [toCard, setToCard] = useState(false)
+  const toVirtualCard = useVirtualCard(stay.virtual_card, pay.mode, toCard)
 
   useEffect(() => {
     loadLocale().then((l) => setRates(l.tax_rates))
@@ -523,6 +527,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
               <CardNetworkPicker size="md" network={pay.network} last4={pay.last4} onChange={(patch) => setPay({ ...pay, ...patch })} />
             </div>
           )}
+          <VirtualCardCheck className="sm:col-span-2" channel={stay.virtual_card} mode={pay.mode} checked={toCard} onChange={setToCard} />
           <label className="block text-sm text-zinc-600">
             {t("Amount")}
             <input
@@ -553,7 +558,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
                 amount: Number(pay.amount),
                 reference: pay.reference || undefined,
                 ...cardArgs(pay.mode, pay.network, pay.last4),
-                idempotency_key: payKey,
+                idempotency_key: paymentKeyFor(payKey, toVirtualCard),
               })
               setPayKey(newIdempotencyKey())
               setPay({ ...pay, amount: "", reference: "", network: "", last4: "" })

@@ -111,7 +111,7 @@ def test_core_instants_are_shown_in_the_site_zone() -> None:
 
 
 def test_the_codes_of_the_page_and_their_order() -> None:
-    assert rules.REFUSALS == ("invalid", "replaced", "annulled", "cancelled", "closed", "paid",
+    assert rules.REFUSALS == ("invalid", "replaced", "annulled", "outdated", "cancelled", "closed", "paid",
                               "payment_in_process", "expired", "paid_since", "changed", "unavailable")
     assert set(rules.FORBIDDEN) | set(rules.PAGE_CODES) | {"payment_in_process", "unavailable"} == set(rules.REFUSALS)
 

@@ -33,6 +33,9 @@ def check_voucher(property: str, code: str = "", check_in_date: str | None = Non
 	from kamra import public_api
 
 	code = (code or "").strip().upper()
+	# HR-449: el uso que gastó la reserva sin pagar del mismo huésped (la que cambiaría) no cuenta contra él
+	held = public_api._unpaid_hold(kwargs.get("held_token"), property)
+	suyo = frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	if check_in_date and check_out_date:
 		noches = max(date_diff(check_out_date, check_in_date), 1)
 	else:
@@ -40,7 +43,9 @@ def check_voucher(property: str, code: str = "", check_in_date: str | None = Non
 	message = public_api.check_voucher(property, code, noches).get("message")
 	if not code:
 		return {"ok": False, "reason": "vacio", "message": message}
-	v = frappe.db.get_value("Discount Voucher", {"property": property, "voucher_code": code}, FIELDS, as_dict=True)
+	v = frappe.db.get_value("Discount Voucher", {"property": property, "voucher_code": code}, ["name", *FIELDS], as_dict=True)
+	if v and v.name == suyo:
+		v.times_used = (v.times_used or 0) - 1
 	why = motivo(dict(v) if v else None, getdate(nowdate()), noches)
 	if why:
 		return {"ok": False, **why, "message": message}

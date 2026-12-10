@@ -13,6 +13,9 @@ Each check has a severity:
          switched to a warning under Settings → Front Desk → Night audit
          checklist). A manual run refuses while a blocking check has open
          items, unless a supervisor acknowledges it with a reason.
+         Arrivals still due block too while the day is closed by hand before
+         the automatic audit would (closes_itself_at): only the hotel's
+         administration acknowledges that one (require_early_close).
   warn   listed, never stops the audit.
   info   for the auditor to eyeball (POS room postings), never stops it.
 
@@ -45,6 +48,7 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, now_datetime
 
 from kamra.authz import require_perm, require_roles
+from kamra.reservation_state import UNSECURED_STATUSES
 
 AUDIT_ROLES = ("Front Desk", "Finance", "Night Auditor", "Hotel Admin", "Kamra Agent")
 
@@ -301,10 +305,46 @@ def auto_extend_departures(property: str, bd: str) -> list[dict]:
 	return out
 
 
-def check_arrivals_pending(property: str, bd: str, run_at=None) -> dict:
+def closes_itself_at(property: str, bd: str, now):
+	"""When the automatic audit will close `bd`, on the property's clock, if
+	that is still ahead of `now`; None once it is past, or with it off."""
+	from frappe.utils import add_days
+
+	from kamra.folio import audit_due_at
+	if not cint(_setting(property, "night_audit_auto")):
+		return None
+	due = audit_due_at(property, add_days(bd, 1))
+	return due if now < due else None
+
+
+def may_close_early() -> bool:
+	from kamra.authz import ADMIN
+	return bool(set(frappe.get_roles()) & set(ADMIN))
+
+
+def early_close_text(check: dict, bd: str) -> str:
+	return _("It is too early to close {0}: the guests still to arrive ({1}) would be marked as "
+	         "no-shows. The day closes on its own at {2}; before that, only the hotel's "
+	         "administration can close it, with a reason.").format(
+		frappe.utils.formatdate(bd), check["early"]["no_shows"], check["early"]["closes_at"])
+
+
+def require_early_close(check: dict, bd: str) -> None:
+	"""Refuse anyone but the administration on arrivals that block because
+	the day is being closed before its time (check_arrivals_pending)."""
+	if check.get("early") and not may_close_early():
+		frappe.throw(early_close_text(check, bd), title=_("Too early to close the day"))
+
+
+def check_arrivals_pending(property: str, bd: str, run_at=None, by_hand: bool = True) -> dict:
+	"""Arrivals not checked in, with what closing the day does to each. It
+	blocks (`early`) while someone closes the day by hand before the automatic
+	audit would and a guest still expected would become a no-show, due that day
+	or kept since an earlier one: they may still be on their way, and a no-show
+	is not undone."""
 	from kamra import no_show
 	from kamra.folio import audit_clock, policy_fee
-	pol = no_show.policy(property)
+	hotel = no_show.policy(property)
 	run_at = run_at or audit_clock(property)
 	names = frappe.get_all(
 		"Reservation",
@@ -316,34 +356,50 @@ def check_arrivals_pending(property: str, bd: str, run_at=None) -> dict:
 	counts = {"no_show": 0, "hold": 0, "defer": 0}
 	for name in names:
 		res = frappe.get_doc("Reservation", name)
+		pol = no_show.policy_for(res, hotel)
 		o = no_show.audit_outcome(res, pol, bd, run_at)
 		counts[o.outcome] += 1
 		fee = 0.0
 		if o.outcome == "no_show":
 			if o.fee == "charge":
 				fee = flt(policy_fee(res, pol.charge), 2)
-				label = f"No show - {pol.charge.lower()} fee"
+				label = (_("No show - full stay fee") if pol.charge == "Full Stay"
+				         else _("No show - first night fee"))
 			elif o.fee == "waived":
-				label = f"No show - fee waived ({o.reason})"
+				label = _("No show - fee waived ({0})").format(o.reason)
 			else:
-				label = "No show - no fee"
+				label = _("No show - no fee")
 		elif o.outcome == "hold":
-			label = f"Held as a late arrival ({o.reason})"
+			label = _("Held as a late arrival ({0})").format(_(o.reason))
 		else:
-			label = ("Left as it is (arrivals check in automatically, "
-			         "No Shows are set by hand)" if pol.auto_check_in
-			         else "Stays Due In until the next audit (one day later)")
+			label = (_("Left as it is (arrivals check in automatically, "
+			           "No Shows are set by hand)") if pol.auto_check_in
+			         else _("Stays Due In until the next audit (one day later)"))
 		items.append({
 			**_stay_cols(res),
 			"eta": res.get("eta") or None,
 			"outcome": o.outcome, "fee": o.fee, "fee_amount": fee,
 			"policy": label,
 		})
+	# a booking waiting for its payment is expected too; closing leaves it be
+	for name in frappe.get_all("Reservation", filters={
+			"property": property, "status": ("in", UNSECURED_STATUSES),
+			"check_in_date": ("<=", bd)},
+			order_by="check_in_date asc, name asc", pluck="name", limit_page_length=0):
+		res = frappe.get_doc("Reservation", name)
+		items.append({**_stay_cols(res), "eta": res.get("eta") or None,
+		              "outcome": "unpaid", "fee": None, "fee_amount": 0.0,
+		              "policy": _("Waiting for payment")})
+	early = {}
+	closes_at = closes_itself_at(property, bd, run_at) if by_hand else None
+	if closes_at and counts["no_show"]:
+		early = {"early": {"no_shows": counts["no_show"], "closes_at": f"{closes_at:%H:%M}",
+		                   "may_override": int(may_close_early())}}
 	return _check(
-		"arrivals_pending", "Arrivals not checked in", "warn", items,
+		"arrivals_pending", "Arrivals not checked in", "block" if early else "warn", items,
 		"Check in guests who have arrived, flag Late arrival for those still "
 		"coming, or cancel. Otherwise the no-show policy applies as shown.",
-		"/", outcomes=counts)
+		"/", outcomes=counts, **early)
 
 
 def _expected_night(res, bd: str) -> tuple[float | None, str]:
@@ -604,8 +660,13 @@ def check_departed_balances(property: str) -> dict:
 		       r.guest_name, r.room, r.check_out_date
 		FROM `tabFolio` f
 		JOIN `tabReservation` r ON r.name = f.reservation
-		WHERE f.property = %(p)s AND f.status = 'Open'
-		  AND r.status = 'Checked Out' AND ABS(f.balance) > 0.009
+		WHERE f.property = %(p)s AND f.status = 'Open' AND ABS(f.balance) > 0.009
+		  AND (r.status = 'Checked Out'
+		       -- a group everybody left, or never came to: its bill, and the fees nobody paid
+		       OR (r.status IN ('Cancelled', 'No Show') AND IFNULL(r.group_booking, '') != ''
+		           AND NOT EXISTS (
+		               SELECT 1 FROM `tabReservation` o WHERE o.group_booking = r.group_booking
+		                 AND o.status IN ('Held', 'Pending Payment', 'Confirmed', 'Checked In'))))
 		ORDER BY r.check_out_date DESC
 		""", {"p": property}, as_dict=True)
 	items = [{
@@ -891,15 +952,16 @@ def check_anomalies(property: str, bd: str) -> dict:
 
 
 def run_checks(property: str, business_date: str | None = None,
-               run_at=None) -> list[dict]:
-	"""Every pre-check for the business date, in checklist order."""
+               run_at=None, by_hand: bool = True) -> list[dict]:
+	"""Every pre-check for the business date, in checklist order. `by_hand`
+	False is the audit the scheduler (or an internal call) runs."""
 	from kamra.business_date import ensure_business_date
 	bd = str(getdate(business_date or ensure_business_date(property)))
 	return [
 		check_open_tills(property, bd),
 		check_open_pos_bills(property, bd),
 		check_departures_due(property, bd),
-		check_arrivals_pending(property, bd, run_at),
+		check_arrivals_pending(property, bd, run_at, by_hand),
 		check_rate_variance(property, bd),
 		check_zero_rate(property, bd),
 		check_pos_room_postings(property, bd),
@@ -1263,7 +1325,7 @@ def record_run(property: str, trigger: str, fn):
 		           "Skipped" if refused else "Failed", msg, started)
 		if not refused and trigger == "Scheduled":
 			name = frappe.db.get_value("Property", property, "property_name") or property
-			alert_staff(property, ("Hotel Admin",), f"Night audit failed - {name}",
+			alert_staff(property, ("Hotel Admin",), _("Night audit failed - {0}").format(name),
 			            f"{name}: the scheduled night audit failed: {msg}")
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the failure log must survive the caller's rollback
 		raise
@@ -1396,7 +1458,7 @@ def hold_and_alert(property: str, bd: str, blockers: list[dict]) -> dict:
 	try:
 		name = frappe.db.get_value("Property", property, "property_name") or property
 		alert_staff(property, ("Hotel Admin", "Finance"),
-		            f"Night audit held - {name}", f"{name}: {msg}")
+		            _("Night audit held - {0}").format(name), f"{name}: {msg}")
 	except Exception:
 		frappe.log_error(title=f"Night audit hold alert failed: {property}",
 		                 message=frappe.get_traceback(with_context=False))
@@ -1445,10 +1507,13 @@ def _in_house(property: str, bd: str) -> list[dict]:
 
 
 def _movement(property: str, field: str, bd: str) -> list[dict]:
+	"""Who arrives or leaves on the date. Not a booking that never came to be
+	one (cancelled, waiting for its payment); no-shows have their own list."""
+	from kamra import reports
 	rows = frappe.get_all(
 		"Reservation",
 		filters={"property": property, field: bd,
-		         "status": ("not in", ("Waitlist", "Inquiry", "Quoted"))},
+		         "status": ("in", reports.ARRIVAL_STATUSES)},
 		fields=["name", "guest_name", "room", "room_type", "status",
 		        "check_in_date", "check_out_date", "source", "channel"],
 		order_by="name asc", limit_page_length=MAX_ITEMS)
@@ -1535,7 +1600,7 @@ def build_pack(property: str, bd: str, *, checks: list[dict],
 	         lambda: {**reports._day_stats(property, bd, total_rooms),
 	                  "total_rooms": total_rooms})
 	_section(pack, "manager_flash",
-	         lambda: _raw(reports.manager_flash)(property, bd))
+	         lambda: reports.flash(property, bd, closing=True))
 	from kamra import audit_report
 	_section(pack, "audit_report", lambda: audit_report.build(property, bd))
 	_section(pack, "revenue_by_transaction_code",
@@ -1896,6 +1961,7 @@ def eod_acknowledge(property: str, key: str, reason: str):
 	if check["severity"] != "block" or not check["count"]:
 		frappe.throw(_("{0} is not blocking the audit - nothing to "
 		               "acknowledge.").format(check["title"]))
+	require_early_close(check, bd)
 	draft = _draft(property, bd, create=True)
 	doc = frappe.get_doc("Night Audit Run", draft)
 	acks = [a for a in _loads(doc.acknowledgements, []) if a["key"] != key]
@@ -1945,7 +2011,7 @@ def no_show_preview(reservation: str):
 	from kamra import no_show
 	from kamra.folio import fee_total, policy_fee, stay_lines
 	res, _bd = _no_show_target(reservation)
-	pol = no_show.policy(res.property)
+	pol = no_show.policy_for(res, no_show.policy(res.property))
 	d = no_show.fee_decision(res, pol)
 	fee = flt(policy_fee(res, pol.charge), 2) if d.fee == "charge" else 0.0
 	charged = fee_total(res, pol.charge) if d.fee == "charge" else 0.0
@@ -1983,7 +2049,7 @@ def eod_mark_no_show(reservation: str, reason: str | None = None):
 	from kamra.folio import apply_no_show
 	from kamra.savings import log_action
 	res, bd = _no_show_target(reservation)
-	pol = no_show.policy(res.property)
+	pol = no_show.policy_for(res, no_show.policy(res.property))
 	ns = apply_no_show(res, pol, no_show.fee_decision(res, pol), bd)
 	ns["credit_default"] = _credit_default(res.property)
 	log_action("no_show", "Reservation", res.name, res.property,
@@ -2046,10 +2112,8 @@ def eod_overview():
 		tills = check_open_tills(p.name, bd)
 		pos = check_open_pos_bills(p.name, bd)
 		deps = check_departures_due(p.name, bd)
-		arrivals = frappe.db.count("Reservation", {
-			"property": p.name, "status": "Confirmed",
-			"check_in_date": ("<=", bd)})
-		blockers = open_blockers([tills, pos, deps])
+		arrivals = check_arrivals_pending(p.name, bd)
+		blockers = open_blockers([tills, pos, deps, arrivals])
 		draft = frappe.db.get_value(
 			"Night Audit Run", {"property": p.name, "business_date": bd,
 			                    "status": "Draft"}, ["name", "eod_step"],
@@ -2064,7 +2128,7 @@ def eod_overview():
 			"property": p.name, "property_name": p.property_name or p.name,
 			"business_date": bd, "property_now": str(now)[:16],
 			"next_auto_run": next_auto_run(p.name, bd, now),
-			"arrivals_pending": arrivals,
+			"arrivals_pending": arrivals["count"],
 			"departures_pending": deps["count"],
 			"open_cashiers": tills["count"],
 			"open_pos_bills": pos["count"],

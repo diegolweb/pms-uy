@@ -108,7 +108,8 @@ APROBADOS = tuple(FUENTES)  # todos: con D-HR-48 ya no hay lista de los que espe
 # (`free_cancel_days`, `cancellation_fee`, `no_show_charge`), sin cifras fijas: `{dias}` es «5 días» o «1 día» (`dias` o `dia`, el singular). Los de
 # CANCELACION_DE_LA_WEB, con 7 días y «Full Stay», son literales de la Sección 1 de web/content/{es,pt,en}/condiciones.md
 # (el titular h2 «Cancelación» y sus dos textos; la guarda es kamra_uy/tests/unit/test_correo_cancelacion.py); los
-# demás son los otros valores de Kamra, nuevos del correo. Todos aprobados con D-HR-48.
+# demás son los otros valores de Kamra, nuevos del correo. Todos aprobados con D-HR-48; `fuera_de_plazo`, con D-HR-133 (HR-468): es el
+# `resumen.fuera-de-plazo` de web/content/{es,pt,en}/reservar.md.
 CANCELACION_DE_LA_WEB = ("titulo", "gratis_hasta", "despues_full_stay", "no_show_full_stay")
 
 CANCELACION = {
@@ -120,6 +121,8 @@ CANCELACION = {
 		"gratis_hasta_la_llegada": "Puedes cancelar sin costo hasta el día de la llegada: te devolvemos el total.",
 		"despues_full_stay": "Si cancelas después, se cobra el 100% de la estadía y no hay devolución.",
 		"despues_first_night": "Si cancelas después, se cobra la primera noche.",
+		"fuera_de_plazo": "Faltan menos de {dias} para tu llegada: si cancelas, se cobra el 100% de la estadía y no hay "
+		                  "devolución.",
 		"no_reembolsable": "Esta reserva no es reembolsable: si cancelas, se cobra el 100% de la estadía y no hay "
 		                   "devolución.",
 		"no_show_full_stay": "Si no llegas y no nos avisas, se cobra el 100% de la estadía y no hay devolución.",
@@ -145,6 +148,8 @@ CANCELACION = {
 		"gratis_hasta_la_llegada": "Você pode cancelar sem custo até o dia da chegada: devolvemos o valor total.",
 		"despues_full_stay": "Se cancelar depois, é cobrado 100% da estadia e não há devolução.",
 		"despues_first_night": "Se cancelar depois, é cobrada a primeira noite.",
+		"fuera_de_plazo": "Faltam menos de {dias} para a sua chegada: se cancelar, é cobrado 100% da estadia e não há "
+		                  "devolução.",
 		"no_reembolsable": "Esta reserva não é reembolsável: se cancelar, é cobrado 100% da estadia e não há "
 		                   "devolução.",
 		"no_show_full_stay": "Se você não chegar e não nos avisar, é cobrado 100% da estadia e não há devolução.",
@@ -169,6 +174,8 @@ CANCELACION = {
 		"gratis_hasta_la_llegada": "You can cancel free of charge until the day of arrival: we refund the full amount.",
 		"despues_full_stay": "If you cancel later, 100% of the stay is charged and there is no refund.",
 		"despues_first_night": "If you cancel later, the first night is charged.",
+		"fuera_de_plazo": "Your arrival is less than {dias} away: if you cancel, 100% of the stay is charged and there is "
+		                  "no refund.",
 		"no_reembolsable": "This booking is non-refundable: if you cancel, 100% of the stay is charged and there is "
 		                   "no refund.",
 		"no_show_full_stay": "If you do not arrive and do not let us know, 100% of the stay is charged and there is no "
@@ -215,13 +222,13 @@ CODIGOS_TIPO = {"doble-camas-separadas": ("DOBLE", "TWN"), "doble-matrimonial": 
                 "triple": ("TRIPLE",), "apartamento": ("APARTAMENTO",)}
 
 # HR-374, los textos NUEVOS de los correos al huésped (el fundador, 26-11, pidió la confirmación de las reservas que carga
-# recepción y el aviso de cancelación; y el texto del enlace de WhatsApp del pie en su idioma, que la web solo tiene en
-# español). Son BORRADORES para su tanda de OK (D-HR-44): mientras BORRADORES_OK sea False no sale ninguno (ni esos dos
-# correos, ni el texto de WhatsApp en pt y en, que sigue el de la web). Con su OK, el hub pone BORRADORES_OK = True.
+# recepción y el aviso de cancelación; y el texto del enlace de WhatsApp del pie en su idioma, el mismo
+# que en la web: D-HR-130). Fueron BORRADORES para su tanda de OK (D-HR-44): con BORRADORES_OK en False no sale ninguno (ni
+# esos dos correos, ni el texto de WhatsApp en pt y en: el enlace queda en español). Con su OK, el hub lo puso en True.
 BORRADORES_OK = True
 BORRADORES = {
 	"es": {
-		"whatsapp": "¡Hola! Para solicitar una reserva:",  # el de la web (inicio.md), aprobado: no es borrador en es
+		"whatsapp": "¡Hola! Me gustaría hacer una reserva:",  # los tres, los de la web (el pie), aprobados: D-HR-130
 		"intro_recepcion": "Tu reserva está confirmada. Estos son los datos de tu estadía.",
 		"asunto_cancelada": "Tu reserva en {hotel} está cancelada",
 		"cancelada": "Reserva cancelada",
@@ -232,7 +239,7 @@ BORRADORES = {
 		"despedida_cancelada": "Esperamos verte pronto en {hotel}.",
 	},
 	"pt": {
-		"whatsapp": "Olá! Para solicitar uma reserva:",
+		"whatsapp": "Olá! Gostaria de fazer uma reserva:",
 		"intro_recepcion": "A sua reserva está confirmada. Estes são os dados da sua estadia.",
 		"asunto_cancelada": "Sua reserva no {hotel} está cancelada",
 		"cancelada": "Reserva cancelada",
@@ -243,7 +250,7 @@ BORRADORES = {
 		"despedida_cancelada": "Esperamos ver você em breve no {hotel}.",
 	},
 	"en": {
-		"whatsapp": "Hello! To request a booking:",
+		"whatsapp": "Hello! I'd like to make a booking:",
 		"intro_recepcion": "Your booking is confirmed. Here are the details of your stay.",
 		"asunto_cancelada": "Your booking at {hotel} has been cancelled",
 		"cancelada": "Booking cancelled",
@@ -515,4 +522,25 @@ SOLTADA = {
 	      "Se ainda quiser vir, faça uma nova reserva no nosso site ou responda a este e-mail.",
 	"en": "Mercado Pago did not approve your payment in time and your booking was cancelled. That payment was voided.\n\n"
 	      "If you still want to come, make a new booking on our website or reply to this email.",
+}
+
+
+# --- HR-454: la campana y la copia al hotel (solo en español: los lee recepción) ------------------------------------------
+BELL_CORREO_NO_VALIDO = "El correo de {huesped} no vale y no le llegó el de su reserva: corrígelo en su ficha y avísale."
+RETENIDA = {
+	"asunto": "Nueva Reserva sin confirmar",
+	"titulo": "Reserva sin confirmar",
+	"sin_habitacion": "No hay habitación para esta reserva. Búscale una en «Solicitudes de reserva», o arréglalo con la "
+	                  "plataforma.",
+	"por_revisar": "Revísala en «Solicitudes de reserva» antes de confirmarla.",
+}
+
+# --- HR-466: la «Reserva Modificada» del hotel, cuando la cambia una plataforma (solo en español: la lee recepción) ----------
+MODIFICADA = {
+	"asunto": "Reserva Modificada",
+	"titulo": "Reserva modificada",
+	"frase": "{canal} la cambió el {fecha} a las {hora} (hora de Uruguay).",
+	"antes": "Antes",
+	"ahora": "Ahora",
+	"queda": "Cómo queda",
 }

@@ -153,6 +153,8 @@ class DashboardRolesTestCase(AuditTestCase):
 		from frappe.utils import date_diff
 
 		from kamra.tests.audit_fixtures import guest_folio
+		# the 12th is closed: month and year count up to the last closed day
+		frappe.db.set_value("Property", PROP_A, "business_date", "2031-03-13")
 		res = make_reservation(PROP_A, self.rt, "2031-03-11", "2031-03-14",
 		                       status="Checked In", room=self.room)
 		folio = guest_folio(res.name)

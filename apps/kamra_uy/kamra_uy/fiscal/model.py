@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from kamra_uy.fiscal import texts
@@ -195,6 +195,7 @@ ISO3 = {"URY": "UY", "ARG": "AR", "BRA": "BR", "CHL": "CL", "PRY": "PY", "BOL": 
 
 # el gentilicio, sin mirar mayúsculas: lo tecleado fuera de la lista lo guarda Kamra tal cual
 DEMONYM_CODES = {demonym.casefold(): code for demonym, code in DEMONYMS.items()}
+DEMONYM_OF = {code: demonym for demonym, code in DEMONYMS.items()}  # al revés: la nacionalidad del país del documento
 
 
 def nationality_code(value: str | None, home_demonym: str, codes: set[str], names: dict[str, str]) -> str | None:
@@ -280,7 +281,9 @@ def _source(line: dict, invoiced: Decimal) -> Decimal:
 def coverage(originals: list[dict], credits: list[dict]) -> list[dict]:
 	"""Lo que sigue cubierto de cada línea de los CFE originales, descontadas sus notas de crédito (una sin líneas es
 	total). Cada entrada: {row, line_id, rate, amount}, con `amount` en la moneda de la reserva (la que se concilia);
-	si el CFE va en otra moneda (HR-316), también `invoice_amount`, lo que queda en la del CFE."""
+	si el CFE va en otra moneda (HR-316), también `invoice_amount`, lo que queda en la del CFE. Las líneas de un
+	descuento van en negativo: lo cubierto es el neto (HR-448), y de un CFE del que ya se devolvió el neto de una tasa no
+	queda nada de esa tasa."""
 	left: dict[tuple[str, str], list[Decimal]] = {}
 	meta: dict[tuple[str, str], str] = {}
 	for o in originals:
@@ -301,9 +304,13 @@ def coverage(originals: list[dict], credits: list[dict]) -> list[dict]:
 				given = dec(ln.get("amount"))
 				left[key][0] -= _source(ln, given)
 				left[key][1] -= given
+	net: dict[tuple[str, str], Decimal] = {}
+	for k, (source, _invoiced) in left.items():
+		of = (k[0], _rate_key(meta[k]))
+		net[of] = net.get(of, Decimal(0)) + source
 	out = []
 	for k, (source, invoiced) in left.items():
-		if source <= TOLERANCE:
+		if abs(source) <= TOLERANCE or net[(k[0], _rate_key(meta[k]))] <= TOLERANCE:
 			continue
 		entry = {"row": k[0], "line_id": k[1], "rate": meta[k], "amount": money(source)}
 		if money(invoiced) != money(source):
@@ -336,11 +343,37 @@ def _cfe_line(line_id: str, description: str, amount, src: dict) -> dict:
 	return out
 
 
-def reconcile(desired: list[dict], covered: list[dict]) -> dict:
+def _gross(net: Decimal, rate: str) -> Decimal:
+	"""El neto con su IVA redondeado al céntimo, como core lo pone en un CFE (computeTotals: el IVA de cada tasa, una
+	vez por comprobante)."""
+	return net + dec(money(net * dec(rate) / 100))
+
+
+def _credit_keeps_the_cent(want_total: Decimal, have: list[dict], credited: dict[str, Decimal], rate: str) -> bool:
+	"""Si lo que queda facturado a una tasa tras devolver `credited` ({fila: neto}) es, con su IVA, lo que la cuenta
+	cobra por `want_total`. El IVA se redondea en cada comprobante: el de la factura menos el de la nota de crédito puede
+	dar un céntimo menos o más que el del neto que queda (290,00 − 193,34 = 96,66, y la cuenta cobra 96,67)."""
+	net: dict[str, Decimal] = {}
+	for ln in have:
+		net[ln["row"]] = net.get(ln["row"], Decimal(0)) + dec(ln["amount"])
+	left = sum((_gross(n, rate) for n in net.values()), Decimal(0)) - sum(
+		(_gross(c, rate) for c in credited.values()), Decimal(0))
+	return abs(left - _gross(want_total, rate)) < TOLERANCE
+
+
+def reconcile(desired: list[dict], covered: list[dict], reissue: bool = False) -> dict:
 	"""{"supplement": líneas para un CFE nuevo, "credits": [{row, lines: [{line_id, amount}]}] para notas de crédito}.
 
-	Tasa a tasa: sin nada cubierto, la estancia va línea a línea; con algo cubierto, la diferencia va en una línea de
-	ajuste o se devuelve desde las últimas líneas cubiertas hacia atrás. Menos de medio centavo no cuenta."""
+	Tasa a tasa: sin nada cubierto, la estancia va línea a línea; con algo cubierto, lo que no es de la estancia y
+	ningún CFE cubre (un consumo cargado en la cuenta, HR-448d) va con su texto, y el resto de la diferencia, en una línea
+	de ajuste o se devuelve desde las últimas líneas cubiertas hacia atrás, nunca de una línea de descuento ni más que el
+	neto de su CFE. Menos de medio centavo no cuenta.
+
+	`reissue` (las notas de crédito se emiten, HR-448e): si lo devuelto dejaría facturado un céntimo más o menos que lo
+	que la cuenta cobra (el IVA redondeado en cada CFE), se devuelve entero lo cubierto a esa tasa y lo que debe quedar
+	sale otra vez línea a línea, con su IVA redondeado una sola vez, como la cuenta. No con un descuento ni en otra
+	moneda: ahí, como antes."""
+	billed = {ln["line_id"] for ln in covered}
 	rates: list[str] = []
 	for ln in [*desired, *covered]:
 		key = _rate_key(ln["rate"])
@@ -356,17 +389,63 @@ def reconcile(desired: list[dict], covered: list[dict]) -> dict:
 		diff = want_total - have_total
 		if abs(have_total) <= TOLERANCE:
 			supplement += [_cfe_line(ln["line_id"], ln.get("description"), ln["amount"], ln) for ln in want]
-		elif diff > TOLERANCE:
+			continue
+		extras = [ln for ln in want if ln.get("kind") not in (None, "room") and ln["line_id"] not in billed
+		          and dec(ln["amount"]) > TOLERANCE]
+		supplement += [_cfe_line(ln["line_id"], ln.get("description"), ln["amount"], ln) for ln in extras]
+		diff -= sum((dec(ln["amount"]) for ln in extras), Decimal(0))
+		if diff > TOLERANCE:
 			supplement.append(_cfe_line(f"adj-{key}-{len(supplement) + 1}", ADJUSTMENT_TEXT, diff, want[0]))
 		elif diff < -TOLERANCE:
 			owed = -diff
+			net: dict[str, Decimal] = {}
+			invoiced: dict[str, Decimal] = {}
+			for ln in have:
+				net[ln["row"]] = net.get(ln["row"], Decimal(0)) + dec(ln["amount"])
+				invoiced[ln["row"]] = invoiced.get(ln["row"], Decimal(0)) + dec(ln.get("invoice_amount") or ln["amount"])
+			discounted = {ln["row"] for ln in have if dec(ln["amount"]) < 0}
+			mine: dict[str, list[dict]] = {}
+			credited: dict[str, Decimal] = {}
 			for ln in reversed(have):
-				if owed <= TOLERANCE:
-					break
-				take = min(owed, dec(ln["amount"]))
-				credit_lines.setdefault(ln["row"], []).append(_credit_line(ln, take))
-				owed -= take
+				row = ln["row"]
+				take = min(owed, dec(ln["amount"]), net[row])
+				if take <= TOLERANCE:
+					continue
+				line = _credit_line(ln, take)
+				owed, net[row] = owed - take, net[row] - take
+				credited[row] = credited.get(row, Decimal(0)) + take
+				if row in discounted and "source_amount" in line and net[row] <= TOLERANCE:
+					# en otra moneda, el neto entero: lo que quedaba en la del CFE, sin el céntimo de la conversión
+					line["amount"] = money(min(invoiced[row], dec(ln["invoice_amount"])))
+				invoiced[row] -= dec(line["amount"])
+				mine.setdefault(row, []).append(line)
+			if reissue and not discounted and not any(ln.get("invoice_amount") for ln in have) \
+					and not _credit_keeps_the_cent(want_total, have, credited, want[0]["rate"] if want else key):
+				mine = {}
+				for ln in have:
+					mine.setdefault(ln["row"], []).append({"line_id": ln["line_id"], "amount": ln["amount"]})
+				supplement += [_cfe_line(ln["line_id"], ln.get("description"), ln["amount"], ln)
+				               for ln in want if ln not in extras]
+			for row, lines in mine.items():
+				credit_lines.setdefault(row, []).extend(lines)
 	return {"supplement": supplement, "credits": [{"row": row, "lines": lines} for row, lines in credit_lines.items()]}
+
+
+def charge_text(charge_type: str | None, description: str | None, day: str, posted_by_kamra: bool) -> str:
+	"""Cómo se llama en el comprobante un cargo de la cuenta: en español y con su fecha, igual que la estancia del
+	check-in (HR-460). Kamra describe en inglés lo que carga él («Room 129 · TRIPLE»); lo que escribió recepción va como lo
+	escribió."""
+	shown, written = _day_text(day), (description or "").strip()
+	if charge_type == "Rate Adjustment" and (posted_by_kamra or not written):
+		return texts.ADJUSTED_NIGHT.format(date=shown)
+	if charge_type == "Room" and (posted_by_kamra or not written or re.match(r"Room \S* · ", written)):
+		parts = written.split(" · ")
+		return texts.NIGHT.format(date=shown, room_type=parts[1] if len(parts) > 1 else "").rstrip(" ·")
+	if charge_type in ("Extra Guests", "Meal Plan"):
+		return (texts.EXTRA_GUESTS if charge_type == "Extra Guests" else texts.MEAL_PLAN).format(date=shown)
+	if posted_by_kamra or not written or written == charge_type:
+		written = texts.CHARGES.get(charge_type or "", written or ADJUSTMENT_TEXT)
+	return texts.WITH_DATE.format(what=written, date=shown)
 
 
 # ── petición de CFE ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -391,6 +470,16 @@ def buyer(name: str | None, doc: dict | None, rut: str | None = None) -> dict:
 	if doc:
 		out.update(country=doc["country"], doc_type=doc["doc_type"], doc_number=doc["doc_number"])
 	return out
+
+
+def other_buyer(was: dict, now: dict) -> bool:
+	"""Si un comprobante que salió a `was` no vale para `now`: entre el huésped y una empresa con RUT, entre dos RUT, o con
+	otro documento del huésped (HR-447, HR-460). Al huésped sin documento, en cualquiera de los dos, vale."""
+	if "rut" in (was.get("type"), now.get("type")):
+		return bool(was) and (was.get("type"), was.get("rut")) != (now.get("type"), now.get("rut"))
+	if not was.get("doc_number") or not now.get("doc_number"):
+		return False
+	return any(was.get(k) != now.get(k) for k in ("doc_type", "country", "doc_number"))
 
 
 def cfe_request(property_code: str, folio: str, reference_number: str, buyer_block: dict, currency: str, fx: str,
@@ -738,10 +827,12 @@ def desk_block(rows: list[dict], tasks: list[dict], pending_url: str) -> dict | 
 		state = "pending"
 	else:
 		state = "issued"
+	# una tarea parada no se reintenta sola (HR-460)
+	stopped = any(t.get("status") == "Needs attention" for t in tasks)
 	return {
 		"title": DESK_TITLE,
 		"state": state,
-		"text": STATUS_TEXTS["pending"] if not documents and not residence else "",
+		"text": "" if residence else NEEDS_ATTENTION if stopped else STATUS_TEXTS["pending"] if not documents else "",
 		"notice": residence,
 		"documents": documents,
 		"link": None if state == "issued" else {"label": PENDING_PAGE, "url": pending_url},
@@ -768,6 +859,45 @@ def is_pending(row: dict) -> bool:
 	return row.get("status") == "Sent" and row.get("core_status") in ("queued", "contingency")
 
 
+def by_hand(row: dict) -> bool:
+	"""Si el número de un CFE lo registró una persona (portal o papel): es el que se puede corregir (HR-460)."""
+	return row.get("status") == "Sent" and row.get("core_status") == "issued" and row.get("issued_via") in MANUAL_VIAS
+
+
+def credited_lines(note_lines: list[dict] | None, original_lines: list[dict]) -> list[dict]:
+	"""Lo que hay que escribir en la nota de crédito, línea a línea: el concepto y la tasa, los de su factura, y lo que se
+	devuelve (HR-460). Sin líneas, la nota es por la factura entera."""
+	by_id = {ln["line_id"]: ln for ln in original_lines}
+	if note_lines is None:
+		note_lines = [{"line_id": ln["line_id"], "amount": money(dec(ln.get("unit_amount")) * dec(ln.get("quantity") or 1))}
+		              for ln in original_lines]
+	return [{"description": by_id.get(ln["line_id"], {}).get("description") or ADJUSTMENT_TEXT, "amount": ln.get("amount"),
+	         "rate": by_id.get(ln["line_id"], {}).get("rate")} for ln in note_lines]
+
+
+def corrects(original: dict) -> str:
+	"""Qué factura corrige una nota de crédito, como se escribe en el portal: su tipo, serie, número y fecha; si aún no se
+	registró, que hay que hacerla antes."""
+	title = TYPE_TITLES.get(original.get("cfe_type") or "", texts.TYPE_PENDING)
+	if not (original.get("core_status") == "issued" and original.get("number")):
+		return texts.CORRECTS_PENDING.format(title=title, reference=original.get("reference_number") or "")
+	number = f"{original.get('serie') or ''}-{original['number']}"
+	if not original.get("issued_at"):
+		return texts.CORRECTS.format(title=title, number=number)
+	return texts.CORRECTS_OF.format(title=title, number=number, date=_montevideo(original["issued_at"]).strftime("%d-%m-%Y"))
+
+
+def _montevideo(value) -> datetime:
+	"""La hora de Montevideo de un instante de core."""
+	at = _instant(str(value))
+	return at if at.tzinfo is None else at.astimezone(timezone(timedelta(hours=-3)))
+
+
+def issued_local(value) -> str:
+	"""Un instante de core como lo escribe recepción en /facturas (hora de Montevideo, `datetime-local`)."""
+	return _montevideo(value).strftime("%Y-%m-%dT%H:%M") if value else ""
+
+
 def type_codes(cfe_type: str | None) -> list[int]:
 	"""Los códigos con que se puede registrar a mano un CFE de ese tipo; sin tipo (aún no lo eligió core), todos."""
 	if cfe_type in TYPE_CODES:
@@ -776,7 +906,7 @@ def type_codes(cfe_type: str | None) -> list[int]:
 
 
 def manual_issue(cfe_type: str | None, via: str, type_code, serie: str, number: str, issued_at: str,
-                 note: str | None = None) -> dict:
+                 note: str | None = None, correction_reason: str | None = None) -> dict:
 	"""El cuerpo de manual-issue (recordManualCfe) con lo que recepción copia del portal o del papel, comprobado antes
 	de mandarlo: ValueError con el motivo, en el español de recepción."""
 	if via not in MANUAL_VIAS:
@@ -806,4 +936,6 @@ def manual_issue(cfe_type: str | None, via: str, type_code, serie: str, number: 
 	body = {"via": via, "type_code": code, "serie": serie, "number": str(int(number)), "issued_at": issued}
 	if (note or "").strip():
 		body["note"] = note.strip()[:500]
+	if (correction_reason or "").strip():
+		body["correction_reason"] = correction_reason.strip()[:500]
 	return body

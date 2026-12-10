@@ -21,6 +21,24 @@ const inputCls =
 const isVideo = (u: string) =>
   /\.(mp4|mov|webm|m4v|3gp|avi)$/i.test((u ?? "").trim())
 
+/** As kamra.settings asks it (BOOKING_OFF). */
+const BOOKING_OFF =
+  "This also turns off the hotel's website: nobody can book online until it is on again. Turn it off?"
+
+/** The gallery and the FAQ without their empty rows, as they are saved. */
+function withoutBlanks(doc: Doc): Doc {
+  const out = { ...doc }
+  if (out.gallery)
+    out.gallery = out.gallery
+      .filter((g: any) => g.url?.trim())
+      .map((g: any) => ({ url: g.url.trim(), caption: g.caption || null }))
+  if (out.faqs)
+    out.faqs = out.faqs
+      .filter((f: any) => f.question?.trim() && f.answer?.trim())
+      .map((f: any) => ({ question: f.question.trim(), answer: f.answer.trim() }))
+  return out
+}
+
 export default function BookingEngine() {
   useUILanguage()
   const offered = useOfferedLanguages()
@@ -28,12 +46,17 @@ export default function BookingEngine() {
   const { section = "profile" } = useParams()
 
   const [doc, setDoc] = useState<Doc | null>(null)
+  // as the server has it, to tell what was changed here
+  const [loaded, setLoaded] = useState<Doc | null>(null)
   const [busy, setBusy] = useState(false)
   const [state, setState] = useState<"idle" | "saved" | string>("idle")
 
   const load = useCallback(() => {
     frappeFetch<{ data: Doc }>(`/api/resource/Property/${encodeURIComponent(property)}`)
-      .then((r) => setDoc(r.data))
+      .then((r) => {
+        setDoc(r.data)
+        setLoaded(r.data)
+      })
       .catch((e) => setState(serverError(e)))
   }, [property])
 
@@ -42,77 +65,20 @@ export default function BookingEngine() {
   if (!doc)
     return <p className="py-20 text-center text-zinc-400">{translate("Loading Booking Engine Settings…")}</p>
 
+  const now = withoutBlanks(doc)
+  const was = withoutBlanks(loaded ?? {})
+  const changes = Object.fromEntries(
+    Object.entries(now).filter(([k, v]) => JSON.stringify(v ?? "") !== JSON.stringify(was[k] ?? "")),
+  )
+  const dirty = Object.keys(changes).length > 0
+
   async function save() {
+    if (changes.booking_engine_enabled === 0 && !confirm(translate(BOOKING_OFF))) return
     setBusy(true)
     setState("idle")
     try {
-      // Only send fields this screen edits - spreading the full Property
-      // doc caused TimestampMismatch / silent failures when uploads had
-      // already bumped related File rows or another tab saved.
-      const cleanGallery = (doc?.gallery || [])
-        .filter((g: any) => g.url?.trim())
-        .map((g: any) => ({
-          url: g.url.trim(),
-          caption: g.caption || null,
-        }))
-
-      const cleanFaqs = (doc?.faqs || [])
-        .filter((f: any) => f.question?.trim() && f.answer?.trim())
-        .map((f: any) => ({
-          question: f.question.trim(),
-          answer: f.answer.trim(),
-        }))
-
-      const payload: Record<string, unknown> = {
-        property_name: doc?.property_name,
-        legal_name: doc?.legal_name,
-        showcase_description: doc?.showcase_description,
-        phone: doc?.phone,
-        email: doc?.email,
-        website: doc?.website,
-        address_line: doc?.address_line,
-        city: doc?.city,
-        state: doc?.state,
-        pincode: doc?.pincode,
-        country: doc?.country,
-        star_category: doc?.star_category,
-        google_reviews_url: doc?.google_reviews_url,
-        tripadvisor_url: doc?.tripadvisor_url,
-        property_amenities: doc?.property_amenities,
-        logo_url: doc?.logo_url || null,
-        hero_image: doc?.hero_image || null,
-        brand_accent: doc?.brand_accent,
-        og_image: doc?.og_image || null,
-        page_slug: doc?.page_slug,
-        meta_title: doc?.meta_title,
-        meta_description: doc?.meta_description,
-        booking_language: offered.some((l) => l.code === (doc?.booking_language ?? ""))
-          ? (doc?.booking_language || "")
-          : "",
-        house_rules: doc?.house_rules,
-        pets_policy: doc?.pets_policy,
-        children_policy: doc?.children_policy,
-        extra_bed_policy: doc?.extra_bed_policy,
-        driving_directions: doc?.driving_directions,
-        latitude: doc?.latitude,
-        longitude: doc?.longitude,
-        booking_engine_enabled: doc?.booking_engine_enabled,
-        booking_payment_mode: doc?.booking_payment_mode,
-        advance_percent: doc?.advance_percent,
-        registration_fee: doc?.registration_fee,
-        booking_mode: doc?.booking_mode,
-        minimum_nights: doc?.minimum_nights,
-        free_cancel_days: doc?.free_cancel_days,
-        cancellation_fee: doc?.cancellation_fee,
-        cleaning_fee: doc?.cleaning_fee,
-        security_deposit_amount: doc?.security_deposit_amount,
-        checkin_time: doc?.checkin_time,
-        checkout_time: doc?.checkout_time,
-        gallery: cleanGallery,
-        faqs: cleanFaqs,
-      }
-
-      await updateResource("Property", property, payload)
+      // only what was changed here: what someone else saved meanwhile stays
+      await updateResource("Property", property, changes)
       setState("saved")
       load()
     } catch (e) {
@@ -126,21 +92,9 @@ export default function BookingEngine() {
     setBusy(true)
     setState("idle")
     try {
-      const merged = { ...doc!, ...patch }
-      const cleanGallery = (merged.gallery || [])
-        .filter((g: any) => g.url?.trim())
-        .map((g: any) => ({
-          url: g.url.trim(),
-          caption: g.caption || null,
-        }))
-      await updateResource("Property", property, {
-        logo_url: merged.logo_url || null,
-        hero_image: merged.hero_image || null,
-        brand_accent: merged.brand_accent,
-        og_image: merged.og_image || null,
-        gallery: cleanGallery,
-      })
-      setDoc(merged)
+      await updateResource("Property", property, withoutBlanks(patch))
+      setDoc((d) => ({ ...d!, ...patch }))
+      setLoaded((d) => ({ ...d!, ...patch }))
       setState("saved")
     } catch (e) {
       setState(serverError(e))
@@ -212,8 +166,9 @@ export default function BookingEngine() {
                       <input
                         className={inputCls}
                         value={doc.property_name ?? ""}
-                        onChange={(e) => updateField("property_name", e.target.value)}
+                        disabled
                       />
+                      <span className="mt-1 block text-xs text-zinc-500">{translate("It is changed in Settings → Property.")}</span>
                     </label>
                     <label className="block">
                       <span className="mb-1 block text-sm font-medium text-zinc-600">{translate("Legal Name")}</span>
@@ -625,6 +580,7 @@ export default function BookingEngine() {
                         value={doc.free_cancel_days ?? 0}
                         onChange={(e) => updateField("free_cancel_days", Number(e.target.value))}
                       />
+                      <span className="mt-1 block text-xs text-zinc-500">{translate("This is for new bookings: the ones already sold keep theirs. The website's terms and what the assistant knows have their own texts: change them too.")}</span>
                     </label>
                     <label className="block">
                       <span className="mb-1 block text-sm font-medium text-zinc-600">{translate("Late cancellation fee basis")}</span>
@@ -852,7 +808,7 @@ export default function BookingEngine() {
           {state !== "idle" && state !== "saved" && (
             <span className="text-sm font-medium text-rose-600">{translate(state)}</span>
           )}
-          <Button disabled={busy} onClick={save} className="px-6 py-2">
+          <Button disabled={busy || !dirty} onClick={save} className="px-6 py-2">
             {busy ? translate("Saving…") : translate("Save Changes")}
           </Button>
         </CardContent>

@@ -14,9 +14,10 @@ El token viaja solo en el fragmento de la dirección (`#t=`, el navegador no lo 
 POST; nunca en una consulta ni en un log.
 
 Los rechazos van en el orden de D-S418-3, el primero que aplique: `invalid` (forma o firma) · `replaced` (ningún folio
-tiene ese enlace: recepción mandó otro) · `annulled` (recepción lo anuló, HR-429) · `cancelled` · `closed` · `paid` ·
+tiene ese enlace: recepción mandó otro) · `annulled` (recepción lo anuló, HR-429) · `outdated` (se
+anuló porque la reserva cambió y queda algo por pagar, HR-456) · `cancelled` · `closed` · `paid` ·
 `payment_in_process` (ya hay un pago que Mercado Pago no resolvió, HR-444) · `expired` · `paid_since` · `changed` (el enlace
-pide más de lo que queda por pagar: la reserva cambió, HR-444) · `unavailable` (core no contesta). `invalid`, `replaced` y `annulled` no dan datos (HTTP 403);
+pide más de lo que queda por pagar: la reserva cambió, HR-444) · `unavailable` (core no contesta). `invalid`, `replaced`, `annulled` y `outdated` no dan datos (HTTP 403);
 los demás, sí.
 """
 
@@ -35,12 +36,12 @@ LANGUAGES = ("es", "pt", "en")
 DEFAULT_LANGUAGE = "es"
 # la forma que también exige la web (booking/pagar.ts): el UUID de core, hasta 12 cifras de céntimos y 32 hex
 TOKEN = re.compile(r"([0-9a-f-]{36})\.(\d{1,12})\.([0-9a-f]{32})")
-# los rechazos, en su orden; los tres primeros no enseñan nada de la reserva
-REFUSALS = ("invalid", "replaced", "annulled", "cancelled", "closed", "paid", "payment_in_process",
+# los rechazos, en su orden; los cuatro primeros no enseñan nada de la reserva
+REFUSALS = ("invalid", "replaced", "annulled", "outdated", "cancelled", "closed", "paid", "payment_in_process",
             "expired", "paid_since", "changed", "unavailable")
-FORBIDDEN = ("invalid", "replaced", "annulled")
+FORBIDDEN = ("invalid", "replaced", "annulled", "outdated")
 # los códigos que da la página, además de los del cobro con tarjeta (`payments.CARD_CODES`)
-PAGE_CODES = ("replaced", "annulled", "cancelled", "closed", "paid", "expired", "paid_since", "changed")
+PAGE_CODES = ("replaced", "annulled", "outdated", "cancelled", "closed", "paid", "expired", "paid_since", "changed")
 CANCELLED_STATUSES = ("Cancelled", "No Show")
 # un pago posterior se nota a partir de medio céntimo (lo que redondea un float de Frappe no cuenta)
 TOLERANCE = Decimal("0.005")

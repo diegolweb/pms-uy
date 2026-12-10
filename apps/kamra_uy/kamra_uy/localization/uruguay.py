@@ -55,6 +55,11 @@ from frappe.utils import getdate, nowdate
 from kamra_uy.pure import bcu, uy_tax, words_es
 
 DEFAULT_CURRENCY = "UYU"
+# HR-465: los impuestos por tramos de la India, que aquí no se leen nunca: no salen en «Configuración → Finanzas»
+UNUSED_SETTINGS = ("gst_mode", "gst_slab_threshold", "gst_rate_low", "gst_rate_high")
+# HR-465 (P-13 de D-HR-129): el hotel no tiene restaurante ni banquetes; nacen apagados. Los grupos van en Recepción. Lo
+# que una propiedad elija en «Configuración → Módulos» manda; lo ya guardado lo apaga el parche sin_restaurante_ni_banquetes
+MODULES_OFF = ("fnb", "events")
 # las monedas que más traen los huéspedes; Settings, Finance, Exchange rates las cambia. El peso va también: en una
 # propiedad en dólares es la moneda extranjera que más se cobra, y sin él la carga diaria no traía nunca su cambio
 # (HR-348; Kamra quita de la lista la moneda de la propiedad)
@@ -69,11 +74,16 @@ HOME_COUNTRY_ISO3 = "URY"
 # recepción pregunta por el país del DOCUMENTO del huésped, no por dónde vive (D-HR-74; kamra.localization
 # residence_basis): «¿El documento del huésped es de Uruguay?», «Documento extranjero» y «País del documento» (HR-361)
 RESIDENCE_BASIS = "document"
+# HR-460: el país del documento también se escribe en la ficha del huésped (la seña de quien canceló no pasa por el check-in)
+DOCUMENT_COUNTRY_FIELD = "uy_document_country"
 # «National ID» es la cédula de identidad uruguaya; DNI argentino y RG brasileño; Passport lo usa id_scan
 ID_TYPES = ["National ID", "DNI", "RG", "Passport", "Other"]
 PAYMENT_MODES = ["Cash", "Tarjeta local", "Tarjeta extranjera", "Bank Transfer"]
 # el origen de la tarjeta lo lee el motor de IVA al facturar; la caja las suma en su cajón de instantáneos
 INSTANT_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
+# y son las tarjetas: con una de ellas se cobra la tarjeta virtual de una plataforma, y lo cobrado ahí no se le devuelve al
+# huésped (HR-448e: la noche que añadió el hotel vuelve por el medio con que la pagó él)
+CARD_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
 
 # la pasarela de cobro en línea: Kamra pide el enlace y recibe los avisos a través del servicio de cobros (HR-30)
 PAYMENT_GATEWAYS = ["Mercado Pago"]
@@ -253,6 +263,12 @@ def quote_stay(quote: dict, res) -> dict:
 	return residence.quote_stay(quote, res)
 
 
+def price_by_document(reservation: str) -> None:
+	from kamra_uy.booking import residence
+
+	residence.by_document(reservation)
+
+
 def save_residence_country(guest: str, country: str) -> None:
 	from kamra_uy.booking import residence
 
@@ -263,6 +279,18 @@ def guest_document_changed(reservation: str) -> None:
 	from kamra_uy.fiscal import events
 
 	events.on_document_changed(reservation)
+
+
+def arriving_document_changed(reservation: str) -> None:
+	from kamra_uy.fiscal import events
+
+	events.on_arriving_document_changed(reservation)
+
+
+def stay_company_changed(reservation: str) -> None:
+	from kamra_uy.fiscal import events
+
+	events.on_stay_company_changed(reservation)
 
 
 # ── el CFE en el folio y /facturas desde el menú (HR-307) ──────────────────────────────────────────────────────────
@@ -276,6 +304,12 @@ def desk_pages(property: str) -> list:
 	from kamra_uy.fiscal import api
 
 	return api.desk_pages(property)
+
+
+def company_fields(property: str) -> list:
+	from kamra_uy.fiscal import agency
+
+	return agency.FORM
 
 
 # ── la moneda de la factura (HR-316) ─────────────────────────────────────────────────────────────────────────────

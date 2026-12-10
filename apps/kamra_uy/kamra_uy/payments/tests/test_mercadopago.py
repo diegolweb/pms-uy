@@ -231,6 +231,15 @@ class TestMercadoPago(CobrosCase):
 		uuid.UUID(key)
 		self.assertEqual(len(frappe.get_doc("Folio", folio).payments), 1)
 
+	def test_after_180_days_it_says_how_to_give_it_back_and_asks_nothing(self):
+		folio = self.paid_folio()
+		core = self.core(reply={})
+		frappe.db.set_value("Folio Payment", {"parent": folio, "reference": "pay-1"}, "posting_date",
+		                    frappe.utils.add_days(frappe.utils.nowdate(), -181))
+		with self.assertRaisesRegex(frappe.ValidationError, "180 días"):
+			kamra_payments.refund_via_gateway(folio, "pay-1", 200, "Cancela")
+		self.assertEqual(core.calls, [])
+
 	def test_a_pending_refund_says_so_too(self):
 		folio = self.paid_folio()
 		self.core(reply={"status": "pending"})

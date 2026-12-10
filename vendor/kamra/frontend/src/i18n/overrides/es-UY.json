@@ -21,7 +21,7 @@
   "A guest checking out before the booked date: the stay is shortened and the unused nights are charged at none, one or all of them. Finance or a Hotel Admin can change it for one stay, with a reason.": "Un huésped que hace el check-out antes de la fecha reservada: la estadía se acorta y se cobran ninguna, una o todas las noches no usadas. Finanzas o un administrador del hotel pueden cambiarlo para una estadía, con un motivo.",
   "A percentage off each room night for stays of N nights or more. The highest tier a stay reaches applies, and no night goes below its guardrail floor.": "Un porcentaje de descuento en cada noche de habitación para estadías de N noches o más. Se aplica el tramo más alto que alcance la estadía y ninguna noche baja de su precio mínimo.",
   "A stay touching a non-small-group day is charged at the house rate throughout": "Si la estadía incluye un día sin tarifa de grupo pequeño, se cobra la tarifa de la unidad completa durante toda la estadía",
-  "A stay touching these dates cannot be cancelled free of charge": "Las estadías que incluyan estas fechas no se pueden cancelar sin cargo",
+  "A stay touching these dates cannot be cancelled free of charge. This is for new bookings: the ones already sold keep theirs. The website says it for these dates; what the assistant knows has its own text.": "Las estadías que incluyan estas fechas no se pueden cancelar sin cargo. Vale para las reservas nuevas; las ya vendidas conservan lo suyo. La web lo dice al reservar esas fechas; lo que sabe la IA lo dice en su propio texto.",
   "Add the other guests' names to the stay, then press Bill each guest.": "Añada los nombres de los otros huéspedes a la estadía y pulse Cuenta por huésped.",
   "Add this stay to a trip across properties": "Añada esta estadía a un viaje entre propiedades",
   "Add-ons sold with a stay - spa, tours, dinners, transfers. Ticked ones show on /book.": "Servicios adicionales para la estadía: spa, excursiones, cenas y traslados. Los marcados se muestran en /book.",
@@ -87,6 +87,9 @@
   "Extend a stay": "Extender una estadía",
   "Extend stay": "Extender estadía",
   "First stay": "Primera estadía",
+  "to collect before check-out": "se cobra antes del check-out",
+  "Left to pay at check-out": "Falta pagar en el check-out",
+  "As the guest folio will stand at check-out, every night included.": "Como quedará el folio en el check-out, con todas las noches.",
   "Folio View shows what is posted today. Check-out uses the full stay once remaining nights are posted.": "La vista del folio muestra lo registrado hoy. Al hacer el check-out, se toma en cuenta la estadía completa una vez que se hayan cargado las noches restantes.",
   "Folios for a stay": "Folios de una estadía",
   "For the whole stay": "Para toda la estadía",
@@ -183,6 +186,7 @@
   "Stay info": "Información de la estadía",
   "Stay policies": "Políticas de estadía",
   "Stay summary": "Resumen de estadía",
+  "Continue without collecting": "Continuar sin cobrar",
   "Stay total": "Total de la estadía",
   "Stay type": "Tipo de estadía",
   "Stay value": "Importe de la estadía",
@@ -485,5 +489,8 @@
   "Ends before check-out ({date})": "Vence antes del check-out ({date})",
   "Check-in needs the new price first.": "Confirme primero el nuevo precio para hacer el check-in.",
   "Move arrival and check in": "Adelantar la llegada y hacer el check-in",
-  "The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.": "Falta la foto del documento: sin ella se suman {amount} de IVA a la estadía. Súbala y no se cobran."
+  "The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.": "Falta la foto del documento: sin ella se suman {amount} de IVA a la estadía. Súbala y no se cobran.",
+  "GRC": "Ficha de registro",
+  " Registration card": " Ficha de registro",
+  "Click a folio to post charges, settle and print the GST invoice": "Abra un folio para registrar cargos, liquidar el saldo e imprimir la factura"
 }

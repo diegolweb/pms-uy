@@ -214,6 +214,10 @@ export default function Billing() {
                     <td className="py-2.5 pr-4 font-medium">
                       {Number(f.balance) > 0 ? (
                         <span className="text-amber-600">{cur()}{inr(f.balance)}</span>
+                      ) : Number(f.balance) <= -0.005 ? (
+                        <span className="text-rose-600">
+                          {t("{amt} in credit", { amt: `${cur()}${inr(-Number(f.balance))}` })}
+                        </span>
                       ) : (
                         <span className="text-emerald-600">{cur()}0</span>
                       )}

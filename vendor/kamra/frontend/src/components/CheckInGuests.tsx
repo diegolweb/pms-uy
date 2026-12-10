@@ -6,7 +6,7 @@
     details, typed or read by a scanner (IdScan). A child is kept by name
     and age only, unless the country's register needs their ID. */
 
-import { useState } from "react"
+import { useImperativeHandle, useState, type Ref } from "react"
 import { Camera, Check, IdCard, Loader2, ScanLine, UserRound } from "lucide-react"
 import { call } from "../lib/api"
 import { serverError } from "../lib/resource"
@@ -17,6 +17,7 @@ import { Button } from "./ui/button"
 import CameraCapture from "./CameraCapture"
 import IdScan, { type IdRead } from "./IdScan"
 import ChangeGuestDialog from "./ChangeGuestDialog"
+import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
 import { normalizeNationality } from "../lib/nationalities"
 
@@ -65,10 +66,17 @@ const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm " +
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
 
+/** For the step that holds the cards: what is typed in them is not lost on leaving. */
+export interface GuestsDraft {
+  dirty: boolean
+  /** Saves the cards and says why not when it cannot; the caller reads the booking again. */
+  save: () => Promise<string | null>
+}
+
 type Shot = { who: "main" } | { who: number; kind: "id" | "photo" }
 
 export default function CheckInGuests({ reservation, guest, guestName, guestPhone, onlineCheckIn, guestHasPhoto,
-  adults, children, occupants, idTypes, onChanged, onMainRead: fillMain }: {
+  adults, children, occupants, idTypes, onChanged, onMainRead: fillMain, ref }: {
   reservation: string
   guest: string | null
   guestName: string
@@ -82,6 +90,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
   onChanged: () => void
   /** a scan of the main guest's ID fills the details form; it saves with it */
   onMainRead: (r: IdRead) => void
+  ref?: Ref<GuestsDraft>
 }) {
   const { t } = useT()
   const loc = useLocale()
@@ -118,8 +127,8 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
     }
   }
 
-  /** Save the register; hands back the saved rows' ids in card order. */
-  async function save(): Promise<(string | undefined)[]> {
+  /** Keep the register; hands back the saved rows' ids in card order. */
+  async function store(): Promise<(string | undefined)[]> {
     const named = rows.filter((d) => d.full_name.trim())
     const out = await call<{ rows: { row: string }[] }>("kamra.api.update_occupants", {
       reservation,
@@ -132,9 +141,33 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
     const ids = rows.map((d) => (d.full_name.trim() ? out.rows[k++]?.row : undefined))
     setRows((r) => r.map((d, i) => ({ ...d, row: ids[i] ?? d.row })))
     setDirty(false)
+    return ids
+  }
+
+  async function save() {
+    const ids = await store()
     onChanged()
     return ids
   }
+
+  useImperativeHandle(ref, () => ({
+    dirty,
+    save: async () => {
+      // a new card without a name would be left out
+      const nameless = rows.some((d) => !d.row && !d.full_name.trim()
+        && (d.age || d.gender || d.nationality.trim() || d.id_type || d.id_number.trim()))
+      if (nameless) return t("Type the guest's name first.")
+      setBusy(true)
+      try {
+        await store()
+        return null
+      } catch (e) {
+        return serverError(e)
+      } finally {
+        setBusy(false)
+      }
+    },
+  }))
 
   function onMainRead(r: IdRead) {
     setScanning(null)
@@ -261,14 +294,9 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
                 </select>
                 <input className={inputCls} placeholder={t("ID number")} value={d.id_number} autoComplete="off"
                   onChange={(e) => set(i, { id_number: e.target.value })} />
-                <input className={cn(inputCls, "col-span-2")} placeholder={t("Nationality")} value={d.nationality}
-                  list="checkin-guest-nationalities" autoComplete="off"
-                  onFocus={(e) => e.target.select()}
-                  onChange={(e) => set(i, { nationality: e.target.value })}
-                  onBlur={(e) => {
-                    const tidy = normalizeNationality(e.target.value)
-                    if (tidy !== e.target.value) set(i, { nationality: tidy })
-                  }} />
+                <NationalityInput className={cn(inputCls, "col-span-2")} placeholder={t("Nationality")}
+                  value={d.nationality} list="checkin-guest-nationalities"
+                  onChange={(nationality) => set(i, { nationality })} />
               </>
             )}
           </div>

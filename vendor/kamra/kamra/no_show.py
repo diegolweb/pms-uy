@@ -72,6 +72,13 @@ def policy(property: str) -> frappe._dict:
 	)
 
 
+def policy_for(res, pol: frappe._dict) -> frappe._dict:
+	"""`pol` for one stay: what not arriving costs is what it was sold on
+	(kamra.sold_terms)."""
+	from kamra import sold_terms
+	return frappe._dict(pol, charge=sold_terms.of(res)["no_show_charge"])
+
+
 # --- clocks ------------------------------------------------------------------
 
 def property_now(property: str) -> datetime:
@@ -172,7 +179,7 @@ def late_arrival_reason(res, run_at: datetime) -> str | None:
 		return None
 	latest = max(expected_arrival(res.check_in_date, t) for t in times)
 	if latest > run_at:
-		return f"ETA {latest:%H:%M} is after the audit ({run_at:%H:%M})"
+		return frappe._("ETA {0} is after the audit ({1})").format(f"{latest:%H:%M}", f"{run_at:%H:%M}")
 	return None
 
 
@@ -313,7 +320,7 @@ def release_for_property(property: str, now: datetime | None = None) -> list[str
 		note = (f"Non-guaranteed arrival released at "
 		        f"{pol.release_time:%H:%M} - no advance, deposit, OTA or "
 		        f"company guarantee; no fee")
-		_do_cancel(res, reason="Other", note=note, waive_fee=1)
+		_do_cancel(res, reason="Other", note=note, waive_fee=1, refuse_paid=False)
 		log_action("non_guaranteed_release", "Reservation", res.name, property,
 		           rationale=f"{res.name} ({res.guest_name}) released at "
 		                     f"{pol.release_time:%H:%M}: not guaranteed",

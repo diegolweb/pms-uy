@@ -9,6 +9,7 @@ import { htmlToText } from "./utils"
 import { t as translate } from "./i18n"
 import type { NightPrice } from "./nightPrices"
 import * as offline from "./offline"
+import { noteHotelDay } from "./stay"
 
 function csrfToken(): string | undefined {
   const t = (window as unknown as { csrf_token?: string }).csrf_token
@@ -224,11 +225,11 @@ export async function postRaw(url: string, body: FormData | object): Promise<Res
  *  link - otherwise the URL shows in the form but is easy to lose on save. */
 export async function uploadFile(
   file: File,
-  opts?: { doctype?: string; docname?: string; fieldname?: string },
+  opts?: { doctype?: string; docname?: string; fieldname?: string; isPrivate?: boolean },
 ): Promise<string> {
   const fd = new FormData()
   fd.append("file", file, file.name)
-  fd.append("is_private", "0")
+  fd.append("is_private", opts?.isPrivate ? "1" : "0")
   if (opts?.doctype) fd.append("doctype", opts.doctype)
   if (opts?.docname) fd.append("docname", opts.docname)
   if (opts?.fieldname) fd.append("fieldname", opts.fieldname)
@@ -398,6 +399,7 @@ export interface ReservationRow {
   name: string
   guest_name: string
   room_type: string
+  room_type_name?: string
   room: string | null
   status: string
   source: string
@@ -416,8 +418,9 @@ export interface ReservationRow {
   booker_relation: string | null
   contact_preference: "Guest" | "Booker" | "Both" | null
   company: string | null
-  paid_total: number
-  balance_due: number
+  // null: the bill could not be worked out now (another writer held it): no figure
+  paid_total: number | null
+  balance_due: number | null
 }
 
 export interface RoomRow {
@@ -433,6 +436,8 @@ export interface RoomRow {
 
 export interface Snapshot {
   date: string
+  /** the hotel's day (lib/stay hotelToday) */
+  today?: string
   business_date?: string | null
   arrivals: ReservationRow[]
   departures: ReservationRow[]
@@ -462,6 +467,8 @@ export interface CalendarData {
 }
 
 export interface BookingOptions {
+  /** the hotel's day: the first night on sale */
+  today?: string
   room_types: {
     name: string
     room_type_name: string
@@ -592,6 +599,9 @@ export const getSnapshot = (date?: string) =>
   call<Snapshot>("kamra.api.front_desk_snapshot", {
     property: getCurrentProperty(),
     ...(date ? { date } : {}),
+  }).then((s) => {
+    noteHotelDay(s.today)
+    return s
   })
 
 export const getCalendar = (days = 14, startDate?: string) =>
@@ -604,6 +614,9 @@ export const getCalendar = (days = 14, startDate?: string) =>
 export const getBookingOptions = () =>
   call<BookingOptions>("kamra.api.booking_options", {
     property: getCurrentProperty(),
+  }).then((o) => {
+    noteHotelDay(o.today)
+    return o
   })
 
 export interface QuoteParams {
@@ -2033,6 +2046,8 @@ export interface ReservationDetail {
   meal_plan_name?: string | null
   rate_plan: string | null
   special_requests: string | null
+  /** What the guest asked for by message, still to do. */
+  open_requests?: { name: string; subject: string }[]
   eta: string | null
   /** Flagged late: the night audit holds it as Due In, not a no-show. */
   late_arrival?: number
@@ -2112,6 +2127,8 @@ export interface ReservationDetail {
   }
   /** When an unpaid hold is released on its own (Pending Payment / Held only) */
   hold_expires_on?: string | null
+  /** money on its group's bill: while there is any, it does not lapse */
+  group_paid?: number
   /** Things the desk should see but which must never gate an arrival. Kept
    *  apart from `actions` on purpose: a missing ID is a warning, not a
    *  capability, and conflating the two is how check-in quietly gets blocked. */
@@ -2236,7 +2253,7 @@ export interface PlatformCollection {
   refund: number
 }
 
-export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "arrival" | "now" | "upcoming"
+export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming"
 
 export interface PlatformCollectionRow {
   name: string

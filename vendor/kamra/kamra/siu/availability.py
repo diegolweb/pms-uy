@@ -27,9 +27,11 @@ def availability(
 	check_in_date: str,
 	check_out_date: str,
 	include_reasons: bool = False,
+	exclude: str | None = None,
 ) -> list[dict[str, Any]]:
 	"""Return sellable capacity for one SIU, all SIUs of a room type, or all
-	active SIUs on the property for the date range.
+	active SIUs on the property for the date range. `exclude` is a reservation
+	left out of the count (the one being replaced or moved).
 
 	Each row:
 	  {
@@ -49,7 +51,7 @@ def availability(
 		return []
 
 	nights = _nights(check_in_date, check_out_date)
-	bookings = _load_bookings(property, check_in_date, check_out_date)
+	bookings = _load_bookings(property, check_in_date, check_out_date, exclude)
 	blocks = _load_room_blocks(property, check_in_date, check_out_date)
 
 	# Pre-index bookings / blocks by room and by room_type for competition.
@@ -118,6 +120,7 @@ def capacity_by_night(
 	room_type: str,
 	start_date: str,
 	end_date: str,
+	exclude: str | None = None,
 ) -> list[int]:
 	"""Sellable SIU count per night in [start, end). Empty if no SIUs."""
 	if not has_active_sius(property, room_type):
@@ -127,6 +130,7 @@ def capacity_by_night(
 		room_type=room_type,
 		check_in_date=start_date,
 		check_out_date=end_date,
+		exclude=exclude,
 	)
 	if not rows:
 		return []
@@ -143,13 +147,14 @@ def unsold_by_night(
 	nights: list,
 	for_group: str | None = None,
 	allowance: bool = True,
+	exclude: str | None = None,
 ) -> list[int] | None:
 	"""How many more stays of the type could be saved on each night: rooms in
 	service plus the overbooking allowance, less every live stay of the type -
 	with a room number or without - and the rooms group blocks hold. It is the
 	count Reservation.validate_type_capacity holds a new stay to. Pass
-	allowance=False for the rooms alone. None when the type has no rooms to
-	count."""
+	allowance=False for the rooms alone, and `exclude` to leave one stay out
+	of the count. None when the type has no rooms to count."""
 	from kamra.group_blocks import block_hold_by_night
 	from kamra.kamra.doctype.reservation.reservation import (
 		countable_rooms,
@@ -172,6 +177,7 @@ def unsold_by_night(
 			"check_in_date": ("<=", nights[-1]),
 			# >= so a day-use stay on the first night is read too
 			"check_out_date": (">=", nights[0]),
+			**({"name": ("!=", exclude)} if exclude else {}),
 		},
 		fields=["check_in_date", "check_out_date"],
 	)
@@ -198,6 +204,155 @@ def cap_to_unsold(
 		property, room_type, _nights(check_in_date, check_out_date), for_group
 	)
 	return free if left is None else min(free, *left)
+
+
+def stays_left(
+	property: str,
+	room_type: str,
+	check_in_date: str,
+	check_out_date: str,
+	exclude: str | None = None,
+) -> int:
+	"""How many more stays of the type can be sold online for these dates,
+	each night counted on its own, as the calendar and the channels count:
+	stays that overlap like stairs leave a room every night though no single
+	room is free all along, and saving the stay without a room number is
+	accepted. Never more than the rooms that could take the whole stay once
+	the stays still to arrive are given other rooms: a room out of order, or
+	on some night blocked or with its guest in house, cannot; and the stays
+	already sold need rooms of their own too (_stays_that_fit). `exclude` is a
+	reservation left out of the count (the one being replaced or moved)."""
+	from kamra.group_blocks import block_hold_by_night
+	from kamra.kamra.doctype.reservation.reservation import villa_lockout_conflict
+
+	if villa_lockout_conflict(property, room_type, check_in_date, check_out_date,
+	                          exclude=exclude):
+		return 0
+	nights = _nights(check_in_date, check_out_date)
+	free, whole = _rooms_by_night(property, room_type, nights, exclude)
+	if has_active_sius(property, room_type):
+		free = capacity_by_night(property, room_type, check_in_date, check_out_date,
+		                         exclude=exclude)
+	if not free:
+		return 0
+	held = block_hold_by_night(property, room_type, nights)
+	left = min(n - held.get(night, 0) for night, n in zip(nights, free))
+	if whole is not None:
+		left = min(left, whole)
+	unsold = unsold_by_night(property, room_type, nights, exclude=exclude)
+	left = max(0, left if unsold is None else min(left, *unsold))
+	if left and whole is not None and whole < len(_rooms_in_service(property, room_type)):
+		left = _stays_that_fit(property, room_type, nights, exclude, left)
+	return left
+
+
+def _rooms_in_service(property: str, room_type: str) -> list[str]:
+	return frappe.get_all("Room", pluck="name", filters={
+		"property": property, "room_type": room_type,
+		"housekeeping_status": ("!=", "Out of Order")})
+
+
+def _span(stay) -> tuple:
+	"""[arrival, departure) as dates; a day-use stay takes its one day."""
+	ci, co = getdate(stay.check_in_date), getdate(stay.check_out_date)
+	return ci, max(co, getdate(add_days(ci, 1)))
+
+
+def _stays_that_fit(
+	property: str, room_type: str, nights: list[str], exclude: str | None, most: int
+) -> int:
+	"""Of `most` more stays for all these nights, how many leave every stay in
+	one room from arrival to departure. Counting by night is not enough when
+	a room is blocked, or has its guest in house, on only some of them: a stay
+	already sold may need the same room the new one does. Guests in house and
+	blocks stay where they are; the stays to come may be given other rooms.
+	When the stays already sold do not fit by themselves, or it takes too long
+	to tell, the count by night stands."""
+	rooms = {room: [] for room in _rooms_in_service(property, room_type)}
+	new = (getdate(nights[0]), getdate(add_days(nights[-1], 1)))
+	sold = [_span(b) for b in _load_bookings(property, *new, exclude) if b.status != "Checked In"
+	        and (b.room in rooms or (not b.room and b.room_type == room_type))]
+	start, end = min(s[0] for s in [new, *sold]), max(s[1] for s in [new, *sold])
+	for b in _load_bookings(property, start, end, exclude):
+		if b.status == "Checked In" and b.room in rooms:
+			rooms[b.room].append(_span(b))
+	for room, blocks in _load_room_blocks(property, start, end).items():
+		if room in rooms:
+			rooms[room] += [(getdate(b.from_date), getdate(b.to_date)) for b in blocks]
+	closed = list(rooms.values())
+	if not stays_fit(closed, sold):
+		return most
+	fit = 0
+	while fit < most and stays_fit(closed, sold + [new] * (fit + 1)) is not False:
+		fit += 1
+	return fit
+
+
+def stays_fit(closed: list[list[tuple]], stays: list[tuple], tries: int = 3000) -> bool | None:
+	"""Whether each stay [from, to) can have one room for all its nights, when
+	room i cannot be used in the periods closed[i]. None after `tries` steps
+	without an answer."""
+	stays = sorted(stays)
+	dead, steps = set(), 0
+
+	def place(i: int, until: list) -> bool | None:
+		"""Rooms for stays[i:], room r being taken until until[r]."""
+		nonlocal steps
+		if i == len(stays):
+			return True
+		steps += 1
+		if steps > tries:
+			return None
+		ci, co = stays[i]
+		# what matters of each room from here on: rooms alike are one choice
+		rooms = [(max(until[r], ci), tuple(sorted(p for p in closed[r] if p[1] > ci)))
+		         for r in range(len(closed))]
+		state = (i, tuple(sorted(rooms)))
+		if state in dead:
+			return False
+		choices = {}
+		for r, (free_from, periods) in enumerate(rooms):
+			if free_from <= ci and all(co <= a for a, _b in periods):
+				choices.setdefault(periods, r)
+		# the room that closes soonest first: the others can take longer stays
+		for periods in sorted(choices, key=lambda p: (not p, p)):
+			r = choices[periods]
+			got = place(i + 1, [*until[:r], co, *until[r + 1:]])
+			if got is not False:
+				return got
+		dead.add(state)
+		return False
+
+	return place(0, [getdate("1900-01-01")] * len(closed))
+
+
+def _rooms_by_night(
+	property: str, room_type: str, nights: list[str], exclude: str | None
+) -> tuple[list[int], int | None]:
+	"""The type's rooms with nobody in them on each night, and how many no
+	block and no guest in house keeps from the whole range (None for a type
+	with no rooms of its own)."""
+	if not frappe.db.exists("Room", {"property": property, "room_type": room_type}):
+		return [], None
+	rooms = set(_rooms_in_service(property, room_type))
+	end = str(add_days(nights[-1], 1))
+	taken: dict[str, set] = {night: set() for night in nights}
+	fixed = set()
+	for b in _load_bookings(property, nights[0], end, exclude):
+		if b.room in rooms:
+			covered = [night for night in nights if _covers(b, night)]
+			for night in covered:
+				taken[night].add(b.room)
+			if covered and b.status == "Checked In":
+				fixed.add(b.room)
+	for room, blocks in _load_room_blocks(property, nights[0], end).items():
+		if room in rooms:
+			fixed.add(room)
+			for block in blocks:
+				for night in nights:
+					if str(block.from_date) <= night < str(block.to_date):
+						taken[night].add(room)
+	return [len(rooms) - len(taken[night]) for night in nights], len(rooms - fixed)
 
 
 def free_to_sell(
@@ -349,7 +504,8 @@ def _load_units(
 	return units
 
 
-def _load_bookings(property: str, check_in_date: str, check_out_date: str) -> list[dict]:
+def _load_bookings(property: str, check_in_date: str, check_out_date: str,
+                   exclude: str | None = None) -> list[dict]:
 	# Prefer sellable_unit when present; fall back to room / room_type so
 	# pre-migration reservations still block inventory.
 	fields = [
@@ -369,6 +525,7 @@ def _load_bookings(property: str, check_in_date: str, check_out_date: str) -> li
 			"status": ("in", list(LIVE_STATUSES)),
 			"check_in_date": ("<", check_out_date),
 			"check_out_date": (">", check_in_date),
+			**({"name": ("!=", exclude)} if exclude else {}),
 		},
 		fields=fields,
 	)
@@ -382,7 +539,8 @@ def _load_room_blocks(
 		filters={
 			"property": property,
 			"block_status": "Active",
-			"from_date": ("<", check_out_date),
+			# a day-use stay takes its one day
+			"from_date": ("<", max(getdate(check_out_date), getdate(add_days(check_in_date, 1)))),
 			"to_date": (">", check_in_date),
 		},
 		fields=["name", "room", "from_date", "to_date", "reason"],

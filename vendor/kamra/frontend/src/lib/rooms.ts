@@ -34,6 +34,8 @@ export interface BoardRoom {
     reservation: string
     guest_name: string
     surname: string | null
+    /** "Pending Payment" or "Held": no check-in until it is confirmed */
+    status: string
     eta: string | null
   } | null
   block: {
@@ -105,12 +107,15 @@ export interface RoomDetail {
     children: number
     company: string | null
     departing_today: boolean
+    /** the channel, when its virtual card pays the stay (HR-461g) */
+    virtual_card?: string | null
     total?: number
     paid?: number
     balance_due?: number
   } | null
   next_arrival: {
     name: string
+    status: string
     guest_name: string
     check_in_date: string
     check_out_date: string

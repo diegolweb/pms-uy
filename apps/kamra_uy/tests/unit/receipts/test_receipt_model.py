@@ -83,7 +83,7 @@ def test_a_refund_note_has_the_amount_negative_and_names_the_receipt_it_refunds(
                     "charged_amount": -15876.9, "refund_of_no": "R-7"})
     rows = dict(v["filas"])
     assert v["titulo"] == "Constancia de devolución"
-    assert rows["Importe"] == "US$ -390" and rows["Cobrado en pesos"] == "$ -15.876,90"
+    assert rows["Importe"] == "US$ -390" and rows["Devuelto en pesos"] == "$ -15.876,90"
     assert rows["Devolvimos a"] == "UT Ana Pérez"
     assert rows["Concepto"] == ("Devolución del pago de la reserva RES-0042 (recibo R-7), estadía del 08/01/2027 al "
                                 "11/01/2027")

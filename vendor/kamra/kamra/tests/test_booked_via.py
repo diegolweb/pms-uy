@@ -41,9 +41,16 @@ class BookedViaTestCase(IntegrationTestCase):
 		self.assertEqual(r.auto_price, 0)
 		self.assertAlmostEqual(float(r.amount_after_tax), 2600, places=0)
 		self.assertEqual(len(r.night_rates), 2)
-		# the same email cannot be keyed twice
-		self.assertRaises(frappe.ValidationError, self.book,
-		                  booked_via="Booking.com", ota_ref=ref)
+		# nobody but the hotel collects it (HR-451); Airbnb collects its own
+		self.assertEqual((r.ota_collect, r.is_pay_at_hotel), ("Hotel", 1))
+		airbnb = self.book(booked_via="Airbnb", ota_ref=ref + "A", ota_total=2600)["reservation"]
+		self.assertEqual(frappe.db.get_value("Reservation", airbnb, "ota_collect"), "OTA")
+		# the same email cannot be keyed twice: another room of it has its own number
+		self.assertRaisesRegex(frappe.ValidationError, f"{ref}-1", self.book,
+		                       booked_via="Booking.com", ota_ref=ref)
+		self.book(booked_via="Booking.com", ota_ref=ref + "-1")
+		self.assertRaisesRegex(frappe.ValidationError, f"{ref}-2", self.book,
+		                       booked_via="Booking.com", ota_ref=ref + "-1")
 		self.assertIn("Booking.com", booking_options(self.property)["ota_channels"])
 
 	def test_other_site_without_price_uses_rate_card(self):

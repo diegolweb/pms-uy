@@ -85,6 +85,7 @@
   "price_kept_for",
   "ota_replaced_total",
   "ota_room_type",
+  "ota_sent",
   "payment_review_since",
   "link_reminder_on",
   "sb_notes",
@@ -144,6 +145,7 @@
   "cancelled_on",
   "advance_due",
   "payment_policy",
+  "sold_terms",
   "quote_snapshot",
   "night_rates",
   "rate_lock_key",
@@ -606,6 +608,17 @@
    "read_only": 1
   },
   {
+   "description": "What the platform last sent for this booking (dates, party, price; names and notes only as fingerprints). Its next change is compared with it, so only what the platform changed is applied.",
+   "fieldname": "ota_sent",
+   "fieldtype": "Code",
+   "hidden": 1,
+   "label": "Last Sent by the Platform",
+   "no_copy": 1,
+   "options": "JSON",
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
    "description": "When the guest paid, if the payment had not reached the booking as the hold was ending.",
    "fieldname": "payment_review_since",
    "fieldtype": "Datetime",
@@ -859,6 +872,15 @@
    "read_only": 1
   },
   {
+   "description": "The cancellation and no-show terms this booking was sold on. Later changes to the policy or the seasons do not alter them.",
+   "fieldname": "sold_terms",
+   "fieldtype": "Code",
+   "label": "Terms It Was Sold On",
+   "no_copy": 1,
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
    "description": "Immutable typed quote at booking (ADR-008).",
    "fieldname": "quote_snapshot",
    "fieldtype": "Code",
@@ -1058,7 +1080,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-08 23:00:00.000000",
+ "modified": "2026-12-09 03:30:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

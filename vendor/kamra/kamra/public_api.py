@@ -6,6 +6,7 @@ behind auth. Money still comes only from the pricing engine.
 """
 
 import re
+from functools import wraps
 
 import frappe
 from frappe.rate_limiter import rate_limit
@@ -407,8 +408,10 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
                 adults: int = 2, children: int = 0,
                 listing_slug: str | None = None,
                 location_slug: str | None = None, pets: int = 0,
-                child_ages=None, voucher_code: str | None = None):
+                child_ages=None, voucher_code: str | None = None,
+                held_token: str = ""):
 	"""Availability + real quoted price per room type for the stay.
+	`rooms_left` counts each night on its own (kamra.siu.availability.stays_left).
 
 	Each available row also carries `plans`: the stay quoted room only
 	(first) and with each meal plan, so the page lists real totals per plan. A valid
@@ -419,14 +422,16 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	`child_ages` (e.g. [3, 8, 13]) lets each room type's age bands decide who
 	is free, a child or an adult; without it `children` are all children.
 	Each row says whether the room type can take the party: `available`, a
-	`reason` when it cannot, and `needs_confirmation` when the party is above
-	what it sleeps but within the extra guests it allows by arrangement."""
-	# available_rooms is staff-only (@require_roles) since it's also an
-	# MCP / Kamra Agent tool; guests need the same availability math without
-	# role gate, so this calls the same underlying helpers directly.
-	from kamra.api import _available_rooms_raw, _block_hold
-	from kamra.pricing import capacity_overflow, quote, stay_restriction_error
-	from kamra.siu.availability import cap_to_unsold, has_active_sius, sellable_count
+	`reason` when it cannot (and `minimum_nights` when the stay is too short),
+	and `needs_confirmation` when the party is above what it sleeps but within
+	the extra guests it allows by arrangement. Its quote's `late_cancel_days`:
+	see sold_terms.late_cancel_days.
+
+	`held_token`: the status token of the guest's own unpaid booking, which
+	`book` would replace: the room it holds is not sold to anybody else."""
+	from kamra import sold_terms
+	from kamra.pricing import NightWithoutPrice, capacity_overflow, quote, stay_restriction_error
+	from kamra.siu.availability import stays_left
 
 	nights = date_diff(check_out_date, check_in_date)
 	if nights < 1:
@@ -436,6 +441,9 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	ages = _child_ages(child_ages)
 	_party(None, adults, children, None)  # at least one adult, before any work
 
+	held = _unpaid_hold(held_token, property)
+	mine = held.name if held else None
+	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	voucher = _usable_voucher(property, voucher_code, nights)
 	# the first plan is the room-only price: a free plan (EP) when the
 	# property has one, else no meal plan at all
@@ -445,24 +453,14 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 		order_by="price_per_adult asc")
 	free = [m.name for m in mps if not (m.price_per_adult or m.price_per_child)]
 	meal_plans = [free[0] if free else ""] + [m.name for m in mps if m.name not in free]
+	policy, tiers = {f: prop.get(f) for f in sold_terms.POLICY_FIELDS}, sold_terms.tiers_of(property)
 	results = []
 	for rt in frappe.get_all(
 		"Room Type",
 		filters=_room_type_filters(property, listing_slug, location_slug),
 		pluck="name", order_by="base_price asc",
 	):
-		hold = _block_hold(property, rt, check_in_date, check_out_date)
-		if has_active_sius(property, rt):
-			left = max(0, sellable_count(
-				property, rt, check_in_date, check_out_date) - (hold or 0))
-		else:
-			free = _available_rooms_raw(
-				property, rt, check_in_date, check_out_date)
-			if hold:
-				free = free[:max(0, len(free) - hold)]
-			left = len(free)
-		# stays with no room number leave the physical rooms free
-		left = cap_to_unsold(property, rt, check_in_date, check_out_date, left)
+		left = stays_left(property, rt, check_in_date, check_out_date, exclude=mine)
 		rtd = frappe.get_cached_doc("Room Type", rt)
 		a, c, infants = _party(rtd, adults, children, ages)
 		above, beds = capacity_overflow(rtd, a, c)
@@ -499,6 +497,10 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 					plans.append(plan)
 				rules = q.get("stay_rules") or {}
 				q.update(_payment_split(prop, q.get("amount_after_tax"), rules, nights))
+				# said before paying: these dates are already past the free
+				# cancellation days they are sold with
+				q["late_cancel_days"] = sold_terms.late_cancel_days(
+					sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
 				row["quote"] = q
 				row["plans"] = plans
 				need = max(int(rules.get("minimum_nights") or 0),
@@ -518,7 +520,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 					row.update(available=False, reason=frappe._(
 						"Departures are not possible on {0}.").format(co_date))
 				elif nights < need:
-					row.update(available=False, reason=(
+					row.update(available=False, minimum_nights=need, reason=(
 						frappe._("These dates need a stay of at least {0} nights ({1}).").format(need, season)
 						if season else
 						frappe._("These dates need a stay of at least {0} nights.").format(need)))
@@ -527,6 +529,11 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 					row.update(available=False, reason=(
 						frappe._("These dates allow a stay of at most 1 night.") if most == 1 else
 						frappe._("These dates allow a stay of at most {0} nights.").format(most)))
+			except NightWithoutPrice:
+				# a price set wrong: never offered, as a channel manager closes it
+				frappe.clear_last_message()  # the desk's reason is not for the guest
+				row.update(available=False, quote=None, plans=[], reason=frappe._(
+					"These dates are closed to new bookings."))
 			except Exception:
 				pass  # still list the room type even if this date range cannot be quoted
 		results.append(row)
@@ -577,14 +584,14 @@ def precheckin_info(token: str):
 		frappe.throw("This booking is no longer active.")
 	prop = frappe.get_doc("Property", res.property)
 	guest = frappe.get_doc("Guest", res.guest)
-	from kamra.localization import front_desk_vocabulary, pack_for
+	from kamra.localization import front_desk_vocabulary, likely_nationality, pack_for
 	vocab = front_desk_vocabulary(pack_for(res.property))
 	return {
 		"ui_locale": _public_locale(res.property),
 		# which IDs this country accepts, and the likely nationality
 		"id_types": vocab["id_types"],
 		"id_type_hints": vocab["id_type_hints"],
-		"default_nationality": vocab["default_nationality"],
+		"default_nationality": likely_nationality(pack_for(res.property)),
 		"property": {
 			"property_name": prop.property_name,
 			"logo_url": prop.get("logo_url"),
@@ -648,7 +655,13 @@ def _merge_precheckin_occupants(res, rows) -> None:
 	guest_stated_age, never in `age`, because `age` decides who stays free
 	and the price must not move on an unverified word. The desk confirms it
 	at check-in. A child's ID is not kept unless the register needs it."""
-	from kamra.localization import is_minor, minor_id_kept, pack_for, validate_id_type
+	from kamra.localization import (
+		is_minor,
+		likely_nationality,
+		minor_id_kept,
+		pack_for,
+		validate_id_type,
+	)
 	if isinstance(rows, str):
 		rows = frappe.parse_json(rows) if rows.strip() else []
 
@@ -657,7 +670,7 @@ def _merge_precheckin_occupants(res, rows) -> None:
 
 	doc = frappe.get_doc("Reservation", res.name)
 	pack = pack_for(doc.property)
-	default_nat = getattr(pack, "DEFAULT_NATIONALITY", "")
+	default_nat = likely_nationality(pack)
 	by_row = {o.name: o for o in doc.get("occupants") or []}
 	by_name = {(o.full_name or "").strip().lower(): o for o in doc.get("occupants") or []}
 	kept = set()
@@ -1067,6 +1080,23 @@ def _res_by_status_token(token: str):
 	return frappe.get_doc("Reservation", name)
 
 
+def _unpaid_hold(token: str | None, property: str):
+	"""The web booking of a status token while it only holds a room, with
+	nothing paid; None for anything else (a wrong token included: the caller
+	goes on as if none was given)."""
+	if not token:
+		return None
+	try:
+		res = _res_by_status_token(token)
+	except frappe.PermissionError:
+		frappe.clear_last_message()
+		return None
+	if (res.property != property or res.source != "Website" or float(res.advance_paid or 0)
+			or res.status not in ("Pending Payment", "Held")):
+		return None
+	return res
+
+
 def _online_payment(property: str) -> str | None:
 	"""The gateway that takes this property's web deposits, or None: its
 	country pack offers one and an enabled Payment Gateway Settings names it."""
@@ -1171,14 +1201,99 @@ def clean_source_tag(property: str, tag: str | None) -> str | None:
 	return tag
 
 
+def _retry_lost_race(fn):
+	"""Run a booking again when the database drops its transaction because
+	another one was saved at the same moment (QueryDeadlockError: MariaDB 1020
+	and 1213). Nothing was written, and the new attempt waits for the
+	property's lock before it reads anything. Never once the booking is saved."""
+	@wraps(fn)
+	def wrapper(*args, **kwargs):
+		for attempt in (1, 2, 3):
+			frappe.flags.kamra_web_booking_saved = False
+			try:
+				return fn(*args, **kwargs)
+			except frappe.QueryDeadlockError:
+				if attempt == 3 or frappe.flags.kamra_web_booking_saved:
+					raise
+				frappe.db.rollback()
+	return wrapper
+
+
+def _note_wanted_details(res, guest_name: str, phone: str, email: str, people: int, special_requests: str) -> None:
+	"""The guest went back to correct something and their booking stays as it
+	is: what they typed instead, for the desk, in a comment and the bell. Once
+	for the same correction. The comment goes with the guest's erasure."""
+	from html import unescape
+
+	from frappe import _
+
+	from kamra.notifications import in_desk_language, record
+	from kamra.phone import canonical, region_for
+	from kamra.privacy import WANTED_DETAILS
+
+	def plain(value) -> str:
+		return " ".join(str(value or "").split())
+
+	old = frappe.db.get_value("Guest", res.guest, ["full_name", "phone", "email"], as_dict=True) or frappe._dict()
+	region = region_for(res.property)
+	wanted = []
+	if plain(email) and plain(email).lower() != plain(old.email).lower():
+		wanted.append(plain(email)[:140])
+	if canonical(phone, region) != canonical(old.phone, region):
+		wanted.append(plain(phone)[:40])
+	if plain(guest_name).casefold() != plain(old.full_name).casefold():
+		wanted.append(plain(guest_name)[:140])
+
+	def say() -> str:
+		more = []
+		if people != cint(res.adults) + cint(res.children):
+			more.append(_("{0} guests").format(people))
+		if plain(special_requests) and plain(special_requests) != plain(res.special_requests):
+			more.append(plain(special_requests)[:500])
+		if not wanted and not more:
+			return ""
+		return _("The guest wanted to correct their details with the payment under way, and they were not changed. "
+		         "They typed: {0}").format(" · ".join(wanted + more))
+
+	text = in_desk_language(res.property, say)
+	mine = {"reference_doctype": "Reservation", "reference_name": res.name, "subject": WANTED_DETAILS}
+	if not text or text in [unescape(c or "") for c in frappe.get_all("Comment", pluck="content", filters=mine)]:
+		return
+	frappe.get_doc({"doctype": "Comment", "comment_type": "Comment", **mine,
+	                "content": frappe.utils.escape_html(text)}).insert(ignore_permissions=True)
+	record(res.property, "front-desk", f"{res.name}: {text}", doctype="Reservation", name=res.name,
+	       route=f"/reservations?open={res.name}")
+
+
+def _kept_booking(res) -> dict:
+	"""book's answer when the guest's own booking stays as it is."""
+	live = _hold_is_live(res)
+	return {
+		"reservation": res.name,
+		"amount_after_tax": float(res.amount_after_tax or 0),
+		"advance_due": float(res.advance_due or 0),
+		"pay_at_hotel": False,
+		"status": res.status,
+		"needs_confirmation": False,
+		"idempotent_replay": 1,
+		"status_token": booking_status_token(res.name),
+		"payment_url": None,
+		"payment_expires_on": _zoned(res.hold_expires_on) if live else None,
+		"payment_gateway": _online_payment(res.property),
+		"payment_error": False,
+	}
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=10, seconds=3600)
+@_retry_lost_race
 def book(property: str, room_type: str, check_in_date: str,
          check_out_date: str, guest_name: str, phone: str,
          email: str = "", adults: int = 2, children: int = 0,
          meal_plan: str = "", special_requests: str = "", addons=None,
          voucher_code: str = "", idempotency_key: str = "", pets: int = 0,
-         child_ages=None, marketing_consent: int = 0, return_url: str = "", source_tag: str = ""):
+         child_ages=None, marketing_consent: int = 0, return_url: str = "", source_tag: str = "",
+         replaces: str = ""):
 	"""Create a Website booking. `source_tag` is the src / utm_source tag of
 	the booking link the guest came in on, kept on the reservation when the
 	property has booking links on (#560). An existing guest profile is reused when
@@ -1198,10 +1313,38 @@ def book(property: str, room_type: str, check_in_date: str,
 	sends the guest back to `return_url` (see _return_url) with the
 	booking's `status_token`, which booking_status reads. A link the gateway
 	fails to make leaves the booking held, with `payment_error`.
+
+	`replaces`: the status token of the unpaid booking the guest went back
+	from to correct something. It is released as this one is saved, so the
+	guest never holds two rooms nor finds their own sold out. With a payment
+	under way it is kept: the same stay answers with that booking, and another
+	stay is booked besides it.
 	"""
 	if not guest_name.strip() or not phone.strip():
 		frappe.throw("Name and phone are required.")
 	_return_url(return_url, "")  # an unlisted origin is refused before anything is booked
+
+	held = _unpaid_hold(replaces, property)
+	if held:
+		from kamra.reservation_state import may_replace_hold
+		with act_as(GUEST_AGENT):
+			free = may_replace_hold(held)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the gateway's links are already annulled; the booking starts a transaction of its own
+		if not free:
+			if (held.room_type, str(held.check_in_date), str(held.check_out_date)) == (
+					room_type, str(check_in_date), str(check_out_date)):
+				with act_as(GUEST_AGENT):
+					_note_wanted_details(held, guest_name, phone, email, cint(adults) + cint(children), special_requests)
+				return _kept_booking(held)
+			held = None
+	# before the price is read: a booking made at the same moment waits here
+	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
+	lock_property_for_inventory(property)
+	if held:
+		# before the price too: the hold gives back its use of the voucher
+		from kamra.reservation_state import replace_hold
+		with act_as(GUEST_AGENT):
+			replace_hold(held.name)
 
 	from kamra.pricing import capacity_overflow
 
@@ -1230,7 +1373,7 @@ def book(property: str, room_type: str, check_in_date: str,
 	]
 
 	from kamra.api import create_booking
-	from kamra.pricing import advance_amount
+	from kamra.pricing import NightWithoutPrice, advance_amount
 	from kamra.pricing import quote as price_quote
 	from kamra.reservation_state import resolve_instant_status
 
@@ -1242,11 +1385,15 @@ def book(property: str, room_type: str, check_in_date: str,
 	key = (idempotency_key or "").strip() or None
 
 	# Peek at payment terms before insert so Instant can choose status.
-	q = price_quote(
-		property, room_type, check_in_date, check_out_date,
-		int(adults), int(children), meal_plan or None,
-		voucher_code=voucher_code or None, pets=int(pets or 0),
-	)
+	try:
+		q = price_quote(
+			property, room_type, check_in_date, check_out_date,
+			int(adults), int(children), meal_plan or None,
+			voucher_code=voucher_code or None, pets=int(pets or 0),
+		)
+	except NightWithoutPrice:
+		frappe.clear_last_message()  # the desk's reason is not for the guest
+		frappe.throw(frappe._("These dates are closed to new bookings."))
 	stay_rules = q.get("stay_rules") or {}
 	nights = date_diff(check_out_date, check_in_date)
 	advance_due, policy = _advance_terms(
@@ -1345,6 +1492,7 @@ def book(property: str, room_type: str, check_in_date: str,
 			# the guest ticked the (unticked by default) offers box
 			from kamra.privacy import set_marketing_consent
 			set_marketing_consent(result["guest"], 1, "Booking Page", property)
+		frappe.flags.kamra_web_booking_saved = True
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
 
 	name = result["reservation"]
@@ -1402,10 +1550,12 @@ def booking_status(token: str) -> dict:
 	their booking and, while it is still held, the link to pay its deposit.
 	Nothing about who the guest is. `expired`: the hold ran out before the
 	deposit arrived (released, or about to be by expire_holds)."""
+	from kamra import sold_terms
 	from kamra.localization import default_currency, pack_for
 	from kamra.reservation_state import HOLD_EXPIRY_NOTE
 
 	res = _res_by_status_token(token)
+	sold = sold_terms.of(res)
 	total = float(res.amount_after_tax or 0)
 	due, paid = float(res.advance_due or 0), float(res.advance_paid or 0)
 	live = _hold_is_live(res)
@@ -1428,6 +1578,9 @@ def booking_status(token: str) -> dict:
 		"advance_due": due,
 		"advance_paid": paid,
 		"balance_at_hotel": round(max(0.0, total - max(due, paid)), 2),
+		"non_refundable": sold["non_refundable"],
+		# as of today: what cancelling would cost once it is paid
+		"late_cancel_days": sold_terms.late_cancel_days(sold, res.check_in_date),
 		"hold_expires_on": _zoned(res.hold_expires_on) if live else None,
 		"payment_url": (folio.payment_link_url or None) if folio else None,
 		"payment_gateway": _online_payment(res.property),

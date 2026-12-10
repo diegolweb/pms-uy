@@ -12,6 +12,7 @@ import frappe
 
 from kamra import api, ledger
 from kamra import folio as folio_mod
+from kamra.settings import clear_cache, write_kv
 from kamra.tests import test_folio_leaks as leaks
 from kamra.tests.audit_fixtures import (
 	PROP_A,
@@ -33,6 +34,10 @@ class ReinstateCheckoutTestCase(AuditTestCase):
 		super().setUp()
 		self.at(TODAY, "kamra.folio", "kamra.business_date", "kamra.ledger")
 		make_property(PROP_A, business_date=TODAY)
+		# these stays leave a day early with every booked night billed, whatever the site's own default is
+		self.addCleanup(clear_cache, PROP_A)
+		write_kv(PROP_A, "early_departure_fee", "All Nights")
+		clear_cache(PROP_A)
 		self.rt = make_room_type(PROP_A, "STD", base_price=1000)
 		self.room = make_room(PROP_A, self.rt, "101")
 		if not frappe.db.exists("Corporate Account", leaks.COMPANY):

@@ -6,12 +6,13 @@ import {
   Lock, LogIn, LogOut, Sparkles, Star,
 } from "lucide-react"
 import { amendStay, amendStayPreview, call, getCurrentProperty, type RepricePreview } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import { serverError } from "../lib/resource"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
 import { cn } from "../lib/utils"
-import { dayOf, parseDate, shiftDate } from "../lib/stay"
+import { dayOf, hotelToday, isUnpaid, noteHotelDay, parseDate, shiftDate } from "../lib/stay"
 import { cur, moneyLocale } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import CheckOutDialog from "../components/CheckOutDialog"
@@ -28,7 +29,9 @@ interface TapeBooking {
   name: string
   room: string
   guest_name: string
-  status: "Confirmed" | "Checked In"
+  status: "Confirmed" | "Checked In" | "Pending Payment" | "Held"
+  /** past its departure date and still in the room */
+  overdue?: 0 | 1
   check_in_date: string
   check_out_date: string
   is_day_use: 0 | 1
@@ -103,6 +106,8 @@ interface Changeover {
 }
 interface TapeData {
   start: string
+  /** the hotel's day (lib/stay hotelToday) */
+  today?: string
   dates: string[]
   rooms: TapeRoom[]
   position: PositionCell[]
@@ -155,11 +160,11 @@ const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm " +
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
 
-/** Today on this device's calendar (YYYY-MM-DD). */
-function todayIso() {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-}
+/** Bars: in house, waiting for its payment, confirmed. */
+const barTone = (status: TapeBooking["status"]) =>
+  status === "Checked In" ? "bg-brand-600 text-white hover:bg-brand-700"
+    : status === "Confirmed" ? "bg-sky-500 text-white hover:bg-sky-600"
+      : "border border-dashed border-amber-500 bg-amber-100 text-amber-900 hover:bg-amber-200"
 
 /** Whole days from `a` to `b` (YYYY-MM-DD). */
 const dayDiff = (a: string, b: string) =>
@@ -179,7 +184,7 @@ interface Drag {
 
 export default function TapeChart() {
   const { t, tn } = useT()
-  const [start, setStart] = useState(todayIso())
+  const [start, setStart] = useState(hotelToday())
   const [data, setData] = useState<TapeData | null>(null)
   const [sel, setSel] = useState<TapeBooking | null>(null)
   const [checkingOut, setCheckingOut] = useState<string | null>(null)
@@ -252,7 +257,13 @@ export default function TapeChart() {
     if (mode === "day") {
       call<TapeData>("kamra.api.tape_chart", {
         property: getCurrentProperty(), start_date: start, days: DAYS,
-      }).then(setData)
+      }).then((d) => {
+        const opened = start === hotelToday()
+        noteHotelDay(d.today)
+        // past midnight the hotel may still be in last night: open on it
+        if (opened && start !== hotelToday()) setStart(hotelToday())
+        else setData(d)
+      })
     } else {
       call<HourlyData>("kamra.api.tape_chart_hourly", {
         property: getCurrentProperty(), date: start,
@@ -357,7 +368,7 @@ export default function TapeChart() {
      dragging the bar sideways or its ends opens Change dates with the new
      dates filled in. Nothing changes until the desk confirms there. */
   function beginDrag(e: React.PointerEvent, b: TapeBooking, mode: DragMode) {
-    if (e.pointerType === "touch" || e.button !== 0) return
+    if (e.pointerType === "touch" || e.button !== 0 || isUnpaid(b.status)) return
     e.stopPropagation()
     dragRef.current = {
       b, mode, x0: e.clientX, y0: e.clientY, dy: 0, days: 0, room: b.room, active: false,
@@ -433,7 +444,7 @@ export default function TapeChart() {
       datePreview.needs_confirmation ? 1 : 0))
   }
 
-  const checkInDue = !!sel && sel.status === "Confirmed" && sel.check_in_date <= todayIso()
+  const checkInDue = !!sel && sel.status === "Confirmed" && sel.check_in_date <= hotelToday()
 
   return (
     <div>
@@ -474,13 +485,13 @@ export default function TapeChart() {
         </Button>
         <div className="ms-auto flex items-center gap-1">
           <Button variant="outline" aria-label={t("Previous")}
-            onClick={() => setStart(shiftDate(start, mode === "day" ? -7 : -1) || todayIso())}>
+            onClick={() => setStart(shiftDate(start, mode === "day" ? -7 : -1) || hotelToday())}>
             <ChevronLeft className="size-4 rtl:rotate-180" />
           </Button>
           <input type="date" className={cn(inputCls, "w-40")} value={start}
             onChange={(e) => setStart(e.target.value)} />
           <Button variant="outline" aria-label={t("Next")}
-            onClick={() => setStart(shiftDate(start, mode === "day" ? 7 : 1) || todayIso())}>
+            onClick={() => setStart(shiftDate(start, mode === "day" ? 7 : 1) || hotelToday())}>
             <ChevronRight className="size-4 rtl:rotate-180" />
           </Button>
         </div>
@@ -590,7 +601,7 @@ export default function TapeChart() {
                           </span>
                         </div>
                         {/* vacant cell: bars and blocks sit on top, so a click here is a free night */}
-                        {data.dates.map((d) => canBook && d >= todayIso() ? (
+                        {data.dates.map((d) => canBook && d >= hotelToday() ? (
                           <button key={d} type="button" style={{ width: cellW }}
                             aria-label={t("New booking")}
                             onClick={() => newBooking({ room_type: room.room_type, room: room.name,
@@ -627,6 +638,8 @@ export default function TapeChart() {
                           const dd = drag?.active && drag.b.name === b.name ? drag : null
                           let s0 = dayDiff(data.start, b.check_in_date)
                           let e0 = b.is_day_use ? s0 + 1 : dayDiff(data.start, b.check_out_date)
+                          // the room is theirs until they leave
+                          if (b.overdue && data.today) e0 = dayDiff(data.start, data.today) + 1
                           // live preview of the drag: sideways / edges snap to whole days
                           if (dd?.mode === "move") { s0 += dd.days; e0 += dd.days }
                           if (dd?.mode === "start") s0 += dd.days
@@ -640,7 +653,7 @@ export default function TapeChart() {
                           const inConflict = data.conflicts?.some(
                             (c) => c.in_res === b.name || c.out_res === b.name)
                           const roomDrop = dd?.mode === "move" && dd.room !== b.room
-                          const resizable = !b.is_day_use
+                          const resizable = !b.is_day_use && !b.overdue && !isUnpaid(b.status)
                           return (
                             <button key={b.name}
                               type="button"
@@ -656,13 +669,13 @@ export default function TapeChart() {
                                 transform: roomDrop ? `translateY(${dd!.dy}px)` : undefined,
                               }}
                               className={cn(
-                                "group absolute top-1.5 flex h-8 cursor-pointer select-none items-center gap-1 truncate rounded-md px-1.5 text-start text-xs font-medium text-white",
-                                b.status === "Checked In" ? "bg-brand-600 hover:bg-brand-700"
-                                  : "bg-sky-500 hover:bg-sky-600",
+                                "group absolute top-1.5 flex h-8 cursor-pointer select-none items-center gap-1 truncate rounded-md px-1.5 text-start text-xs font-medium",
+                                barTone(b.status),
                                 inConflict && "ring-2 ring-rose-500 ring-offset-1",
                                 dd && "pointer-events-none z-20 cursor-grabbing opacity-90 shadow-lg ring-2 ring-white",
                               )}
-                              title={(`${b.guest_name} · ${t(seg.label)} · ${b.check_in_date}${eta ? ` ${eta}` : ""} → ${b.check_out_date}${etd ? ` ${etd}` : ""}` +
+                              title={(`${b.guest_name} · ${isUnpaid(b.status) ? `${t(b.status)} · ` : ""}${t(seg.label)} · ${b.check_in_date}${eta ? ` ${eta}` : ""} → ${b.check_out_date}${etd ? ` ${etd}` : ""}` +
+                                (b.overdue ? ` · ${t("Overdue since {date}", { date: b.check_out_date })}` : "") +
                                 (inConflict ? ` · ${t("CHANGEOVER CONFLICT")}` : ""))}>
                               {/* drag handles: arrival (not once checked in) and departure */}
                               {resizable && b.status === "Confirmed" && s0 >= 0 && (
@@ -701,6 +714,7 @@ export default function TapeChart() {
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
         <span className="flex items-center gap-1.5">
           <Badge tone="sky">{t("Confirmed")}</Badge>
+          <Badge tone="amber">{t("Pending Payment")}</Badge>
           <Badge tone="brand">{t("Checked in")}</Badge>
         </span>
         <span className="flex items-center gap-1">
@@ -831,7 +845,7 @@ export default function TapeChart() {
           onClose={() => setSel(null)}
           footer={
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Link to={`/reservations?q=${encodeURIComponent(sel.name)}`}
+              <Link to={reservationPath(sel.name)}
                 className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:underline">
                 <ExternalLink className="size-4" aria-hidden />
                 {t("Open reservation")}
@@ -859,12 +873,12 @@ export default function TapeChart() {
 
             {/* what the desk can do with it - always visible */}
             <div className="grid grid-cols-2 gap-2" role="group" aria-label={t("Stay actions")}>
-              <Button variant="outline" disabled={busy} className="justify-start"
+              {!isUnpaid(sel.status) && <Button variant="outline" disabled={busy} className="justify-start"
                 onClick={() => setMoving({ reservation: sel.name, roomNumber: roomNumber(sel.room) })}>
                 <ArrowLeftRight className="size-4" aria-hidden />
                 {t("Move room")}
-              </Button>
-              <Button variant="outline" disabled={busy} aria-expanded={datesOpen}
+              </Button>}
+              {!isUnpaid(sel.status) && <Button variant="outline" disabled={busy} aria-expanded={datesOpen}
                 className={cn("justify-start", datesOpen && "border-brand-600 bg-brand-50 text-brand-700")}
                 onClick={() => {
                   setDatesOpen(!datesOpen)
@@ -873,7 +887,7 @@ export default function TapeChart() {
                 }}>
                 <CalendarRange className="size-4" aria-hidden />
                 {t("Change dates")}
-              </Button>
+              </Button>}
               {checkInDue && (
                 <Button className="justify-start" onClick={() => {
                   setCheckingIn(sel.name)
@@ -893,6 +907,7 @@ export default function TapeChart() {
                 </Button>
               )}
             </div>
+            {isUnpaid(sel.status) && <Badge tone="amber">{t(sel.status)}</Badge>}
             {sel.status === "Confirmed" && !checkInDue && (
               <p className="text-xs text-zinc-500">
                 {t("Check-in opens on the arrival date ({date}).", { date: sel.check_in_date })}
@@ -1068,7 +1083,7 @@ function TapeHourly({
                     title={(`${b.guest_name} · ${t("overnight stay")}`)}
                   >
                     {seg.vip && <Star className="size-3 fill-amber-400 text-amber-400" />}
-                    <span className="truncate">{b.guest_name} · {t("staying over")}</span>
+                    <span className="truncate">{b.guest_name} · {isUnpaid(b.status) ? t(b.status) : t("staying over")}</span>
                   </button>
                 )
               }
@@ -1078,8 +1093,8 @@ function TapeHourly({
                   onClick={() => onOpen(b)}
                   style={{ insetInlineStart: 130 + left(b.from_hour) + 2, width: width(b.from_hour, b.to_hour) - 4 }}
                   className={cn(
-                    "absolute top-2 flex h-9 items-center gap-1 truncate rounded-md px-1.5 text-start text-xs font-medium text-white",
-                    b.status === "Checked In" ? "bg-brand-600 hover:bg-brand-700" : "bg-sky-500 hover:bg-sky-600",
+                    "absolute top-2 flex h-9 items-center gap-1 truncate rounded-md px-1.5 text-start text-xs font-medium",
+                    barTone(b.status),
                   )}
                   title={translate("{v0} · {v1}-{v2} · day use", { v0: String(b.guest_name), v1: String(b.from_hour), v2: String(b.to_hour) })}
                 >

@@ -151,6 +151,8 @@ export const APPS: AppDef[] = [
         keywords: ["Rooms", "Room status", "Out of order", "Room history"] },
       { to: "/guests", label: "Guest History", icon: Users, perm: ["Guest", "handle_guests"],
         keywords: ["Guests", "Guest profiles", "Past guests"] },
+      { to: "/companies", label: "Companies", icon: Building2, perm: ["Corporate Account", "write"],
+        keywords: ["Corporate accounts", "Tax ID", "Company invoice"] },
       { to: "/billing", label: "Billing", icon: Receipt,
         keywords: ["Folios", "Bills", "Invoices"] },
       { to: "/end-of-day", label: "Night Audit", icon: MoonStar,
@@ -298,7 +300,7 @@ export const APPS: AppDef[] = [
       // also in Admin: Room Types hold the base rates revenue works from
       { to: "/room-types", label: "Room Types", icon: LayoutGrid },
       { to: "/travel-agents", label: "Travel Agents", icon: Briefcase },
-      { to: "/companies", label: "Accounts Receivable", icon: Building2,
+      { to: "/companies", label: "Companies", icon: Building2,
         keywords: ["Companies", "Corporate accounts", "Credit", "AR"] },
       { to: "/settings/revenue", label: "Settings", icon: SettingsIcon,
         roles: ["Revenue Manager", "Hotel Admin", "System Manager", "Administrator"] },
@@ -533,6 +535,7 @@ export const appPerm = (id: string) => `app_${id.replace(/-/g, "_")}`
 
 /** Is this menu item for this user? Its permission, else its role list. */
 export function itemVisible(item: AppNavItem, roles: string[], can: Can = null): boolean {
+  if (item.to === "/assistant" && locale().ai_assistant === false) return false
   if (item.perm) return hasPerm(can, roles, item.perm[0], item.perm[1], item.roles)
   return !item.roles || item.roles.some((r) => roles.includes(r))
 }

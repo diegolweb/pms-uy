@@ -10,18 +10,27 @@ conexión de Channex, sin facturación electrónica, sin core): nunca avisa. Los
 - revisiones: una revisión de Channex (Channel Booking Revision, HR-15) de una conexión activa lleva más de 15 min sin
   acusar (Received, Applied o Failed): una reserva que Kamra no tomó, o que tomó y Channex seguirá mandando. O Channex
   lleva más de 25 min seguidos sin contestar a la lectura de reservas (feed_down_since de la conexión, HR-445).
-- ari: Channex rechazó un envío de disponibilidad o tarifas (HR-16): filas «Failed» de Channel ARI Outbox de las
+- ari: Channex rechazó un envío de disponibilidad o tarifas (HR-16), o un valor suelto (HR-451): filas de Channel ARI Outbox de las
   últimas 24 h (el barrido de cada noche lo vuelve a mandar; una sincronización completa enviada después las da por
   arregladas) o el último envío de la conexión en «FAILED». O hay cambios esperando a salir desde hace más de 25 min
   (filas «Pending» o «Sending»: Channex no contesta y Kamra reintenta, HR-445).
 - cfe: en Kamra, filas de UY CFE «Pending» de más de 30 min (no llegaron a core) o «Needs attention» (Finanzas tiene
   que mirarlas); en core (listCfe, la clave de la propiedad con el alcance `read`), CFE en cola de más de 30 min o en
-  contingencia. Core que no contesta también es rojo: no se puede facturar.
-- errores: 5 o más Error Log en los últimos 60 min (con los títulos más repetidos, filtrados).
+  contingencia. Mientras no haya proveedor, cada factura nace en contingencia y recepción copia después su número: esas
+  solo cuentan fuera de plazo (HR-454). Core que no contesta también es rojo: no se puede facturar.
+- correo: algún correo lleva más de 30 min sin salir (kamra_uy/notifications/cola.py, HR-454). «off» con el correo
+  silenciado (dev).
+- cobros: los 2 últimos intentos de cobrar por Mercado Pago, o más, no tuvieron respuesta (kamra_uy/payments/estado.py).
+- trabajos: un trabajo diario de Kamra falló, se quedó a medias o lleva más de 26 h sin acabar bien (health/trabajos.py).
+- errores: 5 o más Error Log en los últimos 60 min (con los títulos más repetidos, filtrados). No cuentan los rechazos
+  del mantenimiento de un despliegue («Session Stopped», que Frappe apunta minutos después) ni los de la cola de correo,
+  que tiene su señal.
 - disco: la carpeta del sitio (el volumen `sites`) está al 90 % o más.
 - core: /health de core (la red interna, hr_core_base_url) no contesta 200 con status ok.
 - conserje: el asistente de los mensajes (HR-386, kamra_uy/conserje/health.py): no responde, le faltan los ajustes de
   una propiedad encendida, llegó al tope de gasto del mes o tiene envíos sin entregar (hr_health_conserje_timeout).
+- vigia: el vigía de producción lleva más de 10 min sin mirar (health/beat.py, HR-462): es para el vigilante de fuera, que
+  lee esta página sin token. «off» si nunca miró (dev, o un servidor donde aún no está instalado).
 
 Ningún detalle lleva datos de huéspedes: lo que viene de un texto libre (títulos de errores, el último envío a
 Channex) pasa por kamra_uy/health/scrub.py.
@@ -51,13 +60,20 @@ DEFAULTS = {
 	"hr_health_channex_minutes": 25,
 	"hr_health_ari_hours": 24,
 	"hr_health_cfe_minutes": 30,
+	"hr_health_mail_minutes": 30,
+	"hr_health_payments_max": 2,
+	"hr_health_jobs_hours": 26,
 	"hr_health_errors_minutes": 60,
 	"hr_health_errors_max": 5,
 	"hr_health_disk_percent": 90,
 	"hr_health_core_timeout": 5,
 	"hr_health_conserje_timeout": 5,
+	"hr_health_vigia_minutes": 10,
 }
 CHANNEX = "Channex"
+# HR-454: con qué error nace en contingencia un CFE que core no puede emitir solo (services/core fiscal/cfe/texts.ts)
+NO_PROVIDER = ("provider_not_configured", "rules_pending_accountant")
+SESSION_STOPPED = "Session Stopped"
 
 
 def setting(key: str) -> int:
@@ -161,12 +177,18 @@ def ari(now: datetime) -> dict:
 	failed = frappe.get_all("Channel ARI Outbox", filters={"connection": ["in", names], "status": "Failed",
 	                                                       "modified": [">=", since]},
 	                        fields=["connection", "modified"], limit=500)
-	# una sincronización completa enviada después de la fila rechazada la deja arreglada
+	# Channex contesta bien y aun así rechaza un valor (HR-451): la fila sale como enviada y lo dice en su detalle
+	failed += frappe.get_all("Channel ARI Outbox", filters={"connection": ["in", names], "status": "Sent",
+	                                                        "detail": ["like", "Rejected:%"], "modified": [">=", since]},
+	                         fields=["connection", "modified"], limit=500)
+	# una sincronización completa (o la pasada de cada noche, que repasa todas las fechas) enviada después de la fila
+	# rechazada, y sin rechazos, la deja arreglada
 	full = {}
-	for row in frappe.get_all("Channel ARI Outbox", filters={"connection": ["in", names], "status": "Sent", "full": 1,
+	for row in frappe.get_all("Channel ARI Outbox", filters={"connection": ["in", names], "status": "Sent",
 	                                                         "sent_at": [">=", since]},
-	                          fields=["connection", "sent_at"]):
-		full[row.connection] = max(full.get(row.connection, row.sent_at), row.sent_at)
+	                          fields=["connection", "sent_at", "full", "reason", "detail"]):
+		if (row.full or row.reason == "Nightly sweep") and not (row.detail or "").startswith("Rejected:"):
+			full[row.connection] = max(full.get(row.connection, row.sent_at), row.sent_at)
 	failed = [r for r in failed if not (r.connection in full and get_datetime(full[r.connection]) > get_datetime(r.modified))]
 	problems = []
 	if failed:
@@ -203,16 +225,18 @@ def _core_instant(value) -> datetime | None:
 
 
 def _core_cfes(prop: str, limit_minutes: int) -> tuple[int, int, int]:
-	"""(en cola de más de N min, en contingencia, fuera de plazo) de la propiedad, según core (listCfe)."""
+	"""(en cola de más de N min, en contingencia, fuera de plazo) de la propiedad, según core (listCfe). Sin proveedor de
+	factura, las de contingencia que están en plazo no cuentan: es lo normal hasta que recepción copia su número."""
 	_code, client = connector.client_for(prop, timeout=setting("hr_health_core_timeout"))
 	now = datetime.now(UTC)
 	queued = contingency = overdue = 0
 	for status in ("queued", "contingency"):
 		for cfe in client.get(f"/v1/fiscal/cfe?status={status}&limit=200").get("items") or []:
 			created = _core_instant(cfe.get("created_at"))
-			overdue += bool(cfe.get("overdue"))
 			if status == "contingency":
-				contingency += 1
+				by_hand = (cfe.get("error") or {}).get("code") in NO_PROVIDER
+				overdue += bool(cfe.get("overdue"))
+				contingency += bool(cfe.get("overdue")) or not by_hand
 			elif created is None or now - created > timedelta(minutes=limit_minutes):
 				queued += 1
 	return queued, contingency, overdue
@@ -249,11 +273,51 @@ def cfe(now: datetime) -> dict:
 	return _ok(f"ningún CFE pendiente de más de {limit} min")
 
 
+# ── correo, cobros y trabajos (HR-454) ──────────────────────────────────────────────────────────────────────────
+def correo(now: datetime) -> dict:
+	from kamra_uy.notifications import cola
+
+	if frappe.are_emails_muted():
+		return _off("el correo está silenciado aquí")
+	limit = setting("hr_health_mail_minutes")
+	stuck = cola.atascados(now, limit)
+	if stuck["n"]:
+		return _fail(f"{_n(stuck['n'], 'correo', 'correos')} sin salir (el más antiguo, hace "
+		             f"{_minutes(now, stuck['desde'])} min): Kamra lo sigue intentando {cola.HORAS} h y, si no sale, avisa a "
+		             "recepción en la campana")
+	return _ok(f"ningún correo lleva más de {limit} min sin salir")
+
+
+def cobros(now: datetime) -> dict:
+	from kamra_uy.payments import estado, mercadopago
+
+	if not frappe.db.exists("Payment Gateway Settings", {"gateway": mercadopago.GATEWAY, "enabled": 1}):
+		return _off("sin cobros por Mercado Pago")
+	seen = estado.fallos()
+	if seen["n"] >= setting("hr_health_payments_max"):
+		return _fail(f"Mercado Pago no responde: {seen['n']} intentos de cobro seguidos sin salir desde hace "
+		             f"{_minutes(now, seen['desde'])} min; la web y los enlaces no pueden cobrar")
+	return _ok("los cobros por Mercado Pago responden")
+
+
+def trabajos(now: datetime) -> dict:
+	from kamra_uy.health import trabajos as jobs
+
+	hours = setting("hr_health_jobs_hours")
+	bad = jobs.problemas(now, hours)
+	if bad:
+		return _fail(f"{_n(len(bad), 'trabajo diario que falló', 'trabajos diarios que fallaron')} o sin acabar bien en "
+		             f"{hours} h: {', '.join(bad[:3])} (Scheduled Job Log)")
+	return _ok("los trabajos diarios acabaron bien")
+
+
 # ── errores, disco y core ───────────────────────────────────────────────────────────────────────────────────────
 def errores(now: datetime) -> dict:
 	minutes, maximum = setting("hr_health_errors_minutes"), setting("hr_health_errors_max")
-	titles = frappe.get_all("Error Log", filters={"creation": [">=", add_to_date(now, minutes=-minutes)]},
-	                        pluck="method", limit=1000)
+	rows = frappe.get_all("Error Log", filters={"creation": [">=", add_to_date(now, minutes=-minutes)]},
+	                      fields=["method", "reference_doctype"], limit=1000)
+	titles = [r.method or "" for r in rows
+	          if r.reference_doctype != "Email Queue" and SESSION_STOPPED not in (r.method or "")]
 	count = len(titles)
 	text = f"{_n(count, 'error', 'errores')} en los últimos {minutes} min"
 	if count < maximum:
@@ -298,8 +362,20 @@ def conserje(now: datetime) -> dict:
 	return conserje_health.check(now)
 
 
-CHECKS = {"programador": programador, "revisiones": revisiones, "ari": ari, "cfe": cfe, "errores": errores,
-          "disco": disco, "core": core, "conserje": conserje}
+# ── vigia ───────────────────────────────────────────────────────────────────────────────────────────────────────
+def vigia(now: datetime) -> dict:
+	last = beat.vigia_last() if frappe.conf.get(TOKEN_CONF) else None
+	if last is None:
+		return _off("el vigía todavía no miró nunca")
+	age = _minutes(now, last)
+	if age > setting("hr_health_vigia_minutes"):
+		return _fail(f"el vigía no mira desde hace {age} min")
+	return _ok(f"el vigía miró hace {max(age, 0)} min")
+
+
+CHECKS = {"programador": programador, "revisiones": revisiones, "ari": ari, "cfe": cfe, "correo": correo,
+          "cobros": cobros, "trabajos": trabajos, "errores": errores,
+          "disco": disco, "core": core, "conserje": conserje, "vigia": vigia}
 
 
 # ── el informe ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -327,11 +403,16 @@ def cached_report() -> dict:
 	return fresh
 
 
-def may_see_details() -> bool:
-	"""El detalle, solo con el token de site_config (cabecera X-HR-Health-Token) o con sesión de System Manager."""
+def has_token() -> bool:
+	"""La petición trae el token de site_config (cabecera X-HR-Health-Token): es el vigía de producción."""
 	token = str(frappe.conf.get(TOKEN_CONF) or "")
 	given = str(frappe.get_request_header(TOKEN_HEADER) or "")
-	if token and given and hmac.compare_digest(given.encode(), token.encode()):
+	return bool(token and given and hmac.compare_digest(given.encode(), token.encode()))
+
+
+def may_see_details() -> bool:
+	"""El detalle, solo con el token o con sesión de System Manager."""
+	if has_token():
 		return True
 	return frappe.session.user != "Guest" and "System Manager" in frappe.get_roles()
 

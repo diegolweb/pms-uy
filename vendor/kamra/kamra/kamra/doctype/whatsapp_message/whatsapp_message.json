@@ -27,6 +27,7 @@
   "media_mime",
   "transcript",
   "transcript_language",
+  "answered",
   "error"
  ],
  "fields": [
@@ -152,6 +153,15 @@
    "read_only": 1
   },
   {
+   "fieldname": "answered",
+   "fieldtype": "Check",
+   "label": "Answered",
+   "default": "0",
+   "read_only": 1,
+   "depends_on": "eval:doc.direction == 'Inbound'",
+   "description": "A guest message the hotel has answered, or that needs no answer. Automatic messages do not count."
+  },
+  {
    "fieldname": "error",
    "fieldtype": "Small Text",
    "label": "Error",
@@ -232,5 +242,5 @@
  "actions": [],
  "states": [],
  "allow_rename": 0,
- "modified": "2026-12-02 10:00:00.000000"
+ "modified": "2026-12-08 22:00:00.000000"
 }

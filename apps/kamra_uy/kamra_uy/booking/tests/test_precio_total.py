@@ -23,6 +23,7 @@ from kamra.tests.audit_fixtures import (AuditTestCase, guest_folio, make_propert
 
 from kamra_uy.booking import residence
 from kamra_uy.fiscal import connector
+from kamra_uy.pure import turismo
 
 PROP = "UT Precio Total UY"
 
@@ -223,10 +224,55 @@ class TestPrecioTotal(AuditTestCase):
 		self.assertEqual(post_remaining_nights(self.res(name)), 5)
 		self.assertAlmostEqual(float(frappe.db.get_value("Folio", guest_folio(name), "balance")), 226.25, places=2)
 
+	# --- la plataforma cambia el precio con el uruguayo en casa ---
+
+	def test_el_iva_del_uruguayo_en_casa_sigue_al_precio_que_cambia_la_plataforma(self):
+		"""Entra sin IVA y sin cambiar las fechas de la reserva: se quedaba en 660, 840 y 780 (HR-451)."""
+		frappe.db.set_value("Property", PROP, "whole_price_follows_dates", 1)
+		frappe.clear_document_cache("Property", PROP)
+		conn, hoy = self.conexion(), getdate(nowdate())
+
+		def core(doc, timeout=None):
+			connector.apply_room_rates(doc, {str(getdate(r.stay_date)): Decimal(10) for r in doc.stay_night_rows()})
+			return {}
+
+		for caso, noches, total, hotel, cambio, responde, queda in (
+				("solo el precio", 3, 630, 3, (3, 660), core, (660.0, 66.0, 726.0)),
+				("solo el precio, con core caído", 3, 630, 3, (3, 660), RuntimeError("core"), (660.0, 66.0, 726.0)),
+				("las dos alargan lo mismo", 2, 420, 4, (4, 840), core, (840.0, 84.0, 924.0)),
+				("el hotel tiene noches suyas", 2, 420, 4, (2, 450), core, (750.0, 75.0, 825.0))):
+			with self.subTest(caso):
+				ref = f"UY451-{uuid.uuid4().hex[:8]}"
+				name = self.booking("new", ref, conn, llegada=hoy, noches=noches, total=f"{total}.00", noche="210.00")
+				frappe.db.set_value("Guest", self.res(name).guest, {"id_type": "Passport", "id_number": "UY451",
+				                                                    "uy_document_country": "Uruguay"})
+				with patch.object(connector, "adjust_iva", side_effect=core):
+					api.check_in(name, room=make_room(PROP, self.rt, ref))
+					if hotel != noches:
+						res = self.res(name)
+						res.check_out_date = hoy + timedelta(days=hotel)
+						res.save(ignore_permissions=True)
+				# con core caído decide el calendario de Kamra: en temporada, caiga hoy donde caiga
+				with patch.object(connector, "adjust_iva", side_effect=responde), \
+						patch.object(turismo, "en_alta_temporada", return_value=True):
+					self.booking("modified", ref, conn, llegada=hoy, noches=cambio[0], total=f"{cambio[1]}.00",
+					             noche=f"{cambio[1] / cambio[0]:.2f}")
+				self.assertEqual(self.importes(name), queda)
+				self.assertEqual({float(r.gst_rate) for r in self.res(name).stay_night_rows()}, {10.0})
+				self.assertEqual(post_remaining_nights(self.res(name)), hotel)
+				self.assertAlmostEqual(float(frappe.db.get_value("Folio", guest_folio(name), "grand_total")), queda[2],
+				                       places=2)
+
 	# --- la salida ---
 
+	def dia(self, fecha: date | None) -> None:
+		frappe.db.set_value("Property", PROP, "business_date", fecha)
+		frappe.clear_document_cache("Property", PROP)
+
 	def en_casa(self, total: float, pagado: float) -> str:
-		"""Documento uruguayo, el total tecleado y `pagado` antes de llegar; ya en casa, con todas las noches cargadas."""
+		"""Documento uruguayo, el total tecleado y `pagado` antes de llegar; ya en casa, con todas las noches cargadas y en el
+		día de salida (irse antes es otra cosa: no paga las noches que no usa; HR-448, D-HR-65)."""
+		self.dia(None)
 		name = self.total(1810, getdate(nowdate()), 4)
 		api.declare_residence(name, "1")
 		self.cambia(name, total)
@@ -235,6 +281,7 @@ class TestPrecioTotal(AuditTestCase):
 		                                                    "uy_document_country": "Uruguay"})
 		api.check_in(name, room=make_room(PROP, self.rt, f"S{total:.0f}"))
 		self.assertEqual(post_remaining_nights(self.res(name)), 4)
+		self.dia(self.res(name).check_out_date)
 		return name
 
 	def saldo(self, name: str) -> tuple[float, float]:
@@ -254,17 +301,17 @@ class TestPrecioTotal(AuditTestCase):
 
 		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True), \
 				patch.object(connector, "adjust_iva", side_effect=core):
-			# no hay neto en céntimos que con su 10 % dé 1.700 ni 1.600: la cuenta suma medio céntimo de menos o de más
-			for total, cuenta in ((1700, 1699.995), (1600, 1600.005)):
+			# no hay neto en céntimos que con su 10 % dé 1.700 ni 1.600: las noches suman medio céntimo de menos o de
+			# más, y la cuenta dice lo reservado (el redondeo del IVA, HR-461e)
+			for total in (1700, 1600):
 				with self.subTest(total=total):
 					name = self.en_casa(total, total)
-					self.assertAlmostEqual(float(frappe.db.get_value("Folio", guest_folio(name), "grand_total")), cuenta,
-					                       places=4)
+					self.assertEqual(float(frappe.db.get_value("Folio", guest_folio(name), "grand_total")), total)
 					self.sale(name)
 			with self.subTest("faltan 2 céntimos de verdad"):
 				name = self.en_casa(1650, 1649.98)
 				self.assertEqual(self.saldo(name), (0.02, 0))
-				with self.assertRaises(frappe.ValidationError):
+				with self.assertRaisesRegex(frappe.ValidationError, "0.02"):
 					api.check_out(name)
 				api.add_folio_payment(guest_folio(name), "Cash", 0.02)
 				self.sale(name)

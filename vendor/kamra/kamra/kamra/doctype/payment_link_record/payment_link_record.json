@@ -25,6 +25,7 @@
   "lapse_told",
   "annulled_by",
   "annulled_at",
+  "outdated",
   "late_payment"
  ],
  "fields": [
@@ -141,6 +142,14 @@
    "read_only": 1
   },
   {
+   "default": "0",
+   "description": "Annulled because the total of the booking changed after the link was created.",
+   "fieldname": "outdated",
+   "fieldtype": "Check",
+   "label": "Booking Changed",
+   "read_only": 1
+  },
+  {
    "fieldname": "late_payment",
    "fieldtype": "Check",
    "label": "Late Payment",
@@ -190,7 +199,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-12-07 10:00:00.000000",
- "modified": "2026-12-08 23:00:00.000000",
+ "modified": "2026-12-09 02:46:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

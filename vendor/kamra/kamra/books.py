@@ -199,16 +199,19 @@ def _revenue(property: str, start, end) -> dict:
 		SELECT fc.charge_type, COALESCE(SUM(fc.amount), 0) AS amount
 		FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
 		WHERE f.property = %(p)s AND fc.posting_date BETWEEN %(s)s AND %(e)s
-		  AND fc.charge_type NOT IN %(skip)s AND {NOT_FOLIO}
+		  AND fc.charge_type NOT IN %(skip)s AND fc.charge_type != 'Discount' AND {NOT_FOLIO}
 		GROUP BY fc.charge_type
 		""", {"p": property, "s": start, "e": end, "skip": FOLIO_SKIP}, as_dict=True)
+	# a voucher comes off the nights it discounts, whenever it was written down
+	from kamra.folio import vouchers_by_night
 	rev = {"rooms": 0.0, "fnb": 0.0, "banquets": 0.0, "other": 0.0, "allowances": 0.0}
 	for r in rows:
 		group = (CHARGE_TYPE_TO_CODE.get(r.charge_type) or ("", "", "Other"))[2]
-		key = ("rooms" if group == "Rooms" or r.charge_type == "Discount" else
+		key = ("rooms" if group == "Rooms" else
 		       "fnb" if group == "F&B" else
 		       "allowances" if r.charge_type == "Allowance" else "other")
 		rev[key] += flt(r.amount)
+	rev["rooms"] += sum(vouchers_by_night(property, start, end).values())
 	rev["fnb"] += flt(frappe.db.sql(
 		"""SELECT COALESCE(SUM(order_total), 0) FROM `tabPOS Order`
 		   WHERE property = %(p)s AND status = 'Delivered' AND IFNULL(nc, 0) = 0

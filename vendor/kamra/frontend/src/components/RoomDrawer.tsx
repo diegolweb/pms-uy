@@ -34,6 +34,7 @@ import { useT, t as translate, useUILanguage, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { Sheet } from "./ui/sheet"
 import { Button } from "./ui/button"
+import { reservationPath } from "../lib/routing"
 import { Badge } from "./ui/badge"
 import { HkMediaView } from "./HkMedia"
 import { GuestRequests, StayBilling } from "./RoomStayPanels"
@@ -558,7 +559,10 @@ function NowTab({
       <Section title={(a?.arriving_today ? t("Arriving today") : t("Next arrival"))}>
         {a ? (
           <div className="rounded-xl border border-zinc-200 p-4">
-            <div className="text-lg font-semibold text-zinc-900">{a.guest_name}</div>
+            <div className="flex flex-wrap items-center gap-2 text-lg font-semibold text-zinc-900">
+              {a.guest_name}
+              {a.status !== "Confirmed" && <Badge tone="amber">{t(a.status)}</Badge>}
+            </div>
             <div className="mt-0.5 text-sm text-zinc-500">
               {t("{from} to {to}", { from: day(a.check_in_date), to: day(a.check_out_date) })}
               {" · "}
@@ -567,14 +571,23 @@ function NowTab({
             </div>
             {d.can.desk && (
               <div className="mt-4 flex flex-wrap gap-2">
-                {a.arriving_today && !s && (
+                {a.arriving_today && !s && a.status === "Confirmed" && (
                   <Button className="min-h-11 px-4 text-base" onClick={() => onCheckIn(a.name)}>
                     <LogIn className="size-4" /> {t("Check in")}
                   </Button>
                 )}
-                <Button variant="outline" className="min-h-11 px-4" onClick={() => onMove(a.name)}>
-                  <ArrowLeftRight className="size-4" /> {t("Move to another room")}
-                </Button>
+                {a.status === "Confirmed" ? (
+                  <Button variant="outline" className="min-h-11 px-4" onClick={() => onMove(a.name)}>
+                    <ArrowLeftRight className="size-4" /> {t("Move to another room")}
+                  </Button>
+                ) : (
+                  <Link
+                    to={reservationPath(a.name)}
+                    className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-brand-700 hover:bg-brand-50"
+                  >
+                    {t("Open reservation")}
+                  </Link>
+                )}
               </div>
             )}
             {a.arriving_today && s && (

@@ -16,6 +16,7 @@ import {
   type ChangeState,
   type ChangeStay,
 } from "../lib/api"
+import { reservationPath } from "../lib/routing"
 import { useAuth } from "../lib/auth"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { fmtMoney } from "../lib/money"
@@ -384,7 +385,7 @@ export function ChangeCard({
         <span className="font-semibold text-zinc-900">{kindLabel(kind)}</span>
         {change.reservation && (
           <Link
-            to={`/reservations?open=${encodeURIComponent(change.reservation)}`}
+            to={reservationPath(change.reservation)}
             className="text-brand-700 hover:underline"
           >
             {change.reservation}

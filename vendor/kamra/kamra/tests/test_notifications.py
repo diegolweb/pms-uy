@@ -107,6 +107,39 @@ class TestNotificationBell(AuditTestCase):
 		notifications.on_reservation_update(doc)
 		self.assertEqual(_lines(), [])
 
+	def test_a_booking_page_checkout_is_told_when_it_is_confirmed_not_when_it_lapses(self):
+		web = dict(doctype="Reservation", name="RES-UT-3", property=PROP_A, guest_name="Ana", source="Website",
+		           check_in_date="2026-11-12", check_out_date="2026-11-14")
+		held = SimpleNamespace(status="Pending Payment")
+		notifications.on_reservation_insert(_Doc(status="Pending Payment", **web))
+		notifications.on_reservation_update(_Doc(status="Cancelled", before=held, **web))
+		self.assertEqual(_lines(), [])
+		notifications.on_reservation_update(_Doc(status="Confirmed", before=held, **web))
+		self.assertEqual(_lines("front-desk"), ["New booking - Ana, 12/11/2026 - 14/11/2026"])
+
+	def test_a_platforms_change_says_what_and_from_what(self):
+		was = dict(check_in_date="2027-08-01", check_out_date="2027-08-04", room_type="UT-T", adults=2, children=0,
+		           amount_after_tax=300)
+		now = {**was, "check_out_date": "2027-08-05", "amount_after_tax": 800}
+		doc = _Doc(doctype="Reservation", name="RES-UT-4", property=PROP_A, guest_name="Ana", source="OTA",
+		           channel="Booking.com", status="Confirmed", before=_Doc(status="Confirmed", **was), **now)
+		notifications.on_reservation_update(doc)
+		self.assertEqual(_lines(), [])  # the desk's own change
+		notifications.channel_change(doc, doc.get_doc_before_save())
+		line = _lines("front-desk")[0]
+		self.assertIn("Booking.com changed the booking of Ana: dates 01/08/2027 - 05/08/2027 (before, 01/08/2027 - "
+		              "04/08/2027); total ", line)
+		self.assertIn("800 (before, ", line)
+
+	def test_one_departments_lines_are_not_behind_anothers(self):
+		notifications.record(PROP_A, "operations", "New request: towels")
+		for i in range(3):
+			notifications.record(PROP_A, "front-desk", f"New booking - {i}")
+		frappe.set_user(DESK)  # nosemgrep: frappe-setuser -- test fixture
+		out = notifications.bell(PROP_A, limit=2, module="operations")
+		self.assertEqual([i["subject"] for i in out["items"]], ["New request: towels"])
+		self.assertEqual((out["unread"], out["counts"]), (4, {"front-desk": 3, "operations": 1}))
+
 	def test_an_enquiry_is_not_a_new_booking(self):
 		notifications.on_reservation_insert(_Doc(
 			doctype="Reservation", name="RES-UT-2", property=PROP_A, guest_name="Ravi",
@@ -119,7 +152,7 @@ class TestNotificationBell(AuditTestCase):
 		notifications.on_pos_order_insert(_Doc(source="Manual", **order))
 		self.assertEqual(_lines("fnb"), [])
 		notifications.on_pos_order_insert(_Doc(source="QR", **order))
-		self.assertEqual(_lines("fnb"), ["New dine in order - Table 3"])
+		self.assertEqual(_lines("fnb"), ["New order: Dine In - Table 3"])
 
 	def test_old_lines_are_dropped(self):
 		notifications.record(PROP_A, "finance", "Night audit held")
@@ -193,7 +226,7 @@ class TestMoreNotifications(AuditTestCase):
 			doctype="Housekeeping Task", name="HK-UT", property=PROP_A, task_type="Checkout Clean",
 			room="204", status="Done", before=SimpleNamespace(status="In Progress")))
 		self.assertEqual(_lines("operations"), ["Request resolved: AC not working - Room 204"])
-		self.assertEqual(_lines("housekeeping"), ["Checkout Clean done - Room 204"])
+		self.assertEqual(_lines("housekeeping"), ["Checkout Clean: done - Room 204"])
 
 	def test_a_price_change_reaches_revenue_only(self):
 		doc = _Doc(doctype="Room Type", name="UT-DLX", property=PROP_A, room_type_name="Deluxe",
@@ -216,4 +249,4 @@ class TestMoreNotifications(AuditTestCase):
 		self.assertEqual(_lines(), [])
 		notifications.on_season_change(_Doc(doctype="Season", name="SEA-UT", property=PROP_A,
 		                                    **same), "after_insert")
-		self.assertEqual(_lines("revenue"), ["Rate added - 2026-12-24 to 2026-12-26"])
+		self.assertEqual(_lines("revenue"), ["Rate added - 24/12/2026 - 26/12/2026"])

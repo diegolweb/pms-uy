@@ -11,6 +11,9 @@ required_apps = ["kamra"]
 # Paquete de país de Kamra (kamra.localization.pack_for_country): toma el ÚLTIMO valor del hook, y kamra_uy se instala
 # después de kamra, así que este reclama «Uruguay» (vendor/kamra/kamra/hooks.py, kamra_localization).
 kamra_localization = {"Uruguay": "kamra_uy.localization.uruguay"}
+# HR-448d: lo que se carga en la cuenta de una estancia lleva el IVA con el que saldrá en su CFE (el minibar de un alojado
+# es hospedaje), no el 22 % de la comida de la localización: la cuenta cobra lo que se factura (kamra.api._resolve_charge_gst)
+kamra_charge_tax_rate = ["kamra_uy.fiscal.connector.charge_rate"]
 
 # HR-444: la reserva que se suelta con el pago del huésped sin aprobar: su correo (kamra.reservation_state)
 kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
@@ -25,8 +28,12 @@ kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
 # HR-426 (D-426-3): Kamra 2.8.6 aplica por primera vez el tope de devolución en efectivo por cajero (max_cash_refund,
 # 5000 por defecto; 0 = sin tope) y recepción no es supervisora: el hotel sigue sin tope, como hasta la 2.8.2. Los
 # Cashier y Property Setting que ya guardaban el 5000 de antes (sin efecto) los pone a 0 el parche sin_tope_efectivo.
+# HR-452 (N-9): el cierre avisa de un alojado que debe más de 50 dólares; el 50000 de Kamra son rupias y no avisaba nunca.
+# HR-448 (H14 de D-HR-65): a quien se va antes se le devuelven las noches que no usa; Kamra cobra todas si nadie lo cambia.
+# HR-466 (D-HR-127): el cambio de dólares a pesos es el mismo en todas partes: la caja, sin el 2 % de margen de Kamra.
 kamra_setting_defaults = {"hold_unpaid_desk_bookings": 1, "desk_hold_minutes": 1440, "hold_paid_arrivals": 1,
-                          "max_cash_refund": 0}
+                          "max_cash_refund": 0, "na_high_balance_threshold": 50, "early_departure_fee": "None",
+                          "fx_margin_pct": 0}
 
 # Campos propios (tasas de IVA de la propiedad, país de residencia del huésped) y las opciones de modo de pago que
 # añaden «Tarjeta local» y «Tarjeta extranjera». Solo lo del módulo Kamra UY: nunca lo de otra app.
@@ -72,6 +79,8 @@ scheduler_events = {
 	"cron": {
 		# HR-386: los envíos al conserje que tocan reintentar (kamra_uy/conserje/outbox.py)
 		"* * * * *": ["kamra_uy.health.beat.heartbeat", "kamra_uy.conserje.outbox.retry_due"],
+		# HR-454: otro intento para los correos que Frappe dejó en «Error» (kamra_uy/notifications/cola.py)
+		"*/30 * * * *": ["kamra_uy.notifications.cola.reintenta"],
 		"0 * * * *": ["kamra_uy.contingency.alerts.daily_report"],
 		# HR-359: también el recibo del cobro que no se pudo emitir al cobrar (kamra_uy/receipts/issue.py)
 		"*/5 * * * *": ["kamra_uy.fiscal.sync.sweep", "kamra_uy.fiscal.forfeit.sweep", "kamra_uy.receipts.issue.sweep"],
@@ -117,6 +126,7 @@ doc_events = {
 			"kamra_uy.fiscal.forfeit.on_reservation_update",
 			"kamra_uy.notifications.confirmation.on_reservation_update",
 			"kamra_uy.notifications.cancelada.on_reservation_update",
+			"kamra_uy.notifications.modificada.on_reservation_update",
 			"kamra_uy.booking.voucher.on_reservation_update",
 			"kamra_uy.booking.residence.on_reservation_update",
 		],
@@ -127,10 +137,15 @@ doc_events = {
 	                      "kamra_uy.receipts.issue.on_folio_update"]},
 	"Cancelled Invoice": {"after_insert": "kamra_uy.fiscal.events.on_invoice_cancelled"},
 	"Guest": {"on_update": ["kamra_uy.fiscal.events.on_guest_update", "kamra_uy.fiscal.forfeit.on_guest_update"]},
+	# HR-460: un RUT mal escrito no se guarda, y corregido rehace las facturas de quien está en casa
+	"Corporate Account": {"validate": "kamra_uy.fiscal.events.on_company_validate",
+	                      "on_update": "kamra_uy.fiscal.events.on_company_update"},
 	# HR-377: el código del vale, en mayúsculas al guardarlo (Kamra lo busca así; kamra_uy/booking/voucher.py)
 	"Discount Voucher": {"validate": "kamra_uy.booking.voucher.normalize"},
 	# Monitoreo (HR-21): cada Error Log a Sentry, sin datos personales (kamra_uy/health/sentry.py)
 	"Error Log": {"after_insert": "kamra_uy.health.sentry.on_error_log"},
+	# HR-454: el registro de los diarios, sin los datos del huésped que lleve el error (kamra_uy/health/trabajos.py)
+	"Scheduled Job Log": {"on_change": "kamra_uy.health.trabajos.sin_datos_personales"},
 	# El conserje (HR-386, kamra_uy/conserje): sus ajustes se validan y se le envían al guardarlos, y otra vez si cambia
 	# la retención de mensajes de la propiedad; Booking.com no pasa a Automático sin verificar su autoservicio (R-SIA-7);
 	# la supresión de un huésped (privacy.erase_guest) se le reenvía por reserva. Frappe suma los de vendor/kamra.
@@ -146,6 +161,9 @@ doc_events = {
 	                              "on_update": "kamra_uy.conserje.knowledge.on_entry_change",
 	                              "on_trash": "kamra_uy.conserje.knowledge.on_entry_change"},
 }
+
+# HR-465: el hotel lleva su propio Kamra y lo actualiza con cada lote: sin la franja «Kamra X está disponible»
+kamra_updates_managed = True
 
 # El conserje (HR-386): cada mensaje nuevo de un huésped que el asistente de Kamra tiene que ver (HR-384) se le avisa por
 # la cola firmada (kamra_uy/conserje/outbox.py), tras el commit de Kamra.
@@ -182,15 +200,16 @@ extend_bootinfo = ["kamra_uy.health.sentry.extend_bootinfo"]
 # HR-374: cuándo salió el aviso de cancelación al huésped, en la Reservation (kamra_uy/notifications/cancelada.py)
 # HR-427: el correo de quien paga «Pagar tu reserva» sin correo del huésped, en el Folio (kamra_uy/payments/link_page.py)
 # HR-447: la copia del documento se guarda con la factura, en cada despliegue (kamra_uy/fiscal/retention.py)
+# HR-454: el registro de los trabajos diarios, que lee la señal «trabajos» del vigía (kamra_uy/health/trabajos.py)
 after_install = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
                  "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
-                 "kamra_uy.notifications.cancelada.ensure_fields"]
+                 "kamra_uy.notifications.cancelada.ensure_fields", "kamra_uy.health.trabajos.ensure_logs"]
 after_migrate = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
                  "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
                  "kamra_uy.notifications.cancelada.ensure_fields",
-                 "kamra_uy.fiscal.retention.keep_documents"]
+                 "kamra_uy.fiscal.retention.keep_documents", "kamra_uy.health.trabajos.ensure_logs"]
 
 # El IVA del residente al reservar (HR-266, D-HR-47): book de la página pública (la de la web y la de /book de Kamra)
 # pide en Uruguay la residencia declarada y cobra con ella el IVA de cada noche, y booking_status lleva su desglose
@@ -210,6 +229,8 @@ override_whitelisted_methods = {
 	# y, con todo asentado, manda UN correo al huésped con lo pagado y su recibo (kamra_uy/notifications/pago.py)
 	"kamra.api.record_advance": "kamra_uy.notifications.pago.record_advance",
 	"kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
+	# HR-454: y quien llega sin reserva y paga en el mostrador, su correo con lo pagado y el recibo
+	"kamra.api.walk_in": "kamra_uy.notifications.pago.walk_in",
 	# HR-419: «Enviar por correo» del enlace de pago (el panel de la reserva y el folio), con la marca y en el idioma de
 	# la reserva (kamra_uy/notifications/enlace.py); la comprobación del enlace es la de Kamra
 	"kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",

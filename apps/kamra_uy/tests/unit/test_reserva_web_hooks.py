@@ -48,6 +48,8 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         # HR-413: el pago que registra recepción, y su correo al huésped.
         "kamra.api.record_advance": "kamra_uy.notifications.pago.record_advance",
         "kamra.api.add_folio_payment": "kamra_uy.notifications.pago.add_folio_payment",
+        # HR-454: quien llega sin reserva y paga en el mostrador.
+        "kamra.api.walk_in": "kamra_uy.notifications.pago.walk_in",
         # HR-419: «Enviar por correo» del enlace de pago, con la marca.
         "kamra.api.email_payment_link": "kamra_uy.notifications.enlace.email_payment_link",
         # HR-430: el correo con que recepción inicia una conversación, con la marca.
@@ -76,15 +78,16 @@ def test_la_reserva_web_guarda_su_idioma_y_lo_declarado_al_crearse() -> None:
 def test_los_campos_se_crean_al_instalar_y_en_cada_migrate() -> None:
     hooks = _hooks()
     # HR-447: cada despliegue deja la copia del documento guardada con la factura
-    assert hooks["after_migrate"][-1] == "kamra_uy.fiscal.retention.keep_documents"
+    assert "kamra_uy.fiscal.retention.keep_documents" in hooks["after_migrate"]
     for hook in ("after_install", "after_migrate"):
-        assert [h for h in hooks[hook] if h.endswith(".ensure_fields")] == ["kamra_uy.notifications.confirmation.ensure_fields",
+        assert [h for h in hooks[hook] if h.endswith((".ensure_fields", ".ensure_logs"))] == ["kamra_uy.notifications.confirmation.ensure_fields",
                                "kamra_uy.booking.residence.ensure_fields",
                                "kamra_uy.contact.form.ensure_fields",  # HR-314: el destinatario de la web
                                "kamra_uy.payments.payer.ensure_fields",  # HR-360: quien pagó
                                "kamra_uy.payments.link_page.ensure_fields",  # HR-427: el correo de quien paga
                                "kamra_uy.fiscal.agency.ensure_fields",  # HR-236: la agencia del MINTUR
-                               "kamra_uy.notifications.cancelada.ensure_fields"], hook  # HR-374: el aviso de cancelación
+                               "kamra_uy.notifications.cancelada.ensure_fields",  # HR-374: el aviso de cancelación
+                               "kamra_uy.health.trabajos.ensure_logs"], hook  # HR-454: el registro de los diarios
 
 
 def test_las_consultas_de_la_web_salen_de_la_cola_cada_hora() -> None:
@@ -142,6 +145,13 @@ def test_no_queda_rastro_de_la_apertura_en_el_codigo() -> None:
             restos += [f"{f.relative_to(REPO)}:{n}" for n, linea in enumerate(texto.splitlines(), 1)
                        if RASTRO.search(linea)]
     assert restos == []
+
+
+def test_los_correos_que_fallan_se_reintentan_y_los_viejos_no() -> None:
+    # HR-454: kamra_uy/notifications/cola.py; el parche deja fuera los que ya estaban en «Error»
+    assert _hooks()["scheduler_events"]["cron"]["*/30 * * * *"] == ["kamra_uy.notifications.cola.reintenta"]
+    lineas = [ln.strip() for ln in (PACKAGE / "patches.txt").read_text().splitlines()]
+    assert lineas.index("kamra_uy.patches.v1_0.correos_viejos_en_error") > lineas.index("[post_model_sync]")
 
 
 def test_los_e2e_de_la_apertura_ya_no_existen() -> None:

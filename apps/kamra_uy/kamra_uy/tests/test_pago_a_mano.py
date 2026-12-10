@@ -20,13 +20,14 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import now_datetime
-from kamra import ledger
-from kamra.folio import open_folio
+from kamra import api, cashier, ledger
+from kamra.folio import open_folio, open_group_folio
 from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_property, make_reservation, make_room
 
 from kamra_uy.notifications import confirmation, formato, pago, texts
 from kamra_uy.payments import webhook
 from kamra_uy.payments.tests.fixtures import PROP, CobrosCase, _ensure_currency, event, signed
+from kamra_uy.receipts import model
 
 GUEST_MAIL = "huesped-hr413-ut@example.com"
 HOTEL_MAIL = "reservas-hr413-ut@example.com"
@@ -34,7 +35,9 @@ ES = texts.TEXTOS["es"]
 PAGO = texts.PAGO["es"]
 
 
-class TestPagoAMano(CobrosCase):
+class CasoDeCorreos(CobrosCase):
+	"""El hotel, su cuenta de correo y las ayudas (también para test_correos_hr454)."""
+
 	def setUp(self):
 		super().setUp()
 		make_property(PROP, country="Uruguay", currency="USD", booking_language="", email=HOTEL_MAIL,
@@ -109,6 +112,10 @@ class TestPagoAMano(CobrosCase):
 			            "texto": (partes.get("text/plain") or "").replace("\r\n", "\n")})
 		return out
 
+	def frase(self, texto: str) -> str:
+		"""`texto` como queda en el correo encolado: Frappe, al poner el CSS en línea, cambia «&nbsp;» por su carácter."""
+		return confirmation._con_importes(texto).replace("&nbsp;", "\xa0")
+
 	def copias(self) -> int:
 		"""Las copias al correo del hotel (HR-408) encoladas en este test."""
 		parents = frappe.get_all("Email Queue Recipient", {"recipient": HOTEL_MAIL}, pluck="parent")
@@ -135,6 +142,8 @@ class TestPagoAMano(CobrosCase):
 	def usd(self, valor) -> str:
 		return f"US$ {valor}"
 
+
+class TestPagoAMano(CasoDeCorreos):
 	# --- S1: el caso de la captura, por la petición de verdad ---
 
 	def test_s1_el_pago_que_confirma_la_de_recepcion_manda_una_confirmacion_con_lo_pagado_y_su_recibo(self):
@@ -181,7 +190,7 @@ class TestPagoAMano(CobrosCase):
 		_, mail = self.correos(res.name)
 		self.assertEqual(mail["to"], [GUEST_MAIL])
 		self.assertEqual(mail["subject"], PAGO["asunto_pago"].format(hotel=PROP))
-		self.assertIn(escape(PAGO["intro_pago"].format(importe=self.usd("300"))), mail["html"])
+		self.assertIn(self.frase(PAGO["intro_pago"].format(importe=self.usd("300"))), mail["html"])
 		self.assertNotIn(escape(ES["intro"]), mail["html"])
 		self.assertIn(f"<strong>{self.usd('300')}</strong>", mail["html"])  # lo pagado
 		self.assertIn(f"<strong>{self.usd('1.350')}</strong>", mail["html"])  # lo que falta
@@ -190,7 +199,7 @@ class TestPagoAMano(CobrosCase):
 
 		pago.record_advance(res.name, 1350, mode="Cash", idempotency_key="ut-413-s4")
 		_, _, mail = self.correos(res.name)
-		self.assertIn(escape(PAGO["intro_pago"].format(importe=self.usd("1.350"))), mail["html"])
+		self.assertIn(self.frase(PAGO["intro_pago"].format(importe=self.usd("1.350"))), mail["html"])
 		self.assertIn(f"{self.usd('1.650')} · {ES['pagado']}", mail["html"])
 		self.assertIn(escape(ES["pagado_total"]), mail["html"])
 		self.assertIn(self.clave_del_recibo(self.ultima_fila(res.name)), mail["html"])
@@ -210,12 +219,53 @@ class TestPagoAMano(CobrosCase):
 		folio = open_folio(res)
 		pago.add_folio_payment(folio, "Bank Transfer", 20000, currency="UYU", kind="Payment")
 		_, mail = self.correos(res.name)
-		self.assertIn(escape(PAGO["intro_pago"].format(importe=f"$ 20.000 ({self.usd('500')})")), mail["html"])
+		self.assertIn(self.frase(PAGO["intro_pago"].format(importe=f"$ 20.000 ({self.usd('500')})")), mail["html"])
 		self.assertIn(f"<strong>{self.usd('500')}</strong>", mail["html"])  # Pagado: la suma de las líneas
 		self.assertIn(f"<strong>{self.usd('1.150')}</strong>", mail["html"])
 		self.assertEqual(float(frappe.db.get_value("Reservation", res.name, "advance_paid") or 0), 0)
 		self.assertEqual(pago.pagado(res.name), 500)
 		self.assertEqual(self.decisiones, ["pago"])
+
+	# --- HR-466 (D-HR-126): efectivo, en dólares y en pesos, y transferencia, hasta la caja cerrada ---
+
+	def test_hr466_el_efectivo_y_la_transferencia_confirman_lo_dicen_el_recibo_y_el_correo_y_la_caja_cuadra(self):
+		_ensure_currency("UYU")
+		ledger.upsert_exchange_rate(PROP, "UYU", 0.025, 0.025)
+		caja, reservas = cashier.open_session(PROP, 100)["name"], []
+		for mode, kwargs, dice in (("Cash", {"amount": 1650}, "Efectivo"),
+		                           ("Cash", {"amount": 66000, "currency": "UYU"}, "Efectivo"),
+		                           ("Bank Transfer", {"amount": 1650, "reference": "UT-466"}, "Transferencia bancaria")):
+			with self.subTest(mode=mode, **kwargs):
+				res = self.reserva()
+				reservas.append(res.name)
+				out = pago.record_advance(res.name, mode=mode, **kwargs)
+				self.assertEqual((frappe.db.get_value("Reservation", res.name, "status"), out["deposit"]["due"]), ("Confirmed", 0))
+				(mail,) = self.correos(res.name)
+				self.assertIn("Medio de pago", mail["html"])
+				self.assertIn(f">{dice}</strong>", mail["html"])
+				recibo = frappe.get_doc("UY Receipt", {"reservation": res.name})
+				self.assertIn(("Medio de pago", dice), model.view(recibo.as_dict())["filas"])
+		# el enlace y la web no llevan la línea
+		self.assertIsNone(model.medio("Payment Link", "es"))
+		visto = cashier.session_as_dict(caja)
+		self.assertEqual((visto["totals"]["expected_cash"], visto["foreign_money"]), (1750, {"UYU": 66000}))
+		# se cancelan a tiempo y se devuelve en efectivo: los dólares en dólares y los pesos en pesos, los mismos billetes que
+		# trajo aunque el cambio ya sea otro
+		ledger.upsert_exchange_rate(PROP, "UYU", 0.026, 0.026)
+		for res, currency, vuelve in ((reservas[0], None, 0), (reservas[1], "UYU", -66000)):
+			api._do_cancel(frappe.get_doc("Reservation", res), no_fee=True)
+			folio = frappe.get_doc("Folio", {"reservation": res})
+			api.refund_folio_payment(folio.name, reason="Cancelada a tiempo", payment_row=folio.payments[0].name, currency=currency)
+			folio.reload()
+			self.assertEqual((folio.payments[-1].amount, folio.payments[-1].fx_amount or 0, folio.balance), (-1650, vuelve, 0))
+		constancia = frappe.get_doc("UY Receipt", {"reservation": reservas[1], "kind": "Refund"})
+		self.assertEqual((constancia.charged_currency, abs(constancia.charged_amount)), ("UYU", 66000))
+		visto = cashier.session_as_dict(caja)
+		self.assertEqual((visto["totals"]["expected_cash"], visto["totals"]["foreign_cash"], visto["foreign_money"]),
+		                 (100, 0, {}))
+		# la transferencia no está en el cajón
+		cerrada = cashier.close_session(caja, counted_cash=100)
+		self.assertEqual((cerrada["status"], cerrada["variance"]), ("Closed", 0))
 
 	# --- los que no mandan nada ---
 
@@ -261,12 +311,30 @@ class TestPagoAMano(CobrosCase):
 			pago.record_advance(planilla.name, 200, mode="Cash")
 		self.assertEqual(self.correos(planilla.name), [], "planilla")
 
-		# S13: un pago por el folio de una retenida no la confirma
+		# S13: una parte de lo pedido, por el folio de una retenida, no la confirma (HR-452: todo lo pedido, sí)
+		frappe.db.set_value("Property", PROP, "deposit_pct", 100)
 		retenida = self.reserva(status="Held")
-		pago.add_folio_payment(open_folio(retenida), "Cash", 200, kind="Payment")
+		pedido = api._deposit_state(retenida)["due"]
+		pago.add_folio_payment(open_folio(retenida), "Cash", round(pedido / 2, 2), kind="Payment")
 		self.assertEqual(frappe.db.get_value("Reservation", retenida.name, "status"), "Held")
 		self.assertEqual(self.correos(retenida.name), [], "Held")
 		self.assertEqual(self.logs(), [])
+
+	# --- HR-452: el anticipo de un grupo ---
+
+	def test_el_anticipo_que_cubre_el_grupo_confirma_todas_y_cada_una_recibe_su_correo_una_vez(self):
+		frappe.db.set_value("Property", PROP, "deposit_pct", 100)
+		grupo = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT Grupo 413",
+		                        "check_in_date": d(44), "check_out_date": d(56), "status": "Confirmed"}).insert(
+			ignore_permissions=True).name
+		tres = [self.reserva(group_booking=grupo) for _ in range(3)]
+		pedido = sum(api._deposit_state(r)["due"] for r in tres)
+		self.assertGreater(pedido, 0)
+		cuenta = open_group_folio(grupo)
+		for parte, estado, correos in ((pedido / 3, "Pending Payment", 0), (pedido * 2 / 3, "Confirmed", 1)):
+			pago.add_folio_payment(cuenta, "Cash", round(parte, 2), kind="Advance")
+			self.assertEqual([frappe.db.get_value("Reservation", r.name, "status") for r in tres], [estado] * 3)
+			self.assertEqual([len(self.correos(r.name)) for r in tres], [correos] * 3)
 
 	# --- C-1: la plataforma que cobra el hotel ---
 
@@ -316,7 +384,7 @@ class TestPagoAMano(CobrosCase):
 		_, mail = self.correos(res.name)
 		self.assertEqual(mail["subject"], PAGO["asunto_pago"].format(hotel=PROP))
 		self.assertIn("text/html", mail["tipos"])  # HR-425: la de recepción (no de plataforma), en HTML como antes
-		self.assertIn(escape(PAGO["intro_pago"].format(importe=self.usd("250"))), mail["html"])
+		self.assertIn(self.frase(PAGO["intro_pago"].format(importe=self.usd("250"))), mail["html"])
 		fila = frappe.db.get_value("Folio Payment", {"parent": folio, "reference": pago_id}, "name")
 		self.assertIn(self.clave_del_recibo(fila), mail["html"])
 		# el mismo aviso otra vez, y el mismo pago con otro aviso: nada más

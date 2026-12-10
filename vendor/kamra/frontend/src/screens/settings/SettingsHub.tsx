@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom"
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
+import { Link, Navigate, UNSAFE_NavigationContext, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   Activity,
   BarChart3,
@@ -199,6 +199,23 @@ export default function SettingsHub() {
     return () => window.removeEventListener("beforeunload", onUnload)
   }, [dirty])
 
+  // and so does leaving for another page, from this menu or from anywhere: the
+  // router has no blocker outside a data router, so its push asks first
+  const { navigator } = useContext(UNSAFE_NavigationContext)
+  useEffect(() => {
+    if (!dirty) return
+    const push = navigator.push
+    navigator.push = (...args) => {
+      if (!confirm(t("Leave without saving your changes?"))) return
+      navigator.push = push
+      setDirty(false)
+      navigator.push(...args)
+    }
+    return () => {
+      navigator.push = push
+    }
+  }, [dirty, navigator, t])
+
   const country = String(schema?.modules.find((m) => m.id === "general")?.values.country ?? "")
   const verifyOn = loc.integrations.verify_tax_id || loc.integrations.verify_guest_id
 
@@ -247,12 +264,8 @@ export default function SettingsHub() {
   }, [q, schema, nav, t])
 
   const go = useCallback(
-    (page: string, key?: string) => {
-      if (dirty && !confirm(t("Leave without saving your changes?"))) return
-      setDirty(false)
-      navigate(`/settings/${page}${key ? `?focus=${key}` : ""}`)
-    },
-    [dirty, navigate, t],
+    (page: string, key?: string) => navigate(`/settings/${page}${key ? `?focus=${key}` : ""}`),
+    [navigate],
   )
 
   if (error)

@@ -281,14 +281,15 @@ function LanguageToggle() {
   return (
     <label
       title={t("Language")}
-      className="flex items-center gap-1 rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+      className="relative flex items-center gap-1 rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
     >
+      {/* on a phone, just the globe: the select lies over it, unseen */}
       <Globe className="size-4 shrink-0" aria-hidden />
       <select
         aria-label={t("Language")}
         value={lang}
         onChange={(e) => setLang(e.target.value)}
-        className="max-w-[6rem] cursor-pointer bg-transparent text-xs outline-none"
+        className="max-w-[6rem] cursor-pointer bg-transparent text-xs outline-none max-sm:absolute max-sm:inset-0 max-sm:w-full max-sm:opacity-0"
       >
         {langs.map((l) => (
           <option key={l.code} value={l.code}>

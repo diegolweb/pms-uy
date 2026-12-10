@@ -73,3 +73,40 @@ class InboundPhoneTestCase(AuditTestCase):
 		doc.phone = "0772123456"
 		doc.save(ignore_permissions=True)
 		self.assertEqual(doc.phone, "+256772123456")
+
+	def test_one_line_written_in_many_ways_and_nobody_elses(self):  # HR-453
+		"""(as it was typed, as WhatsApp names it)"""
+		same = [("+598 99 777 125", "59899777125"), ("+54 9 11 2345 6780", "5491123456780"),
+		        ("+54 11 2345 6781", "5491123456781"), ("+541123456784", "5491123456784"),
+		        ("+54 11 15 2345 6785", "5491123456785"), ("+55 11 91234-5678", "5511912345678"),
+		        ("+5551991234567", "555191234567")]
+		other = [("+55 51 3234-5678", "5551932345678"),  # a landline: no mobile with a 9 in front
+		         ("+598 99 777 126", "59899777125"), ("+54 11 2345 6789", "5491123456780"),
+		         ("11 2345-6789", "5491123456789")]  # no country: São Paulo's 11 reads the same
+		for typed, wa in same + other:
+			guest = frappe.get_doc({"doctype": "Guest", "first_name": "UT Line", "phone": typed}).insert(
+				ignore_permissions=True).name
+			frappe.db.set_value("Guest", guest, "phone", typed)
+			self.assertEqual(guest in phone_mod.guests_with(f"+{wa}", PROP), (typed, wa) in same, typed)
+			frappe.db.set_value("Guest", guest, "phone", "")
+
+	def test_a_number_on_two_profiles_is_the_one_with_a_stay_and_never_a_guess(self):  # HR-453
+		from frappe.utils import add_days, nowdate
+
+		from kamra.agents_channels import _resolve_caller
+		from kamra.tests.audit_fixtures import make_guest, make_room, make_room_type
+		rt = make_room_type(PROP, "STD", base_price=100)
+		for n in ("101", "102"):
+			make_room(PROP, rt, n)
+
+		def stay(guest):
+			return frappe.get_doc({"doctype": "Reservation", "property": PROP, "room_type": rt, "guest": guest,
+				"status": "Confirmed", "check_in_date": add_days(nowdate(), 10),
+				"check_out_date": add_days(nowdate(), 12), "adults": 1}).insert(ignore_permissions=True).name
+
+		ana = make_guest("UT Ana", phone="+256 772 123456")
+		res = stay(ana)
+		luis = make_guest("UT Luis", phone="+256772123456")  # newer, no stay
+		self.assertEqual(_resolve_caller("+256772123456", PROP), (ana, res))
+		stay(luis)  # both have one: whose is it? nobody is told about the other's
+		self.assertEqual(_resolve_caller("+256772123456", PROP), (None, None))

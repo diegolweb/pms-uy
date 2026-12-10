@@ -3,17 +3,21 @@
  *  page, the front desk and the channel managers all read these same rows,
  *  so a rule set here holds everywhere. A batch of rows saves in one go. */
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import { Ban, Pencil, Plus, Trash2, X } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
 import { listResource, serverError } from "../lib/resource"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
-import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import { DayPicker, dayNames } from "../components/DayPicker"
+import { useT, t as translate } from "../lib/i18n"
 import { listDate } from "../lib/localDates"
 
 interface Restriction {
   name?: string
+  /** "rate": a Rate Restriction. It is shown here and changed on its own screen. */
+  kind?: string
   room_type: string
   rate_plan: string
   date_from: string
@@ -34,7 +38,6 @@ interface Option {
   label: string
 }
 
-const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const
 const FLAGS = ["stop_sell", "closed_to_arrival", "closed_to_departure"] as const
 const NUMBERS = ["min_stay_arrival", "min_stay_through", "max_stay"] as const
 const inputCls =
@@ -65,13 +68,6 @@ const normalize = (r: Partial<Restriction> & { name?: string }): Restriction => 
   ...blank(),
   ...Object.fromEntries(Object.entries(r).filter(([, v]) => v !== null && v !== undefined)),
 })
-
-/** "fri, sat" -> {"fri", "sat"}; blank means every day. */
-const daySet = (s: string) => new Set(s.split(",").map((d) => d.trim().toLowerCase().slice(0, 3)).filter(Boolean))
-
-/** The short weekday name in the UI language, Monday first. */
-const dayLabel = (i: number) =>
-  new Date(2024, 0, 1 + i).toLocaleDateString(uiDateLocale(undefined), { weekday: "short" })
 
 export default function ChannelRestrictions() {
   const { t, tn, lang } = useT()
@@ -152,22 +148,10 @@ export default function ChannelRestrictions() {
     return out
   }
 
-  const days = (r: Restriction) => {
-    const set = daySet(r.days_of_week)
-    if (!set.size) return t("Every day")
-    return DAYS.map((d, i) => (set.has(d) ? dayLabel(i) : null)).filter(Boolean).join(", ")
-  }
+  const days = (r: Restriction) => dayNames(r.days_of_week) || t("Every day")
 
   const setRow = (i: number, patch: Partial<Restriction>) =>
     setDraft((d) => (d ? d.map((r, j) => (j === i ? { ...r, ...patch } : r)) : d))
-
-  const toggleDay = (i: number, day: string) => {
-    if (!draft) return
-    const set = daySet(draft[i].days_of_week)
-    if (set.has(day)) set.delete(day)
-    else set.add(day)
-    setRow(i, { days_of_week: DAYS.filter((d) => set.has(d)).join(", ") })
-  }
 
   return (
     <div className="space-y-4">
@@ -232,21 +216,7 @@ export default function ChannelRestrictions() {
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-600">
                   <span className="me-1">{t("Days")}</span>
-                  {DAYS.map((d, k) => {
-                    const on = daySet(r.days_of_week).has(d)
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => toggleDay(i, d)}
-                        className={on ? "rounded-md bg-brand-600 px-2 py-1 text-white" : "rounded-md border border-zinc-300 px-2 py-1 text-zinc-700 hover:bg-zinc-50"}
-                      >
-                        {dayLabel(k)}
-                      </button>
-                    )
-                  })}
-                  <span className="ms-1 text-zinc-400">{daySet(r.days_of_week).size ? "" : t("None selected: every day.")}</span>
+                  <DayPicker value={r.days_of_week} onChange={(v) => setRow(i, { days_of_week: v })} />
                 </div>
                 <div className="flex flex-wrap items-end gap-4">
                   {FLAGS.map((f) => (
@@ -333,6 +303,11 @@ export default function ChannelRestrictions() {
                   {!!r.disabled && <Badge tone="zinc">{t("Off")}</Badge>}
                   {r.note && <span className="text-xs text-zinc-500">{r.note}</span>}
                 </div>
+                {r.kind === "rate" ? (
+                  <Link to={`/rate-restrictions?open=${encodeURIComponent(r.name!)}`} className="text-sm font-medium text-brand-700">
+                    {t("Edit")} →
+                  </Link>
+                ) : (
                 <div className="flex items-center gap-1">
                   <Button variant="ghost" aria-label={t("Edit")} onClick={() => { setNotice(null); setDraft([{ ...r }]) }} disabled={busy}>
                     <Pencil className="size-4" aria-hidden />
@@ -351,6 +326,7 @@ export default function ChannelRestrictions() {
                     </Button>
                   )}
                 </div>
+                )}
               </div>
             ))}
           </CardContent>

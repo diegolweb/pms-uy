@@ -31,7 +31,7 @@ import frappe
 from kamra.authz import require_perm
 
 from kamra_uy.branding import correo, marca
-from kamra_uy.notifications import confirmation, formato, texts
+from kamra_uy.notifications import cola, confirmation, formato, texts
 from kamra_uy.notifications.texts import TEXTOS
 
 LOG_TITLE = "kamra_uy: correo del enlace de pago sin enviar"
@@ -50,7 +50,7 @@ def email_payment_link(link_id: str, reservation: str | None = None, folio: str 
 	link_sent(link_id)  # HR-456: las 24 horas, la del enlace y la de la reserva, cuentan desde aquí
 	link["vence"] = frappe.db.get_value(RECORD, {"link_id": link["link_id"]}, "expires_at")
 	res = link["reservation"]
-	mail = compose(res, link)
+	mail = compose(res, link) | {"message_id": cola.message_id_del_enlace(link["link_id"])}  # HR-454: si no sale y se paga
 	try:
 		confirmation.encolar(mail, res)  # HR-425: al de una plataforma, en texto
 	except Exception as e:
@@ -141,8 +141,8 @@ def render(datos: dict, idioma: str, en_texto: bool = False) -> tuple[str, str]:
 		+ "".join(confirmation._fila(r, v) for r, v in filas if v) + "</table>",
 		_plazo(datos, e, idioma),
 		correo.boton(e["boton"], datos["url"]),
-		"" if en_texto else (f'<p data-enlace style="word-break:break-all;">{escape(e["enlace"])}<br>'
-		                     f'{correo.enlace(datos["url"], datos["url"])}</p>'),
+		"" if en_texto else (f'<p data-enlace>{escape(e["enlace"])}<br><span style="word-break:break-all;">'
+		                     f'{correo.enlace(datos["url"], datos["url"])}</span></p>'),
 	]
 	contacto = [escape(datos["telefono"])] if datos["telefono"] else []
 	if datos["correo"]:

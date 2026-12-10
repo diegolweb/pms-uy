@@ -228,6 +228,18 @@ class TestVistaPrevia(AuditTestCase):
 			self.assertEqual(self.fechas(name, hoy, 5), 561.06)  # 510,05 + 51,01
 			self.assertEqual(self.ivas(name), [10] * 5)
 
+	def test_la_salida_anticipada_no_cobra_las_noches_que_no_usa(self):
+		# HR-448 (C-5, D-HR-65): con cupón y documento uruguayo, 4 noches y se va tras la primera
+		hoy = getdate(nowdate())
+		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True), \
+				patch.object(connector, "adjust_iva", return_value={}):
+			name = self.reserva("1", hoy, 4, voucher_code=self.cupon())
+			self.documento_uruguayo(name)
+			api.check_in(name, room=self.room)
+			out = api.early_departure(name, "Se va antes")
+			self.assertEqual((out["fee"], out["amount"]), ("None", 0.0))
+			self.assertEqual((self.total(name), api.stay_account(name)["total"]), (89.1, 89.1))
+
 	def test_llegar_antes_de_la_fecha(self):
 		hoy = getdate(nowdate())
 		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True), \

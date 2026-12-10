@@ -76,7 +76,8 @@ WA_KINDS = {"text": "text", "audio": "audio", "voice": "audio", "image": "image"
             "document": "document", "location": "location"}
 _WA_TYPE_WORDS = frozenset(WA_KINDS) | {"video", "contacts", "reaction", "interactive", "button",
                                         "order", "system", "unsupported", "unknown"}
-_DRAFT_CLEARED = {"draft_id": None, "draft_text": None, "draft_meta": None, "draft_at": None}
+_DRAFT_CLEARED = {"draft_id": None, "draft_text": None, "draft_meta": None, "draft_at": None,
+                  "draft_read_until": None}
 _PENDING_CLEARED = {"pending_since": None, "pending_rung": 0}
 
 
@@ -192,13 +193,17 @@ def _mime(attachment) -> str:
 
 
 def ota_kind(text, attachments) -> str:
-	"""text, or for a message without text: image (all attachments images) or document."""
-	if str(text or "").strip():
-		return "text"
+	"""image (all attachments images) or document, with or without a text
+	beside it, as WhatsApp's captions; text; or other, with neither."""
 	files = attachments if isinstance(attachments, list) else []
 	if not files:
-		return "other"
+		return "text" if str(text or "").strip() else "other"
 	return "image" if all(_mime(f).startswith("image/") for f in files) else "document"
+
+
+def assistant_message_ids(property: str, thread: str) -> set[str]:
+	"""The ids of the OTA messages the assistant sent in this thread."""
+	return set(_json_list(frappe.db.get_value(DT, row_name(property, "ota", thread), "assistant_messages")))
 
 
 def whatsapp_kind(meta_type) -> str:
@@ -404,7 +409,8 @@ def on_guest_message(property, channel, conversation, *, provider, reservation, 
 	if state != "active":
 		frappe.db.set_value(DT, name, values)
 		return False
-	if mode_for(property, provider) == "auto" and not row.pending_since:
+	if mode_for(property, provider) == "auto" and (not row.pending_since or cint(row.pending_rung)):
+		# a bell that already rang was for the messages before this one
 		values.update(pending_since=now_datetime(), pending_rung=0)
 	frappe.db.set_value(DT, name, values)
 	body = {"event_id": event_id, "property": property, "channel": channel,
@@ -430,61 +436,43 @@ def ota_guest_message(property: str, thread: str, provider: str, reservation: st
 
 
 def whatsapp_guest_message(property: str, from_number: str, reservation: str | None,
-                           msg: dict) -> bool:
+                           msg: dict) -> tuple[bool, bool]:
 	"""whatsapp._handle_inbound's one call, after the message is logged and
-	an opt-out word filtered: tell the assistant. True when the assistant
-	takes WhatsApp here, so no Service Ticket per text (it opens one with
-	create_request when the guest needs the desk)."""
+	an opt-out word filtered: tell the assistant. (the assistant takes
+	WhatsApp here, so no Service Ticket per text: it opens one with
+	create_request when the guest needs the desk; the desk's bell rings now:
+	always, except in Auto with the assistant told, as ota_guest_message)."""
 	number = _canon("whatsapp", from_number)
+	told = False
 	if number and msg.get("id"):
 		forms = _forms(number)
 		count = sum(frappe.db.count("WhatsApp Message", {"property": property, field: ("in", forms)})
 		            for field in ("from_number", "to_number"))
 		guest = frappe.db.get_value("WhatsApp Message", {"property": property, "from_number": ("in", forms),
 		                                                 "guest": ("is", "set")}, "guest", order_by="creation desc")
-		on_guest_message(property, "whatsapp", number, provider="WhatsApp", reservation=reservation,
-		                 message_count=count, message_type=whatsapp_kind(msg.get("type")),
-		                 occurred_at=_iso_unix(msg.get("timestamp")), event_id=f"wa:{msg.get('id')}",
-		                 guest=guest)
-	return assistant_active(property, "WhatsApp")
+		told = on_guest_message(property, "whatsapp", number, provider="WhatsApp", reservation=reservation,
+		                        message_count=count, message_type=whatsapp_kind(msg.get("type")),
+		                        occurred_at=_iso_unix(msg.get("timestamp")), event_id=f"wa:{msg.get('id')}",
+		                        guest=guest)
+	mode = mode_for(property, "WhatsApp")
+	return mode != "off", not (told and mode == "auto")
 
 
-def outside_reply_at(conn, thread: str, last: dict):
-	"""channel_messages._sync_thread's question when Channex shows the hotel's
-	message last in an OTA thread with more messages than it had told of:
-	when did the staff reply from outside Kamra (the extranet, the Airbnb
-	app)? None when the hotel's latest messages are all the assistant's - its
-	own reply is not a staff reply, even with a guest message Kamra had not
-	synced yet before it. The thread list's last message carries no id, so
-	the thread is read (only here, and only once the assistant has written in
-	it); when it cannot be read, the reply counts as the staff's (a pause is
-	the safe side)."""
+def ring_guest_message(property: str, channel: str, conversation: str, provider: str | None,
+                       reservation: str | None) -> None:
+	"""The front-desk bell for a guest message: who wrote and where, never what."""
 	from kamra import channel_messages as cmsg
-	from kamra.channels import channex
-	last = last if isinstance(last, dict) else {}
-	staff_at = cmsg._local(last.get("inserted_at")) or now_datetime()
-	mine = set(_json_list(frappe.db.get_value(DT, row_name(conn.property, "ota", thread),
-	                                          "assistant_messages")))
-	if not mine:
-		return staff_at
-	if last.get("id"):
-		return None if str(last["id"]) in mine else staff_at
-	try:
-		items = cmsg.read_thread(conn, thread, limit=OTA_MESSAGES)
-	except channex.ChannexError:
-		return staff_at
-	hotel = False
-	for m in reversed(items):  # the hotel's latest run of messages, newest first
-		if m["sender"] == "guest":
-			if hotel:
-				break
-			continue  # a guest message newer than the list's: the next pass tells of it
-		if m["sender"] != "property":
-			continue
-		hotel = True
-		if m["id"] not in mine:
-			return cmsg._local(m["inserted_at"]) or staff_at
-	return None if hotel else staff_at
+	from kamra.notifications import record
+	if channel == "ota":
+		who = cmsg._guest_name(reservation, provider)
+	else:
+		conversation = _canon(channel, conversation) or conversation
+		who = (frappe.db.get_value("Reservation", reservation, "guest_name") if reservation
+		       else None) or _("Guest from {0}").format("WhatsApp")
+	doctype, ref = _bell_reference(frappe._dict(channel=channel, conversation=conversation),
+	                               row_name(property, channel, conversation))
+	record(property, "front-desk", _("New message from {0}: {1}").format(cmsg.platform(provider), who),
+	       doctype=doctype, name=ref, route=_route(channel, conversation))
 
 
 def _staff_answer(row, *, source: str, at, text: str, now) -> dict:
@@ -505,7 +493,7 @@ def _staff_answer(row, *, source: str, at, text: str, now) -> dict:
 	return {"answer_hooked_at": now}
 
 
-# Callers: channel_messages.reply and whatsapp.reply ("kamra"), channel_messages._sync_thread and
+# Callers: channel_messages.reply, whatsapp.reply and guest_contact ("kamra"), channel_messages._sync_thread and
 # whatsapp._handle_echoes - the WhatsApp Business app on the phone, in coexistence ("external").
 def staff_replied(property: str, channel: str, conversation: str, *, source: str, at=None,
                   text: str = "") -> None:
@@ -521,6 +509,10 @@ def staff_replied(property: str, channel: str, conversation: str, *, source: str
 	conversation = _canon(channel, conversation)
 	if not conversation:
 		return
+	if channel == "whatsapp":
+		from kamra.channel_messages import ANSWER_GAP
+		from kamra.whatsapp import settle
+		settle(property, conversation, (get_datetime(at) if at else now_datetime()) - ANSWER_GAP)
 	name = row_name(property, channel, conversation)
 	if not frappe.db.exists(DT, name):
 		if not frappe.db.exists(SETTINGS, {"property": property}):
@@ -552,29 +544,40 @@ def staff_replied(property: str, channel: str, conversation: str, *, source: str
 # ---------------------------------------------------------------------------
 
 
-def _ota_messages(facts, assistant_ids: set) -> list[dict]:
+def _sort_out_thread(facts, items: list[dict], assistant_ids: set) -> frappe._dict:
+	"""channel_messages.sort_out with what the index already knows of the thread."""
+	from kamra import channel_messages as cmsg
+	answered = get_datetime(facts.thread.answered_guest_at) if facts.thread.answered_guest_at else None
+	return cmsg.sort_out(items, answered=answered, mine=assistant_ids,
+	                     since=cmsg._local_to_utc(facts.thread.last_message_at) if answered else None)
+
+
+def _ota_messages(facts, assistant_ids: set) -> tuple[list[dict], bool]:
+	"""The thread's messages and whether the guest waits for an answer."""
 	from kamra import channel_messages as cmsg
 	from kamra.channels import channex
 	conn = cmsg._connection(facts.property)
 	if not conn:
-		return []
+		return [], False
 	try:
 		items = cmsg.read_thread(conn, facts.conversation, limit=OTA_MESSAGES)
 	except channex.ChannexMessagingOff:
-		return []
+		return [], False
 	except channex.ChannexError as exc:
 		detail = getattr(exc, "detail", "") or type(exc).__name__
 		frappe.throw(_("Could not read the conversation from Channex: {0}").format(str(detail)[:200]),
 		             AssistantChannelError)
+	seen = _sort_out_thread(facts, items, assistant_ids)
 	out = []
 	for m in items:
 		out.append({
 			"id": m["id"], "sender": m["sender"],
-			"by": ("assistant" if m["id"] in assistant_ids else "staff") if m["sender"] == "property" else None,
+			"by": ("assistant" if m["id"] in assistant_ids else
+			       "automatic" if m["id"] in seen.automatic else "staff") if m["sender"] == "property" else None,
 			"text": m["text"], "at": _iso_channex(m["inserted_at"]),
 			"kind": ota_kind(m["text"], m["attachments"]),
 		})
-	return out
+	return out, seen.waiting
 
 
 def _wa_rows(facts, fields: list[str], limit: int) -> list:
@@ -585,10 +588,19 @@ def _wa_rows(facts, fields: list[str], limit: int) -> list:
 	return list(reversed(rows))
 
 
-def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool]:
-	from kamra.whatsapp import media_live
+def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool, bool]:
+	"""The messages, whether Meta's 24-hour window is open and whether the
+	guest waits for an answer."""
+	from kamra import channel_messages as cmsg
+	from kamra.whatsapp import desk_templates, media_live
 	rows = _wa_rows(facts, ["name", "direction", "content", "message_type", "creation", "media_id",
-	                        "transcript"], WA_MESSAGES)
+	                        "transcript", "template_name", "answered"], WA_MESSAGES)
+	by_desk = desk_templates(facts.property)
+	automatic = {r.name for r in rows if r.message_type == "Template" and r.template_name not in by_desk}
+	automatic |= cmsg.sort_out(
+		[{"id": r.name, "sender": "guest" if r.direction == "Inbound" else "property",
+		  "inserted_at": get_datetime(r.creation).isoformat()} for r in rows if r.name not in automatic],
+		mine=assistant_ids).automatic
 	out = []
 	for r in rows:
 		inbound = r.direction == "Inbound"
@@ -605,7 +617,8 @@ def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool]:
 			kind, text = whatsapp_kind(word), ""
 		message = {
 			"id": r.name, "sender": "guest" if inbound else "property",
-			"by": None if inbound else ("assistant" if r.name in assistant_ids else "staff"),
+			"by": None if inbound else ("assistant" if r.name in assistant_ids else
+			                            "automatic" if r.name in automatic else "staff"),
 			"text": text, "at": _iso_local(r.creation), "kind": kind,
 		}
 		if inbound and r.message_type == "Audio":
@@ -615,7 +628,8 @@ def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool]:
 		out.append(message)
 	day = add_to_date(now_datetime(), hours=-PAUSE_HOURS)
 	window = any(r.direction == "Inbound" and get_datetime(r.creation) > day for r in rows)
-	return out, window
+	waiting = any(r.direction == "Inbound" and not cint(r.answered) for r in rows)
+	return out, window, waiting
 
 
 def _stay(property: str, reservation: str | None) -> dict | None:
@@ -644,11 +658,12 @@ def _stay(property: str, reservation: str | None) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
-def _deliver(facts, text: str) -> tuple[str, datetime]:
+def _deliver(facts, text: str, answers: datetime | None = None) -> tuple[str, datetime]:
 	"""Send through the conversation's channel as the desk's reply box does:
 	(message id, when). 502 if the channel does not take it. In OTA the
 	index moves as after a desk reply, so the next pass does not take it for
-	a reply from outside."""
+	a reply from outside. `answers` (naive UTC): the guest messages up to then
+	are the ones it answers; without it, those written ANSWER_GAP before."""
 	from kamra import channel_messages as cmsg
 	if facts.channel == "ota":
 		from kamra.channels import channex
@@ -663,19 +678,18 @@ def _deliver(facts, text: str) -> tuple[str, datetime]:
 			detail = getattr(exc, "detail", "") or str(getattr(exc, "status", "")) or type(exc).__name__
 			frappe.throw(_("{0} did not accept the message: {1}").format(platform, str(detail)[:200]),
 			             AssistantChannelError)
-		count = cint(frappe.db.get_value(cmsg.DT, facts.conversation, "message_count")) + 1
-		at = cmsg._local(created.get("inserted_at")) or now_datetime()
-		frappe.db.set_value(cmsg.DT, facts.conversation, {
-			"last_sender": "property", "message_count": count, "notified_count": count,
-			"no_reply_needed": 0, "last_message_at": at})
+		values = cmsg.sent_values(facts.conversation, created, answers)
+		frappe.db.set_value(cmsg.DT, facts.conversation, values)
 		frappe.cache.delete_value(cmsg._LIVE.format(connection=conn.name))
-		return str(created.get("id") or ""), at
+		return str(created.get("id") or ""), values["last_message_at"]
 	from kamra import whatsapp
 	out = whatsapp.send_text(facts.property, facts.number, text, guest=facts.get("guest"),
 	                         reservation=facts.reservation)
 	if not out.get("sent"):
 		frappe.throw(_("{0} did not accept the message: {1}").format(
 			"WhatsApp", str(out.get("detail") or out.get("reason") or "")[:300]), AssistantChannelError)
+	whatsapp.settle(facts.property, facts.conversation,
+	                cmsg._local(answers.isoformat() + "+00:00") if answers else now_datetime() - cmsg.ANSWER_GAP)
 	filters = {"property": facts.property, "direction": "Outbound", "to_number": facts.number}
 	if out.get("detail"):
 		filters["meta_message_id"] = out["detail"]
@@ -698,22 +712,36 @@ def context(property: str, channel: str, conversation: str) -> dict:
 	facts = _conversation(property, channel, conversation)
 	row = _row(property, facts.channel, facts.conversation)
 	ids = set(_json_list(row.assistant_messages)) if row else set()
+	window = None
 	if facts.channel == "ota":
-		messages, window = _ota_messages(facts, ids), None
+		messages, waiting = _ota_messages(facts, ids)
 	else:
-		messages, window = _wa_messages(facts, ids)
+		messages, window, waiting = _wa_messages(facts, ids)
 	return {
 		"conversation": {
 			"channel": facts.channel, "provider": facts.provider,
 			"state": effective_state(row), "mode": mode_for(property, facts.provider),
 			"whatsapp_window_open": window,
+			# the guest's last message has no answer yet: an automatic one does not count (HR-453)
+			"guest_waiting": waiting,
 			"last_staff_reply_at": _iso_local(row.last_staff_reply_at) if row else None,
 			# what the assistant may propose here (kamra.assistant_changes)
 			"changes": assistant_changes().conversation_changes(property, facts),
 		},
 		"messages": messages,
 		"reservation": _stay(property, facts.reservation),
+		# what it already asked the desk for this booking, so it does not ask twice (HR-453)
+		"requests": [r.subject for r in _open_requests(facts.reservation)],
 	}
+
+
+def _open_requests(reservation: str | None) -> list:
+	"""The booking's requests of the assistant's the desk has not finished."""
+	if not reservation:
+		return []
+	return frappe.get_all("Service Ticket", filters={
+		"reservation": reservation, "source": "AI Agent", "status": ("in", ("Open", "In Progress"))},
+		fields=["name", "subject"], order_by="creation desc", limit=20)
 
 
 def _guest_audio(facts, message_id) -> frappe._dict:
@@ -769,12 +797,18 @@ def assistant_changes():
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "assistant_api")
 def suggest(property: str, channel: str, conversation: str, text: str, meta=None,
-            change_request: str = "") -> dict:
+            change_request: str = "", read_until: str = "") -> dict:
 	"""Keep (or replace) the conversation's draft for the desk. Draft or
 	Auto, and the conversation active; else 409. change_request (from
 	assistant_changes.propose_change) rides on the draft: sending it runs
-	the change, discarding it rejects it."""
+	the change, discarding it rejects it. read_until: the time (as `context`
+	gave it) of the last guest message the draft answers; a later one is not
+	answered by sending it as it is. Without it, the time of the draft."""
 	text, meta = _text(text), _meta(meta)
+	from kamra import channel_messages as cmsg
+	read = cmsg._utc(read_until)
+	# `context` gives whole seconds: that whole second was read
+	read = read.replace(microsecond=999999) if read else cmsg._utc_now()
 	facts = _conversation(property, channel, conversation)
 	if mode_for(property, facts.provider) == "off":
 		_conflict(_("The assistant is off for this conversation."))
@@ -788,7 +822,8 @@ def suggest(property: str, channel: str, conversation: str, text: str, meta=None
 		assistant_changes().attach(property, facts, change_request, draft_id)
 	# a new draft is another text, whole: the to-complete mark is Kamra's to put, not the caller's
 	frappe.db.set_value(DT, name, {"draft_id": draft_id, "draft_text": text, "draft_meta": _unmarked(meta),
-	                               "draft_at": now_datetime(), **_PENDING_CLEARED})
+	                               "draft_at": now_datetime(), "draft_read_until": read,
+	                               **_PENDING_CLEARED})
 	return {"draft_id": draft_id}
 
 
@@ -897,12 +932,28 @@ def escalate(property: str, channel: str, conversation: str, reason: str, summar
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "assistant_api")
 def no_reply_needed(property: str, channel: str, conversation: str) -> dict:
-	"""Booking.com only: the guest's last message needs no answer."""
+	"""Booking.com only: the guest's last message needs no answer. In Auto it is
+	marked here and on Booking.com. In Draft nothing leaves by itself: it is kept
+	as the conversation's draft, without a text (`no_reply` in `detail`), for the
+	desk to press ({"proposed": true})."""
 	from kamra import channel_messages as cmsg
 	from kamra.channels import channex
 	facts = _conversation(property, channel, conversation)
 	if facts.channel != "ota" or facts.provider != "BookingCom":
 		_conflict(_("Only Booking.com conversations can be marked as not needing a reply."))
+	mode = mode_for(property, facts.provider)
+	if mode == "off":
+		_conflict(_("The assistant is off for this conversation."))
+	if mode != "auto":
+		name = _ensure(property, facts.channel, facts.conversation, facts.provider, facts.reservation,
+		               facts.get("guest"))
+		row = frappe.db.get_value(DT, name, "*", as_dict=True, for_update=True)
+		if effective_state(row) != "active":
+			_conflict(_("The conversation is with the desk now."))
+		frappe.db.set_value(DT, name, {"draft_id": frappe.generate_hash(length=16), "draft_text": "",
+		                               "draft_meta": json.dumps({NO_REPLY_KEY: 1}), "draft_at": now_datetime(),
+		                               "draft_read_until": cmsg._utc_now(), **_PENDING_CLEARED})
+		return {"ok": True, "proposed": True}
 	conn = cmsg._connection(property)
 	try:
 		if not conn:
@@ -923,7 +974,8 @@ def no_reply_needed(property: str, channel: str, conversation: str) -> dict:
 @require_perm(DT, "assistant_api")
 def create_request(property: str, channel: str, conversation: str, subject: str,
                    detail: str = "") -> dict:
-	"""A request for the desk (towels, a late arrival...): a Service Ticket."""
+	"""A request for the desk (towels, a late arrival...): a Service Ticket.
+	The same one, still open on this booking, is not opened twice."""
 	subject = str(subject or "").strip()
 	detail = str(detail or "").strip()
 	if not subject:
@@ -934,6 +986,9 @@ def create_request(property: str, channel: str, conversation: str, subject: str,
 		frappe.throw(_("Too long: at most {0} characters.").format(MAX_DETAIL))
 	facts = _conversation(property, channel, conversation)
 	reservation = facts.reservation if _stay(property, facts.reservation) else None
+	for r in _open_requests(reservation):
+		if _same_text(r.subject.casefold(), subject.casefold()):
+			return {"ticket": r.name}
 	ticket = frappe.get_doc({
 		"doctype": "Service Ticket", "property": property, "subject": subject,
 		"description": detail or subject, "category": "Front Desk", "priority": "Medium",
@@ -984,7 +1039,7 @@ def detail(property: str, channel: str, conversation: str) -> dict:
 		"escalated_reason": row.escalated_reason if row and escalated else None,
 		"escalated_summary": row.escalated_summary if row and escalated else None,
 		"draft": {"draft_id": row.draft_id, "text": row.draft_text, "at": _iso_local(row.draft_at),
-		          "to_complete": _to_complete(row)}
+		          "to_complete": _to_complete(row), "no_reply": _proposes_no_reply(row)}
 		if row and row.draft_id else None,
 		"assistant_message_ids": _json_list(row.assistant_messages) if row else [],
 	}
@@ -992,6 +1047,19 @@ def detail(property: str, channel: str, conversation: str) -> dict:
 
 # Kamra's own key in the assistant's draft_meta: the draft of a hand-over for missing information.
 TO_COMPLETE_KEY = "kamra_to_complete"
+# and the one of a draft without a text: the assistant proposes not to answer (no_reply_needed in Draft)
+NO_REPLY_KEY = "kamra_no_reply"
+
+
+def _proposes_no_reply(row) -> bool:
+	return bool(row and row.draft_id) and not row.draft_text and _draft_marked(row.draft_meta, NO_REPLY_KEY)
+
+
+def drop_no_reply_proposal(property: str, thread: str) -> None:
+	"""The desk marked the thread as not needing a reply: the proposal is done."""
+	row = _row(property, "ota", thread)
+	if _proposes_no_reply(row):
+		frappe.db.set_value(DT, row.name, _DRAFT_CLEARED)
 
 
 def _marked_to_complete(meta) -> str:
@@ -1015,12 +1083,12 @@ def _unmarked(meta):
 	return json.dumps(note, ensure_ascii=False, separators=(",", ":"), default=str) if note else None
 
 
-def _draft_marked(meta) -> bool:
+def _draft_marked(meta, key: str = TO_COMPLETE_KEY) -> bool:
 	try:
 		note = json.loads(meta) if meta else None
 	except ValueError:
 		return False
-	return isinstance(note, dict) and bool(note.get(TO_COMPLETE_KEY))
+	return isinstance(note, dict) and bool(note.get(key))
 
 
 def _to_complete(row, now=None) -> bool:
@@ -1076,7 +1144,11 @@ def send_draft(property: str, channel: str, conversation: str, draft_id: str, te
 	elif request:
 		changes.still_open(request)  # 409 ChangeExpired: the text would promise a link that never goes
 		change = changes.execute(property, facts, request, by=frappe.session.user, auto=False)
-	message_id, at = _deliver(facts, text)
+	# as the assistant wrote it, it answers what the assistant had read; edited, what the desk had on screen
+	from kamra.channel_messages import shown_until
+	answers = get_datetime(row.draft_read_until) if row.draft_read_until and _same_text(text, row.draft_text) \
+		else shown_until(facts.conversation) if facts.channel == "ota" else None
+	message_id, at = _deliver(facts, text, answers)
 	# a hand-over for missing information answered with the assistant's draft, completed
 	answered = _staff_answer(row, source="kamra", at=at, text=text, now=now_datetime())
 	frappe.db.set_value(DT, row.name, {**_remember(row, message_id), **_DRAFT_CLEARED,
@@ -1113,13 +1185,57 @@ def pause(property: str, channel: str, conversation: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "reply_messages")
 def resume(property: str, channel: str, conversation: str) -> dict:
-	"""Give the conversation back to the assistant."""
+	"""Give the conversation back to the assistant, and tell it of the guest
+	message that is waiting: it came while the assistant was out, and no other
+	notice would come until the guest wrote again (HR-453)."""
 	facts = _conversation(property, channel, conversation)
 	name = _ensure(property, facts.channel, facts.conversation, facts.provider, facts.reservation,
 	               facts.get("guest"))
 	frappe.db.set_value(DT, name, {"state": "active", "state_until": None, "escalated_reason": None,
 	                               "escalated_summary": None, "escalated_at": None})
+	_tell_waiting(facts, name)
 	return {"state": "active"}
+
+
+def _tell_waiting(facts, name: str) -> None:
+	"""on_guest_message for the guest messages of this conversation with no
+	answer yet, as one notice: there is none if nobody waits or the draft on
+	screen already answers them."""
+	from kamra import channel_messages as cmsg
+	if mode_for(facts.property, facts.provider) == "off":
+		return
+	row = frappe.db.get_value(DT, name, ["draft_id", "draft_read_until", "assistant_messages"], as_dict=True)
+	if facts.channel == "ota":
+		if not cmsg._unanswered(facts.thread):
+			return
+		count, at = cint(facts.thread.message_count), facts.thread.notified_guest_at
+		conn = cmsg._connection(facts.property)
+		try:
+			items = cmsg.read_thread(conn, facts.conversation, limit=OTA_MESSAGES) if conn else []
+		except Exception:
+			items = []  # the assistant reads the thread itself, and tries again if Channex fails
+		seen = _sort_out_thread(facts, items, set(_json_list(row.assistant_messages)))
+		if items and not seen.waiting:
+			return  # answered from outside a moment ago
+		at = seen.guest_at or (get_datetime(at) if at else cmsg._utc_now())
+		kinds = [ota_kind(m["text"], m["attachments"]) for m in items if m["sender"] == "guest"
+		         and cmsg._utc(m["inserted_at"]) and (not seen.answered or cmsg._utc(m["inserted_at"]) > seen.answered)]
+	else:
+		rows = [r for r in _wa_rows(facts, ["direction", "message_type", "creation", "answered"], WA_MESSAGES)
+		        if r.direction == "Inbound" and not cint(r.answered)]
+		if not rows:
+			return
+		count, at = len(rows), cmsg._local_to_utc(rows[-1].creation)
+		kinds = [whatsapp_kind(r.message_type) for r in rows]
+	if row.draft_id and row.draft_read_until and get_datetime(row.draft_read_until) >= at:
+		return
+	on_guest_message(
+		facts.property, facts.channel, facts.conversation, provider=facts.provider,
+		reservation=facts.reservation, message_count=count,
+		message_type=next((k for k in kinds if k not in ("text", "audio")), kinds[-1] if kinds else "text"),
+		occurred_at=_utc(at.replace(tzinfo=timezone.utc)),
+		# its own id: the assistant may have had this message's notice before the pause
+		event_id=f"resume:{name}:{frappe.generate_hash(length=10)}", guest=facts.get("guest"))
 
 
 # ---------------------------------------------------------------------------
@@ -1130,23 +1246,16 @@ def resume(property: str, channel: str, conversation: str) -> dict:
 def watch_pending() -> None:
 	"""Every minute: a conversation in Auto whose guest message the
 	assistant has not acted on in 5 minutes rings the front-desk bell, once."""
-	from kamra import channel_messages as cmsg
-	from kamra.notifications import record
 	cutoff = add_to_date(now_datetime(), minutes=-PENDING_MINUTES)
-	rows = frappe.get_all(DT, filters={"pending_since": ("<=", cutoff), "pending_rung": 0},
+	# "is set": a date filter takes an empty one for the oldest, and every conversation nobody
+	# waits in rang after each of the desk's own actions (HR-453)
+	rows = frappe.get_all(DT, filters=[["pending_since", "is", "set"], ["pending_since", "<=", cutoff],
+	                                   ["pending_rung", "=", 0]],
 	                      fields=["name", "property", "channel", "conversation", "provider", "reservation"],
 	                      limit=200)
 	for r in rows:
 		frappe.db.set_value(DT, r.name, "pending_rung", 1, update_modified=False)
-		if r.channel == "ota":
-			who = cmsg._guest_name(r.reservation, r.provider)
-		else:
-			who = (frappe.db.get_value("Reservation", r.reservation, "guest_name") if r.reservation
-			       else None) or _("Guest from {0}").format("WhatsApp")
-		doctype, ref = _bell_reference(r, r.name)
-		record(r.property, "front-desk",
-		       _("New message from {0}: {1}").format(cmsg.platform(r.provider), who),
-		       doctype=doctype, name=ref, route=_route(r.channel, r.conversation))
+		ring_guest_message(r.property, r.channel, r.conversation, r.provider, r.reservation)
 	if rows:
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler: the bell rings once
 

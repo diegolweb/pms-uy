@@ -1,13 +1,15 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   Fragment,
   Suspense,
   type ComponentType,
   type ReactNode,
 } from "react"
-import { useSearchParams } from "react-router-dom"
+import { useOutletContext, useSearchParams } from "react-router-dom"
+import type { ShellContext } from "../AppShell"
 import { Columns3, Download, Plus, Search, Trash2 } from "lucide-react"
 import { Sheet } from "./ui/sheet"
 import { call, getCurrentProperty } from "../lib/api"
@@ -24,11 +26,13 @@ import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 import { Switch } from "./ui/switch"
+import FileField from "./FileField"
 import ImageField from "./ImageField"
 import ChoiceGroupsField from "./ChoiceGroupsField"
 import TagPills from "./TagPills"
 import MadeRecipe from "./MadeRecipe"
-import { fmtAmount } from "../lib/money"
+import { DayPicker, dayNames } from "./DayPicker"
+import { cur, fmtAmount } from "../lib/money"
 import { fmtUnitCost } from "../lib/stockCost"
 import { formPayload, isLocked } from "../lib/formPayload"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
@@ -102,6 +106,13 @@ function loadOptions(src: OptionSource): Promise<Opt[]> {
   )
 }
 
+/** A bespoke part of the form: it reads the draft and writes to it. */
+export interface CustomFieldProps {
+  draft: Record<string, unknown>
+  patch: (values: Record<string, unknown>) => void
+  recordName?: string
+}
+
 export interface FieldSpec {
   field: string
   label: string
@@ -122,6 +133,11 @@ export interface FieldSpec {
     // the dish's choice groups (milk, ice, extras) as ticks; the rows live in the `modifier_groups` child table
     | "choice_groups"
     | "recipe" // an ingredient made here: its batch recipe, a child table
+    | "days" // days of the week, one button each; stores "fri, sat"
+    | "custom" // its own component (`component`), across the form
+    | "file" // a private file (a PDF or a photo) attached to the record
+    | "hidden" // not drawn: a custom field writes it and it is saved
+  component?: ComponentType<CustomFieldProps>
   options?: string[] // for select / tags (static fallback)
   /** Load options from Settings → F&B → Menu master lists */
   optionsFrom?: MenuMasterKey
@@ -139,6 +155,8 @@ export interface FieldSpec {
   defaultValue?: unknown
   hint?: string // for image: recommended size/format
   dependsOn?: (draft: Record<string, unknown>) => boolean
+  /** Shown and saved only for who holds this permission type on the doctype. */
+  perm?: string
   /** Saved only when changed here, so an old value can't overwrite a newer one. */
   onlyIfChanged?: boolean
   /** Text fields: read-only while this field of the saved record is set. */
@@ -158,7 +176,12 @@ export interface ScreenConfig {
     /** Map a Check field (0/1) to Active / Disabled badges. */
     statusCheck?: boolean
     /** A cost per unit: keeps the decimals a small unit needs. */
-    format?: "unitCost"
+    format?: "unitCost" | "room" | "days" | "count" | "yesno"
+    /** Show the linked record's label, not its name; `empty` is a blank's text. */
+    source?: OptionSource
+    empty?: string
+    /** The property's currency goes after the label. */
+    money?: boolean
   }[]
   form: FieldSpec[]
   propertyScoped?: boolean
@@ -177,10 +200,19 @@ export interface ScreenConfig {
    *  or later, ordered by `startField` nearest first (ties by name). Adds an
    *  order toggle (nearest / farthest first) and a "show past ones too" box;
    *  a search or a date range always looks at the past ones as well.
-   *  Overrides `orderBy`. */
-  upcoming?: { startField: string; endField: string }
+   *  A row whose `status` is `openStatus` has not ended whatever its dates say
+   *  (a guest still in the room after the departure day). Overrides `orderBy`. */
+  upcoming?: { startField: string; endField: string; openStatus?: string }
+  /** Asked before saving: what to tell the user first, or null to save straight on. */
+  saveWarning?: (draft: Record<string, unknown>, name?: string) => Promise<string[] | null>
+  /** The field that names a record when it is about to be deleted (default: the first column). */
+  nameField?: string
+  /** What deleting the record does, said before deleting it. */
+  deleteNote?: string | ((row: Row) => Promise<string[]>)
   /** Custom section rendered in the drawer below the form (existing rows only). */
   extra?: ComponentType<{ row: Row; reload: () => void }>
+  /** The permission type on the doctype that shows `extra`. */
+  extraPerm?: string
   /** Replace the generic edit form with a bespoke detail panel (existing rows).
    *  When set, the drawer opens wide and the panel owns its own actions. */
   detailPanel?: ComponentType<{
@@ -300,6 +332,7 @@ function FieldInput(props: {
   /** the form so far and the row's name, for a field that reads them */
   draft?: Record<string, unknown>
   recordName?: string
+  doctype?: string
 }) {
   useUILanguage()
   const { spec, value, onChange, t, canBackdate } = props
@@ -308,6 +341,8 @@ function FieldInput(props: {
     spec.options ||
     []
   switch (spec.type) {
+    case "days":
+      return <DayPicker value={String(value ?? "")} onChange={onChange} />
     case "recipe":
       return (
         <MadeRecipe value={value} onChange={onChange}
@@ -411,6 +446,11 @@ function FieldInput(props: {
           onChange={(e) => onChange(e.target.value)}
         />
       )
+    case "file":
+      return (
+        <FileField label={spec.label} value={String(value ?? "")} onChange={onChange}
+          attach={{ doctype: props.doctype, docname: props.recordName, fieldname: spec.field }} />
+      )
     case "image":
       return (
         <ImageField
@@ -478,6 +518,16 @@ const BADGE_TONES: Record<string, "green" | "sky" | "amber" | "rose" | "zinc"> =
   "In Progress": "sky", Done: "green",
 }
 
+/** The room's number: its record is named after the property too ("Hotel X-104"). */
+const roomNumber = (room: unknown) => String(room).split("-").pop() ?? ""
+
+/** The whole text on hover, for the ones a cell may cut. */
+const longText = (v: unknown) => (typeof v === "string" && v.length > 20 ? v : undefined)
+
+/** A column's or a field's label; `{v0}` in it is the property's currency. */
+const labelText = (c: { label: string; money?: boolean }, t: typeof translate) =>
+  c.money ? `${t(c.label)} ${cur()}` : c.label.includes("{v0}") ? t(c.label, { v0: cur() }) : t(c.label)
+
 const cellValue = (v: unknown, t: (s: string) => string = translate) =>
   typeof v === "number"
     ? fmtAmount(v)
@@ -496,7 +546,10 @@ export function ResourceScreen({
   headerAction?: ReactNode
 }) {
   const { t, lang } = useT()
-  const { roles } = useAuth()
+  const { roles, can } = useAuth()
+  // what the server would refuse is not offered; a doctype `can` doesn't list is left to the server
+  const may = (ptype: string) => !can?.[config.doctype] || can[config.doctype].includes(ptype)
+  const form = config.form.filter((f) => !f.perm || may(f.perm))
   const canBackdate = roles.some((r) => BACKDATE_ROLES.includes(r))
   const [rows, setRows] = useState<Row[]>([])
   const [editing, setEditing] = useState<Row | "new" | null>(null)
@@ -505,6 +558,10 @@ export function ResourceScreen({
   const [loaded, setLoaded] = useState<Record<string, unknown> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // told before the second click: what a save would not do, what a delete would
+  const [warning, setWarning] = useState<string[] | null>(null)
+  const [deleting, setDeleting] = useState<string[] | null>(null)
+  const [columnLabels, setColumnLabels] = useState<Record<string, Opt[]>>({})
   const [linkOptions, setLinkOptions] = useState<Record<string, string[]>>({})
   const [masterOptions, setMasterOptions] = useState<
     Partial<Record<MenuMasterKey, string[]>>
@@ -542,8 +599,19 @@ export function ResourceScreen({
           .then((o) => setFilterOpts((p) => ({ ...p, [f.field]: o })))
           .catch(() => {})
     }
+    for (const c of config.columns)
+      if (c.source)
+        loadOptions(c.source)
+          .then((o) => setColumnLabels((p) => ({ ...p, [c.field]: o })))
+          .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.doctype])
+  const cellText = (c: ScreenConfig["columns"][number], v: unknown): string | null =>
+    c.source
+      ? v ? (columnLabels[c.field]?.find((o) => o.value === v)?.label ?? String(v)) : c.empty ? t(c.empty) : "-"
+      : c.format === "days" ? dayNames(String(v ?? "")) || t("Every day")
+      : c.format === "count" ? String(v ?? 0)
+      : c.format === "yesno" ? t(Number(v ?? 0) ? "Yes" : "No") : null
   const [dateFrom, setDateFrom] = useState("")
   const [dateTo, setDateTo] = useState("")
   const [page, setPage] = useState(0)
@@ -567,12 +635,15 @@ export function ResourceScreen({
       if (dateTo) filters.push([config.dateFilter.field, "<=", dateTo])
     }
     const up = config.upcoming
-    if (up && !showPast && !pastByQuery)
-      filters.push([up.endField, ">=", todayPlus(0)])
-    const orFilters =
+    let orFilters =
       debounced && config.searchFields?.length
         ? config.searchFields.map((f) => [f, "like", `%${debounced}%`])
         : undefined
+    // never both: a search looks at the past ones too
+    if (up && !showPast && !pastByQuery) {
+      orFilters = [[up.endField, ">=", todayPlus(0)]]
+      if (up.openStatus) orFilters.push(["status", "=", up.openStatus])
+    }
     const orderBy = up
       ? `${up.startField} ${nearestFirst ? "asc" : "desc"}, name asc`
       : config.orderBy
@@ -599,7 +670,11 @@ export function ResourceScreen({
     [debounced, filterVals, dateFrom, dateTo, nearestFirst, showPast],
   )
 
+  const editingRef = useRef(editing)
+  editingRef.current = editing
+  const asked = useRef(0)
   const load = useCallback(() => {
+    const ask = ++asked.current
     listResource(config.doctype, {
       fields,
       ...viewQuery(),
@@ -607,10 +682,11 @@ export function ResourceScreen({
       start: pageSize ? page * pageSize : 0,
     })
       .then((r) => {
+        if (ask !== asked.current) return // a later one is on its way
         setRows(r)
-        setError(null)
+        if (!editingRef.current) setError(null) // not the open form's own error
       })
-      .catch((e) => setError(serverError(e)))
+      .catch((e) => ask === asked.current && !editingRef.current && setError(serverError(e)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     config.doctype,
@@ -623,7 +699,10 @@ export function ResourceScreen({
     showPast,
   ])
 
-  useEffect(load, [load])
+  // and again when the shell says something changed: a booking made from here,
+  // or anything live (the web, a platform, another desk)
+  const refreshKey = useOutletContext<ShellContext | undefined>()?.refreshKey
+  useEffect(load, [load, refreshKey])
 
   // ?open=<name> - a link from another record opens that row's panel
   const [searchParams, setSearchParams] = useSearchParams()
@@ -650,8 +729,17 @@ export function ResourceScreen({
     const cols = visibleCols
     downloadCsv(
       `${config.doctype.toLowerCase().replace(/ /g, "-")}-${todayPlus(0)}`,
-      cols.map((c) => c.label),
-      all.map((r) => cols.map((c) => r[c.field] as string | number | null)),
+      cols.map((c) => labelText(c, t)),
+      all.map((r) =>
+        cols.map((c) => {
+          const v = r[c.field] as string | number | null
+          if (c.format === "room" && v) return roomNumber(v)
+          if (c.statusCheck) return t(v ? "Disabled" : "Active")
+          const text = cellText(c, v)
+          if (text !== null) return text
+          return c.badge && typeof v === "string" && v ? t(v) : v
+        }),
+      ),
     )
   }
 
@@ -685,6 +773,8 @@ export function ResourceScreen({
 
   function openEdit(row: Row | "new") {
     setEditing(row)
+    setWarning(null)
+    setDeleting(null)
     setError(null)
     if (row === "new") {
       // ponytail: transaction dates default to today when notPast is set
@@ -717,10 +807,21 @@ export function ResourceScreen({
       .catch((e) => setError(serverError(e)))
   }
 
+  // what was told is about the form as it was
+  useEffect(() => setWarning(null), [draft])
+
   async function save() {
     setBusy(true)
     try {
-      const payload = formPayload(config.form, draft, editing === "new" ? null : loaded)
+      if (config.saveWarning && !warning) {
+        const told = await config.saveWarning(draft, editing === "new" ? undefined : (editing as Row).name)
+        if (told) {
+          setWarning(told)
+          setDeleting(null)
+          return
+        }
+      }
+      const payload = formPayload(form, draft, editing === "new" ? null : loaded)
       if (config.propertyScoped) payload.property = getCurrentProperty()
       if (editing === "new") {
         await createResource(config.doctype, payload)
@@ -734,6 +835,30 @@ export function ResourceScreen({
     } finally {
       setBusy(false)
     }
+  }
+
+  async function askRemove() {
+    if (editing === "new" || !editing) return
+    setWarning(null)
+    setError(null)
+    const note = config.deleteNote
+    if (typeof note !== "function") return setDeleting(note ? [t(note)] : [])
+    setBusy(true)
+    try {
+      setDeleting(await note(editing))
+    } catch (e) {
+      setError(serverError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** What the open record is called, as its list calls it. */
+  function recordLabel() {
+    const field = config.nameField ?? config.columns[0].field
+    const column = config.columns.find((c) => c.field === field)
+    const value = String(loaded?.[field] ?? "")
+    return (column && value && cellText(column, value)) || value || (editing as Row).name
   }
 
   async function remove() {
@@ -765,7 +890,7 @@ export function ResourceScreen({
         </div>
         <div className="flex max-w-full flex-none flex-wrap items-center gap-2">
           {headerAction}
-          {config.allowCreate !== false && (
+          {config.allowCreate !== false && may("create") && (
             <Button onClick={() => openEdit("new")}>
               <Plus className="size-4" aria-hidden />
               {t("New")}
@@ -815,7 +940,7 @@ export function ResourceScreen({
               </select>
             ))}
             {config.dateFilter && (
-              <div className="flex items-center gap-1.5 text-sm text-zinc-500">
+              <div className="flex flex-wrap items-center gap-1.5 text-sm text-zinc-500">
                 <span className="text-xs">{t(config.dateFilter.label)}</span>
                 <input
                   type="date"
@@ -907,7 +1032,7 @@ export function ResourceScreen({
                         checked={!hiddenCols.has(c.field)}
                         onChange={() => toggleCol(c.field)}
                       />
-                      {t(c.label)}
+                      {labelText(c, t)}
                     </label>
                   ))}
                   <button
@@ -921,17 +1046,19 @@ export function ResourceScreen({
             </div>
           </div>
         <div className="overflow-x-auto">
-          <table className="w-full table-fixed text-sm">
+          {/* each column as wide as what it says; a narrow screen scrolls the table, never cuts a date or a name */}
+          <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-zinc-200 text-left text-xs font-medium uppercase tracking-wider text-zinc-500">
-                {visibleCols.map((c, i) => (
+                {visibleCols.map((c) => (
                   <th
                     key={c.field}
                     className={
-                      "py-2 pr-4" + (i === 0 ? " w-[22%]" : "")
+                      "py-2 pr-3 align-bottom last:pr-0" +
+                      (typeof rows[0]?.[c.field] === "number" && !c.badge && !c.statusCheck && c.format !== "yesno" ? " text-right" : "")
                     }
                   >
-                    {t(c.label)}
+                    {labelText(c, t)}
                   </th>
                 ))}
               </tr>
@@ -946,9 +1073,11 @@ export function ResourceScreen({
                   {visibleCols.map((c) => (
                     <td
                       key={c.field}
+                      title={longText(cellText(c, row[c.field]) ?? row[c.field])}
                       className={
-                        "truncate py-2.5 pr-4" +
-                        (typeof row[c.field] === "number"
+                        "truncate py-2.5 pr-3 last:pr-0 " +
+                        (visibleCols.length > 7 ? "max-w-44 2xl:max-w-72" : "max-w-72") +
+                        (typeof row[c.field] === "number" && !c.badge && !c.statusCheck && c.format !== "yesno"
                           ? " text-right tabular-nums"
                           : "")
                       }
@@ -965,6 +1094,10 @@ export function ResourceScreen({
                         </Badge>
                       ) : c.format === "unitCost" && typeof row[c.field] === "number" ? (
                         fmtUnitCost(row[c.field])
+                      ) : c.format === "room" && row[c.field] ? (
+                        roomNumber(row[c.field])
+                      ) : cellText(c, row[c.field]) !== null ? (
+                        cellText(c, row[c.field])
                       ) : (
                         cellValue(row[c.field], t)
                       )}
@@ -1024,12 +1157,30 @@ export function ResourceScreen({
           onClose={() => setEditing(null)}
           footer={
             useDetail ? undefined : (
+            <>
+            {deleting && (
+              <div role="alert" className="mb-3 max-h-48 overflow-y-auto rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                <p className="font-medium">{t("Delete “{name}”? It cannot be undone.", { name: recordLabel() })}</p>
+                {deleting.map((line) => <p key={line}>{line}</p>)}
+              </div>
+            )}
+            {warning && (
+              <div role="alert" className="mb-3 max-h-48 overflow-y-auto rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                {warning.map((line) => <p key={line} className="first:font-medium">{line}</p>)}
+              </div>
+            )}
+            {deleting ? (
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={busy} onClick={() => setDeleting(null)}>{t("Keep")}</Button>
+              <Button variant="outline" className="text-rose-700" disabled={busy} onClick={remove}>{t("Delete for good")}</Button>
+            </div>
+            ) : (
             <div className="flex items-center justify-between">
-              {editing !== "new" && config.allowDelete !== false ? (
+              {editing !== "new" && config.allowDelete !== false && may("delete") ? (
                 <Button
                   variant="ghost"
                   disabled={busy}
-                  onClick={remove}
+                  onClick={askRemove}
                   aria-label={t("Delete")}
                 >
                   <Trash2 className="size-4 text-rose-500" aria-hidden />
@@ -1043,16 +1194,19 @@ export function ResourceScreen({
                   {t("Cancel")}
                 </Button>
                 <Button disabled={busy} onClick={save}>
-                  {busy ? t("Saving…") : t("Save")}
+                  {busy ? t("Saving…") : warning ? t("Save anyway") : t("Save")}
                 </Button>
               </div>
             </div>
+            )}
+            </>
             )
           }
         >
           {useDetail && config.detailPanel ? (
             <Suspense fallback={<p className="text-sm text-zinc-400">{t("Loading…")}</p>}>
               <config.detailPanel
+                key={String((editing as Row).name)} // a link can open another one over it
                 row={editing}
                 reload={load}
                 onClose={() => setEditing(null)}
@@ -1061,11 +1215,21 @@ export function ResourceScreen({
           ) : (
             <div className="space-y-4">
               <div className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
-                {config.form.filter(spec => spec.dependsOn ? spec.dependsOn(draft) : true).map((spec) => {
-                  const node = spec.type === "choice_groups" ? (
+                {form.filter(spec => spec.type !== "hidden" && (spec.dependsOn ? spec.dependsOn(draft) : true)).map((spec) => {
+                  const node = spec.type === "custom" && spec.component ? (
+                    <div className="sm:col-span-2">
+                      <Suspense fallback={<p className="text-sm text-zinc-400">{t("Loading…")}</p>}>
+                        <spec.component
+                          draft={draft}
+                          patch={(values) => setDraft((d) => ({ ...d, ...values }))}
+                          recordName={editing === "new" ? undefined : String(editing.name)}
+                        />
+                      </Suspense>
+                    </div>
+                  ) : spec.type === "choice_groups" ? (
                     // a row of ticks, not one input: no <label> around it, or a click on any pill would hit the first
                     <div className="block sm:col-span-2">
-                      <span className="mb-1.5 block text-sm font-medium text-zinc-600">{t(spec.label)}</span>
+                      <span className="mb-1.5 block text-sm font-medium text-zinc-600">{labelText(spec, t)}</span>
                       <ChoiceGroupsField
                         outlet={typeof draft.outlet === "string" ? draft.outlet : undefined}
                         value={draft[spec.field]}
@@ -1078,7 +1242,7 @@ export function ResourceScreen({
                   ) : spec.type === "switch" ? (
                     <div className="block">
                       <div className="flex items-center justify-between gap-4 border-y border-zinc-100 py-3">
-                        <span className="text-sm text-zinc-800">{t(spec.label)}</span>
+                        <span className="text-sm text-zinc-800">{labelText(spec, t)}</span>
                         <FieldInput
                           spec={spec}
                           value={draft[spec.field]}
@@ -1098,16 +1262,16 @@ export function ResourceScreen({
                   ) : (
                     // a field of several inputs cannot sit inside one <label>
                     <FieldWrap
-                      as={spec.type === "recipe" ? "div" : "label"}
+                      as={spec.type === "recipe" || spec.type === "days" || spec.type === "file" ? "div" : "label"}
                       className={
                         "block" +
-                        (spec.type === "check" || spec.type === "tags" || spec.type === "recipe"
+                        (spec.type === "check" || spec.type === "tags" || spec.type === "recipe" || spec.type === "days"
                           ? " sm:col-span-2"
                           : "")
                       }
                     >
                       <span className="mb-1.5 block text-sm font-medium text-zinc-600">
-                        {t(spec.label)}
+                        {labelText(spec, t)}
                         {spec.required && <span className="text-rose-500"> *</span>}
                       </span>
                       <FieldInput
@@ -1121,6 +1285,7 @@ export function ResourceScreen({
                         t={t}
                         canBackdate={canBackdate}
                         locked={isLocked(spec, loaded)}
+                        doctype={config.doctype}
                         draft={draft}
                         recordName={editing === "new" ? undefined : String(editing.name)}
                       />
@@ -1140,7 +1305,7 @@ export function ResourceScreen({
                   )
                 })}
               </div>
-              {editing !== "new" && config.extra && (
+              {editing !== "new" && config.extra && (!config.extraPerm || may(config.extraPerm)) && (
                 <Suspense fallback={null}>
                   <config.extra row={editing} reload={load} />
                 </Suspense>

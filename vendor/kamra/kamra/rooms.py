@@ -19,7 +19,9 @@ from frappe.utils import add_days, cint, date_diff, get_datetime, getdate, nowda
 
 from kamra.api import HK_SUPERVISOR, _is_room_supervisor, _stay_balances
 from kamra.authz import ADMIN, assert_property_access, require_perm
+from kamra.business_date import hotel_today
 from kamra.floors import floors_for
+from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES
 
 # who may look at rooms: the desk, housekeeping supervisors, night audit,
 # revenue, and the agent. Admins always pass.
@@ -81,7 +83,7 @@ def rooms_board(property: str):
 	it, who arrives or leaves today, whether it is out of service, and its
 	open housekeeping task. One call, a fixed number of queries."""
 	assert_property_access(property)
-	today = getdate(nowdate())
+	today = getdate(hotel_today(property, nowdate()))
 	rooms = frappe.get_all(
 		"Room", filters={"property": property},
 		fields=["name", "room_number", "room_type", "floor",
@@ -98,9 +100,10 @@ def rooms_board(property: str):
 	arrivals = {}
 	for r in frappe.get_all(
 			"Reservation",
-			filters={"property": property, "status": "Confirmed",
-			         "room": ("is", "set"), "check_in_date": today},
-			fields=["name", "room", "guest_name", "eta"], order_by="creation asc"):
+			filters={"property": property, "status": ("in", EXPECTED_STATUSES),
+			         "room": ("is", "set"), "check_in_date": ("<=", today)},
+			fields=["name", "room", "guest_name", "eta", "status"],
+			order_by="check_in_date asc, creation asc"):
 		arrivals.setdefault(r.room, r)
 	blocks = {}
 	for b in frappe.get_all(
@@ -133,7 +136,7 @@ def rooms_board(property: str):
 		arr = arrivals.get(r.name)
 		r["arrival"] = {
 			"reservation": arr.name, "guest_name": arr.guest_name,
-			"surname": _surname(arr.guest_name),
+			"surname": _surname(arr.guest_name), "status": arr.status,
 			"eta": str(arr.eta)[:5] if arr.eta else None,
 		} if arr else None
 		blk = blocks.get(r.name)
@@ -177,7 +180,7 @@ def room_detail(room: str):
 	in it (with the balance), who arrives next, whether it is held out of
 	service, and its open housekeeping work."""
 	r = _room_or_404(room)
-	today = getdate(nowdate())
+	today = getdate(hotel_today(r.property, nowdate()))
 	rt = frappe.db.get_value(
 		"Room Type", r.room_type,
 		["name", "room_type_name", "room_category", "description", "bed_type",
@@ -196,13 +199,13 @@ def room_detail(room: str):
 		"Reservation",
 		filters={"room": room, "status": "Checked In"},
 		fields=["name", "guest", "guest_name", "check_in_date", "check_out_date",
-		        "nights", "adults", "children", "is_day_use", "company"],
+		        "nights", "adults", "children", "is_day_use", "company", "channel", "ota_collect"],
 		order_by="check_in_date desc", limit=1)
 	stay = stay[0] if stay else None
 	nxt = frappe.get_all(
 		"Reservation",
-		filters={"room": room, "status": "Confirmed", "check_in_date": (">=", today)},
-		fields=["name", "guest", "guest_name", "check_in_date", "check_out_date",
+		filters={"room": room, "status": ("in", EXPECTED_STATUSES)},
+		fields=["name", "status", "guest", "guest_name", "check_in_date", "check_out_date",
 		        "nights", "adults", "children", "eta"],
 		order_by="check_in_date asc", limit=1)
 	nxt = nxt[0] if nxt else None
@@ -211,13 +214,16 @@ def room_detail(room: str):
 		stay["check_in_date"] = str(stay.check_in_date)
 		stay["check_out_date"] = str(stay.check_out_date)
 		stay["departing_today"] = getdate(stay.check_out_date) <= today
-		if can["money"]:
-			m = _stay_balances([stay.name]).get(stay.name) or {}
+		# the platform's virtual card pays the stay: a payment taken here may be charged to that card
+		channel, collect = stay.pop("channel"), stay.pop("ota_collect")
+		stay["virtual_card"] = (channel or "OTA") if collect == "Virtual card" else None
+		m = _stay_balances([stay.name]).get(stay.name) or {} if can["money"] else {}
+		if can["money"] and not m.get("unknown"):  # a bill not worked out now: no figures
 			stay["total"] = m.get("total", 0.0)
 			stay["paid"] = m.get("paid", 0.0)
-			stay["balance_due"] = m.get("due", 0.0)
+			stay["balance_due"] = max(0.0, m.get("due", 0.0))
 	if nxt:
-		nxt["arriving_today"] = getdate(nxt.check_in_date) == today
+		nxt["arriving_today"] = getdate(nxt.check_in_date) <= today
 		nxt["check_in_date"] = str(nxt.check_in_date)
 		nxt["check_out_date"] = str(nxt.check_out_date)
 		nxt["eta"] = str(nxt.eta)[:5] if nxt.eta else None
@@ -257,20 +263,23 @@ def room_detail(room: str):
 def room_availability(room: str, start_date: str | None = None, days: int = 14):
 	"""This room, night by night: booked (by whom), held out of service, or
 	free. Same overlap rules as the tape chart and the block guard (the
-	check-out night is free; a day-use stay holds its own date)."""
+	check-out night is free; a day-use stay holds its own date; a guest past
+	their departure holds the room until they leave)."""
 	r = _room_or_404(room)
-	start = getdate(start_date or nowdate())
+	today = hotel_today(r.property, nowdate())
+	start = getdate(start_date or today)
 	days = max(1, min(cint(days) or 14, 31))
 	end = add_days(start, days)
 	res = frappe.db.sql(
 		"""
 		SELECT name, guest_name, status, check_in_date, check_out_date
 		FROM `tabReservation`
-		WHERE room = %(room)s AND status IN ('Confirmed', 'Checked In')
+		WHERE room = %(room)s AND status IN %(live)s
 		  AND check_in_date < %(end)s
-		  AND GREATEST(check_out_date, DATE_ADD(check_in_date, INTERVAL 1 DAY)) > %(start)s
+		  AND (status = 'Checked In'
+		       OR GREATEST(check_out_date, DATE_ADD(check_in_date, INTERVAL 1 DAY)) > %(start)s)
 		ORDER BY check_in_date
-		""", {"room": room, "start": start, "end": end}, as_dict=True)
+		""", {"room": room, "start": start, "end": end, "live": LIVE_STATUSES}, as_dict=True)
 	blocks = frappe.get_all(
 		"Room Block",
 		filters={"room": room, "block_status": "Active",
@@ -282,6 +291,8 @@ def room_availability(room: str, start_date: str | None = None, days: int = 14):
 		cell = {"date": str(d), "state": "free"}
 		for b in res:
 			last = max(getdate(b.check_out_date), getdate(add_days(b.check_in_date, 1)))
+			if b.status == "Checked In":
+				last = max(last, getdate(add_days(today, 1)))
 			if getdate(b.check_in_date) <= d < last:
 				cell = {"date": str(d), "state": "booked", "reservation": b.name,
 				        "guest_name": b.guest_name, "status": b.status,

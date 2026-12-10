@@ -169,12 +169,12 @@ class TestMoveKeepsPrice(IntegrationTestCase):
 		self.assertEqual([rates[0], rates[2]], [booked[0], booked[2]])
 		self.assertNotEqual(rates[1], booked[1])
 
-	def test_a_stay_that_never_moved_re_prices_as_before(self):
+	def test_a_stay_that_never_moved_keeps_the_nights_it_bought(self):
 		res = self.book()
 		frappe.db.set_value("Room Type", self.types["STD"], "base_price", 3600)
 		frappe.clear_document_cache("Room Type", self.types["STD"])
 		self.stay(res, 4)
-		self.assertEqual(self.rates(res), [3600] * 4)
+		self.assertEqual(self.rates(res), [STANDARD] * 3 + [3600])
 
 	# the kept price is for what was moved: anything else that changes what is
 	# sold is priced as it always was

@@ -10,6 +10,7 @@ import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { cur, useLocale, fmtAmount } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { photoMissingNotice } from "../lib/groupCheckIn"
 import { useCashierAuth } from "../lib/cashierAuth"
 import CheckInDialog from "./CheckInDialog"
 import CheckOutDialog from "./CheckOutDialog"
@@ -63,6 +64,8 @@ interface Detail {
     group_type: string | null
     master_reservation: string | null
     master_pays: string | null
+    /** money was taken on the bill of a group with no company and no main room */
+    bill_pays_rooms?: boolean
     in_house: number
     /** rooms the group has: the block, or its bookings where there is none */
     rooms_total: number
@@ -327,11 +330,12 @@ export default function GroupControl({
   const checkInAll = () => {
     if (!confirm(translate("Check in {v0} room(s)? Rooms with no room number get a free one. Add each guest's ID afterwards from their check-in.", { v0: String(ciCount) }))) return
     act(async () => {
-      const out = await call<{ results: RoomResult[]; checked_in: { reservation: string; pending: string[] }[] }>(
+      const out = await call<{ results: RoomResult[]; checked_in: { reservation: string; pending: string[] }[]; photo_missing?: string[] }>(
         "kamra.api.group_check_in", { group_booking: name, reservations })
       setSelected(new Set())
       setUnfinished(new Set(out.checked_in.filter((x) => x.pending.length).map((x) => x.reservation)))
-      setNotice(summarize(out.results, translate("checked in")))
+      const done = summarize(out.results, translate("checked in"))
+      setNotice(out.photo_missing?.length ? `${done} ${photoMissingNotice(out.photo_missing)}` : done)
     })
   }
   const giveRooms = () =>
@@ -922,7 +926,7 @@ export default function GroupControl({
                   ) : (
                     <span className="font-medium">{main?.guest_name ?? "-"}</span>
                   )}
-                  {g.master_pays && <span className="text-zinc-500">{translate("pays: {v0}", { v0: translate(g.master_pays) })}</span>}
+                  {g.master_reservation && g.master_pays && <span className="text-zinc-500">{translate("pays: {v0}", { v0: translate(g.master_pays) })}</span>}
                 </div>
               )}
               <p className="text-xs text-zinc-500">
@@ -940,7 +944,7 @@ export default function GroupControl({
                   <tr className="text-left text-xs text-zinc-400">
                     <th className="py-1 pr-3 font-medium">{translate("Guest")}</th>
                     <th className="py-1 pr-3 text-right font-medium">{translate("Owes")}</th>
-                    {g.master_reservation && <th className="py-1 pr-3 font-medium">{translate("Pays own room")}</th>}
+                    {(g.master_reservation || g.bill_pays_rooms) && <th className="py-1 pr-3 font-medium">{translate("Pays own room")}</th>}
                     <th />
                   </tr>
                 </thead>
@@ -955,7 +959,7 @@ export default function GroupControl({
                       <td className={`py-1.5 pr-3 text-right ${r.own_balance > 0.5 ? "font-medium text-rose-700" : "text-zinc-400"}`}>
                         {r.own_balance > 0.5 ? inr(r.own_balance) : translate("Nothing")}
                       </td>
-                      {g.master_reservation && (
+                      {(g.master_reservation || g.bill_pays_rooms) && (
                         <td className="py-1.5 pr-3">
                           {!r.is_master && active(r) && (
                             <input
@@ -1002,6 +1006,12 @@ export default function GroupControl({
                   {translate("Quotation")}
                 </Link>
               </div>
+
+              {!g.company && !g.master_reservation && (
+                <p className="text-zinc-600">
+                  {translate("What is paid on the group's bill pays the nights of every room. Each guest pays their own extras.")}
+                </p>
+              )}
 
               {/* deposit: not once the bill is closed and nobody is left to stay */}
               {(d.master_folio_status !== "Closed" || toArrive + inHouse > 0) && (

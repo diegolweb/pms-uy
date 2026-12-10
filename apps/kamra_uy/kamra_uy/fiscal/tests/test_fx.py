@@ -3,12 +3,14 @@ pedida al BCU y nunca tomada del Exchange Rate de la caja; sin ella el CFE esper
 
 import time
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from unittest.mock import patch
 
 import frappe
-from kamra import ledger, settings
+from kamra import api as api_kamra
+from kamra import folio, ledger, settings
+from kamra.tests.audit_fixtures import d, make_reservation
 
 from kamra_uy.fiscal import api, connector, fx, sync
 from kamra_uy.fiscal.tests.test_connector import FiscalCase
@@ -100,6 +102,82 @@ class TestTheInvoiceRate(FxCase):
 			time.sleep(1.2)
 			self.assertEqual(fx.quote(PROP, "USD", "2026-11-25"), ("40.8", "2026-11-24"))
 		self.assertEqual(post.call_count, 1)
+
+
+class TestTheDeskRate(FxCase):
+	"""HR-466 (D-HR-127): los pesos del mostrador son los de la web y la factura, al céntimo y con el mismo día del BCU."""
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete("Exchange Rate", {"property": PROP})
+		frappe.db.delete("Property Setting", {"property": PROP, "setting_key": ["like", "fx_%"]})
+		settings.write_kv(PROP, "fx_currencies", "UYU")
+		settings.clear_cache(PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+		self.day("2026-11-24")
+		self.folio = folio.open_folio(self.stay())
+
+	def day(self, day: str):
+		for where in ("kamra_uy.localization.uruguay.nowdate", "kamra.ledger.nowdate"):
+			self._stack.enter_context(patch(where, return_value=day))
+
+	def hourly(self, body: bytes = LIVE):
+		with self.bcu(body=body):
+			return ledger._fetch_rates(PROP, only_missing=True)
+
+	def test_the_desk_the_web_and_the_invoice_give_the_same_pesos(self):
+		self.hourly()
+		with self.bcu():
+			invoice = fx.fiscal_rate(PROP, "USD").rate
+		self.assertEqual(invoice, Decimal("40.721"))
+		desk = ledger.payment_rate(PROP, "UYU")["rate"]
+		for dollars in ("100", "297", "1120", "1233.33", "0.01", "7890.45"):
+			with self.subTest(dollars=dollars):
+				# la web: céntimos por la cotización, la mitad hacia arriba (services/core/src/payments/fx.ts, convertCents)
+				web = (Decimal(dollars) * invoice).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+				self.assertEqual(Decimal(str(ledger.home_to_fx(dollars, desk))), web)
+				self.assertEqual(ledger.fx_to_home(web, desk), float(dollars))
+		# hasta la cuenta: lo que enseña en pesos, cobrado en billetes, la salda en dólares
+		api_kamra.add_folio_charge(self.folio, "Laundry", "Lavandería", 297, gst_rate=22)
+		due = frappe.db.get_value("Folio", self.folio, "balance")
+		self.assertGreater(due, 0)
+		pesos = ledger.folio_in_currency(self.folio, "UYU")["balance"]
+		self.assertEqual(Decimal(str(pesos)), (Decimal(str(due)) * invoice).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+		api_kamra.add_folio_payment(self.folio, "Cash", pesos, currency="UYU")
+		self.assertEqual(frappe.db.get_value("Folio", self.folio, "balance"), 0)
+
+	def test_a_rate_with_the_old_margin_is_put_right_and_what_was_paid_with_it_stays(self):
+		old = round(1 / 40.721 * 0.98, 9)
+		frappe.get_doc({"doctype": "Exchange Rate", "property": PROP, "currency": "UYU", "source": "Online",
+		                "rate_date": ledger.get_business_date(PROP), "buy_rate": old, "sell_rate": old,
+		                "market_rate": round(1 / 40.721, 9)}).insert(ignore_permissions=True)
+		api_kamra.add_folio_payment(self.folio, "Cash", 4000, currency="UYU")
+		before = frappe.db.get_value("Folio", self.folio, ["balance", "payments_total"])
+		self.hourly()
+		self.assertAlmostEqual(ledger.payment_rate(PROP, "UYU")["rate"], 1 / 40.721, places=8)
+		doc = frappe.get_doc("Folio", self.folio)
+		doc.save(ignore_permissions=True)
+		self.assertEqual((doc.balance, doc.payments_total), before)
+		self.assertEqual((doc.payments[-1].fx_amount, doc.payments[-1].exchange_rate, doc.payments[-1].amount),
+		                 (4000, old, ledger.fx_to_home(4000, old)))
+
+	def test_past_midnight_the_desk_takes_the_new_quote_though_the_business_date_stands(self):
+		self.hourly()
+		self.day("2026-11-25")  # la auditoría nocturna aún no pasó: la fecha del hotel es la misma
+		self.hourly(LATE)
+		self.assertAlmostEqual(ledger.payment_rate(PROP, "UYU")["rate"], 1 / 40.8, places=8)
+		self.assertEqual(frappe.db.count("Exchange Rate", {"property": PROP}), 1)
+
+	def test_a_booking_is_paid_in_pesos_from_its_own_panel(self):
+		self.hourly()
+		booking = make_reservation(PROP, self.rt, d(5), d(7), status="Pending Payment")
+		pesos = ledger.home_to_fx(booking.amount_after_tax, ledger.payment_rate(PROP, "UYU")["rate"])
+		out = api_kamra.record_advance(booking.name, pesos, mode="Cash", currency="UYU")
+		booking.reload()
+		self.assertEqual((out["status"], booking.advance_paid, out["deposit"]["due"]),
+		                 ("Confirmed", booking.amount_after_tax, 0))
+		row = frappe.get_doc("Folio", out["folio"]).payments[-1]
+		self.assertEqual((row.mode, row.currency, row.fx_amount, row.payment_kind), ("Foreign Cash", "UYU", pesos, "Advance"))
 
 
 class TestTheCfeWaitsForTheRate(FxCase):

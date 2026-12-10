@@ -21,6 +21,7 @@ import { chromium } from "playwright"
 const SRC = path.resolve(import.meta.dirname, "../src")
 const ORIGIN = "http://kamra.test"
 const CREATE = "kamra.api.create_booking"
+const WALK_IN = "kamra.api.walk_in"
 const CREATE_GROUP = "kamra.api.create_group_booking"
 
 // a date well ahead of any day this runs: the form refuses past arrivals
@@ -103,6 +104,8 @@ class Server {
     this.asks = asks
     this.created = []
     this.unknown = []
+    this.hits = []
+    this.skipped = []
   }
 
   async answer(route) {
@@ -116,6 +119,10 @@ class Server {
     }
     if (url.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle.js })
     if (url.pathname.startsWith("/socket.io")) return route.abort()
+    if (url.pathname === "/api/resource/Reservation") {
+      const data = [{ name: "RES-T-0001", room: "Hotel T-104" }, { name: "RES-T-0002", room: "Hotel T-105" }]
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ data }) })
+    }
     const method = url.pathname.replace("/api/method/", "")
     const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
     const sent = () => route.request().postDataJSON()
@@ -125,22 +132,27 @@ class Server {
       case "kamra.api.property_locale":
         return reply({
           currency: "USD", currency_symbol: "US$", id_types: [], payment_modes: ["Cash"], instant_payment_modes: [],
-          default_nationality: "", ...(this.asks ? { asks_residence: true, residence_basis: "document" } : {}),
+          default_nationality: "Uruguayan", ...(this.asks ? { asks_residence: true, residence_basis: "document" } : {}),
         })
       case "kamra.api.booking_options":
         return reply(OPTIONS)
       case "kamra.api.rooms_to_sell":
         return reply({ "RT-1": { free: 5, without_room: false } })
       case "kamra.api.guest_search":
-        return reply([])
+        return reply(this.hits.filter((h) => h.full_name.startsWith(sent().q ?? sent().query ?? "")))
       case "kamra.api.get_quote":
         return reply(quote(sent()))
+      case "kamra.api.available_rooms":
+        return reply([{ name: "R-101", room_number: "101", housekeeping_status: "Clean" }])
+      case WALK_IN:
+        this.created.push({ method, ...sent() })
+        return reply({ reservation: "RES-T-0001", room: "R-101", room_number: "101", folio: null, paid: 0 })
       case CREATE:
         this.created.push({ method, ...sent() })
         return reply({ reservation: "RES-T-0001", room: null, amount_after_tax: 0 })
       case CREATE_GROUP:
         this.created.push({ method, ...sent() })
-        return reply({ group_booking: "GRP-T-0001", created: ["RES-T-0001", "RES-T-0002"], skipped: [] })
+        return reply({ group_booking: "GRP-T-0001", created: ["RES-T-0001", "RES-T-0002"], skipped: this.skipped })
       case "kamra.api.reservation_detail":
         return reply({ deposit: null })
       default:
@@ -229,9 +241,58 @@ describe("The guest's document goes from the quote to the booking", () => {
     assert.equal(sent.tax_resident, "1")
   })
 
+  test("a walk-in is asked too, quoted with the answer and nobody assumed from here", async () => {
+    const page = await opened()
+    await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+    const amount = page.getByRole("button", { name: /continue to check-in/i })
+    await amount.and(page.locator(":enabled")).waitFor()
+    await amount.click()
+    await page.getByText(/Ask whether the guest's ID document is from Uruguay/).waitFor()
+    assert.deepEqual(page.server.created, [])
+    await pickDocument(page, "Document from Uruguay")
+    await page.getByRole("button", { name: /1,232.*continue to check-in/i }).click()
+    for (let i = 0; i < 20 && !page.server.created.length; i++) await page.waitForTimeout(50)
+    const [sent] = page.server.created
+    assert.deepEqual([sent.method, sent.tax_resident, sent.payment_amount, sent.nationality], [WALK_IN, "1", 1232, undefined])
+  })
+
   test("where nobody asks, nothing is sent", async () => {
     const page = await opened({ asks: false })
     assert.equal(await page.getByTestId("tax-resident").count(), 0)
     assert.equal("tax_resident" in (await book(page)), false)
+  })
+})
+
+describe("What was booked, and for whom, is what the form says (HR-450)", () => {
+  test("fewer rooms than asked: the last screen says so, with the rooms there are", async () => {
+    const page = await opened({ asks: false })
+    page.server.skipped = [{ room_type: "RT-1", reason: "No Doble left on those dates" }]
+    for (let i = 0; i < 2; i++) await page.getByRole("button", { name: "Add another room" }).click()
+    assert.equal((await book(page)).rooms.length, 3)
+    assert.equal(await page.getByRole("alert").innerText(), "Booked 2 of 3 rooms - No Doble left on those dates")
+    const text = await page.innerText("body")
+    assert.match(text, /104, 105/)
+    assert.match(text, /2 rooms/)
+    assert.doesNotMatch(text, /3 rooms(?! -)|No room auto-assigned|Unassigned/)
+  })
+
+  const ana = { name: "G-1", full_name: "Ana Uno", phone: "+59899111222", email: null, vip: 0, blacklisted: 0, stays: 1, last_stay: null }
+  const guestName = (page) => page.getByPlaceholder("Type to find or create")
+
+  test("another name over a picked guest: the phone leaves with them", async () => {
+    const page = await opened({ asks: false })
+    page.server.hits = [ana]
+    await guestName(page).fill("Ana")
+    await page.getByRole("button", { name: /^Ana Uno/ }).click()
+    await guestName(page).fill("Bruno Dos")
+    const sent = await book(page)
+    assert.deepEqual([sent.guest_name, sent.phone, sent.guest], ["Bruno Dos", undefined, undefined])
+  })
+
+  test("a phone typed by hand stays when the name is corrected", async () => {
+    const page = await opened({ asks: false })
+    await page.locator('input[type="tel"]').first().fill("099111222")
+    await guestName(page).fill("Bruno Dos")
+    assert.match((await book(page)).phone, /99111222$/)
   })
 })

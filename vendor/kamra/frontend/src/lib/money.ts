@@ -8,7 +8,7 @@ import { call, getCurrentProperty } from "./api"
 import { adoptGuestLanguage, applyEnabledLanguages } from "./dir"
 import type { DeskPage } from "./apps"
 
-interface Locale {
+export interface Locale {
   currency_symbol: string
   locale: string
   currency: string
@@ -26,6 +26,8 @@ interface Locale {
   instant_payment_modes: string[]
   /** What an outlet bill settles with: Cash, Card and the instant modes. */
   outlet_payment_modes: string[]
+  /** The ways to pay that are a card (Card and the pack's own): the virtual card is charged by one. */
+  card_payment_modes?: string[]
   default_nationality: string
   /** Under this age an occupant is a minor: name and age only. */
   adult_age: number
@@ -41,6 +43,16 @@ interface Locale {
   /** The country pack's own pages the desk opens from the menu (Uruguay:
    *  the pending invoices, /facturas). Shown at the end of Front Desk. */
   desk_pages?: DeskPage[]
+  /** The country pack's own fields on a company (Uruguay: a travel agency's
+   *  certificate and its date), labels and hints by language code. */
+  /** Kamra Agent has its AI key here; without it the menu leaves it out. */
+  ai_assistant?: boolean
+  company_fields?: {
+    field: string
+    type: "file" | "date"
+    labels: Record<string, string>
+    hints: Record<string, string>
+  }[]
   /** Country integrations this property has - India: Razorpay/Cashfree,
    *  GSTR-1, Kamra Verify. Off until the pack resolves. */
   integrations: Integrations
@@ -135,6 +147,9 @@ export function adoptUiLocale(ui?: {
 }
 
 export const locale = () => cache
+/** What a guest's nationality starts with: the property country's own, except
+ *  where the tax asks about the guest's document or home. Nobody assumes it there. */
+export const likelyNationality = (l: Locale = cache) => (l.asks_residence ? "" : l.default_nationality)
 /** False on a dry property (Settings → Property): hide every alcohol field. */
 export const sellsAlcohol = () => cache.sells_alcohol !== false
 /** The property's currency symbol, e.g. "₹" or "Rp". */

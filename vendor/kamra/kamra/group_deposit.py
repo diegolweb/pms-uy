@@ -1,0 +1,294 @@
+# Copyright (c) 2026, HeyKoala and contributors
+# For license information, please see license.txt
+
+"""The money on a group's bill secures the group's rooms, all of them.
+
+Rooms booked at the desk may wait for their payment (Pending Payment). Money
+taken on the group's bill belongs to no room in particular, nor what the main
+room paid beyond its own advance (it pays for the group, kamra.group_money):
+when it covers what the rooms were asked for, every waiting room is confirmed
+and its own payment link annulled; until then none is confirmed with it, and
+none is released while it is there (reservation_state.expire_holds rings the
+desk instead). The main room is asked, and its link is for, the advance of all
+of them.
+
+That money also pays them. A group with a company that has credit or a main room
+says who pays its rooms; any other says it by paying on its bill
+(bill_pays_rooms): from then on every room's nights are billed there, by the
+rules of every group whose bill pays its rooms (kamra.group_money)."""
+
+from __future__ import annotations
+
+import frappe
+from frappe.utils import flt
+
+WAITING = ("Held", "Pending Payment")
+ARRIVED = ("Checked In", "Checked Out")
+
+
+def money_on_bill(group_booking: str | None) -> float:
+	"""What came in on the group's open bill, less what was given back."""
+	if not group_booking:
+		return 0.0
+	return round(sum(flt(p) for p in frappe.get_all(
+		"Folio", filters={"group_booking": group_booking, "folio_type": "Group", "status": "Open"},
+		pluck="payments_total")), 2)
+
+
+def pays_rooms(group_booking: str | None) -> bool:
+	"""Does this group's bill pay its rooms because money was taken on it?"""
+	g = frappe.db.get_value("Group Booking", group_booking, [
+		"master_reservation", "bill_pays_rooms"], as_dict=True) if group_booking else None
+	return bool(g and g.bill_pays_rooms and not g.master_reservation)
+
+
+def _rooms_on_bill(group_booking: str, statuses: tuple) -> list:
+	"""The group's rooms in these statuses whose nights its bill pays."""
+	from kamra.folio import paid_by_group
+	rooms = [frappe.get_doc("Reservation", n) for n in frappe.get_all("Reservation", filters={
+		"group_booking": group_booking, "status": ("in", statuses)}, pluck="name", order_by="name asc")]
+	return [r for r in rooms if paid_by_group(r)]
+
+
+def take_rooms(group_booking: str) -> bool:
+	"""Money for the rooms came in on the bill of a group with no main room, nor a
+	company that pays them: that bill does from now on. The nights already on the
+	bills of those in house move to it. Nothing to do a second time, nor when the
+	money only pays something else on the bill."""
+	from kamra.folio import _company_pays, open_group_folio
+	g = frappe.db.get_value("Group Booking", group_booking, [
+		"company", "master_reservation", "bill_pays_rooms", "property"], as_dict=True)
+	if not g or g.master_reservation or g.bill_pays_rooms or (
+			g.company and _company_pays(g.company, "Room", g.property)) or _for_the_rooms(group_booking)[0] <= 0:
+		return False
+	frappe.db.set_value("Group Booking", group_booking, "bill_pays_rooms", 1)
+	bill = open_group_folio(group_booking)
+	bring_nights(group_booking)
+	from kamra.savings import log_action
+	log_action("group_bill_pays", "Group Booking", group_booking, g.property,
+	           rationale=f"Money on {bill}: it pays the nights of every room of the group")
+	return True
+
+
+def money_came_in(folio: str) -> bool:
+	"""Money was paid on a folio: in a group, it goes where it belongs, and what was
+	paid on its bill confirms its rooms. Did anything change on the folios?"""
+	from kamra.group_money import group_of, settle
+	group = group_of(folio)
+	if not group:
+		return False
+	row = frappe.db.get_value("Folio", folio, ["folio_type", "reservation"], as_dict=True)
+	on_bill = row.folio_type == "Group"
+	changed = on_bill and take_rooms(group)
+	if on_bill or row.reservation == frappe.db.get_value("Group Booking", group, "master_reservation"):
+		confirm_covered(group)
+	return settle(group) or changed
+
+
+def money_went_out(folio: str) -> bool:
+	"""Money was given back from a folio: the same, the other way."""
+	from kamra.group_money import group_of, settle
+	group = group_of(folio)
+	if group and frappe.db.get_value("Folio", folio, "folio_type") == "Group":
+		let_rooms_go(group)
+	return settle(group)
+
+
+def let_rooms_go(group_booking: str) -> None:
+	"""All the money was given back before any night was billed there: each room
+	pays its own again."""
+	if not pays_rooms(group_booking) or _for_the_rooms(group_booking)[0] > 0:
+		return
+	from kamra.folio import _ROOM_CHARGES
+	bills = frappe.get_all("Folio", filters={"group_booking": group_booking, "folio_type": "Group"}, pluck="name")
+	if not frappe.db.exists("Folio Charge", {
+			"parent": ("in", bills or [""]), "charge_type": ("in", tuple(_ROOM_CHARGES))}):
+		frappe.db.set_value("Group Booking", group_booking, "bill_pays_rooms", 0)
+
+
+def bring_nights(group_booking: str) -> None:
+	"""The group's bill pays its rooms from now on: the nights already on the bills
+	of those in house move to it, and those billed ahead (Advance bill) of those
+	still to come."""
+	from kamra.folio import _ROOM_CHARGES, open_group_folio
+	for res in _rooms_on_bill(group_booking, ("Checked In", "Confirmed", "Pending Payment", "Held")):
+		if frappe.db.exists("Folio Charge", {"charge_type": ("in", tuple(_ROOM_CHARGES)), "parent": ("in", frappe.get_all(
+				"Folio", filters={"reservation": res.name, "folio_type": "Guest", "status": "Open"}, pluck="name") or [""])}):
+			_move_nights(res, open_group_folio(group_booking))
+
+
+def _move_nights(res, bill: str) -> None:
+	"""The room's charges on its open guest bill go to the group's, and the
+	allowances on that bill with them, in proportion (none says which line it
+	wrote down)."""
+	from kamra.folio import _ROOM_CHARGES, move_charges, split_charge, voided_rows
+	for name in frappe.get_all("Folio", filters={
+			"reservation": res.name, "folio_type": "Guest", "status": "Open"}, pluck="name"):
+		src = frappe.get_doc("Folio", name)
+		voided = voided_rows(src)
+		live = [c for c in src.charges if c.name not in voided and not c.get("reversal_of")]
+		rows = [c for c in live if c.charge_type in _ROOM_CHARGES and not c.get("is_alcohol")
+		        and (c.get("reservation") or res.name) == res.name]
+		if not rows:
+			continue
+		out = sum(flt(c.amount) for c in rows)
+		allowances = [c for c in live if c.charge_type == "Allowance"]
+		kept = sum(flt(c.amount) for c in live if c not in rows and c not in allowances)
+		share = out / (out + kept) if out > 0 and kept > 0 else 1.0
+		parts = {c.name: round(-flt(c.amount) * share, 2) for c in allowances if share < 1}
+		move_charges(src, frappe.get_doc("Folio", bill),
+		             [c.name for c in rows] + [c.name for c in allowances if share == 1], reservation=res.name)
+		for row, part in parts.items():
+			if part > 0:
+				split_charge(name, row, bill, amount=part, credit=True)
+
+
+def deposit_state(res) -> dict:
+	"""The booking's advance (api._deposit_state), with nothing left to take when
+	its group's money (its bill, the main room's) holds what the group's rooms were
+	asked for. The main room still to come is asked for what the group lacks of it."""
+	from kamra.api import _deposit_state
+	from kamra.folio import paid_by_group
+	from kamra.pricing import advance_amount
+	state = _deposit_state(res)
+	if not res.get("group_booking") or not paid_by_group(res):
+		return state
+	main, has = main_room_has(res.group_booking)
+	if state["due"] <= 0 and res.name != main:
+		return state
+	money, short = _for_the_rooms(res.group_booking)
+	money = round(money + has, 2)
+	# the main room is asked for the rooms still to come: an advance secures an arrival
+	asked = sum(_asked(r, main) for r in _rooms_on_bill(res.group_booking, (*WAITING, "Confirmed", *ARRIVED))
+	            if res.name != main or r.status not in ARRIVED)
+	agreed = flt(frappe.db.get_value("Group Booking", res.group_booking, "deposit_due"))
+	if agreed > 0:
+		asked = min(asked, agreed)
+	if res.name == main:
+		lacks = round(asked - money, 2)
+		return {**state, "due": advance_amount(res.property, lacks) if lacks > short else 0.0}
+	return {**state, "due": 0.0} if money > 0 and round(asked - money, 2) <= short else state
+
+
+def main_room_has(group_booking: str) -> tuple[str | None, float]:
+	"""(the group's main room while it is still to come, what its own bill holds
+	for the group): before its guest arrives, what the main room paid waits there
+	(kamra.group_money), and pays for the others as the group's bill would."""
+	main = frappe.db.get_value("Group Booking", group_booking, "master_reservation")
+	if not main or frappe.db.get_value("Reservation", main, "status") not in (*WAITING, "Confirmed"):
+		return None, 0.0
+	from kamra.group_money import Position
+	return main, Position(group_booking).payer_has()
+
+
+def _asked(res, main: str | None, stay: bool = False) -> float:
+	"""What a room of the group is asked to secure it (`stay`: one in house, what
+	its stay still costs). The main room's own money is counted with the group's
+	(main_room_has): its whole advance, then."""
+	from kamra.api import _deposit_state
+	if stay and res.status in ARRIVED:
+		return max(0.0, flt(res.amount_after_tax) - flt(res.advance_paid))
+	state = _deposit_state(res)
+	return flt(state["expected"] if res.name == main else state["due"])
+
+
+def lock_waiting(group_booking: str) -> None:
+	"""Lock the rooms that wait, before the group's bill (a booking is always
+	locked before its folio)."""
+	for name in frappe.get_all("Reservation", filters={
+			"group_booking": group_booking, "status": ("in", WAITING)}, pluck="name", order_by="name asc"):
+		frappe.db.get_value("Reservation", name, "status", for_update=True)
+
+
+def confirm_covered(group_booking: str) -> list[str]:
+	"""Confirm every waiting room of the group if the money on its bill covers
+	what was asked: the deposit agreed for the group (deposit_due) or, less than
+	that or with none, the advance of each room that is still unpaid. A room that
+	pays its own charges, or that a platform was paid for, is not the group
+	bill's: it neither counts nor is confirmed. The confirmed rooms' names."""
+	from kamra.api import _confirm_status
+	from kamra.channel_payments import PAID_TO_PLATFORM
+	names = frappe.get_all("Reservation", filters={
+		"group_booking": group_booking, "status": ("in", (*WAITING, "Confirmed", *ARRIVED)),
+		"pays_own_charges": 0}, pluck="name", order_by="name asc")
+	rooms = [r for r in (frappe.get_doc("Reservation", n) for n in names) if r.get("ota_collect") not in PAID_TO_PLATFORM]
+	waiting = [r for r in rooms if r.status in WAITING]
+	if not waiting:
+		return []
+	money, short = _for_the_rooms(group_booking)
+	main, has = main_room_has(group_booking)
+	money = round(money + has, 2)
+	asked = sum(_asked(r, main, stay=True) for r in rooms)
+	agreed = flt(frappe.db.get_value("Group Booking", group_booking, "deposit_due"))
+	if agreed > 0:
+		asked = min(asked, agreed)
+	if money <= 0 or round(asked - money, 2) > short:
+		return []
+	for res in waiting:
+		_confirm_status(res)
+	_annul_links(rooms)  # last: the gateway cannot be rolled back
+	return [r.name for r in waiting]
+
+
+def confirm_all_covered() -> None:
+	"""The groups whose money (on the bill, or the main room's) came to cover
+	their rooms some other way than a payment: a room paid its own link, or was
+	cancelled."""
+	for (group,) in frappe.db.sql(
+			"""SELECT DISTINCT r.group_booking FROM `tabReservation` r
+			   JOIN `tabGroup Booking` g ON g.name = r.group_booking
+			   JOIN `tabFolio` f ON f.status = 'Open' AND f.payments_total > 0 AND (
+			     (f.folio_type = 'Group' AND f.group_booking = r.group_booking)
+			     OR (f.folio_type = 'Guest' AND f.reservation = g.master_reservation))
+			   WHERE r.status IN %(waiting)s""", {"waiting": WAITING}):
+		savepoint = "kamra_group_covered"
+		frappe.db.savepoint(savepoint)
+		try:
+			confirm_covered(group)
+		except Exception as error:
+			frappe.db.rollback(save_point=savepoint)
+			frappe.log_error(title="Group deposit: rooms not confirmed", message=type(error).__name__,
+			                 reference_doctype="Group Booking", reference_name=group)
+
+
+def _for_the_rooms(group_booking: str) -> tuple[float, float]:
+	"""(what the group's open bill holds for its rooms, how much short still
+	counts as paid). Security deposits are not a payment, and what else is on the
+	bill (an event, a dinner) is paid first. Notes of another currency have no
+	cents: paid in them it may land some short, as on a single booking."""
+	from kamra.folio import _ROOM_CHARGES
+	bills = frappe.get_all("Folio", filters={
+		"group_booking": group_booking, "folio_type": "Group", "status": "Open"}, pluck="name") or [""]
+	rows = frappe.get_all("Folio Payment", filters={
+		"parenttype": "Folio", "parent": ("in", bills), "payment_kind": ("!=", "Security Deposit")},
+		fields=["amount", "fx_amount", "exchange_rate"])
+	other = frappe.get_all("Folio Charge", filters={
+		"parenttype": "Folio", "parent": ("in", bills), "charge_type": ("not in", tuple(_ROOM_CHARGES))},
+		pluck="total")
+	short = max((min(flt(p.exchange_rate), 0.05) for p in rows if flt(p.fx_amount)), default=0.0)
+	return round(sum(flt(p.amount) for p in rows) - max(0.0, sum(flt(t) for t in other)), 2), short
+
+
+def _annul_links(rooms: list) -> None:
+	"""The rooms' own payment links, now that the group's bill pays them. What
+	cannot be annulled is told to the desk: the guest could pay twice."""
+	from kamra.api import _open_stay_links
+	from kamra.localization import money_text
+	from kamra.notifications import record
+	from kamra.payments import LinkAlreadyPaid, annul_link
+	for res in rooms:
+		for link in _open_stay_links(res.name):
+			amount = money_text(res.property, link["amount"])
+			try:
+				annul_link(link["link_id"], keep_hold=True)
+				continue
+			except LinkAlreadyPaid:
+				text = frappe._("The guest also paid the link of {0}, and the group's bill already covers this "
+				                "room: give one of the two back.").format(amount)
+			except Exception:
+				text = frappe._("The payment link of {0} could not be annulled: annul it on the "
+				                "booking.").format(amount)
+			frappe.clear_last_message()
+			res.add_comment("Comment", text)
+			record(res.property, "front-desk", f"{res.name}: {text}", doctype="Reservation", name=res.name,
+			       route=f"/reservations?open={res.name}")

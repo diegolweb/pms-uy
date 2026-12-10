@@ -169,7 +169,7 @@ def _apply(event: dict, folio: str | None, prop: str, payload: bytes, headers: d
 	if kind == "payment.refunded":
 		out = payments.record_gateway_refund(
 			folio, payments.gateway_refund_reference("refund", payment_id, event["refund_id"]), amount, mode,
-			texts.REFUND_REASON)
+			texts.REFUND_REASON, fx=charged_fx(event))
 		return _refund_outcome(out, None)
 
 	# contracargo: lo que quedaba del pago, y siempre lo revisa una persona
@@ -188,7 +188,8 @@ def _mail_the_payment(folio: str, event: dict, antes: str = "Confirmed") -> None
 	manda al huésped el correo de ese pago, con su recibo (kamra_uy.notifications.pago.tras_pago: nunca lanza). La línea
 	es la de la referencia del pago (kamra.payments.settle_payment_link: una por referencia y folio). La que confirma una
 	retenida ya lleva su confirmación (confirmation.on_reservation_update): aquí no pasa. HR-427 (el fundador, 05-12): con el
-	huésped ya alojado (`antes` Checked In), también: su «pago» con el recibo (pago.ENLACE_ALOJADO)."""
+	huésped ya alojado (`antes` Checked In), también: su «pago» con el recibo (pago.ENLACE_ALOJADO). HR-466: venga de donde
+	venga la reserva (`por_enlace`)."""
 	from kamra_uy.notifications import pago
 
 	reservation = frappe.db.get_value("Folio", folio, "reservation")
@@ -196,7 +197,7 @@ def _mail_the_payment(folio: str, event: dict, antes: str = "Confirmed") -> None
 	                                             "reference": event["payment_id"], "payment_kind": ["!=", "Refund"]},
 	                           "name")
 	if reservation:
-		pago.tras_pago(reservation, pago.ENLACE_ALOJADO if antes == pago.ALOJADO else "Confirmed", fila)
+		pago.tras_pago(reservation, pago.ENLACE_ALOJADO if antes == pago.ALOJADO else "Confirmed", fila, True)
 
 
 def _remember_payer(folio: str, event: dict) -> None:

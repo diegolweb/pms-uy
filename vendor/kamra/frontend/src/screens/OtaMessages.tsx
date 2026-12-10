@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { MessagesSquare, Send } from "lucide-react"
 import { Link, useSearchParams } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
+import { reservationPath } from "../lib/routing"
+import { useReplyDrafts } from "../lib/replyDrafts"
 import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { cn } from "../lib/utils"
@@ -48,12 +50,17 @@ export default function OtaMessages() {
   const [params, setParams] = useSearchParams()
   const [data, setData] = useState<ThreadsReply | null>(null)
   const [filter, setFilter] = useState<"unanswered" | "all">("unanswered")
-  const [active, setActive] = useState<string | null>(params.get("thread"))
-  const [msgs, setMsgs] = useState<Msg[]>([])
-  const [draft, setDraft] = useState("")
+  const wanted = params.get("thread")
+  const [active, setActive] = useState<string | null>(wanted)
+  // the messages carry their thread: one's are never shown under another's name
+  const [loaded, setLoaded] = useState<{ thread: string; msgs: Msg[] } | null>(null)
+  const msgs = loaded && loaded.thread === active ? loaded.msgs : []
+  const { draft, setDraft, sent: draftSent } = useReplyDrafts(active)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const activeRef = useRef(active)
+  activeRef.current = active
   const { states: aiStates, load: loadAiStates } = useAssistantStates("ota")
   const assistant = useAssistant("ota", active)
   const aiIds = new Set(assistant.detail?.assistant_message_ids ?? [])
@@ -76,8 +83,18 @@ export default function OtaMessages() {
     return () => clearInterval(id)
   }, [loadThreads])
 
-  // the thread of the link (?thread=, from the bell or a reservation) shows
-  // even when it is already answered; with none, the first one opens
+  // ?thread= (the bell, a reservation) opens that conversation, also with the
+  // inbox already open on another; one newer than the list asks for it again
+  useEffect(() => {
+    if (!wanted) return
+    setActive(wanted)
+    setError(null)
+    if (data && !threads.some((th) => th.thread === wanted)) loadThreads()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted])
+
+  // the thread of the link shows even when it is already answered; with none,
+  // the first one opens
   useEffect(() => {
     if (!data) return
     if (active && !unanswered.some((th) => th.thread === active) && threads.some((th) => th.thread === active)) {
@@ -86,15 +103,17 @@ export default function OtaMessages() {
       setActive(shown[0].thread)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data])
+  }, [data, active])
 
   const activeLastAt = activeThread?.last_at
   const loadThread = useCallback(() => {
-    if (!active) return setMsgs([])
+    if (!active) return
     call<{ messages: Msg[] }>("kamra.channel_messages.thread", { property, thread: active })
-      .then((d) => setMsgs(d.messages))
-      .catch((e) => setError(serverError(e)))
+      .then((d) => activeRef.current === active && setLoaded({ thread: active, msgs: d.messages }))
+      .catch((e) => activeRef.current === active && setError(serverError(e)))
   }, [property, active])
+  const addMsg = (thread: string, m: Msg) =>
+    setLoaded((l) => (l?.thread === thread ? { thread, msgs: [...l.msgs, m] } : l))
 
   useEffect(() => {
     loadThread()
@@ -105,7 +124,6 @@ export default function OtaMessages() {
 
   function open(thread: string) {
     setActive(thread)
-    setDraft("")
     setError(null)
     setParams({ thread }, { replace: true })
   }
@@ -116,8 +134,8 @@ export default function OtaMessages() {
     setError(null)
     try {
       const sent = await call<Msg>("kamra.channel_messages.reply", { property, thread: active, text: draft.trim() })
-      setDraft("")
-      setMsgs((m) => [...m, sent])
+      draftSent(active, draft)
+      addMsg(active, sent)
       loadThreads()
       assistant.reload() // the server paused the assistant and dropped its draft
     } catch (e) {
@@ -133,6 +151,7 @@ export default function OtaMessages() {
     setError(null)
     try {
       await call("kamra.channel_messages.no_reply_needed", { property, thread: active })
+      assistant.reload() // the server drops the assistant's proposal to do just this
       loadThreads()
     } catch (e) {
       setError(serverError(e))
@@ -257,7 +276,7 @@ export default function OtaMessages() {
                   </div>
                   {activeThread.reservation && (
                     <Link
-                      to={`/reservations?open=${encodeURIComponent(activeThread.reservation)}`}
+                      to={reservationPath(activeThread.reservation)}
                       className="ml-auto shrink-0 text-xs font-semibold text-brand-700 hover:underline"
                     >
                       {t("Open the booking →")}
@@ -324,17 +343,16 @@ export default function OtaMessages() {
                   }}
                   canSend
                   onSent={(m) => {
-                    setMsgs((list) => [
-                      ...list,
-                      { id: m.message_id, sender: "property", text: m.text, at: m.at, attachments: [] },
-                    ])
+                    addMsg(active, { id: m.message_id, sender: "property", text: m.text, at: m.at, attachments: [] })
                     loadThreads()
                   }}
+                  onNoReply={loadThreads}
                 />
               )}
               {activeThread && (
                 <div className="border-t border-zinc-100 p-3">
                   <textarea
+                    key={active}
                     className="h-14 w-full resize-none rounded-xl border border-zinc-300 bg-white px-3 py-2 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
                     placeholder={t("Write your reply…")}
                     value={draft}

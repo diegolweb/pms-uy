@@ -4,8 +4,10 @@ import {
 import { Link, useParams } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
 import EditableNationality from "../components/EditableNationality"
+import NationalityInput from "../components/NationalityInput"
 import { Button } from "../components/ui/button"
-import { chargesTax, cur, locale, taxLabel, useLocale, fmtAmount } from "../lib/money"
+import { chargesTax, cur, likelyNationality, taxLabel, useLocale, fmtAmount } from "../lib/money"
+import { nationalityName } from "../lib/nationalities"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
@@ -121,7 +123,7 @@ const STATUS_TONE: Record<string, string> = {
 }
 
 const emptyOccupant = (): Occupant => ({
-  full_name: "", age: null, gender: "", nationality: locale().default_nationality,
+  full_name: "", age: null, gender: "", nationality: likelyNationality(),
   id_type: "", id_number: "", phone: "",
 })
 
@@ -232,11 +234,11 @@ function OccupantsEditor(props: {
                 <option key={g} value={g}>{translate(g)}</option>
               ))}
             </select>
-            <input
+            <NationalityInput
               className={`${editInputCls} w-24`}
               placeholder={translate("Nationality")}
               value={o.nationality ?? ""}
-              onChange={(e) => set(i, { nationality: e.target.value })}
+              onChange={(nationality) => set(i, { nationality })}
             />
             {noMinorId(o) ? (
               <span
@@ -526,7 +528,7 @@ function ReadIdButton({ guest, idType, idTypes, onDone }: {
 
 export default function RegistrationCard() {
   const { name } = useParams()
-  const { t, tn } = useT()
+  const { t, tn, lang } = useT()
   const loc = useLocale()
   const [d, setD] = useState<Grc | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -678,7 +680,7 @@ export default function RegistrationCard() {
                   }
                 />
               ) : (
-                <Row label={t("Nationality")} value={d.guest.nationality} />
+                <Row label={t("Nationality")} value={nationalityName(d.guest.nationality, lang)} />
               )}
               <Row
                 label={t("ID")}
@@ -775,7 +777,7 @@ export default function RegistrationCard() {
                     <td className="py-1.5 pe-3 font-medium">{o.full_name}</td>
                     <td className="py-1.5 pe-3">{o.age ?? "-"}</td>
                     <td className="py-1.5 pe-3">{o.gender ? t(o.gender) : "-"}</td>
-                    <td className="py-1.5 pe-3">{o.nationality || "-"}</td>
+                    <td className="py-1.5 pe-3">{nationalityName(o.nationality, lang) || "-"}</td>
                     <td className="py-1.5 pe-3">{o.id_type ? `${t(o.id_type)} · ${o.id_number ?? ""}` : "-"}</td>
                     <td className="py-1.5 tabular-nums">
                       {o.arrived_at ? o.arrived_at.slice(0, 16) : "-"}

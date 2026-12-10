@@ -38,6 +38,7 @@ function matches(r: BoardRoom, f: StatusFilter) {
       return (
         r.occupancy_status !== "Occupied" &&
         !r.block &&
+        !r.arrival &&
         ["Clean", "Inspected", "Ready"].includes(r.housekeeping_status)
       )
     case "dirty":
@@ -380,7 +381,7 @@ function RoomTile({ r, onOpen }: { r: BoardRoom; onOpen: () => void }) {
               )}
             >
               <LogIn className="size-3" aria-hidden />
-              {t("Arr")}
+              {r.arrival.status === "Confirmed" ? t("Arr") : t(r.arrival.status)}
             </span>
           )}
         </div>

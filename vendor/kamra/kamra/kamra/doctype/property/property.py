@@ -8,6 +8,14 @@ from frappe import _
 from frappe.model.document import Document
 
 SHORT_CODE = re.compile(r"^[A-Z0-9]{2,6}$")
+# Prices, deposits and bills carry no currency of their own: another one would
+# sell 950 dollars at 950 pesos. The name is the ID other systems know it by.
+LOCKED_WHILE_BOOKED = ("property_name", "currency")
+
+
+def has_live_bookings(property: str) -> bool:
+	from kamra.reservation_state import LIVE_STATUSES
+	return bool(frappe.db.exists("Reservation", {"property": property, "status": ("in", LIVE_STATUSES)}))
 
 
 def default_short_code(name: str, exclude: str | None = None) -> str:
@@ -36,6 +44,8 @@ class Property(Document):
 	def validate(self):
 		self._validate_short_code()
 		self._validate_booking_language()
+		if not self.is_new() and self.has_value_changed("currency") and has_live_bookings(self.name):
+			frappe.throw(_("The currency can't change while there are live bookings: every price would keep its number."))
 		# setup, Settings and the booking engine all save the hotel's phone
 		# here: read it with the hotel's own country (#468), as typed if not
 		if self.phone and (self.is_new() or self.has_value_changed("phone")
@@ -78,6 +88,11 @@ class Property(Document):
 		if code and changed:
 			from kamra.languages import assert_enabled_language
 			self.booking_language = assert_enabled_language(code)
+
+	def before_rename(self, old, new, merge=False):
+		if has_live_bookings(old):
+			frappe.throw(_("The property can't be renamed while there are live bookings: "
+			               "the systems connected to it know it by this name."))
 
 	def after_insert(self):
 		# A new property starts with allowances signed off by a Hotel Admin,

@@ -102,6 +102,7 @@ class EarlyCheckoutTestCase(_Base):
 		return sorted(str(c.posting_date) for c in charges(res.name, "Room"))
 
 	def test_default_policy_bills_every_booked_night_as_before(self):
+		self.setting("early_departure_fee", "All Nights")
 		res = self.stay()
 		from kamra.checkout import early_departure_plan
 		plan = early_departure_plan(res)
@@ -159,6 +160,93 @@ class EarlyCheckoutTestCase(_Base):
 		folio_mod.post_remaining_nights(frappe.get_doc("Reservation", res.name))
 		self.assertEqual(self.nights(res), [d(-1)])
 
+	def test_nights_billed_ahead_and_not_slept_are_taken_back(self):
+		from kamra.ledger import force_advance_bill
+		self.setting("early_departure_fee", "One Night")
+		res = self.stay()
+		folio_mod.post_room_night(res, d(-1))
+		self.assertEqual(force_advance_bill(res.name, "entire")["nights_posted"], [TODAY, d(1), d(2)])
+		api.early_departure(res.name, "Flight moved")
+		folio_mod.post_remaining_nights(frappe.get_doc("Reservation", res.name))
+		stay = frappe.db.get_value("Reservation", res.name, "amount_after_tax")
+		lines = frappe.get_all("Folio Charge", filters={"reservation": res.name},
+		                       fields=["charge_type", "total", "reversal_of", "description"])
+		fee = sum(c.total for c in lines if c.charge_type == "Early Departure")
+		self.assertGreater(fee, 0)
+		# the night slept and the policy's charge for the three that were not, nothing more
+		self.assertAlmostEqual(frappe.db.get_value("Folio", guest_folio(res.name), "grand_total"), stay + fee, 2)
+		voids = [c for c in lines if c.charge_type == "Room" and c.reversal_of]
+		self.assertEqual(len(voids), 3)
+		self.assertTrue(all("Early departure" in c.description for c in voids))
+
+	def test_a_stay_priced_with_cents_gives_back_to_the_cent_and_leaves(self):
+		"""Three nights at 87.85 + 10% paid, one slept: the shorter stay costs
+		96.64 (96.635 rounded), so 193.27 goes back and the bill is settled. The
+		bill saved on the old total kept its half cent: 193.28 back, then 0.01
+		owed and no check-out."""
+		self.setting("early_departure_fee", "None")
+		frappe.flags.allow_unsettled_checkout = False
+		rt = make_room_type(PROP_A, "IVA", base_price=87.85, tax_percent=10)
+		res = make_reservation(PROP_A, rt, d(-1), d(2), status="Checked In",
+		                       room=make_room(PROP_A, rt, "201"))
+		folio = folio_mod.open_folio(res)
+		folio_mod.post_room_night(frappe.get_doc("Reservation", res.name), d(-1))
+		api.add_folio_payment(folio, "Cash", 289.91)
+		api.early_departure(res.name, "Flight changed")
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "amount_after_tax"), 96.64)
+		self.assertEqual(frappe.db.get_value("Folio", folio, "balance"), -193.27)
+		from kamra.checkout import checkout_context
+		sheet = checkout_context(res.name)
+		self.assertEqual([x["amount"] for x in sheet["refunds"]], [193.27])
+		for x in sheet["refunds"]:
+			api.refund_folio_payment(x["folio"], x["amount"], x["mode"], "UT back")
+		api.check_out(res.name)
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked Out")
+
+	def test_a_stay_priced_with_cents_charged_for_the_nights_it_left_costs_what_it_was_booked_for(self):
+		"""Two nights at 337.93 + 10% (743.45) paid, one slept and the other
+		charged as it leaves: 371.723 slept and 371.723 charged are 743.45, what
+		was booked and paid. Rounding the slept night to the shorter stay's total
+		(371.72) apart from the charge billed 743.44 and gave back a cent."""
+		self.setting("early_departure_fee", "All Nights")
+		frappe.flags.allow_unsettled_checkout = False
+		rt = make_room_type(PROP_A, "IVA", base_price=337.93, tax_percent=10)
+		res = make_reservation(PROP_A, rt, d(-1), d(1), status="Checked In",
+		                       room=make_room(PROP_A, rt, "202"))
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "amount_after_tax"), 743.45)
+		folio = folio_mod.open_folio(res)
+		folio_mod.post_room_night(frappe.get_doc("Reservation", res.name), d(-1))
+		api.add_folio_payment(folio, "Cash", 743.45)
+		api.early_departure(res.name, "Flight changed")
+		self.assertEqual(round(frappe.db.get_value("Folio", folio, "grand_total"), 2), 743.45)
+		from kamra.checkout import checkout_context
+		sheet = checkout_context(res.name)
+		self.assertEqual((sheet["collect"], sheet["refunds"]), ([], []))
+		api.check_out(res.name)
+
+	def test_a_total_given_as_one_costs_it_less_the_nights_forgiven(self):
+		"""1,600 typed for four nights (+ 10% inside), paid, one slept: charged
+		every night it costs the 1,600 booked, not 1,600.01; charged one, 1,600
+		less the two nights forgiven: 800, not 800.01 (HR-461f, 2h)."""
+		rt = make_room_type(PROP_A, "IVA", base_price=400, tax_percent=10)
+		for fee, room, cost in (("All Nights", "203", 1600.0), ("One Night", "204", 800.0)):
+			with self.subTest(fee=fee):
+				self.setting("early_departure_fee", fee)
+				res = make_reservation(PROP_A, rt, d(-1), d(3), status="Confirmed",
+				                       room=make_room(PROP_A, rt, room))
+				api.set_stay_total(res.name, 1600, seen_total=res.amount_after_tax, reason="UT typed")
+				self.assertEqual(frappe.db.get_value("Reservation", res.name, "amount_after_tax"), 1600.0)
+				frappe.db.set_value("Reservation", res.name, "status", "Checked In")
+				folio = folio_mod.open_folio(frappe.get_doc("Reservation", res.name))
+				folio_mod.post_room_night(frappe.get_doc("Reservation", res.name), d(-1))
+				api.add_folio_payment(folio, "Cash", 1600)
+				api.early_departure(res.name, "Flight changed")
+				self.assertEqual(round(frappe.db.get_value("Folio", folio, "grand_total"), 2), cost)
+				from kamra.checkout import checkout_context
+				sheet = checkout_context(res.name)
+				self.assertEqual(([x["amount"] for x in sheet["collect"]], [x["amount"] for x in sheet["refunds"]]),
+				                 ([], [round(1600 - cost, 2)] if cost < 1600 else []))
+
 	def test_company_that_pays_the_room_pays_the_charge(self):
 		self.setting("early_departure_fee", "One Night")
 		name = "UT Early Corp"
@@ -173,6 +261,7 @@ class EarlyCheckoutTestCase(_Base):
 		self.assertEqual(frappe.db.get_value("Folio", fee[0].parent, "folio_type"), "Company")
 
 	def test_unused_nights_in_different_slabs_bill_one_line_per_rate(self):
+		self.setting("early_departure_fee", "All Nights")
 		make_property(PROP_A, business_date=TODAY, gst_mode="Slab")
 		rt = make_room_type(PROP_A, "LUX", base_price=7000)
 		frappe.get_doc({
@@ -192,7 +281,7 @@ class EarlyCheckoutTestCase(_Base):
 			fields=["amount", "gst_rate", "total", "description"], order_by="gst_rate")
 		rooms = lines(twin.name, "Room")
 
-		api.early_departure(res.name, "Flight moved")  # All Nights by default
+		api.early_departure(res.name, "Flight moved")
 		fee = [c for c in lines(res.name, "Early Departure") if "Early departure" in c.description]
 		self.assertEqual([(c.amount, c.gst_rate) for c in fee],
 		                 [(14000, 5), (9000, 18)])
