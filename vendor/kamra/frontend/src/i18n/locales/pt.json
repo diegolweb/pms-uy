@@ -8031,5 +8031,6 @@
   "Cancel these {n} bookings under the cancellation policy? Penalty: {money} in total ({names}).": "Cancelar estas {n} reservas conforme a política de cancelamento? Multa: {money} no total ({names}).",
   "Cancel these {n} bookings under the cancellation policy? None of them has a penalty.": "Cancelar estas {n} reservas conforme a política de cancelamento? Nenhuma tem multa.",
   "On the waitlist: nothing is charged until a room is free and the booking is confirmed.": "Na lista de espera: nada é cobrado até haver quarto livre e a reserva ser confirmada.",
-  "Booking link": "Link de reserva"
+  "Booking link": "Link de reserva",
+  "Which language is the message in?": "Em que idioma vai a mensagem?"
 }

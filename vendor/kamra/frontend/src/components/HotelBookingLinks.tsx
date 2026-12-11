@@ -70,7 +70,6 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
   const [show, setShow] = useState<Showcase | null>(null)
   const [sources, setSources] = useState<Sources | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [idioma, setIdioma] = useState<Idioma>("es")
   const [checkIn, setCheckIn] = useState("")
   const [checkOut, setCheckOut] = useState("")
   const [guests, setGuests] = useState(2)
@@ -78,6 +77,8 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
   const [code, setCode] = useState("")
   const [tag, setTag] = useState("")
   const [copied, setCopied] = useState<"link" | "message" | null>(null)
+  // HR-482: the link has no language (the website opens in the guest's); the message's is asked only when sending it
+  const [preguntando, setPreguntando] = useState<"message" | "whatsapp" | null>(null)
 
   useEffect(() => {
     setCtx(null)
@@ -97,7 +98,8 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
   const roomType = datesOk ? show?.room_types.find((r) => r.name === room) : undefined
   const capacity = Number(roomType?.adults_capacity) || 0
   const cupon = ctx?.cupones.find((c) => c.code === code)
-  const pagina = ctx?.paginas?.[idioma]
+  // the address without a language prefix: the website opens it in the guest's browser language (HR-482)
+  const pagina = ctx?.paginas?.es
 
   const link = useMemo(() => pagina
     ? enlaceReserva({
@@ -107,7 +109,14 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
         src: tag,
       })
     : null, [pagina, datesOk, checkIn, checkOut, guests, room, code, tag])
-  const message = link ? mensajeReserva(idioma, link) : ""
+
+  useEffect(() => {
+    if (!preguntando) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPreguntando(null) }
+    document.addEventListener("keydown", onKey)
+    return () => document.removeEventListener("keydown", onKey)
+  }, [preguntando])
+  const pregunta = (what: "message" | "whatsapp") => setPreguntando((p) => (p === what ? null : what))
 
   const copy = async (what: "link" | "message", text: string) => {
     try {
@@ -129,13 +138,6 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
       {err ? <p className="text-sm text-rose-600">{translate(err)}</p> : null}
       {ctxErr ? <p className="text-sm text-rose-600">{translate(ctxErr)}</p> : null}
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block">
-          <span className={labelCls}>{translate("Website language")}</span>
-          <select className={inputCls} value={idioma} onChange={(e) => setIdioma(e.target.value as Idioma)}>
-            {IDIOMAS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-          </select>
-        </label>
-        <div className="hidden sm:block" />
         <label className="block">
           <span className={labelCls}>{translate("Arrival")}</span>
           <input type="date" className={inputCls} value={checkIn} onChange={(e) => setCheckIn(e.target.value)} />
@@ -209,15 +211,30 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
           <Button variant="outline" onClick={() => void copy("link", link)}>
             {copied === "link" ? translate("Copied") : translate("Copy link")}
           </Button>
-          <Button variant="outline" onClick={() => void copy("message", message)}>
+          <Button variant="outline" aria-expanded={preguntando === "message"} onClick={() => pregunta("message")}>
             {copied === "message" ? translate("Copied") : translate("Copy message")}
           </Button>
-          <a
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
-            href={`https://wa.me/?text=${encodeURIComponent(message)}`} target="_blank" rel="noreferrer"
-          >
+          <Button variant="outline" aria-expanded={preguntando === "whatsapp"} onClick={() => pregunta("whatsapp")}>
             {translate("WhatsApp")}
-          </a>
+          </Button>
+          {preguntando ? (
+            <div className="flex basis-full flex-wrap items-center gap-2" role="group" aria-label={translate("Which language is the message in?")}>
+              <span className="text-sm text-zinc-600">{translate("Which language is the message in?")}</span>
+              {IDIOMAS.map((l) => preguntando === "message" ? (
+                <Button key={l.id} variant="outline" lang={l.id}
+                  onClick={() => { setPreguntando(null); void copy("message", mensajeReserva(l.id, link)) }}>
+                  {l.label}
+                </Button>
+              ) : (
+                <a key={l.id} lang={l.id} onClick={() => setPreguntando(null)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
+                  href={"https://wa.me/?text=" + encodeURIComponent(mensajeReserva(l.id, link))} target="_blank" rel="noreferrer"
+                >
+                  {l.label}
+                </a>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

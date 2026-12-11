@@ -56,7 +56,7 @@ const MENSAJES: Record<Idioma, string> = {
   en: 'Hello, here is the link to book at Hotel Roosevelt: {enlace}',
 }
 
-/** El mensaje para copiar o mandar por WhatsApp, en el idioma de la web elegido. */
+/** El mensaje para copiar o mandar por WhatsApp, en el idioma elegido para el mensaje (HR-482). */
 export function mensajeReserva(idioma: Idioma, enlace: string): string {
   return MENSAJES[idioma].replace('{enlace}', () => enlace)
 }
