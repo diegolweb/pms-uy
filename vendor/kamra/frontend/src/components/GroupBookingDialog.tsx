@@ -68,6 +68,8 @@ const MASTER_PAYS: { value: string; label: string }[] = [
   { value: "Room and F&B (liquor to guest)", label: "Room and F&B (liquor to guest)" },
   { value: "Everything except liquor", label: "Everything except liquor" },
 ]
+/** The words for what the main room pays, the same where the group is booked and where it is shown. */
+export const masterPaysLabel = (v: string) => MASTER_PAYS.find((m) => m.value === v)?.label ?? v
 
 const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm " +

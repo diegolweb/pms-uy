@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button"
 import { cur, fmtAmount } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { masterPaysLabel } from "../components/GroupBookingDialog"
 
 /** Printable group quotation / proforma - what the group's rooms cost per
  *  type and night, the deposit asked, and the terms - to send the client
@@ -174,7 +175,7 @@ export default function GroupQuotation() {
             {g.attrition_pct > 0 && (
               <li>{translate("Up to {v0}% of the room-nights can be released without charge; room-nights released beyond that are charged.", { v0: String(g.attrition_pct) })}</li>
             )}
-            {g.master_pays && <li>{translate("The main room pays: {v0}. Each guest pays their own extras.", { v0: translate(g.master_pays) })}</li>}
+            {g.master_pays && <li>{translate("The main room pays: {v0}. Each guest pays their own extras.", { v0: translate(masterPaysLabel(g.master_pays)) })}</li>}
             <li>{translate("Room prices exclude meals and extras unless stated. Tax as applicable on the day of stay.")}</li>
           </ul>
         </section>

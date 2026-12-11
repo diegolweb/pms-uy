@@ -340,19 +340,19 @@ def _verify_signature(secret: str, body: dict) -> bool:
 	return hmac.compare_digest(expected, sig_header.lower())
 
 
-def _resolve_caller(guest_phone: str | None, property: str | None) -> tuple[str | None, str | None]:
-	"""Best-effort: the guest with this phone and their stay. Of several
-	profiles with one number (someone else in the family booked), the one with
-	a stay now or to come; when that still leaves different people, nobody:
-	one guest must not be answered about another's booking."""
+def _caller_stays(guest_phone: str | None, property: str | None) -> tuple[list[str], list, bool]:
+	"""The Guest profiles with this phone, their stays now or to come, and
+	whether the number belongs to different people: of several profiles with
+	one number (someone else in the family booked), the ones with a stay now or
+	to come count; when those still carry different names, it is shared."""
 	if not guest_phone:
-		return None, None
+		return [], [], False
 	from frappe.utils import nowdate
 
 	from kamra import phone as phone_mod
 	guests = phone_mod.guests_with(guest_phone, property)
 	if not guests:
-		return None, None
+		return [], [], False
 	filters = {"guest": ("in", guests), "status": ("in", ["Confirmed", "Checked In"])}
 	if property:
 		filters["property"] = property
@@ -361,10 +361,27 @@ def _resolve_caller(guest_phone: str | None, property: str | None) -> tuple[str 
 	stays = frappe.get_all("Reservation", filters=filters, or_filters=current, fields=["name", "guest"],
 	                       order_by="check_in_date asc, creation asc")
 	candidates = {s.guest for s in stays} or set(guests)
+	shared = False
 	if len(candidates) > 1:
 		names = frappe.get_all("Guest", filters={"name": ("in", list(candidates))}, pluck="full_name")
-		if len({" ".join(str(n or "").casefold().split()) for n in names}) > 1:
-			return None, None
+		shared = len({" ".join(str(n or "").casefold().split()) for n in names}) > 1
+	return guests, stays, shared
+
+
+def phone_shared(guest_phone: str | None, property: str | None) -> bool:
+	"""True when this number belongs to different people (the rule of
+	`_resolve_caller`): nobody's booking may be talked about on it."""
+	return _caller_stays(guest_phone, property)[2]
+
+
+def _resolve_caller(guest_phone: str | None, property: str | None) -> tuple[str | None, str | None]:
+	"""Best-effort: the guest with this phone and their stay. Of several
+	profiles with one number (someone else in the family booked), the one with
+	a stay now or to come; when that still leaves different people, nobody:
+	one guest must not be answered about another's booking."""
+	guests, stays, shared = _caller_stays(guest_phone, property)
+	if not guests or shared:
+		return None, None
 	if stays:
 		return stays[0].guest, stays[0].name
 	return guests[0], None

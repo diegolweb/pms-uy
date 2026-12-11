@@ -1920,7 +1920,7 @@ Clear all,Clear all,مسح الكل,Borrar todo,Limpar tudo,全部清除,,,trans
 Clear dispute,Clear dispute,إلغاء النزاع,Retirar disputa,Encerrar contestação,清除争议,screens/Receivables.tsx,,translated
 Clear message text after,Clear message text after,مسح نص الرسائل بعد,Eliminar texto de mensajes después de,Limpar o texto da mensagem após,在此时间后清除消息文本,,,translated
 Clear new,Clear new,مسح الجديد,Borrar novedades,Limpar novo,清除新增,screens/POS.tsx,,translated
-Clear selection,Clear selection,مسح التحديد,Borrar selección,Limpar seleção,清除选择,screens/Receivables.tsx,,translated
+Clear selection,Clear selection,مسح التحديد,Quitar la selección,Limpar seleção,清除选择,"screens/Receivables.tsx; screens/Today.tsx",,translated
 Clear shown,Clear shown,إلغاء تحديد المعروض,Desmarcar los mostrados,Desmarcar os exibidos,取消勾选所显示项,screens/ModifierManager.tsx,,translated
 Clear the dispute,Clear the dispute,إلغاء النزاع,Retirar la disputa,Encerrar a contestação,清除争议,screens/Receivables.tsx,,translated
 Clear the order,Clear the order,امسح الطلب,Vaciar el pedido,Limpar o pedido,清除订单,screens/Assistant.tsx,,translated
@@ -7909,3 +7909,24 @@ No stay may include a night on these dates,No stay may include a night on these 
 "The link's dates fall short of this voucher's minimum nights.","The link's dates fall short of this voucher's minimum nights.","","Las fechas del enlace no llegan al mínimo de noches de este cupón.","As datas do link não chegam ao mínimo de noites deste cupom.","","components/HotelBookingLinks.tsx","","translated"
 "Source tag (optional)","Source tag (optional)","","Etiqueta de origen (opcional)","Tag de origem (opcional)","","components/HotelBookingLinks.tsx","","translated"
 "The website's address is missing from the site configuration (booking_return_origins).","The website's address is missing from the site configuration (booking_return_origins).","","Falta la dirección de la web en la configuración del sitio (booking_return_origins).","Falta o endereço do site na configuração do site (booking_return_origins).","","components/HotelBookingLinks.tsx","","translated"
+"Messages","Messages","","Mensajes","Mensagens","","AppShell.tsx","","translated"
+"This page is not in this hotel's menu.","This page is not in this hotel's menu.","","Esta pantalla no está en el menú de este hotel.","Esta tela não está no menu deste hotel.","","AppShell.tsx","","translated"
+"Back to Today","Back to Today","","Volver a Hoy","Voltar para Hoje","","AppShell.tsx","","translated"
+"Top floor","Top floor","","Último piso","Último andar","","screens/TapeChart.tsx","","translated"
+"Ground floor","Ground floor","","Planta baja","Térreo","","screens/TapeChart.tsx","","translated"
+"{bed} bed","{bed} bed","","Cama {bed}","Cama {bed}","","screens/TapeChart.tsx","bed","translated"
+"Quieter end","Quieter end","","Zona más tranquila","Área mais tranquila","","screens/TapeChart.tsx","","translated"
+"VIP - best available","VIP - best available","","VIP: la mejor disponible","VIP: o melhor disponível","","screens/TapeChart.tsx","","translated"
+"Connects to room {room}","Connects to room {room}","","Comunica con la {room}","Comunica com o quarto {room}","","screens/TapeChart.tsx","room","translated"
+"No accessible room free","No accessible room free","","No hay habitación accesible libre","Nenhum quarto acessível livre","","screens/TapeChart.tsx","","translated"
+"First free room of the type","First free room of the type","","Primera habitación libre del tipo","Primeiro quarto livre do tipo","","screens/TapeChart.tsx","","translated"
+"not clean","not clean","","sin limpiar","por limpar","","components/CheckInDialog.tsx","","translated"
+"Room {n} is not clean yet: the guest cannot go up. Ask housekeeping or pick another room.","Room {n} is not clean yet: the guest cannot go up. Ask housekeeping or pick another room.","","La habitación {n} aún no está limpia: el huésped todavía no puede pasar. Avise a limpieza o elija otra habitación.","O quarto {n} ainda não está limpo: o hóspede ainda não pode subir. Avise a governança ou escolha outro quarto.","","components/CheckInDialog.tsx","n","translated"
+"Room {n} is out of order: the guest cannot go up. Pick another room.","Room {n} is out of order: the guest cannot go up. Pick another room.","","La habitación {n} está fuera de servicio: el huésped no puede pasar. Elija otra habitación.","O quarto {n} está fora de serviço: o hóspede não pode subir. Escolha outro quarto.","","components/CheckInDialog.tsx","n","translated"
+"Country of each guest's document","Country of each guest's document","","País del documento de cada huésped","País do documento de cada hóspede","","components/GroupDocumentCountries.tsx","","translated"
+"Without it the check-in is not done: the VAT on the invoice depends on it.","Without it the check-in is not done: the VAT on the invoice depends on it.","","Sin él no se hace el check-in: de eso depende el IVA de la factura.","Sem ele o check-in não é feito: o IVA da fatura depende disso.","","components/GroupDocumentCountries.tsx","","translated"
+"Save and check in","Save and check in","","Guardar y hacer el check-in","Salvar e fazer o check-in","","components/GroupDocumentCountries.tsx","","translated"
+"signed at the front desk","signed at the front desk","","firmado en recepción","assinado na recepção","","screens/RegistrationCard.tsx","","translated"
+"Cancel these {n} bookings under the cancellation policy? Penalty: {money} in total ({names}).","Cancel these {n} bookings under the cancellation policy? Penalty: {money} in total ({names}).","","¿Cancelar estas {n} reservas según la política de cancelación? Penalización: {money} en total ({names}).","Cancelar estas {n} reservas conforme a política de cancelamento? Multa: {money} no total ({names}).","","screens/Today.tsx","n|money|names","translated"
+"Cancel these {n} bookings under the cancellation policy? None of them has a penalty.","Cancel these {n} bookings under the cancellation policy? None of them has a penalty.","","¿Cancelar estas {n} reservas según la política de cancelación? Ninguna tiene penalización.","Cancelar estas {n} reservas conforme a política de cancelamento? Nenhuma tem multa.","","screens/Today.tsx","n","translated"
+"On the waitlist: nothing is charged until a room is free and the booking is confirmed.","On the waitlist: nothing is charged until a room is free and the booking is confirmed.","","En lista de espera: no se cobra nada hasta que haya habitación y la reserva quede confirmada.","Na lista de espera: nada é cobrado até haver quarto livre e a reserva ser confirmada.","","screens/ReservationDetail.tsx","","translated"

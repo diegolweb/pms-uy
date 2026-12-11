@@ -16,7 +16,7 @@ import {
   UserRound,
   X,
 } from "lucide-react"
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
 import UpdateNag from "./components/UpdateNag"
 import ErrorBoundary from "./components/ErrorBoundary"
 import SetupNag from "./components/SetupNag"
@@ -26,6 +26,7 @@ import {
   appForPath,
   useConnectedApps,
   itemVisible,
+  usePathShown,
   visibleApps,
   type AppDef,
   type AppNavItem,
@@ -409,6 +410,8 @@ export default function AppShell() {
   const { t } = useT()
   const location = useLocation()
   const navigate = useNavigate()
+  // the property's desk panel (lib/deskPanel.ts): a page it leaves out shows a notice, not the screen
+  const pathShown = usePathShown()
   const [booking, setBooking] = useState<BookingInitial | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [properties, setProperties] = useState<PropertyRow[]>([])
@@ -452,7 +455,8 @@ export default function AppShell() {
         // Fresh install / Frappe Cloud: force setup wizard, not empty Desk.
         if (
           location.pathname !== "/setup" &&
-          !location.pathname.startsWith("/setup/")
+          !location.pathname.startsWith("/setup/") &&
+          pathShown("/setup")
         ) {
           navigate("/setup", { replace: true })
         }
@@ -743,7 +747,8 @@ export default function AppShell() {
           >
             <Menu className="size-5" strokeWidth={1.75} aria-hidden />
           </button>
-          <AppSwitcher apps={apps} current={currentApp ?? apps[0]} />
+          {/* one app (a desk panel's front desk): nothing to switch to */}
+          {apps.length > 1 && <AppSwitcher apps={apps} current={currentApp ?? apps[0]} />}
           {properties.length > 1 ? (
             <select
               className="min-w-0 max-w-[40vw] truncate rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm font-medium focus:outline-2 focus:outline-brand-600 lg:max-w-xs"
@@ -805,6 +810,7 @@ export default function AppShell() {
           }
         >
           <ErrorBoundary>
+          {pathShown(location.pathname) ? (
           <Outlet
             context={
               {
@@ -817,6 +823,15 @@ export default function AppShell() {
               } satisfies ShellContext
             }
           />
+          ) : (
+            /* a page the property's desk panel leaves out, reached by address or a link */
+            <div className="mx-auto max-w-md py-16 text-center" role="status">
+              <p className="text-sm text-zinc-600">{t("This page is not in this hotel's menu.")}</p>
+              <Link to="/" className="mt-3 inline-block text-sm font-medium text-brand-700 hover:underline">
+                {t("Back to Today")}
+              </Link>
+            </div>
+          )}
           </ErrorBoundary>
         </main>
         {!kiosk && <SourceCodeLink className="block px-4 pb-4 text-[11px] sm:hidden" />}

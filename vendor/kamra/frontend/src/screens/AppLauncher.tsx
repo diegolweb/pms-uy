@@ -1,9 +1,9 @@
-import { useNavigate, useOutletContext } from "react-router-dom"
+import { Navigate, useNavigate, useOutletContext } from "react-router-dom"
 import { Store } from "lucide-react"
 
 import { useAuth } from "../lib/auth"
 import type { ShellContext } from "../AppShell"
-import { APP_TILE, useConnectedApps, visibleApps, type AppDef } from "../lib/apps"
+import { APP_TILE, useConnectedApps, usePathShown, visibleApps, type AppDef } from "../lib/apps"
 import ConnectedAppIcon from "../components/ConnectedAppIcon"
 import { cn } from "../lib/utils"
 import { useT } from "../lib/i18n"
@@ -19,14 +19,18 @@ export default function AppLauncher() {
   const { modules } = useOutletContext<ShellContext>()
   const apps = visibleApps(roles, modules, can)
   const connected = useConnectedApps()
+  const pathShown = usePathShown()
   const canMarket = ["Hotel Admin", "System Manager", "Administrator"].some(
     (r) => roles.includes(r),
-  )
+  ) && pathShown("/marketplace")
 
   const open = (app: AppDef) => {
     const first = app.items.find((i) => i.to)
     if (first?.to) navigate(first.to, { state: { app: app.id } })
   }
+
+  // one app (a desk panel's front desk): no launcher, its first page
+  if (apps.length === 1) return <Navigate to="/" replace />
 
   return (
     <div className="space-y-6">

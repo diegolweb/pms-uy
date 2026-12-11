@@ -1187,13 +1187,15 @@ def _guest_folio(reservation: str):
 
 def _deposit_link(reservation: str, amount: float, return_url: str | None) -> str:
 	"""Ask the property's gateway for a link to the booking's deposit, as the
-	booking page's agent; the link goes back to the booking's status page."""
+	booking page's agent; the link goes back to the booking's status page and,
+	where the gateway's provider offers one, is the hotel's own payment page."""
 	from kamra import payments
 
 	with act_as(GUEST_AGENT):
 		link = payments.booking_deposit_link(
 			reservation, amount,
-			return_url=_return_url(return_url, booking_status_token(reservation)))
+			return_url=_return_url(return_url, booking_status_token(reservation)),
+			guest_page=True)
 	return link["url"]
 
 

@@ -13,6 +13,8 @@ import { t as translate, useUILanguage } from "../lib/i18n"
 import { photoMissingNotice } from "../lib/groupCheckIn"
 import { useCashierAuth } from "../lib/cashierAuth"
 import CheckInDialog from "./CheckInDialog"
+import { masterPaysLabel } from "./GroupBookingDialog"
+import GroupDocumentCountries, { type GroupCheckInOut, type NeedsCountry } from "./GroupDocumentCountries"
 import CheckOutDialog from "./CheckOutDialog"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
@@ -188,6 +190,7 @@ export default function GroupControl({
   const [datesOpen, setDatesOpen] = useState(false)
   const [newDates, setNewDates] = useState({ check_in_date: "", check_out_date: "" })
   const [notice, setNotice] = useState<string | null>(null)
+  const [askCountries, setAskCountries] = useState<NeedsCountry[] | null>(null)
   const namesDirty = useRef(false)
 
   const load = useCallback(() => {
@@ -327,15 +330,19 @@ export default function GroupControl({
       setNotice(summarize(out.results, doneLabel))
     })
   }
+  const showCheckIn = (out: GroupCheckInOut) => {
+    setUnfinished(new Set(out.checked_in.filter((x) => x.pending.length).map((x) => x.reservation)))
+    const done = summarize(out.results, translate("checked in"))
+    setNotice(out.photo_missing?.length ? `${done} ${photoMissingNotice(out.photo_missing)}` : done)
+    // the stays left out for the country of the ID document: ask it, then try those again
+    setAskCountries(out.needs_document_country?.length ? out.needs_document_country : null)
+  }
   const checkInAll = () => {
     if (!confirm(translate("Check in {v0} room(s)? Rooms with no room number get a free one. Add each guest's ID afterwards from their check-in.", { v0: String(ciCount) }))) return
     act(async () => {
-      const out = await call<{ results: RoomResult[]; checked_in: { reservation: string; pending: string[] }[]; photo_missing?: string[] }>(
-        "kamra.api.group_check_in", { group_booking: name, reservations })
+      const out = await call<GroupCheckInOut>("kamra.api.group_check_in", { group_booking: name, reservations })
       setSelected(new Set())
-      setUnfinished(new Set(out.checked_in.filter((x) => x.pending.length).map((x) => x.reservation)))
-      const done = summarize(out.results, translate("checked in"))
-      setNotice(out.photo_missing?.length ? `${done} ${photoMissingNotice(out.photo_missing)}` : done)
+      showCheckIn(out)
     })
   }
   const giveRooms = () =>
@@ -926,7 +933,7 @@ export default function GroupControl({
                   ) : (
                     <span className="font-medium">{main?.guest_name ?? "-"}</span>
                   )}
-                  {g.master_reservation && g.master_pays && <span className="text-zinc-500">{translate("pays: {v0}", { v0: translate(g.master_pays) })}</span>}
+                  {g.master_reservation && g.master_pays && <span className="text-zinc-500">{translate("pays: {v0}", { v0: translate(masterPaysLabel(g.master_pays)) })}</span>}
                 </div>
               )}
               <p className="text-xs text-zinc-500">
@@ -1123,6 +1130,18 @@ export default function GroupControl({
         </div>
       )}
 
+      {askCountries && (
+        <GroupDocumentCountries
+          group={name}
+          rows={askCountries}
+          onClose={() => setAskCountries(null)}
+          onDone={(out) => {
+            showCheckIn(out)
+            load()
+            reload()
+          }}
+        />
+      )}
       {checkingIn && (
         <CheckInDialog
           reservation={checkingIn}

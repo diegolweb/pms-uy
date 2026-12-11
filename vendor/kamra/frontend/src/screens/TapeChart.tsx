@@ -13,7 +13,7 @@ import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
 import { cn } from "../lib/utils"
 import { dayOf, hotelToday, isUnpaid, noteHotelDay, parseDate, shiftDate } from "../lib/stay"
-import { cur, moneyLocale } from "../lib/money"
+import { cur, fmtMoney, moneyLocale } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import CheckOutDialog from "../components/CheckOutDialog"
 import CheckInDialog from "../components/CheckInDialog"
@@ -147,6 +147,8 @@ interface AllocProposal {
   suggested_room: string
   room_number: string
   why: string
+  /** `why` in parts: an English template and its values, so the desk reads it in its language */
+  why_parts?: { text: string; vars: Record<string, string> }[]
   needs_review: 0 | 1
 }
 interface AllocData {
@@ -313,8 +315,7 @@ export default function TapeChart() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel, datesOpen, draft.check_in, draft.check_out])
 
-  const money = (n: number) =>
-    `${cur()}${Math.abs(Math.round(n)).toLocaleString(moneyLocale())}`
+  const money = (n: number) => fmtMoney(Math.abs(n))
 
   async function act(fn: () => Promise<unknown>) {
     setBusy(true)
@@ -780,7 +781,10 @@ export default function TapeChart() {
                       · {p.room_type_name}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-zinc-500">{translate(p.why)}</p>
+                  <p className="mt-0.5 text-xs text-zinc-500">{p.why_parts?.length
+                    ? p.why_parts.map((x) => translate(x.text, Object.fromEntries(
+                        Object.entries(x.vars).map(([k, v]) => [k, translate(String(v))])))).join(", ")
+                    : translate(p.why)}</p>
                 </div>
                 <div className="text-right">
                   <div className="text-sm font-semibold">{t("Room {n}", { n: p.room_number })}</div>

@@ -9,6 +9,7 @@ import { Link } from "react-router-dom"
 import { call, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { fmtMoney, loadLocale, locale, sellsAlcohol, useLocale } from "../lib/money"
+import { usePathShown } from "../lib/apps"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
@@ -64,6 +65,8 @@ interface Ticket {
 
 export function GuestRequests({ d, onChanged }: { d: RoomDetail; onChanged: () => void }) {
   const { t } = useT()
+  // links to pages the property's desk panel leaves out are not drawn (lib/deskPanel.ts)
+  const pathShown = usePathShown()
   const [rows, setRows] = useState<Ticket[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -210,11 +213,13 @@ export function GuestRequests({ d, onChanged }: { d: RoomDetail; onChanged: () =
           {t("Add request")}
         </Button>
       </div>
+      {pathShown("/tickets") && (
       <p className="mt-3 text-xs text-zinc-400">
         <Link to="/tickets" className="text-brand-700 hover:underline">
           {t("All guest requests")}
         </Link>
       </p>
+      )}
     </div>
   )
 }

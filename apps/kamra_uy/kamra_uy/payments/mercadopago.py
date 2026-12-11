@@ -82,10 +82,10 @@ def create_link(settings, *, amount: float, currency: str, reference: str, descr
 	cambio de fechas, a las 2 h, con la solicitud); sin él, la caducidad de la
 	retención de la reserva, si la tiene.
 
-	`guest_page` (HR-418: solo los dos botones de recepción) da, en vez de la página de Mercado Pago, la de la web del
-	hotel («Pagar tu reserva», `link_page.page_url`) con el token firmado del enlace y lo pagado en el folio ahora, si el
-	sitio tiene `hr_payment_page_url` y el folio es de una reserva; si no, la de Mercado Pago, como siempre. El enlace en
-	core es el mismo en los dos casos."""
+	`guest_page` (HR-418: los dos botones de recepción; HR-478: el enlace de la seña de una reserva de la web) da, en vez
+	de la página de Mercado Pago, la de la web del hotel («Pagar tu reserva», `link_page.page_url`) con el token firmado
+	del enlace y lo pagado en el folio ahora, si el sitio tiene `hr_payment_page_url` y el folio es de una reserva; si
+	no, la de Mercado Pago, como siempre. El enlace en core es el mismo en los dos casos."""
 	if (currency or "").upper() not in CURRENCIES:
 		frappe.throw(texts.CURRENCY)
 	folio = frappe.get_doc("Folio", reference)

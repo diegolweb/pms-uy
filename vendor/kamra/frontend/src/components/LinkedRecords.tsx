@@ -11,6 +11,7 @@ import {
 import { call } from "../lib/api"
 import { cur, fmtAmount } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { useAuth } from "../lib/auth"
 
 /** The connective tissue, rendered: one strip of chips on any record that
  *  jumps straight to its guest, folios (billing), company, group or event.
@@ -55,12 +56,18 @@ export default function LinkedRecords({
   useUILanguage()
   const [links, setLinks] = useState<Links | null>(null)
   const navigate = useNavigate()
+  // a role that cannot see the bills (a Revenue Manager) gets no chips and no call (HR-479)
+  const canSee = useAuth().allowed("Folio", "view_folio", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent", "Night Auditor"])
 
   useEffect(() => {
+    if (!canSee) {
+      setLinks(null)
+      return
+    }
     call<Links>("kamra.api.linked_records", { doctype, name })
       .then(setLinks)
       .catch(() => setLinks(null))
-  }, [doctype, name, refresh])
+  }, [doctype, name, refresh, canSee])
 
   if (!links) return null
   const inr = (n: number) =>

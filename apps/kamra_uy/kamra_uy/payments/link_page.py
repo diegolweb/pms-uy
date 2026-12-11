@@ -1,8 +1,10 @@
-"""«Pagar tu reserva» en la web del hotel: la página a la que llevan los enlaces de pago de recepción (HR-418).
+"""«Pagar tu reserva» en la web del hotel: la página a la que llevan los enlaces de pago de recepción (HR-418) y el de
+la reserva hecha en la web (HR-478).
 
 Con `hr_payment_page_url` en la configuración del sitio (`https://<web>/{lang}/reserva/pagar`), los dos botones de
-recepción de Kamra («Enviar enlace de pago» del panel de la reserva y el enlace del folio) dan al huésped
-`<plantilla>#t=<token>` en vez de la página de Mercado Pago (`mercadopago.create_link`). Sin ella, todo como antes.
+recepción de Kamra («Enviar enlace de pago» del panel de la reserva y el enlace del folio) y el enlace de la seña de una
+reserva de la web (`public_api._deposit_link`, HR-478) dan al huésped `<plantilla>#t=<token>` en vez de la página de
+Mercado Pago (`mercadopago.create_link`). Sin ella, todo como antes.
 
 El enlace es el de siempre: core lo crea con los pesos fijados al dólar del BCU de la víspera hábil (HR-410) y el pago,
 venga de la tarjeta de esta página o del saldo de Mercado Pago, vuelve por el aviso firmado de core a
@@ -363,8 +365,9 @@ def view(token: str) -> dict:
 	first_name, has_email, total, paid, pending, currency}, link: {amount, currency, purpose, expires_at},
 	challenge: bool (HR-455: el último intento espera la verificación del banco; no está cobrado y se puede pagar de nuevo),
 	card: bool, public_key, charge: {amount, currency, exchange_rate, rate_as_of} | None, equivalents: [{amount, currency}],
-	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; sin ella y pagable, `mp_url`, la
-	página de Mercado Pago del enlace (D-HR-105 C2-A). `invalid`, `replaced`, `annulled` y `outdated`: 403 y {code}. Un
+	mp_url}. Con tarjeta (core da la clave pública y los pesos, HR-410), `card` True; pagable, con tarjeta o sin ella,
+	`mp_url`, la página de Mercado Pago del enlace (D-HR-105 C2-A; con tarjeta, la red de seguridad si el formulario de la
+	tarjeta no carga, HR-478). `invalid`, `replaced`, `annulled` y `outdated`: 403 y {code}. Un
 	fallo inesperado: 503 y {code: unavailable}, con su Error Log sin el token (la página lo trata como el fallo del
 	servidor de hoy)."""
 	link = None
@@ -393,7 +396,8 @@ def _view_of(link: _Link) -> dict:
 		as_of = core_card["charge"].get("rate_as_of")
 		return {**out, "card": True, "public_key": key,
 		        "charge": {**charge, "rate_as_of": as_of if isinstance(as_of, str) else None},
-		        "equivalents": card._equivalents_of(core_card.get("equivalents"))}
+		        "equivalents": card._equivalents_of(core_card.get("equivalents")),
+		        "mp_url": _http_url(link.core_link.get("url"))}
 	return {**out, "mp_url": _http_url(link.core_link.get("url"))}
 
 

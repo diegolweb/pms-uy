@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { photoMissingNotice } from "../lib/groupCheckIn"
+import GroupDocumentCountries, { type GroupCheckInOut, type NeedsCountry } from "../components/GroupDocumentCountries"
 import { useRealtime } from "../lib/realtime"
 import {
   BedDouble,
@@ -248,7 +249,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
             </>
           }
         />
-        <Field label={translate("ID captured by")} value={d.id_document_source} />
+        <Field label={translate("ID captured by")} value={translate(d.id_document_source)} />
       </dl>
 
       {img ? (
@@ -305,8 +306,11 @@ export function SendBookingDetails(props: { reservation: string; version: string
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const sending = useRef(false)
+  // a role that cannot bill (a Revenue Manager) gets no button and no call (HR-479)
+  const canBill = useAuth().allowed("Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"])
 
   useEffect(() => {
+    if (!canBill) return
     let live = true
     setSentTo(null)
     setError(null)
@@ -326,7 +330,7 @@ export function SendBookingDetails(props: { reservation: string; version: string
     return () => {
       live = false
     }
-  }, [props.reservation, props.version])
+  }, [props.reservation, props.version, canBill])
 
   async function send() {
     if (sending.current) return // a second click while it sends never sends it twice
@@ -351,6 +355,7 @@ export function SendBookingDetails(props: { reservation: string; version: string
       : reason
         ? translate(reason)
         : null
+  if (!canBill) return null
   return (
     <>
       <Button
@@ -464,26 +469,32 @@ export default function ReservationDetail({
   const [checkingIn, setCheckingIn] = useState(false)
   const [markingNoShow, setMarkingNoShow] = useState(false)
   const [groupNotice, setGroupNotice] = useState<string | null>(null)
+  const [askCountries, setAskCountries] = useState<{ group: string; rows: NeedsCountry[] } | null>(null)
 
   function checkInGroup(group: NonNullable<Detail["group"]>) {
     if (!confirm(translate("Check in all {v0} waiting rooms of {v1}? Rooms with no room number get a free room of their type.", {
       v0: String(group.to_check_in), v1: group.group_name,
     }))) return
     act(async () => {
-      const out = await call<{ results: { checked_in?: number; skipped?: string; error?: string }[]; photo_missing?: string[] }>(
-        "kamra.api.group_check_in", { group_booking: group.name })
-      const done = out.results.filter((r) => r.checked_in).length
-      const failed = out.results.filter((r) => r.skipped || r.error)
-      setGroupNotice([
-        translate("{v0} checked in", { v0: String(done) }),
-        failed.length
-          ? translate("{v0} skipped: {v1}", {
-              v0: String(failed.length),
-              v1: [...new Set(failed.map((r) => translate(r.skipped ?? r.error ?? "")))].join("; "),
-            })
-          : "",
-      ].filter(Boolean).join(", ") + (out.photo_missing?.length ? `. ${photoMissingNotice(out.photo_missing)}` : ""))
+      const out = await call<GroupCheckInOut>("kamra.api.group_check_in", { group_booking: group.name })
+      showGroupCheckIn(group.name, out)
     })
+  }
+
+  function showGroupCheckIn(group: string, out: GroupCheckInOut) {
+    const done = out.results.filter((r) => r.checked_in).length
+    const failed = out.results.filter((r) => r.skipped || r.error)
+    setGroupNotice([
+      translate("{v0} checked in", { v0: String(done) }),
+      failed.length
+        ? translate("{v0} skipped: {v1}", {
+            v0: String(failed.length),
+            v1: [...new Set(failed.map((r) => translate(r.skipped ?? r.error ?? "")))].join("; "),
+          })
+        : "",
+    ].filter(Boolean).join(", ") + (out.photo_missing?.length ? `. ${photoMissingNotice(out.photo_missing)}` : ""))
+    // the stays left out for the country of the ID document: ask it, then try those again
+    setAskCountries(out.needs_document_country?.length ? { group, rows: out.needs_document_country } : null)
   }
 
   async function act(fn: () => Promise<unknown>) {
@@ -591,6 +602,8 @@ export default function ReservationDetail({
             ? translate("The room is not charged to the guest; extras are. At check-in, Kamra records {channel}'s payment on the folio.", {
                 channel: d.collection.channel || translate("The OTA"),
               })
+            : d.status === "Waitlist"
+            ? translate("On the waitlist: nothing is charged until a room is free and the booking is confirmed.")
             : money.source === "folio"
             ? d.status === "Checked In"
               ? translate("As the guest folio will stand at check-out, every night included.")
@@ -1128,6 +1141,18 @@ export default function ReservationDetail({
           onClose={() => setMarkingNoShow(false)}
           onDone={() => {
             setMarkingNoShow(false)
+            refresh()
+            reload()
+          }}
+        />
+      )}
+      {askCountries && (
+        <GroupDocumentCountries
+          group={askCountries.group}
+          rows={askCountries.rows}
+          onClose={() => setAskCountries(null)}
+          onDone={(out) => {
+            showGroupCheckIn(askCountries.group, out)
             refresh()
             reload()
           }}

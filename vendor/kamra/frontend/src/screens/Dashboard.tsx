@@ -10,6 +10,7 @@ import { serverError } from "../lib/resource"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { StatCard } from "../components/ui/stat-card"
 import { cur, moneyLocale } from "../lib/money"
+import { usePathShown } from "../lib/apps"
 import { getLang } from "../lib/dir"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 
@@ -115,6 +116,7 @@ function Tile({ icon: Icon, label, value, sub, tone }: {
 
 export default function Dashboard() {
   const { t } = useT()
+  const pathShown = usePathShown()
   const [scope, setScope] = useState<"property" | "portfolio">("property")
   const [multi, setMulti] = useState(false)
   const [prop, setProp] = useState<PropDash | null>(null)
@@ -155,9 +157,11 @@ export default function Dashboard() {
               : t("The whole portfolio at a glance.")}
           </p>
         </div>
+        {pathShown("/owner") && (
         <Link to="/owner" className="text-sm font-medium text-brand-700 sm:hidden">
           {t("Owner view")}
         </Link>
+        )}
         {multi && (
           <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5 text-sm">
             {(["property", "portfolio"] as const).map((s) => (

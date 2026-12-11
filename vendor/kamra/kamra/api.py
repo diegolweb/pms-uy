@@ -703,6 +703,7 @@ def _stay_money(res):
 def registration_card(reservation: str):
 	"""Everything the printed GRC (guest registration card) needs."""
 	from kamra.channel_manager import printable_requests
+	from kamra.checkin import _records
 	res = frappe.get_doc("Reservation", reservation)
 	guest = frappe.get_doc("Guest", res.guest)
 	prop = frappe.get_doc("Property", res.property)
@@ -729,6 +730,8 @@ def registration_card(reservation: str):
 			"signed": bool(res.get("precheckin_signature")),
 		},
 		"signature": res.get("precheckin_signature") or None,
+		# signed on the desk's screen at check-in (kamra.checkin.sign_registration_card), not online
+		"signed_at_desk": (_records(res).get("registration_card") or {}).get("method") == "screen",
 		"tax_label": _pack_tax_label(res.property),
 		"reservation": {
 			"room_id": res.room,
@@ -2277,6 +2280,30 @@ def _refund_fx(doc, line: str | None, part: float, currency: str) -> dict:
 	whole = orig and abs(flt(orig.amount) - part) < 0.005
 	return {"currency": currency, "exchange_rate": rate,
 	        "fx_amount": -(flt(orig.fx_amount) if whole else home_to_fx(part, rate))}
+
+
+@frappe.whitelist()
+@require_perm("Folio", "bill")
+def refund_fx_preview(folio: str, amount: float, currency: str, mode: str = "Cash",
+                      payment_row: str | None = None) -> dict:
+	"""{currency, fx_amount (positive)}: what refund_folio_payment with the same
+	arguments hands back in `currency` - the same split (refund_of, else
+	_payments_given_back with the same mode) and _refund_fx per part, so the
+	screen reads what is then recorded. Writes nothing."""
+	doc = frappe.get_doc("Folio", folio)
+	from kamra.localization import default_currency, pack_for
+	home = (frappe.get_cached_value("Property", doc.property, "currency")
+	        or default_currency(pack_for(doc.property)))
+	foreign = (currency or "").strip().upper()
+	if not foreign or foreign == home or flt(amount) <= 0:
+		return {"currency": foreign or home, "fx_amount": round(flt(amount), 2)}
+	if mode == "Cash":
+		mode = "Foreign Cash"  # as _refund_folio_payment does before it splits
+	parts = [(payment_row, float(amount))] if payment_row \
+		else _payments_given_back(doc, float(amount), mode)
+	return {"currency": foreign,
+	        "fx_amount": round(-sum(_refund_fx(doc, line, part, foreign)["fx_amount"]
+	                                for line, part in parts), 2)}
 
 
 def _refund_folio_payment(folio: str, amount: float, mode: str, reason: str,
@@ -5454,7 +5481,7 @@ def reservation_detail(reservation: str):
 			"can_check_in": res.status == "Confirmed" and (
 				bool(res.room) or uses_member_rooms(res.property, res.room_type)),
 			"can_check_out": res.status == "Checked In",
-			"can_cancel": res.status in ("Confirmed", "Checked In", *UNSECURED_STATUSES),
+			"can_cancel": res.status in ("Confirmed", "Checked In", *CANCELS_FREE),
 			# a booking waiting for its payment, confirmed by hand
 			# (confirm_pending_reservation) before its hold lapses
 			"can_confirm": res.status in UNSECURED_STATUSES,
@@ -6142,12 +6169,13 @@ def _cancellation_terms(res):
 def cancellation_preview(reservation: str):
 	"""What cancelling right now would cost, tax included - shown before
 	confirming - and whether the user may waive it (authz.can_waive_fee). A
-	booking still waiting for its payment (UNSECURED_STATUSES) cancels free."""
+	booking still waiting for its payment (UNSECURED_STATUSES) or on the waitlist
+	cancels free (CANCELS_FREE)."""
 	from frappe.utils import date_diff
 
 	from kamra.authz import can_waive_fee
 	res = frappe.get_doc("Reservation", reservation)
-	if res.status in UNSECURED_STATUSES:
+	if res.status in CANCELS_FREE:
 		return {"days_before_arrival": date_diff(res.check_in_date, nowdate()),
 		        "free_cancel_days": 0, "inside_window": False,
 		        "fee_basis": "None", "estimated_fee": 0.0, "unsecured": True,
@@ -6155,6 +6183,10 @@ def cancellation_preview(reservation: str):
 	return {**_cancellation_terms(res), "unsecured": False,
 	        "can_waive": can_waive_fee()}
 
+
+# cancelled with no policy fee: a booking still waiting for its payment, or one on
+# the waitlist, which never held a room nor took money (HR-479)
+CANCELS_FREE = (*UNSECURED_STATUSES, "Waitlist")
 
 CANCEL_REASONS = ["Guest request", "Change of plans", "Duplicate booking",
                   "Payment failed", "Weather / travel disruption",
@@ -6263,18 +6295,18 @@ def cancel_reservation(reservation: str, reason: str = "Guest request",
 	Issues a cancellation number the guest can hold on to. Pass
 	waive_fee=1 to cancel graciously (logged) - the manager's call only
 	(authz.require_fee_waiver). A booking still waiting for its payment
-	(Pending Payment / Held) cancels with no fee.
+	(Pending Payment / Held), or on the waitlist, cancels with no fee.
 
 	The cancellation is recorded in the action log.
 	"""
 	from kamra.authz import require_fee_waiver
 	require_fee_waiver(waive_fee)
 	res = frappe.get_doc("Reservation", reservation)
-	if res.status in UNSECURED_STATUSES:
+	if res.status in CANCELS_FREE:
 		return _do_cancel(res, reason=reason, note=note, no_fee=True)
 	if res.status != "Confirmed":
-		frappe.throw("Only confirmed bookings can be cancelled - "
-		             "checked-in stays check out.")
+		frappe.throw(_("Only confirmed bookings can be cancelled - "
+		               "checked-in stays check out."))
 	return _do_cancel(res, reason=reason, note=note, waive_fee=waive_fee,
 	                  issue_credit_note=issue_credit_note)
 
@@ -11081,7 +11113,9 @@ def group_check_in(group_booking: str, reservations=None):
 		         for p in plan["proposals"] if p["reservation"] in mine]
 		if pairs:
 			apply_allocation(gb.property, pairs)
-	checked_in, skipped, to_finish = [], [], 0
+	from kamra.localization import guest_residence, pack_for
+	pack = pack_for(gb.property)
+	checked_in, skipped, to_finish, needs_document_country = [], [], 0, []
 	for a in arrivals:
 		sp = f"gci_{len(checked_in) + len(skipped)}"
 		frappe.db.savepoint(sp)
@@ -11092,6 +11126,13 @@ def group_check_in(group_booking: str, reservations=None):
 			frappe.clear_messages()
 			skipped.append({"reservation": a.name, "guest_name": a.guest_name,
 			                "reason": str(e) or "Could not check in"})
+			# where the country of the ID document decides the tax (Uruguay), the desk is
+			# asked for it per guest and the group check-in is tried again for those (HR-479)
+			r = guest_residence(pack, a.name)
+			if r and r.get("missing"):
+				needs_document_country.append({
+					"reservation": a.name, "guest_name": a.guest_name,
+					"declared": r.get("declared"), "home_country": r.get("home_country")})
 			continue
 		pending = out.get("pending_backfill") or []
 		to_finish += 1 if pending else 0
@@ -11099,15 +11140,14 @@ def group_check_in(group_booking: str, reservations=None):
 		                   "room": out.get("room"), "keys": out.get("keys"),
 		                   "pending": [p["title"] for p in pending]})
 	# guests whose stay carries tax only because the photo of their ID is missing
-	from kamra.localization import guest_residence, pack_for
-	pack = pack_for(gb.property)
 	photo_missing = [x["guest_name"] or x["reservation"] for x in checked_in
 	                 if (guest_residence(pack, x["reservation"]) or {}).get("photo_missing_tax")]
 	# the same rows in the per-room shape the other group actions return
 	results = [{"reservation": x["reservation"], "checked_in": 1} for x in checked_in] \
 		+ [{"reservation": x["reservation"], "skipped": x["reason"]} for x in skipped]
 	return {"checked_in": checked_in, "skipped": skipped, "to_finish": to_finish,
-	        "photo_missing": photo_missing, "business_date": today, "results": results}
+	        "photo_missing": photo_missing, "needs_document_country": needs_document_country,
+	        "business_date": today, "results": results}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -11370,7 +11410,9 @@ def property_locale(property: str):
 	localization pack. Drives the frontend's money formatting and tax dropdowns
 	so no screen hardcodes ₹ or GST %. `integrations` says which country
 	integrations (gateways, tax return, ID checks) this property has."""
-	from kamra.localization import company_fields, desk_pages, front_desk_vocabulary, integrations, pack_for
+	from kamra.localization import (
+		company_fields, desk_pages, desk_panel, front_desk_vocabulary, integrations, pack_for,
+	)
 	from kamra.settings import get_setting
 	prop = frappe.get_cached_doc("Property", property)
 	pack = pack_for(property)
@@ -11379,6 +11421,8 @@ def property_locale(property: str):
 	        "integrations": integrations(pack),
 	        # the pack's own pages the desk opens from the menu
 	        "desk_pages": desk_pages(pack, property),
+	        # the pack's desk menu by user profile (None: Kamra's own menu)
+	        "desk_panel": desk_panel(pack),
 	        "company_fields": company_fields(pack, property),
 	        # no AI key: Kamra Agent asks for one at the end, so the menu leaves it out
 	        "ai_assistant": assistant_status(property)["enabled"],

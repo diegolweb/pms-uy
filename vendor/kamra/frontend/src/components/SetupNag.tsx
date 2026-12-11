@@ -3,6 +3,7 @@ import { Link } from "react-router-dom"
 import { ListChecks, X } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
 import { useAuth } from "../lib/auth"
+import { usePathShown } from "../lib/apps"
 import { useT } from "../lib/i18n"
 import type { Checklist } from "../screens/FinishSetup"
 
@@ -17,7 +18,9 @@ export default function SetupNag() {
   const { roles, status } = useAuth()
   const [list, setList] = useState<Checklist | null>(null)
   const property = getCurrentProperty()
-  const isAdmin = ADMIN_ROLES.some((r) => roles.includes(r))
+  const pathShown = usePathShown()
+  // a property whose desk panel leaves "Finish setup" out does not get the bar either: it has nowhere to go
+  const isAdmin = ADMIN_ROLES.some((r) => roles.includes(r)) && pathShown("/finish-setup")
 
   useEffect(() => {
     if (status !== "authed" || !isAdmin || !property) return

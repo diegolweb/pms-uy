@@ -10,6 +10,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "./ui/button"
 import { cn } from "../lib/utils"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { useAuth } from "../lib/auth"
 
 const DEPARTMENTS = ["Housekeeping", "Front Desk", "F&B", "Concierge", "Transport", "Maintenance", "Security"]
 
@@ -30,6 +31,8 @@ export default function StayInstructions({
   canAdd?: boolean
 }) {
   useUILanguage()
+  // a role that cannot read them (a Revenue Manager) gets no block and no call (HR-479)
+  const canSee = useAuth().allowed("Reservation", "follow_instructions", ["Front Desk", "Hotel Admin"])
   const [rows, setRows] = useState<Instruction[] | null>(null)
   const [dept, setDept] = useState(DEPARTMENTS[0])
   const [text, setText] = useState("")
@@ -37,13 +40,14 @@ export default function StayInstructions({
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(() => {
+    if (!canSee) return
     call<Instruction[]>("kamra.api.stay_instructions", { reservation })
       .then((r) => {
         setRows(r)
         setError(null)
       })
       .catch((e) => setError(serverError(e)))
-  }, [reservation])
+  }, [reservation, canSee])
 
   useEffect(load, [load])
 
@@ -63,6 +67,7 @@ export default function StayInstructions({
 
   const open = (rows ?? []).filter((r) => r.status === "Open").length
 
+  if (!canSee) return null
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4">
       <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-zinc-700">

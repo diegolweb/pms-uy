@@ -142,7 +142,7 @@ class TestCard(CobrosCase):
 		             {"status": "paid", "card": None}):
 			self.core.link = link
 			got = card.checkout(token)
-			self.assertEqual((got["code"], got["card"], got["charge"]), ("payment_in_process", False, None))
+			self.assertEqual((got["code"], got["card"], got["charge"], got["mp_url"]), ("payment_in_process", False, None, None))
 
 	def test_a_bank_check_left_halfway_does_not_stop_the_guest_from_paying(self):
 		# HR-455: la verificación del banco a medias no es un pago: el paso 4 lo dice y deja pagar de nuevo
@@ -263,8 +263,10 @@ class TestCard(CobrosCase):
 		out = self.held()
 		got = card.checkout(out["status_token"])
 		self.assertEqual(set(got), {"card", "public_key", "amount", "currency", "charge", "equivalents", "hold_expires_on",
-		                            "code", "challenge"})
+		                            "code", "challenge", "mp_url"})
 		self.assertEqual((got["card"], got["public_key"], got["currency"], got["code"]), (True, PUBLIC_KEY, "USD", None))
+		# HR-478: la página de Mercado Pago del enlace, la red de seguridad si el formulario de la tarjeta no carga
+		self.assertEqual(got["mp_url"], "http://mp/x")
 		# HR-366: lo que cobra la tarjeta, en pesos, para que la web lo enseñe
 		self.assertEqual(got["charge"], {"amount": 4478.14, "currency": "UYU", "exchange_rate": "40.7104"})
 		# HR-368: las equivalencias, en el orden de core, sin lo que la web no pinta

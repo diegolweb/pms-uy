@@ -9,6 +9,7 @@ import { Button } from "../components/ui/button"
 import { cn } from "../lib/utils"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { UnansweredDot } from "../components/OtaMessagesCard"
+import { usePathShown } from "../lib/apps"
 import {
   AiMark,
   AssistantPanel,
@@ -62,6 +63,8 @@ const fmtTime = (d: string) =>
 
 export default function WhatsAppChat() {
   const { t } = useT()
+  // the channels page only where the property's desk panel shows it (lib/deskPanel.ts)
+  const pathShown = usePathShown()
   const property = getCurrentProperty()
   const [params, setParams] = useSearchParams()
   const [threads, setThreads] = useState<Thread[]>([])
@@ -208,6 +211,7 @@ export default function WhatsAppChat() {
         <p className="text-sm text-zinc-500">
           {t("Guest conversations on your own number - confirmations go out automatically, replies land here and on the desk queue.")}
         </p>
+        {pathShown("/channels") && (
         <Link
           to="/channels"
           className="ml-auto flex items-center gap-1.5 rounded-full border border-zinc-200 px-3 py-1.5 text-sm text-zinc-500 hover:bg-zinc-50 hover:text-zinc-700"
@@ -215,6 +219,7 @@ export default function WhatsAppChat() {
           <Settings2 className="size-4" aria-hidden />
           {t("Connect a number")}
         </Link>
+        )}
       </header>
 
       {loaded && threads.length === 0 ? (

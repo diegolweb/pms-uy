@@ -49,47 +49,56 @@ def _as_int(v):
 
 
 def _score(prefs: str, vip: bool, room: dict, max_floor, min_floor):
-	"""Score how well a free room fits the guest's wishes; return (score, why)."""
+	"""Score how well a free room fits the guest's wishes; return (score,
+	why, parts): parts are the reasons as English templates and their values."""
 	p = (prefs or "").lower()
 	score = 0.0
 	why = []
+	parts: list[tuple[str, dict]] = []
 
 	view = (room.get("room_view") or "").lower()
 	if any(w in p for w in _VIEW_WORDS):
 		if view and view != "standard" and (view in p or "view" in p):
 			score += 3
 			why.append(f"{room['room_view']} view")
+			parts.append(("{view} view", {"view": room["room_view"]}))
 
 	fl = _as_int(room.get("floor"))
 	if any(w in p for w in _HIGH_WORDS) and fl is not None and fl == max_floor:
 		score += 2
 		why.append("top floor")
+		parts.append(("Top floor", {}))
 	if any(w in p for w in _LOW_WORDS) and fl is not None and fl == min_floor:
 		score += 2
 		why.append("ground floor")
+		parts.append(("Ground floor", {}))
 
 	if room.get("accessible") and any(w in p for w in _ACCESS_WORDS):
 		score += 3
 		why.append("accessible room")
+		parts.append(("Accessible room", {}))
 
 	bed = (room.get("bed_type") or "").lower()
 	for w in _BED_WORDS:
 		if w in p and w in bed:
 			score += 2
 			why.append(f"{room['bed_type']} bed")
+			parts.append(("{bed} bed", {"bed": room["bed_type"]}))
 			break
 
 	if any(w in p for w in _QUIET_WORDS):
 		# quieter rooms tend to sit at the far end of the corridor
 		score += 0.5
 		why.append("quieter end")
+		parts.append(("Quieter end", {}))
 
 	if vip:
 		# nudge VIPs toward the higher room numbers (usually the better rooms)
 		score += (_as_int(room.get("room_number")) or 0) / 100000.0
 		why.append("VIP - best available")
+		parts.append(("VIP - best available", {}))
 
-	return score, why
+	return score, why, parts
 
 
 @frappe.whitelist()
@@ -161,13 +170,17 @@ def suggest_allocation(property: str, date: str | None = None):
 			((_score(prefs, vip, r, cmax, cmin), r) for r in cands),
 			key=lambda x: (x[0][0], -(_as_int(x[1].get("room_number")) or 0)),
 			reverse=True)
-		(best_score, why), room = scored[0]
+		(best_score, why, parts), room = scored[0]
 		if a.name in paired:
 			room, partner = paired[a.name]
-			best_score, why = _score(prefs, vip, room, cmax, cmin)
+			best_score, why, parts = _score(prefs, vip, room, cmax, cmin)
 			why = [f"connects to {partner}"] + why
+			parts = [("Connects to room {room}", {"room": partner})] + parts
 		if a.needs_accessible and not room.accessible:
 			why = ["no accessible room free"] + why
+			parts = [("No accessible room free", {})] + parts
+		if not parts:
+			parts = [("First free room of the type", {})]
 		taken.add(room.name)
 
 		# a real choice (>1 candidate) or a preference/VIP match => needs a look
@@ -180,6 +193,9 @@ def suggest_allocation(property: str, date: str | None = None):
 			"suggested_room": room.name,
 			"room_number": room.get("room_number"),
 			"why": ", ".join(why) if why else "First free room of the type",
+			# the same reasons as an English template and its values, for the
+			# desk to read in its language (`why` stays for the log and MCP)
+			"why_parts": [{"text": t, "vars": v} for t, v in parts],
 			"alternatives": len(cands) - 1,
 			"needs_review": 1 if needs_review else 0,
 			"prefs": prefs.strip(),

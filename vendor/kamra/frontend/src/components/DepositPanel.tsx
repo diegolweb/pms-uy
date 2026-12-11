@@ -15,6 +15,7 @@ import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
 import PaymentReceiptButton from "./PaymentReceiptButton"
+import { useAuth } from "../lib/auth"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 
 
@@ -51,6 +52,11 @@ export default function DepositPanel(props: {
   const { t } = useT()
   const loc = useLocale()
   const { ensureUnlocked, status: pinStatus } = useCashierAuth()
+  // what a role that cannot see or bill the folio (a Revenue Manager) is not shown, nor asked for (HR-479)
+  const { allowed } = useAuth()
+  const canSeeLinks = allowed("Folio", "view_folio", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent", "Night Auditor"])
+  const canBill = allowed("Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"])
+  const receipt = !!props.paymentReceipt && canBill
   const { deposit } = props
   const [mode, setMode] = useState<"record" | "link" | null>(null)
   const [amount, setAmount] = useState(String(deposit.due || ""))
@@ -238,16 +244,18 @@ export default function DepositPanel(props: {
         {t("Carried to the guest folio - at check-in it counts against the bill.")}
       </p>
 
-      <PaymentLinks
-        reservation={props.reservation}
-        refreshKey={linksKey}
-        onRows={setLinks}
-        onDeposit={props.onChanged}
-        onAnnulled={(id) => setLink((l) => (l?.link_id === id ? null : l))}
-        onSent={() => props.onChanged(deposit)}
-      />
+      {canSeeLinks && (
+        <PaymentLinks
+          reservation={props.reservation}
+          refreshKey={linksKey}
+          onRows={setLinks}
+          onDeposit={props.onChanged}
+          onAnnulled={(id) => setLink((l) => (l?.link_id === id ? null : l))}
+          onSent={() => props.onChanged(deposit)}
+        />
+      )}
 
-      {(deposit.can_take || props.paymentReceipt) && !mode && (
+      {(deposit.can_take || receipt) && !mode && (
         <div className="mt-3 flex flex-wrap gap-2">
           {deposit.can_take && (
             <>
@@ -262,7 +270,7 @@ export default function DepositPanel(props: {
               )}
             </>
           )}
-          {props.paymentReceipt && (
+          {receipt && (
             <PaymentReceiptButton reservation={props.reservation} paid={deposit.paid} due={deposit.due} />
           )}
         </div>

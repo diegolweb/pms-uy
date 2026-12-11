@@ -897,7 +897,7 @@ def _ask_payment(doc, amount: float, return_url: str | None) -> dict:
 	expires = add_to_date(now_datetime(), hours=PAYMENT_HOURS)
 	with act_as(GUEST_AGENT):
 		folio = open_folio(frappe.get_doc("Reservation", doc.reservation))
-		out = payments.create_payment_link(folio, amount=round(amount, 2), purpose="Stay change",
+		out = payments.create_payment_link(folio, amount=round(amount, 2), purpose=payments.STAY_CHANGE,
 		                                   return_url=return_url, expires_at=expires)
 	doc.update({"state": "awaiting_payment", "payment_link_id": out["link_id"], "amount_due": round(amount, 2),
 	            "expires_at": expires})

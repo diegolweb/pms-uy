@@ -51,6 +51,8 @@ interface Grc {
     signed: boolean
   }
   signature?: string | null
+  /** signed on the desk's screen at check-in, not online */
+  signed_at_desk?: boolean
   tax_label?: string
   reservation: {
     name: string
@@ -726,7 +728,7 @@ export default function RegistrationCard() {
                   (chargesTax() ? ` (${t("incl. {tax}", { tax: d.tax_label ?? taxLabel() })})` : "")}
               />
               <Row label={t("Advance paid")} value={`${cur()}${inr(r.advance_paid)}`} />
-              <Row label={t("Source")} value={r.source} />
+              <Row label={t("Source")} value={translate(r.source)} />
             </section>
           </div>
 
@@ -808,7 +810,7 @@ export default function RegistrationCard() {
               </div>
               <div className="border-t border-zinc-400 pt-1">
                 {t("Guest signature")}
-                {d.signature && <span className="block text-[10px] text-zinc-400">{t("signed online at pre-check-in")}</span>}
+                {d.signature && <span className="block text-[10px] text-zinc-400">{d.signed_at_desk ? t("signed at the front desk") : t("signed online at pre-check-in")}</span>}
               </div>
             </div>
             <div className="text-center text-xs text-zinc-500">

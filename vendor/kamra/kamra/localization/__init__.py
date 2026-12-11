@@ -1002,6 +1002,73 @@ def desk_pages(pack, property: str) -> list[dict]:
 	        for p in pages if _text(p.get("label")) and _safe_url(p.get("url"))]
 
 
+# ── the desk menu a property actually uses ───────────────────────────────
+#
+# Kamra's apps cover every kind of property; one hotel uses a part of them.
+# A pack may say which, by user profile, with a constant
+#
+#   DESK_PANEL = {
+#     "profiles": [{                      first match wins
+#       "id": str,
+#       "roles": [str, ...],              the roles that pick it
+#       "only": bool,                     and every Kamra role the user holds is one of them
+#       "apps": [{"app": "<Kamra app id>",
+#                 "groups": [{"title": "<sidebar group, English>" | "",
+#                             "paths": ["/route", ...]}]}],
+#       "also": ["/prefix", ...],         open by address, not in the menu
+#       "home": {"top"|"left"|"right"|"hidden": [widget id]} | None,
+#     }],
+#     "charge_types": [str, ...] | None,  the folio's hand-posted charges, the first preset
+#   }
+#
+# The desk only ever REMOVES with it: a page shows when Kamra already gives it
+# to that user and the profile lists it. A user no profile matches keeps
+# Kamra's menu less the pages no profile lists. No list, or a broken one: the
+# desk as it ships. Paths not starting with "/" are dropped.
+
+_HOME_KEYS = ("top", "left", "right", "hidden")
+
+
+def _paths(value) -> list[str]:
+	return [p for p in (str(x).strip() for x in value or []) if p.startswith("/")]
+
+
+def _desk_profile(raw: dict) -> dict | None:
+	pid = _text(raw.get("id"))
+	roles = [_text(r) for r in raw.get("roles") or [] if _text(r)]
+	if not pid or not roles:
+		return None
+	home = raw.get("home")
+	return {
+		"id": pid,
+		"roles": roles,
+		"only": bool(raw.get("only")),
+		"apps": [{
+			"app": _text(a.get("app")),
+			"groups": [{"title": _text(g.get("title")), "paths": _paths(g.get("paths"))}
+			           for g in a.get("groups") or []],
+		} for a in raw.get("apps") or [] if _text(a.get("app"))],
+		"also": _paths(raw.get("also")),
+		"home": {k: [_text(w) for w in home.get(k) or [] if _text(w)] for k in _HOME_KEYS}
+		if isinstance(home, dict) else None,
+	}
+
+
+def desk_panel(pack) -> dict | None:
+	raw = getattr(pack, "DESK_PANEL", None)
+	if raw is None:
+		return None
+	try:
+		if not isinstance(raw, dict):
+			raise TypeError(f"DESK_PANEL is a {type(raw).__name__}, not a dict")
+		profiles = [p for p in (_desk_profile(r) for r in raw.get("profiles") or []) if p]
+		charges = [_text(c) for c in raw.get("charge_types") or [] if _text(c)]
+		return {"profiles": profiles, "charge_types": charges or None}
+	except Exception:
+		frappe.log_error(title="localization: desk_panel failed", message=frappe.get_traceback())
+		return None
+
+
 # ── the pack's own fields on a company ───────────────────────────────────
 #
 # A country may need more about a company than its tax ID (Uruguay: a travel

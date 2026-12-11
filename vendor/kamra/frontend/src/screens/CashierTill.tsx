@@ -20,6 +20,7 @@ import {
   CardTitle,
 } from "../components/ui/card"
 import { useLocale, fmtAmount } from "../lib/money"
+import { usePathShown } from "../lib/apps"
 import { useT, t as translate } from "../lib/i18n"
 
 
@@ -72,6 +73,8 @@ type Session = {
 
 export default function CashierTill() {
   const { t } = useT()
+  // links to pages the property's desk panel leaves out are not drawn (lib/deskPanel.ts)
+  const pathShown = usePathShown()
   const { ensureUnlocked, withPin } = useCashierAuth()
   // the country's instant modes (system_upi bucket), "" where it has none
   const instant = useLocale().instant_payment_modes.join(" / ")
@@ -226,24 +229,29 @@ export default function CashierTill() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {pathShown("/cashier/board") && (
           <Link
             to="/cashier/board"
             className="rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
           >
             {t("All tills")}
           </Link>
+          )}
+          {pathShown("/cashier/sessions") && (
           <Link
             to="/cashier/sessions"
             className="rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
           >
             {t("All sessions")}
           </Link>
+          )}
           <Link
             to="/cashier/shift-report"
             className="rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
           >
             {t("Shift report")}
           </Link>
+          {pathShown("/folio-history") && (
           <Link
             to="/folio-history"
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
@@ -251,6 +259,8 @@ export default function CashierTill() {
             <History className="size-3.5" aria-hidden />
             {t("Folios")}
           </Link>
+          )}
+          {pathShown("/ledgers") && (
           <Link
             to="/ledgers"
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50"
@@ -258,6 +268,7 @@ export default function CashierTill() {
             <BookOpen className="size-3.5" aria-hidden />
             {t("Ledgers")}
           </Link>
+          )}
         </div>
       </div>
 
@@ -442,12 +453,14 @@ export default function CashierTill() {
                 >
                   {dropTo ? t("Send to cash office") : t("Drop to safe")}
                 </Button>
+                {pathShown("/cashier/petty-cash") && (
                 <Link
                   to="/cashier/petty-cash"
                   className="block text-center text-sm text-brand-700 hover:underline"
                 >
                   {t("Petty cash →")}
                 </Link>
+                )}
               </CardContent>
             </Card>
 
@@ -578,12 +591,14 @@ export default function CashierTill() {
                     >
                       {t("Front Desk")}
                     </Link>
+                    {pathShown("/pos") && (
                     <Link
                       to="/pos"
                       className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50"
                     >
                       {t("Restaurant POS")}
                     </Link>
+                    )}
                   </div>
                 </div>
               )}

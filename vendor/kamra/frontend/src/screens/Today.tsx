@@ -42,7 +42,10 @@ import NoShowDialog from "../components/NoShowDialog"
 import BookingRequests from "../components/BookingRequests"
 import PlatformCollections from "../components/PlatformCollections"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, locale } from "../lib/money"
+import { useAuth } from "../lib/auth"
+import { APPS, usePathShown, withDeskPages } from "../lib/apps"
+import { panelHome } from "../lib/deskPanel"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { listDate } from "../lib/localDates"
 import { dayOf, hotelToday, isUnpaid } from "../lib/stay"
@@ -369,7 +372,9 @@ type BulkResult = { reservation: string; done?: number; error?: string }
  *  one at a time (kamra.api.bulk_stays); one that fails is listed with why
  *  and the rest still go through. */
 function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "selected" | "onToggle"> & {
-  actions: { key: BulkAction; label: string; confirm?: string; offer?: (row: ReservationRow) => boolean }[]
+  actions: { key: BulkAction; label: string; confirm?: string; offer?: (row: ReservationRow) => boolean
+    /** the question names the cancellation penalty first (kamra.api.cancellation_preview) */
+    penalty?: boolean }[]
   onDone: () => void
 }) {
   const { t } = useT()
@@ -378,9 +383,38 @@ function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "se
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [results, setResults] = useState<(BulkResult & { guest: string })[] | null>(null)
+  // the question with the penalty these bookings would pay, asked to the server before it is put
+  const [question, setQuestion] = useState<string | null>(null)
   const live = picked.filter((n) => props.rows.some((r) => r.name === n))
   const toggle = (n: string) =>
     setPicked((cur) => (cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]))
+
+  async function ask(action: BulkAction, penalty?: boolean) {
+    if (!penalty) {
+      setQuestion(null)
+      setConfirming(action)
+      return
+    }
+    const guests = Object.fromEntries(props.rows.map((r) => [r.name, r.guest_name]))
+    setBusy(true)
+    setError(null)
+    try {
+      const fees = await Promise.all(live.map((n) =>
+        call<{ estimated_fee: number }>("kamra.api.cancellation_preview", { reservation: n })))
+      const owing = live.filter((_n, i) => Number(fees[i].estimated_fee) > 0)
+      const total = fees.reduce((sum, f) => sum + Number(f.estimated_fee || 0), 0)
+      setQuestion(owing.length
+        ? t("Cancel these {n} bookings under the cancellation policy? Penalty: {money} in total ({names}).", {
+            n: live.length, money: `${cur()}${fmtAmount(total)}`, names: owing.map((n) => guests[n] ?? n).join(", "),
+          })
+        : t("Cancel these {n} bookings under the cancellation policy? None of them has a penalty.", { n: live.length }))
+      setConfirming(action)
+    } catch (e) {
+      setError(serverError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function run(action: BulkAction) {
     const guests = Object.fromEntries(props.rows.map((r) => [r.name, r.guest_name]))
@@ -417,17 +451,17 @@ function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "se
           {props.actions.filter((a) => props.rows.every((r) =>
             !live.includes(r.name) || !a.offer || a.offer(r))).map((a) => confirming === a.key ? (
             <span key={a.key} className="flex items-center gap-1.5">
-              <span>{a.confirm}</span>
+              <span>{(a.penalty && question) || a.confirm}</span>
               <Button disabled={busy} onClick={() => void run(a.key)}>{busy ? t("Working…") : t("Yes")}</Button>
               <Button variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>{t("No")}</Button>
             </span>
           ) : (
             <Button key={a.key} variant="outline" disabled={busy}
-              onClick={() => (a.confirm ? setConfirming(a.key) : void run(a.key))}>
+              onClick={() => (a.confirm ? void ask(a.key, a.penalty) : void run(a.key))}>
               {busy ? t("Working…") : a.label}
             </Button>
           ))}
-          <Button variant="ghost" disabled={busy} onClick={() => setPicked([])}>{t("Clear")}</Button>
+          <Button variant="ghost" disabled={busy} onClick={() => setPicked([])}>{t("Clear selection")}</Button>
         </div>
       )}
       {error && <p className="mb-2 text-sm text-rose-600">{translate(error)}</p>}
@@ -616,6 +650,10 @@ function InHouseTable({
 export default function Today() {
   const { t, lang } = useT()
   const { refreshKey } = useOutletContext<ShellContext>()
+  const { roles } = useAuth()
+  const pathShown = usePathShown()
+  // the property's desk panel may give this user a fixed Today (no Customize)
+  const fixed = panelHome(roles, withDeskPages(APPS, locale().desk_pages))
   const navigate = useNavigate()
   const [snap, setSnap] = useState<Snapshot | null>(null)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -930,13 +968,15 @@ export default function Today() {
   }
   // the old Front Desk dashboard's money row, folded into Today
   const outstanding = Number(kpi?.finance?.outstanding ?? 0)
-  const moneyTiles: { label: string; value: string; to: string; tone?: string }[] = [
-    { label: t("Collected today"), value: `${cur()}${inr0(Number(kpi?.collections_today ?? 0))}`, to: "/cashier/board" },
-    { label: t("Outstanding"), value: `${cur()}${inr0(outstanding)}`, to: "/ledgers", tone: outstanding ? "text-amber-700" : undefined },
-    { label: t("Open folios"), value: String(kpi?.finance?.open_folios ?? 0), to: "/billing" },
-    { label: t("ADR, month to date"), value: `${cur()}${inr0(Number(kpi?.statistics?.adr ?? 0))}`, to: "/dashboard" },
-    { label: t("RevPAR, month to date"), value: `${cur()}${inr0(Number(kpi?.statistics?.revpar ?? 0))}`, to: "/dashboard" },
-    { label: t("Occupancy, month to date"), value: `${kpi?.statistics?.mtd_occupancy_pct ?? 0}%`, to: "/reports/flash" },
+  // a figure whose screen is off this hotel's menu shows without a link
+  const shownTo = (to: string) => (pathShown(to) ? to : undefined)
+  const moneyTiles: { label: string; value: string; to?: string; tone?: string }[] = [
+    { label: t("Collected today"), value: `${cur()}${inr0(Number(kpi?.collections_today ?? 0))}`, to: shownTo("/cashier/board") },
+    { label: t("Outstanding"), value: `${cur()}${inr0(outstanding)}`, to: shownTo("/ledgers"), tone: outstanding ? "text-amber-700" : undefined },
+    { label: t("Open folios"), value: String(kpi?.finance?.open_folios ?? 0), to: shownTo("/billing") },
+    { label: t("ADR, month to date"), value: `${cur()}${inr0(Number(kpi?.statistics?.adr ?? 0))}`, to: shownTo("/dashboard") },
+    { label: t("RevPAR, month to date"), value: `${cur()}${inr0(Number(kpi?.statistics?.revpar ?? 0))}`, to: shownTo("/dashboard") },
+    { label: t("Occupancy, month to date"), value: `${kpi?.statistics?.mtd_occupancy_pct ?? 0}%`, to: shownTo("/reports/flash") },
   ]
   const hkRoom = kpi?.housekeeping?.room_status ?? {}
   const hkStats = [
@@ -1011,7 +1051,7 @@ export default function Today() {
                   amount: `${cur()}${inr0(revpar)}`,
                 }))
           }
-          to="/dashboard"
+          to={shownTo("/dashboard")}
         />}
         <StatCard
           icon={<ListChecks className="size-4" />}
@@ -1022,21 +1062,32 @@ export default function Today() {
               ? t("{n} overdue · Housekeeping", { n: overdueN })
               : t("Housekeeping"))
           }
-          to={"/housekeeping"}
+          to={pathShown("/housekeeping") ? "/housekeeping" : undefined}
         />
       </div>
       {kpi && figures && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-          {moneyTiles.map((m) => (
-            <Link
-              key={m.label}
-              to={m.to}
-              className="rounded-lg border border-zinc-200 bg-white px-3 py-2 transition-colors hover:border-brand-300"
-            >
-              <div className="text-[11px] font-medium text-zinc-500">{m.label}</div>
-              <div className={cn("text-sm font-semibold tabular-nums", m.tone ?? "text-zinc-900")}>{m.value}</div>
-            </Link>
-          ))}
+          {moneyTiles.map((m) => {
+            const body = (
+              <>
+                <div className="text-[11px] font-medium text-zinc-500">{m.label}</div>
+                <div className={cn("text-sm font-semibold tabular-nums", m.tone ?? "text-zinc-900")}>{m.value}</div>
+              </>
+            )
+            return m.to ? (
+              <Link
+                key={m.label}
+                to={m.to}
+                className="rounded-lg border border-zinc-200 bg-white px-3 py-2 transition-colors hover:border-brand-300"
+              >
+                {body}
+              </Link>
+            ) : (
+              <div key={m.label} className="rounded-lg border border-zinc-200 bg-white px-3 py-2">
+                {body}
+              </div>
+            )
+          })}
         </div>
       )}
       {kpi?.forecast?.length > 0 && <OccupancyForecast days={kpi.forecast} />}
@@ -1058,7 +1109,7 @@ export default function Today() {
             onDone={() => void refresh()}
             actions={[
               { key: "check_in", label: t("Check in"), offer: (r) => r.status === "Confirmed" },
-              { key: "cancel", label: t("Cancel"), confirm: t("Cancel these bookings under the cancellation policy?") },
+              { key: "cancel", label: t("Cancel"), confirm: t("Cancel these bookings under the cancellation policy?"), penalty: true },
             ]}
             action={(row) => isUnpaid(row.status) ? (
               <Button variant="outline" onClick={() => navigate(reservationPath(row.name))}>
@@ -1203,26 +1254,33 @@ export default function Today() {
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {hkStats.map((s) => (
-              <Link
-                to="/housekeeping-board"
-                key={s.label}
-                className="flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2 hover:border-brand-300"
-              >
-                <span className={cn("size-2 rounded-full", s.dot)} />
-                <span className="text-lg font-semibold tabular-nums">
-                  {s.value}
-                </span>
-                <span className="text-xs text-zinc-500">{translate(s.label)}</span>
-              </Link>
-            ))}
+            {hkStats.map((s) => {
+              const body = (
+                <>
+                  <span className={cn("size-2 rounded-full", s.dot)} />
+                  <span className="text-lg font-semibold tabular-nums">
+                    {s.value}
+                  </span>
+                  <span className="text-xs text-zinc-500">{translate(s.label)}</span>
+                </>
+              )
+              const cls = "flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2"
+              // the board's link only where the property's desk panel shows it
+              return pathShown("/housekeeping-board") ? (
+                <Link to="/housekeeping-board" key={s.label} className={`${cls} hover:border-brand-300`}>
+                  {body}
+                </Link>
+              ) : (
+                <div key={s.label} className={cls}>{body}</div>
+              )
+            })}
           </div>
         </CardContent>
       </Card>
     ),
     open_tasks: <OpenTasksCard refreshKey={refreshKey} />,
   }
-  const activeLayout = layout ?? DEFAULT_TODAY_LAYOUT
+  const activeLayout = fixed ?? layout ?? DEFAULT_TODAY_LAYOUT
   const visible = (ids?: WidgetId[]) => (ids ?? []).filter((id) => !activeLayout.hidden?.includes(id))
   const top = visible(activeLayout.top)
   const left = visible(activeLayout.left)
@@ -1243,6 +1301,7 @@ export default function Today() {
           <div className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm font-medium tabular-nums text-zinc-600">
             {prettyDate}
           </div>
+          {!fixed && (
           <Button
             variant="outline"
             disabled={!layoutInfo}
@@ -1252,6 +1311,7 @@ export default function Today() {
             <SlidersHorizontal className="size-4" aria-hidden />
             {t("Customize")}
           </Button>
+          )}
         </div>
       </div>
 
@@ -1285,7 +1345,7 @@ export default function Today() {
           </div>
         )}
       </div>
-      {customizing && layoutInfo && (
+      {customizing && layoutInfo && !fixed && (
         <CustomizeToday
           info={layoutInfo}
           current={layout}

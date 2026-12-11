@@ -81,6 +81,8 @@ import {
 import { useEffect, useState } from "react"
 
 import { call } from "./api"
+import { useAuth } from "./auth"
+import { hiddenRoutes, pathHidden, shapeApps } from "./deskPanel"
 import { locale } from "./money"
 
 import { hasPerm, type Can } from "./can"
@@ -520,14 +522,44 @@ export function withDeskPages(apps: AppDef[], pages?: DeskPage[]): AppDef[] {
  *  Desk unlocks both F&B and Banquets, so a serviced-apartment operator
  *  had no way to not see them. */
 /** With the property's pack pages (from its locale unless given) - the
- *  sidebar and the command palette read this. */
+ *  sidebar and the command palette read this. Shaped last by the property's
+ *  desk panel (lib/deskPanel.ts), which only removes. */
 export function visibleApps(roles: string[], modules?: string[], can: Can = null,
   deskPages: DeskPage[] | undefined = locale().desk_pages): AppDef[] {
-  return withDeskPages(APPS, deskPages).filter(
+  const all = withDeskPages(APPS, deskPages)
+  const shown = all.filter(
     (a) =>
       hasPerm(can, roles, "Property", appPerm(a.id), a.roles) &&
       (!modules?.length || modules.includes(a.id)),
   )
+  return shapeApps(shown, all, roles, (item) => itemVisible(item, roles, can))
+}
+
+/** For a link inside a screen: does its page show for this user, or does
+ *  the property's desk panel leave it out? */
+export function usePathShown(): (to: string) => boolean {
+  // a panel mounted on its own (RoomDrawer in a test page) has no session:
+  // no roles - the profile-less rule, and no panel at all leaves Kamra as is
+  let roles: string[] = []
+  try {
+    roles = useAuth().roles
+  } catch {
+    /* outside AuthProvider */
+  }
+  return (to) => !pathHidden(to, roles, withDeskPages(APPS, locale().desk_pages))
+}
+
+/** For the bell: the addresses the property's desk panel leaves out of this
+ *  user's menu (deskPanel.hiddenRoutes), read on every render as usePathShown
+ *  does, so the shell's re-render once the locale lands brings them. */
+export function useHiddenRoutes(): { hide: string[]; keep: string[] } | null {
+  let roles: string[] = []
+  try {
+    roles = useAuth().roles
+  } catch {
+    /* outside AuthProvider */
+  }
+  return hiddenRoutes(roles, withDeskPages(APPS, locale().desk_pages))
 }
 
 /** The Property permission type that opens an app: app_front_desk, ... */

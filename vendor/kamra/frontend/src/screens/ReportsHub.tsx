@@ -18,7 +18,7 @@ import {
 } from "lucide-react"
 
 import { useAuth } from "../lib/auth"
-import { visibleApps } from "../lib/apps"
+import { usePathShown, visibleApps } from "../lib/apps"
 import { hasPerm } from "../lib/can"
 import type { ShellContext } from "../AppShell"
 import { useT } from "../lib/i18n"
@@ -101,10 +101,11 @@ export default function ReportsHub() {
   const { roles, can } = useAuth()
   const shell = useOutletContext<ShellContext | undefined>()
   const apps = new Set(visibleApps(roles, shell?.modules, can).map((a) => a.id))
+  const pathShown = usePathShown()
   const sections = SECTIONS.map((s) => ({
     ...s,
     items: s.items.filter(
-      (r) => (!r.app || apps.has(r.app)) &&
+      (r) => (!r.app || apps.has(r.app)) && pathShown(r.to) &&
         (r.perm ? hasPerm(can, roles, r.perm[0], r.perm[1], r.roles)
           : !r.roles || r.roles.some((x) => roles.includes(x))),
     ),

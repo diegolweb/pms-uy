@@ -60,6 +60,9 @@ UNUSED_SETTINGS = ("gst_mode", "gst_slab_threshold", "gst_rate_low", "gst_rate_h
 # HR-465 (P-13 de D-HR-129): el hotel no tiene restaurante ni banquetes; nacen apagados. Los grupos van en Recepción. Lo
 # que una propiedad elija en «Configuración → Módulos» manda; lo ya guardado lo apaga el parche sin_restaurante_ni_banquetes
 MODULES_OFF = ("fnb", "events")
+# HR-477: el panel de Kamra del hotel (qué ve recepción y qué ve administración). La lista vive y se edita en
+# kamra_uy/panel.py; Kamra la lee de aquí (kamra.localization.desk_panel) y la sirve en property_locale
+from kamra_uy.panel import DESK_PANEL  # noqa: E402, F401
 # las monedas que más traen los huéspedes; Settings, Finance, Exchange rates las cambia. El peso va también: en una
 # propiedad en dólares es la moneda extranjera que más se cobra, y sin él la carga diaria no traía nunca su cambio
 # (HR-348; Kamra quita de la lista la moneda de la propiedad)
@@ -68,6 +71,9 @@ DEFAULT_TIMEZONE = "America/Montevideo"
 DEFAULT_NATIONALITY = "Uruguayan"
 # el idioma de los avisos a recepción que salen de un trabajo, sin usuario (kamra.localization.desk_language)
 DESK_LANGUAGE = "es"
+# HR-479b (D-HR-32: solo alojamiento): servicios que no son módulos de Kamra y aquí están apagados; recreación cuelga
+# de Recepción, no de ALL_MODULES. Sin altas por la API (kamra.module_gate)
+SERVICES_OFF = ("recreation",)
 # el código de país que usa la MRZ de un pasaporte o una cédula uruguaya (con él, el escaneo del documento marca en el
 # check-in si lo emitió Uruguay)
 HOME_COUNTRY_ISO3 = "URY"

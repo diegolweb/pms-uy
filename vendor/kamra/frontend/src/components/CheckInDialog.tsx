@@ -288,6 +288,7 @@ const hkTone: Record<string, string> = {
   Clean: "border-emerald-200 bg-emerald-50 text-emerald-800",
   Inspected: "border-sky-200 bg-sky-50 text-sky-800",
   Dirty: "border-amber-200 bg-amber-50 text-amber-800",
+  "Out of Order": "border-rose-200 bg-rose-50 text-rose-700",
 }
 
 const inputCls =
@@ -516,6 +517,10 @@ export default function CheckInDialog(props: {
   const step = flow?.steps.find((s) => s.step_key === nav.current) ?? null
   const roomReady = !!flow && !flow.missing_required.some((k) => k !== "residence")
   const residenceMissing = !!flow?.missing_required.includes("residence")
+  // a room not cleaned yet or out of order: check-in still goes on (HR-479, D-479-1),
+  // but the summary says the guest cannot go up yet instead of "ready"
+  const roomNotReady = ["Dirty", "Out of Order"].includes(flow?.room.housekeeping_status ?? "")
+  const roomOutOfOrder = flow?.room.housekeeping_status === "Out of Order"
   // the country asks for the country that issued the guest's ID, not where
   // the guest lives (Uruguay): the same step, its own words
   const byDocument = flow?.residence?.basis === "document"
@@ -1595,7 +1600,8 @@ export default function CheckInDialog(props: {
                   .map((s) => {
                     const hardMissing = flow.missing_required.includes(s.step_key)
                     const soft = (flow.pending_backfill ?? []).some((p) => p.step === s.step_key)
-                    const ok = s.state === "done" && !soft
+                    const roomWarn = s.step_key === "assign_room" && s.state === "done" && roomNotReady
+                    const ok = s.state === "done" && !soft && !roomWarn
                     const label = BUILT_IN[s.step_key] && s.title === BUILT_IN[s.step_key].title
                       ? t(BUILT_IN[s.step_key].title)
                       : s.title
@@ -1609,7 +1615,7 @@ export default function CheckInDialog(props: {
                               ? "bg-emerald-500"
                               : hardMissing
                                 ? "bg-rose-500"
-                                : soft
+                                : soft || roomWarn
                                   ? "bg-amber-500"
                                   : "bg-zinc-300",
                           )}
@@ -1624,6 +1630,8 @@ export default function CheckInDialog(props: {
                               : ""
                             : hardMissing
                               ? t("need a room")
+                              : roomWarn
+                                ? roomOutOfOrder ? t("out of order") : t("not clean")
                               : soft
                                 ? t("finish after check-in")
                                 : t("not done")}
@@ -1653,6 +1661,12 @@ export default function CheckInDialog(props: {
                       ? t("Enter the country of the guest's ID document (guest details) before check-in.")
                       : t("Ask where the guest lives (guest details) before check-in.")
                     : t("Assign a room before check-in.")}
+                </p>
+              ) : roomNotReady ? (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  {roomOutOfOrder
+                    ? t("Room {n} is out of order: the guest cannot go up. Pick another room.", { n: flow.room.room_number ?? "" })
+                    : t("Room {n} is not clean yet: the guest cannot go up. Ask housekeeping or pick another room.", { n: flow.room.room_number ?? "" })}
                 </p>
               ) : softPending > 0 ? (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">

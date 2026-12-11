@@ -1910,3 +1910,5 @@ The property can't be renamed while there are live bookings: the systems connect
 "Marketing consent","Consentimiento de marketing"
 "Consent changed on","Consentimiento cambiado el"
 "Consent source","Origen del consentimiento"
+"This is turned off for this property.","Esta función está apagada en este hotel."
+Only confirmed bookings can be cancelled - checked-in stays check out.,Solo se pueden cancelar reservas confirmadas; una estadía en curso termina con el check-out.

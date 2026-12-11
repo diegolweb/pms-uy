@@ -29,7 +29,7 @@ import {
 import { call, getCurrentProperty } from "../lib/api"
 import { reservationPath } from "../lib/routing"
 import { useAuth } from "../lib/auth"
-import { itemVisible, visibleApps, type AppNavItem } from "../lib/apps"
+import { itemVisible, usePathShown, visibleApps, type AppNavItem } from "../lib/apps"
 import type { Can } from "../lib/can"
 import { FEATURES } from "../lib/searchIndex"
 import { cn } from "../lib/utils"
@@ -88,6 +88,7 @@ function navItemsForRoles(roles: string[], can: Can): {
 export function CommandPalette() {
   const { t } = useT()
   const { roles, can } = useAuth()
+  const pathShown = usePathShown()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState("")
   const [guests, setGuests] = useState<{ name: string; full_name: string; phone?: string }[]>([])
@@ -280,6 +281,8 @@ export function CommandPalette() {
   const settingResults = useMemo<Result[]>(() => {
     if (!q.trim()) return []
     return settingsIdx
+      // a settings page the property's desk panel leaves out is not offered
+      .filter((x) => pathShown(x.to))
       .map((x) => ({ x, score: rank(x.words, q) }))
       .filter((r) => r.score !== null)
       .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))
@@ -294,7 +297,7 @@ export function CommandPalette() {
           navigate(x.to)
         },
       }))
-  }, [q, settingsIdx, navigate, t])
+  }, [q, settingsIdx, navigate, t, pathShown])
 
   // The apps themselves: "revenue", "housekeeping" open that module.
   const moduleResults = useMemo<Result[]>(() => {

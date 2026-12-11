@@ -444,14 +444,51 @@ def visible_modules(property: str, user: str | None = None) -> list[str]:
 	        if m in running and (admin or roles & MODULE_ROLES[m])]
 
 
+def _routes(value) -> list[str]:
+	"""A list of route prefixes from the desk (JSON or a list); anything else: none."""
+	if isinstance(value, str):
+		try:
+			value = frappe.parse_json(value)
+		except ValueError:
+			return []
+	if not isinstance(value, list):
+		return []
+	return [r for r in value[:500] if isinstance(r, str) and r.startswith("/")]
+
+
+def _under(path: str, prefix: str) -> bool:
+	"""As the desk's deskPanel.ts `under`: "/" only exact, else the page or below it."""
+	if prefix == "/":
+		return path == "/"
+	return path == prefix or path.startswith(prefix if prefix.endswith("/") else prefix + "/")
+
+
+def left_out(route: str | None, hide: list[str], keep: list[str]) -> bool:
+	"""Does the desk's panel leave this notification's address out of the
+	person's menu? The longest of `hide` and `keep` covering it decides, as
+	deskPanel.ts pathHidden does (the desk sends both: hiddenRoutes)."""
+	if not route or not hide:
+		return False
+	path = route.split("?", 1)[0].split("#", 1)[0] or "/"
+	best, hidden = -1, False
+	for prefixes, says in ((hide, True), (keep, False)):
+		for p in prefixes:
+			if len(p) > best and _under(path, p):
+				best, hidden = len(p), says
+	return hidden
+
+
 @frappe.whitelist()
 @require_roles(*STAFF)
-def bell(property: str, limit: int = 40, module: str | None = None) -> dict:
+def bell(property: str, limit: int = 40, module: str | None = None,
+         hide=None, keep=None) -> dict:
 	"""What this person hasn't opened yet, newest first, and how many in all
 	(`unread`) and per module (`counts`). `module`: the lines of that one only,
 	so a quiet department's are not behind a busy one's. An opened notification
 	leaves the list (open_one); "Mark all read" clears everything up to now
-	(mark_read)."""
+	(mark_read). `hide`/`keep`: the addresses the property's desk panel leaves
+	out of this person's menu (left_out) - those lines are not listed, counted
+	or rung: they would only open on the "not in this property's menu" notice."""
 	assert_property_access(property)
 	user = frappe.session.user
 	modules = visible_modules(property, user)
@@ -468,15 +505,28 @@ def bell(property: str, limit: int = 40, module: str | None = None) -> dict:
 	                        pluck="notification")
 	if opened:
 		filters.append(["name", "not in", opened])
+	limit = min(cint(limit) or 40, 100)
+	hide, keep = _routes(hide), _routes(keep)
 	counts = {}
-	for m in modules:
-		n = frappe.db.count("Kamra Notification", [*filters, ["module", "=", m]])
-		if n:
-			counts[m] = n
-	rows = frappe.get_all(
-		"Kamra Notification", filters=[*filters, ["module", "=", module]] if module in modules else filters,
-		fields=["name", "module", "subject", "route", "creation"],
-		order_by="creation desc", limit_page_length=min(cint(limit) or 40, 100))
+	if hide:
+		# the panel's cut is by address, which a count can't filter: every
+		# unread line (30 days at most, purge_old), weighed here
+		rows = [r for r in frappe.get_all(
+			"Kamra Notification", filters=filters,
+			fields=["name", "module", "subject", "route", "creation"], order_by="creation desc")
+			if not left_out(r.route, hide, keep)]
+		for r in rows:
+			counts[r.module] = counts.get(r.module, 0) + 1
+		rows = [r for r in rows if module not in modules or r.module == module][:limit]
+	else:
+		for m in modules:
+			n = frappe.db.count("Kamra Notification", [*filters, ["module", "=", m]])
+			if n:
+				counts[m] = n
+		rows = frappe.get_all(
+			"Kamra Notification", filters=[*filters, ["module", "=", module]] if module in modules else filters,
+			fields=["name", "module", "subject", "route", "creation"],
+			order_by="creation desc", limit_page_length=limit)
 	now = now_datetime()
 	for r in rows:
 		# seconds ago, so the browser's clock and time zone don't matter

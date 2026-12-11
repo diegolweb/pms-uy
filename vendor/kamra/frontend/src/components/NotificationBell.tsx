@@ -6,6 +6,7 @@ import { Bell } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 
 import { call } from "../lib/api"
+import { useHiddenRoutes } from "../lib/apps"
 import { getLang } from "../lib/dir"
 import { useT } from "../lib/i18n"
 import { subscribeRealtime } from "../lib/realtime"
@@ -56,6 +57,10 @@ export default function NotificationBell({ property }: { property: string }) {
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState("all")
   const ref = useRef<HTMLDivElement>(null)
+  // what the property's menu leaves out of this user's: the server drops those
+  // lines from the list, the counts and the ring. A string, so the load below
+  // changes only when the lists do (the locale landing, a property switched)
+  const hidden = JSON.stringify(useHiddenRoutes())
 
   // every line already heard; null until the first load, so opening the
   // app doesn't ring for what was waiting, and a line leaving the list
@@ -68,7 +73,12 @@ export default function NotificationBell({ property }: { property: string }) {
     // one department's lines are asked for by name: the newest of all would
     // leave a quiet department's out. An answer for a tab already left is dropped
     const asked = ++request.current
-    call<BellData>("kamra.notifications.bell", { property, ...(tab === "all" ? {} : { module: tab }) })
+    const routes = JSON.parse(hidden) as { hide: string[]; keep: string[] } | null
+    call<BellData>("kamra.notifications.bell", {
+      property,
+      ...(tab === "all" ? {} : { module: tab }),
+      ...(routes ?? {}),
+    })
       .then((d) => {
         if (asked !== request.current) return
         const known = heard.current
@@ -80,7 +90,7 @@ export default function NotificationBell({ property }: { property: string }) {
         setData(d)
       })
       .catch(() => {}) // the bell is a convenience; never break the shell
-  }, [property, tab])
+  }, [property, tab, hidden])
 
   // a new property starts quiet again
   useEffect(() => {

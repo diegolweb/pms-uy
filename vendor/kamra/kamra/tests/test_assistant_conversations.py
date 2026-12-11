@@ -717,3 +717,37 @@ class AssistantConversationsTestCase(_ChannexConnectionMixin, IntegrationTestCas
 			ac.watch_pending()
 			ac.watch_pending()
 		self.assertEqual(len(self.bells()), 4)  # in Auto, once, when the assistant does nothing
+
+	# --- HR-479b: a number of different people ----------------------------------
+
+	def test_a_number_of_different_people_gives_the_assistant_nobodys_booking(self):  # HR-479b
+		self.settings(whatsapp="Draft")
+		self.meta_line()
+		phone = f"+{NUMBER}"
+
+		def said(res: str) -> None:
+			guest = frappe.db.get_value("Reservation", res, "guest")
+			frappe.get_doc({"doctype": "WhatsApp Message", "property": self.property, "direction": "Inbound",
+				"from_number": NUMBER, "to_number": "59829000384", "content": "¿A qué hora es el check-in?",
+				"reservation": res, "guest": guest}).insert(ignore_permissions=True)
+			frappe.get_doc({"doctype": "Service Ticket", "property": self.property, "reservation": res,
+				"subject": "Cuna en la habitación", "category": "Housekeeping", "source": "AI Agent",
+				"status": "Open"}).insert(ignore_permissions=True)
+
+		# one person on the number: the booking of their earlier messages stays
+		mine = self.stay(phone=phone)
+		said(mine)
+		out = ac.context(property=self.property, channel="whatsapp", conversation=phone)
+		self.assertEqual(out["reservation"]["first_name"], "Lucía")
+		self.assertEqual(out["requests"], ["Cuna en la habitación"])
+
+		# someone else, with another name, booked with the same number
+		other = frappe.get_doc({"doctype": "Guest", "first_name": "Marta", "last_name": "Supuesta",
+		                        "phone": phone}).insert(ignore_permissions=True).name
+		frappe.get_doc({"doctype": "Reservation", "property": self.property, "room_type": self.room_type,
+			"guest": other, "status": "Confirmed", "check_in_date": add_days(nowdate(), 20),
+			"check_out_date": add_days(nowdate(), 22), "adults": 1}).insert(ignore_permissions=True)
+		out = ac.context(property=self.property, channel="whatsapp", conversation=phone)
+		self.assertIsNone(out["reservation"])
+		self.assertEqual(out["requests"], [])
+		self.assertNotIn("Lucía", json.dumps(out["reservation"], default=str))

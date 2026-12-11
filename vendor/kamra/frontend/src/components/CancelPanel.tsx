@@ -37,8 +37,8 @@ interface Preview {
   can_waive?: boolean
 }
 
-// Not yet paid or confirmed: they cancel too, with no fee (api.UNSECURED_STATUSES)
-const CANCELLABLE = ["Confirmed", "Pending Payment", "Held"]
+// Not yet paid or confirmed, or on the waitlist: they cancel too, with no fee (api.CANCELS_FREE)
+const CANCELLABLE = ["Confirmed", "Pending Payment", "Held", "Waitlist"]
 
 const inr = (n: number) =>
   fmtAmount(n)

@@ -331,9 +331,16 @@ def _facts(property: str, channel: str, conversation: str) -> frappe._dict | Non
 		return None
 	inbound = [r.from_number for r in rows if r.direction == "Inbound" and r.from_number in forms]
 	number = inbound[0] if inbound else next((r.to_number for r in rows if r.to_number in forms), forms[0])
+	reservation = next((r.reservation for r in rows if r.reservation), None)
+	guest = next((r.guest for r in rows if r.guest), None)
+	from kamra.agents_channels import phone_shared
+	from kamra.whatsapp import is_bsuid
+	if not is_bsuid(number) and phone_shared(f"+{number.lstrip('+')}", property):
+		# a number of different people: earlier messages may be another
+		# guest's, so nobody's booking is talked about on it
+		reservation = guest = None
 	return frappe._dict(property=property, channel=channel, conversation=conv, provider="WhatsApp",
-	                    reservation=next((r.reservation for r in rows if r.reservation), None),
-	                    guest=next((r.guest for r in rows if r.guest), None), number=number)
+	                    reservation=reservation, guest=guest, number=number)
 
 
 def _conversation(property: str, channel: str, conversation: str) -> frappe._dict:

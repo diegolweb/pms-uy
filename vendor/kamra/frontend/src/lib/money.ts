@@ -7,6 +7,7 @@ import { useEffect, useState } from "react"
 import { call, getCurrentProperty } from "./api"
 import { adoptGuestLanguage, applyEnabledLanguages } from "./dir"
 import type { DeskPage } from "./apps"
+import type { DeskPanel } from "./deskPanel"
 
 export interface Locale {
   currency_symbol: string
@@ -43,6 +44,9 @@ export interface Locale {
   /** The country pack's own pages the desk opens from the menu (Uruguay:
    *  the pending invoices, /facturas). Shown at the end of Front Desk. */
   desk_pages?: DeskPage[]
+  /** The pack's desk menu by user profile (Uruguay: what the front desk and
+   *  the management see); lib/deskPanel.ts applies it. Absent: Kamra's menu. */
+  desk_panel?: DeskPanel | null
   /** The country pack's own fields on a company (Uruguay: a travel agency's
    *  certificate and its date), labels and hints by language code. */
   /** Kamra Agent has its AI key here; without it the menu leaves it out. */

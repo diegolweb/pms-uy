@@ -23,10 +23,12 @@ const ENTRY = `
 import { createRoot } from "react-dom/client"
 import { MemoryRouter } from "react-router-dom"
 import GroupControl from "./components/GroupControl"
+import { AuthProvider } from "./lib/auth"
 import { initLang } from "./lib/dir"
 
+// the screen always runs under the desk's sign-in: its linked records ask it (HR-479)
 initLang().then(() => createRoot(document.getElementById("root")!).render(
-  <MemoryRouter><GroupControl row={{ name: "GRP-1" }} reload={() => {}} /></MemoryRouter>,
+  <MemoryRouter><AuthProvider><GroupControl row={{ name: "GRP-1" }} reload={() => {}} /></AuthProvider></MemoryRouter>,
 ))
 `
 
@@ -99,7 +101,9 @@ async function open(statuses, today = "2031-03-01") {
     }
     if (url.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle })
     if (url.pathname.startsWith("/socket.io")) return route.abort()
-    const message = url.pathname.endsWith("kamra.api.group_detail") ? detail(statuses, today) : {}
+    const message = url.pathname.endsWith("kamra.api.group_detail") ? detail(statuses, today)
+      : url.pathname.endsWith("kamra.api.whoami") ? { user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] }
+      : {}
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
   })
   await page.goto(`${ORIGIN}/`)

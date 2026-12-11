@@ -31,6 +31,7 @@ import {
 
 import { Badge } from "../../components/ui/badge"
 import { call, getCurrentProperty } from "../../lib/api"
+import { usePathShown } from "../../lib/apps"
 import { useT, t as translate } from "../../lib/i18n"
 import { useLocale } from "../../lib/money"
 import { serverError } from "../../lib/resource"
@@ -157,6 +158,7 @@ export default function SettingsHub() {
   const [search] = useSearchParams()
   const navigate = useNavigate()
   const loc = useLocale()
+  const pathShown = usePathShown()
   const property = getCurrentProperty()
 
   const [schema, setSchema] = useState<SettingsSchema | null>(null)
@@ -397,7 +399,7 @@ export default function SettingsHub() {
                 </div>
               )
             })}
-            {schema.is_it_admin && (
+            {schema.is_it_admin && pathShown("/developers") && (
               <div>
                 <p className="mb-1 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">{t("IT")}</p>
                 <Link

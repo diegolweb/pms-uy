@@ -197,9 +197,17 @@ class TestLinkPage(CobrosCase):
 			url = kamra_api.deposit_payment_link(res, amount=100)["url"]
 		self.assertTrue(url.startswith("http://mp-mock:8080/"), url)
 
-	def test_the_web_booking_and_a_change_keep_mercado_pago_even_with_the_config(self):
+	def test_the_web_booking_goes_to_the_page_in_its_language_and_a_change_keeps_mercado_pago(self):
+		# HR-478: el enlace de la seña de la reserva web, a «Pagar tu reserva» en el idioma de la reserva
 		res, folio = self.booking(status="Pending Payment")
-		self.assertTrue(public_api._deposit_link(res, 300, None).startswith("http://mp-mock:8080/"))
+		frappe.db.set_value("Reservation", res, link_page.LANGUAGE_FIELD, "pt")
+		url = public_api._deposit_link(res, 300, None)
+		self.assertTrue(url.startswith(f"{ORIGIN}/pt/reserva/pagar#t="), url)
+		link_id = frappe.db.get_value("Folio", folio, "payment_link_id")
+		view = link_page.view(url.partition("#t=")[2])
+		# con tarjeta, también la página de Mercado Pago del enlace: la red de seguridad de la web
+		self.assertIs(view["card"], True)
+		self.assertEqual(view["mp_url"], f"http://mp-mock:8080/checkout/v1/redirect?pref_id={link_id}")
 		# la diferencia de un cambio (assistant_changes) y los demás llamadores: create_payment_link sin guest_page
 		out = kamra_payments.create_payment_link(folio, amount=120, purpose="Stay change")
 		self.assertTrue(out["url"].startswith("http://mp-mock:8080/"), out["url"])
@@ -345,7 +353,8 @@ class TestLinkPage(CobrosCase):
 	def test_view_shows_the_booking_this_payment_and_the_card_without_contact_data(self):
 		res, _, _, token = self.desk_link(amount=1810)
 		view = link_page.view(token)
-		self.assertEqual((view["code"], view["card"], view["public_key"], view["mp_url"]), (None, True, PUBLIC_KEY, None))
+		self.assertEqual((view["code"], view["card"], view["public_key"]), (None, True, PUBLIC_KEY))
+		self.assertEqual(view["mp_url"], f"http://mp-mock:8080/checkout/v1/redirect?pref_id={rules.parse_token(link_page._key(), token)[0]}")
 		self.assertEqual(view["link"]["amount"], 1810.0)
 		self.assertEqual(view["charge"], {"amount": 73690.40, "currency": "UYU", "exchange_rate": "40.7129",
 		                                  "rate_as_of": "2026-12-03"})

@@ -561,3 +561,94 @@ class TestTheRefundCarriesItsPress(WebDepositCase):
 		with patch.object(localization, "_provider", return_value=Provider):
 			payments.refund_via_gateway(folio, "pay_r", 30, "left early", idempotency_key=f"press-{folio}")
 		self.assertEqual(seen, [f"press-{folio}"])
+
+
+class TestTheWebsiteLinkGoesToTheHotelsPage(LinkCase):  # HR-478
+	def test_the_deposit_link_asks_for_the_guest_page_and_keeps_its_end_and_hold(self):
+		gateway = localization.create_gateway_link.call_args.kwargs
+		hold = get_datetime(self.field("hold_expires_on"))
+		self.assertIs(gateway["guest_page"], True)
+		self.assertEqual(get_datetime(gateway["expires_at"]), hold)
+		with patch.object(payments, "create_payment_link", wraps=payments.create_payment_link) as made:
+			public_api._deposit_link(self.name, 100, None)
+		kw = made.call_args.kwargs
+		self.assertEqual((kw["guest_page"], kw["keep_hold"], kw["purpose"], get_datetime(kw["expires_at"])),
+		                 (True, True, "Booking deposit", hold))
+
+
+class TestMoneyThatCameInAnotherWayClosesTheLink(LinkCase):  # HR-478
+	"""A payment on the booking's guest bill that did not come through its open
+	link annuls that link (kamra.payments.on_folio_payment), after the commit."""
+
+	JOB = "kamra.payments.close_links_paid_another_way"
+
+	def setUp(self):
+		super().setUp()
+		self.bill = self.folio(self.name)
+		self.jobs = []
+		real = frappe.enqueue
+
+		def enqueue(method, *a, **kw):
+			if method != self.JOB:
+				return real(method, *a, **kw)
+			self.assertEqual((kw.pop("queue"), kw.pop("enqueue_after_commit")), ("short", True))
+			self.jobs.append(kw)
+
+		p = patch.object(frappe, "enqueue", side_effect=enqueue)
+		p.start()
+		self.addCleanup(p.stop)
+
+	def run_jobs(self):
+		jobs, self.jobs = self.jobs, []
+		return [payments.close_links_paid_another_way(**kw) for kw in jobs]
+
+	def test_the_desk_takes_the_deposit_and_the_link_is_annulled(self):
+		api.record_advance(self.name, 100, "Card")
+		self.assertEqual(self.run_jobs(), [["lh_1"]])
+		self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": "lh_1"}, "state"), "Annulled")
+		self.assertEqual(self.cancelled, ["lh_1"])
+		self.assertIsNone(frappe.db.get_value("Folio", self.bill, "payment_link_id"))
+
+	def test_a_link_sent_after_the_payment_stays_open(self):
+		api.record_advance(self.name, 100, "Card")
+		with patch.object(localization, "create_gateway_link", return_value=("lh_2", "https://pay.example.test/lh_2")):
+			payments.create_payment_link(self.bill, amount=50, keep_hold=True)
+		self.cancelled.clear()  # lh_1, replaced by the new one
+		self.run_jobs()
+		self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": "lh_2"}, "state"), "Open")
+		self.assertEqual(self.cancelled, [])
+
+	def test_the_link_s_own_payment_annuls_nothing(self):
+		payments.settle_payment_link(self.bill, "lh_1", 100, reference="pay_ut_478")
+		self.run_jobs()
+		self.assertEqual((self.link_state(), self.cancelled), ("Paid", []))
+
+	def test_a_refund_queues_nothing(self):
+		api.add_folio_payment(self.bill, "Cash", 100)
+		self.jobs.clear()
+		api.refund_folio_payment(self.bill, 100, "Cash", "UT change of plans")
+		self.assertEqual(self.jobs, [])
+
+	def test_a_link_the_gateway_says_was_paid_rings_the_desk(self):
+		self.live = {"status": "paid", "reference": "pay_late", "pending_since": None}
+		bells = self.bells()
+		api.record_advance(self.name, 100, "Card")
+		self.assertEqual(self.run_jobs(), [[]])
+		self.assertIn(self.link_state(), ("Open", "Paid"))
+		self.assertEqual(frappe.db.count("Kamra Notification", {
+			"reference_name": self.name, "module": "front-desk", "subject": ("like", f"{self.name}:%")}), 1)
+		self.assertEqual(self.bells(), bells + 1)
+
+	def test_a_stay_change_waiting_for_its_payment_keeps_its_link(self):
+		# the guest pays the difference of new dates by its own link: money that
+		# comes in another way never annuls it (that would expire the change)
+		with patch.object(localization, "create_gateway_link", return_value=("lh_2", "https://pay.example.test/lh_2")):
+			payments.create_payment_link(self.bill, amount=30, purpose=payments.STAY_CHANGE, keep_hold=True)
+		frappe.db.set_value(payments.RECORD, {"link_id": "lh_1"}, "state", "Open")  # and the booking's, still out
+		self.cancelled.clear()  # lh_1, replaced by the new one
+		api.record_advance(self.name, 100, "Card")
+		self.assertEqual(self.run_jobs(), [["lh_1"]])
+		self.assertEqual((self.link_state(), self.cancelled), ("Annulled", ["lh_1"]))
+		self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": "lh_2"}, "state"), "Open")
+		api.add_folio_payment(self.bill, "Cash", 20)
+		self.assertEqual(self.jobs, [])  # only the change's link is left Open: nothing to queue

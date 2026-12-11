@@ -30,6 +30,7 @@ import {
 } from "../lib/rooms"
 import { serverError } from "../lib/resource"
 import { fmtMoney } from "../lib/money"
+import { usePathShown } from "../lib/apps"
 import { useT, t as translate, useUILanguage, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { Sheet } from "./ui/sheet"
@@ -278,6 +279,8 @@ function StatusTab({
   act: (fn: () => Promise<unknown>) => Promise<void>
 }) {
   const { t } = useT()
+  // links to pages the property's desk panel leaves out are not drawn (lib/deskPanel.ts)
+  const pathShown = usePathShown()
   const { day } = useDates()
   const today = d.date
   const [kind, setKind] = useState<(typeof OUT_KINDS)[number]["id"]>("ooo")
@@ -476,7 +479,7 @@ function StatusTab({
             </div>
           </div>
         )}
-        {d.can.block && (
+        {d.can.block && pathShown("/room-blocks") && (
           <p className="mt-3 text-xs text-zinc-400">
             {t("Holds also show on the Tape Chart and in")}{" "}
             <Link to="/room-blocks" className="text-brand-700 hover:underline">

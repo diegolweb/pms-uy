@@ -383,6 +383,11 @@ for _dt, _events in {
 	for _event, _fn in _events.items():
 		_have = doc_events.setdefault(_dt, {}).get(_event)
 		doc_events[_dt][_event] = ([_have] if _have else []) + [f"kamra.notifications.{_fn}"]
+# Money on a booking's guest bill that did not come through its open payment
+# link closes that link (kamra.payments.on_folio_payment), after the two above.
+_have = doc_events["Folio"]["on_update"]
+doc_events["Folio"]["on_update"] = (
+	([_have] if isinstance(_have, str) else list(_have or [])) + ["kamra.payments.on_folio_payment"])
 doc_events["Kamra Notification"] = {"after_insert": "kamra.realtime.notify"}
 doc_events["Version"] = {"before_insert": "kamra.authz.restricted_out_of_history"}
 
@@ -430,6 +435,10 @@ doc_events["Reservation"] = {
 	"on_trash": ["kamra.realtime.notify",
 	             "kamra.channel_manager.on_reservation_change"],
 }
+
+# a module the property has turned off takes no new records through the API
+# (its method, /api/resource, frappe.client): kamra.module_gate (HR-479b)
+doc_events.setdefault("*", {})["before_insert"] = "kamra.module_gate.refuse_when_off"
 
 # What moves availability or price queues an ARI change for the connections
 # with an outbox (kamra.channel_ari: only changes, in ranges, under the

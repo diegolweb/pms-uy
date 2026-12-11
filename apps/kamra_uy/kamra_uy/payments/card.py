@@ -135,12 +135,15 @@ def checkout(token: str) -> dict:
 	`equivalents` (HR-368): lo que vale en dólares, reales y pesos argentinos (`[{amount, currency}]`, en ese orden),
 	informativo, al BCU del mismo día; las que core no da, no están. Vacío sin tarjeta.
 
-	`challenge` (HR-455): el último intento espera la verificación del banco. No está cobrado y se puede pagar de nuevo."""
+	`challenge` (HR-455): el último intento espera la verificación del banco. No está cobrado y se puede pagar de nuevo.
+
+	`mp_url` (HR-478): la página de Mercado Pago del enlace (solo http(s)), cuando se puede pagar, con tarjeta o sin ella:
+	la red de seguridad de la web si el formulario de la tarjeta no carga. None en el resto."""
 	res = _res_by_status_token(token)
 	live = _hold_is_live(res)
 	out = {"card": False, "public_key": None, "amount": max(_deposit_left(res), 0.0),
 	       "currency": _currency(res), "hold_expires_on": _zoned(res.hold_expires_on) if live else None, "code": None,
-	       "charge": None, "equivalents": [], "challenge": False}
+	       "charge": None, "equivalents": [], "challenge": False, "mp_url": None}
 	try:
 		link_id, settings = _payable(res, None)
 	except _Refused as refused:
@@ -153,6 +156,9 @@ def checkout(token: str) -> dict:
 	in_process, out["challenge"] = unsettled(link)
 	if link.get("status") == "paid" or in_process:
 		return {**out, "code": "payment_in_process"}
+	from kamra_uy.payments.link_page import _http_url  # link_page importa este módulo
+
+	out["mp_url"] = _http_url(link.get("url"))
 	card = link.get("card") if isinstance(link.get("card"), dict) else {}
 	key = card.get("public_key") or None
 	charge = _charge_of(card.get("charge"))

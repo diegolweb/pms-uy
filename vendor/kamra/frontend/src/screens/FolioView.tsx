@@ -20,6 +20,7 @@ import { useAuth } from "../lib/auth"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { cur, locale, taxLabel, useLocale } from "../lib/money"
+import { chargeTypes } from "../lib/deskPanel"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import {
   Card,
@@ -320,8 +321,10 @@ export default function FolioView() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  // the hand-posted charge types: the property's desk panel may keep fewer (Uruguay: no food, minibar,
+  // laundry...); its first is the preset, never a type the list leaves out
   const [charge, setCharge] = useState({
-    charge_type: "Food & Beverage", description: "", amount: "", gst_rate: "",
+    charge_type: chargeTypes(CHARGE_TYPES)[0], description: "", amount: "", gst_rate: "",
     is_alcohol: false,
   })
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -330,6 +333,9 @@ export default function FolioView() {
   const [partVal, setPartVal] = useState("")
   // ways to pay follow the country pack; Payment Link is the gateway, anywhere
   const loc = useLocale()
+  const types = chargeTypes(CHARGE_TYPES, loc.desk_panel)
+  // a type the list does not offer (the locale came after the first render) goes as its first
+  const chargeType = types.includes(charge.charge_type) ? charge.charge_type : types[0]
   const PAY_MODES = [...loc.payment_modes, "Payment Link"]
   const [payment, setPayment] = useState({
     mode: locale().payment_modes[0] ?? "Cash",
@@ -503,7 +509,7 @@ export default function FolioView() {
   // (same words and rate as kamra.api._resolve_charge_gst); null = the
   // picked rate applies
   const fnbWords = loc.fnb_charge_words ?? []
-  const chargeText = `${charge.charge_type} ${charge.description}`.toLowerCase()
+  const chargeText = `${chargeType} ${charge.description}`.toLowerCase()
   const fixedRate: number | null =
     !charge.is_alcohol && loc.fnb_tax_rate != null && fnbWords.some((w) => chargeText.includes(w))
       ? Number(loc.fnb_tax_rate)
@@ -540,6 +546,26 @@ export default function FolioView() {
     })
   }
 
+  // what a refund in another currency hands back, worked out by the server with the
+  // refund's own split and rates (kamra.api.refund_fx_preview): what it reads is what is recorded
+  const [refundFx, setRefundFx] = useState<number | null>(null)
+  const refundAsk = refund && refund.currency && Number(refund.amount) > 0 && ["Cash", "Bank Transfer"].includes(refund.mode)
+    ? { folio: data?.folio.name ?? name, amount: Number(refund.amount), currency: refund.currency, mode: refund.mode,
+        ...(refund.row ? { payment_row: refund.row } : {}) }
+    : null
+  const refundAskKey = refundAsk ? JSON.stringify(refundAsk) : ""
+  useEffect(() => {
+    setRefundFx(null)
+    if (!refundAskKey) return
+    let live = true
+    const timer = setTimeout(() => {
+      call<{ currency: string; fx_amount: number }>("kamra.api.refund_fx_preview", JSON.parse(refundAskKey))
+        .then((r) => { if (live) setRefundFx(Number(r.fx_amount)) })
+        .catch(() => { if (live) setRefundFx(null) })
+    }, 300)
+    return () => { live = false; clearTimeout(timer) }
+  }, [refundAskKey])
+
   if (!data)
     return <p className="py-10 text-center text-sm text-zinc-400">{t("Loading…")}</p>
 
@@ -575,9 +601,6 @@ export default function FolioView() {
     currency: (!byGateway(p) && p.currency) || "",
   })
   // the currencies a refund can go back in: the payment's own, at the rate it came in at, and today's
-  const refundRate = (code: string) =>
-    toRefund.find((p) => p.row === refund?.row && p.currency === code)?.rate
-      ?? fxRates.find((r) => r.currency === code)?.buy_rate
   const refundCurrencies = refund && ["Cash", "Bank Transfer"].includes(refund.mode)
     ? [...new Set([toRefund.find((p) => p.row === refund.row)?.currency, ...fxRates.map((r) => r.currency)])]
         .filter((c): c is string => Boolean(c))
@@ -1760,9 +1783,9 @@ export default function FolioView() {
                       {refundCurrencies.map((c) => <option key={c}>{c}</option>)}
                     </select>
                   )}
-                  {refundIn && Number(refund.amount) > 0 && (
+                  {refundIn && Number(refund.amount) > 0 && refundFx != null && (
                     <span className="self-center text-sm font-medium text-rose-700" data-testid="refund-foreign">
-                      {t("Give back {money}", { money: `${refundIn} ${inr(Number(refund.amount) / (refundRate(refundIn) || 1))}` })}
+                      {t("Give back {money}", { money: `${refundIn} ${inr(refundFx)}` })}
                     </span>
                   )}
                   <input className={`${inputCls} flex-1`} placeholder={t("Reason (required - e.g. deposit returned)")}
@@ -1833,12 +1856,12 @@ export default function FolioView() {
             <CardContent className="flex flex-wrap items-end gap-2">
               <select
                 className={inputCls}
-                value={charge.charge_type}
+                value={chargeType}
                 onChange={(e) =>
                   setCharge({ ...charge, charge_type: e.target.value })
                 }
               >
-                {CHARGE_TYPES.map((ct) => (
+                {types.map((ct) => (
                   <option key={ct} value={ct}>{t(ct)}</option>
                 ))}
               </select>
@@ -1906,6 +1929,7 @@ export default function FolioView() {
                     call("kamra.api.add_folio_charge", {
                       folio: folio.name,
                       ...charge,
+                      charge_type: chargeType,
                       amount: Number(charge.amount),
                       // a food rate that is not in the list is the server's to set
                       gst_rate: fixedRate !== null && rates.includes(fixedRate)
