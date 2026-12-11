@@ -62,7 +62,8 @@ function limitsOf(c: Cupon): string {
   return parts.join(" · ")
 }
 
-export default function HotelBookingLinks({ property }: { property: string }) {
+/** `sources={false}`: without the bookings-by-tag table (the header's «Booking link» dialog, HR-480). */
+export default function HotelBookingLinks({ property, sources: withSources = true }: { property: string; sources?: boolean }) {
   useUILanguage()
   const [ctx, setCtx] = useState<Contexto | null>(null)
   const [ctxErr, setCtxErr] = useState<string | null>(null)
@@ -220,7 +221,7 @@ export default function HotelBookingLinks({ property }: { property: string }) {
         </div>
       ) : null}
 
-      <div>
+      {withSources ? <div>
         <p className="mb-1 text-xs font-medium uppercase tracking-wider text-zinc-400">
           {translate("Bookings by source tag, last 90 days")}
         </p>
@@ -248,7 +249,7 @@ export default function HotelBookingLinks({ property }: { property: string }) {
         ) : (
           <p className="text-sm text-zinc-400">{translate("No bookings from tagged links yet.")}</p>
         )}
-      </div>
+      </div> : null}
     </div>
   )
 }

@@ -8049,5 +8049,6 @@
   "signed at the front desk": "firmado en recepción",
   "Cancel these {n} bookings under the cancellation policy? Penalty: {money} in total ({names}).": "¿Cancelar estas {n} reservas según la política de cancelación? Penalización: {money} en total ({names}).",
   "Cancel these {n} bookings under the cancellation policy? None of them has a penalty.": "¿Cancelar estas {n} reservas según la política de cancelación? Ninguna tiene penalización.",
-  "On the waitlist: nothing is charged until a room is free and the booking is confirmed.": "En lista de espera: no se cobra nada hasta que haya habitación y la reserva quede confirmada."
+  "On the waitlist: nothing is charged until a room is free and the booking is confirmed.": "En lista de espera: no se cobra nada hasta que haya habitación y la reserva quede confirmada.",
+  "Booking link": "Enlace de reserva"
 }

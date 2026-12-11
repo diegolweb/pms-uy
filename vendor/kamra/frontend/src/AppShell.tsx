@@ -5,6 +5,7 @@ import {
   IndianRupee,
   KeyRound,
   LayoutGrid,
+  Link2,
   LockKeyhole,
   LogOut,
   Menu,
@@ -22,6 +23,7 @@ import ErrorBoundary from "./components/ErrorBoundary"
 import SetupNag from "./components/SetupNag"
 import { Avatar } from "./components/ui/avatar"
 import { Button } from "./components/ui/button"
+import { Sheet } from "./components/ui/sheet"
 import {
   appForPath,
   useConnectedApps,
@@ -67,6 +69,7 @@ const CommandPalette = lazy(() =>
   import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 )
 const HelpPanel = lazy(() => import("./components/HelpPanel"))
+const HotelBookingLinks = lazy(() => import("./components/HotelBookingLinks"))
 
 export interface BookingInitial {
   room_type?: string
@@ -101,6 +104,12 @@ const BOOKING_ROLES = [
   "System Manager",
   "Administrator",
 ]
+
+// who may open «Booking link» (HR-480): kamra_uy.booking.enlace.contexto's
+// require_roles plus the admins it lets through (authz.ADMIN) - fixed roles,
+// not a permission a hotel can grant, so the button never ends in a 403
+const BOOKING_LINK_ROLES = ["Revenue Manager", "Hotel Admin", "System Manager", "Administrator"]
+const BOOKING_LINK_PAGE = "/booking-settings/links"
 
 function SearchShortcut() {
   const { t } = useT()
@@ -413,6 +422,7 @@ export default function AppShell() {
   // the property's desk panel (lib/deskPanel.ts): a page it leaves out shows a notice, not the screen
   const pathShown = usePathShown()
   const [booking, setBooking] = useState<BookingInitial | null>(null)
+  const [linking, setLinking] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const [properties, setProperties] = useState<PropertyRow[]>([])
   const [property, setProperty] = useState(getCurrentProperty())
@@ -533,6 +543,14 @@ export default function AppShell() {
   const floor = location.pathname === "/pos" || location.pathname === "/kitchen"
   const { on: kiosk } = useKiosk()
   const canBook = allowed("Reservation", "handle_stays", BOOKING_ROLES)
+  // D-HR-141: whoever sees Booking Engine → Booking links in their menu (roles,
+  // modules and the property's desk panel), and only with the roles its API takes
+  const canLink =
+    !!property &&
+    roles.some((r) => BOOKING_LINK_ROLES.includes(r)) &&
+    apps.some((a) => a.items.some((i) => i.to === BOOKING_LINK_PAGE))
+  // the dialog's «Vouchers» link leaves for another page: close it behind
+  useEffect(() => setLinking(false), [location.pathname])
 
   const items = (currentApp?.items ?? []).filter(
     (item) => itemVisible(item, roles, can),
@@ -786,6 +804,12 @@ export default function AppShell() {
             <NotificationBell property={property} />
             <LanguageToggle />
             {user ? <AccountMenu user={user} onSignOut={signOut} /> : null}
+            {canLink && (
+              <Button variant="outline" onClick={() => setLinking(true)} aria-label={t("Booking link")}>
+                <Link2 className="size-4" aria-hidden />
+                <span className="hidden sm:inline">{t("Booking link")}</span>
+              </Button>
+            )}
             {canBook && (
               <Button onClick={() => setBooking({})} aria-label={t("New booking")}>
                 <Plus className="size-4" aria-hidden />
@@ -843,6 +867,14 @@ export default function AppShell() {
           <HelpPanel />
           <CommandPalette />
         </Suspense>
+      )}
+
+      {linking && canLink && (
+        <Sheet title={t("Booking link")} onClose={() => setLinking(false)}>
+          <Suspense fallback={null}>
+            <HotelBookingLinks property={property} sources={false} />
+          </Suspense>
+        </Sheet>
       )}
 
       {booking && canBook && (
