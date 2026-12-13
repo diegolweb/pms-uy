@@ -1144,6 +1144,105 @@ def normalize_night_prices(night_prices, check_in_date, check_out_date) -> dict:
 	return out
 
 
+def full_occupancy(rt) -> int:
+	"""The most guests a room type sleeps: its total occupants, else its
+	adults capacity; 0 when neither is set."""
+	return int(rt.get("max_total_occupants") or rt.get("adults_capacity") or 0)
+
+
+def smaller_room_types(property: str, rt) -> list[str]:
+	"""The enabled room types of `property` that sleep fewer guests than `rt`,
+	by name - the rooms whose free stock keeps `rt` at its full-room price for
+	a smaller party (HR-483). [] when `rt` does not ask for that rule."""
+	if not cint(rt.get("full_price_while_smaller_free")):
+		return []
+	full = full_occupancy(rt)
+	out = []
+	for row in frappe.get_all(
+			"Room Type", filters={"property": property, "disabled": 0, "name": ["!=", rt.name]},
+			fields=["name", "max_total_occupants", "adults_capacity"], order_by="name asc"):
+		if full_occupancy(row) < full:
+			out.append(row.name)
+	return out
+
+
+def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date) -> tuple[str | None, int | None]:
+	"""Why the stay rules of these dates (a quote's "stay_rules": seasons and
+	stay restrictions, the ones a channel manager is sent) refuse the stay -
+	closed to new bookings, arrival or departure closed, too short, too long -
+	as the booking page says it; (None, None) when they allow it. The second
+	value is the nights the stay needs, only when it is too short."""
+	nights = date_diff(check_out_date, check_in_date)
+	need = max(int(rules.get("minimum_nights") or 0),
+	           int(prop.get("minimum_nights") or 1))
+	season = rules.get("season") if rules.get("minimum_rule") == rules.get("season") else None
+	ci_date, co_date = formatdate(check_in_date), formatdate(check_out_date)
+	if rules.get("stop_sell"):
+		return _("These dates are closed to new bookings."), None
+	if rules.get("closed_to_arrival"):
+		return _("Arrivals are not possible on {0}.").format(ci_date), None
+	if rules.get("closed_to_departure"):
+		return _("Departures are not possible on {0}.").format(co_date), None
+	if nights < need:
+		return (_("These dates need a stay of at least {0} nights ({1}).").format(need, season)
+		        if season else
+		        _("These dates need a stay of at least {0} nights.").format(need)), need
+	if rules.get("max_stay") and nights > int(rules["max_stay"]):
+		most = int(rules["max_stay"])
+		return (_("These dates allow a stay of at most 1 night.") if most == 1 else
+		        _("These dates allow a stay of at most {0} nights.").format(most)), None
+	return None, None
+
+
+def room_type_sellable(property: str, room_type: str, check_in_date, check_out_date,
+                       adults: int, children: int, exclude: str | None = None) -> bool:
+	"""Whether the booking page would offer `room_type` for this stay and party:
+	a stay left (`exclude`'s hold not counted), the party within what it sleeps,
+	no stay restriction, a price on every night and the stay rules of the dates
+	met (HR-483)."""
+	from kamra.siu.availability import stays_left
+	if stays_left(property, room_type, check_in_date, check_out_date, exclude=exclude) <= 0:
+		return False
+	rtd = frappe.get_cached_doc("Room Type", room_type)
+	if capacity_overflow(rtd, adults, children)[0] != 0:
+		return False
+	if stay_restriction_error(property, room_type, None, check_in_date, check_out_date):
+		return False
+	log = frappe.local.message_log if hasattr(frappe.local, "message_log") else None
+	said = len(log) if log is not None else 0
+	try:
+		q = quote(property, room_type, check_in_date, check_out_date, adults, children,
+		          smaller_room_rule=False)
+	except (NightWithoutPrice, frappe.ValidationError):
+		# a refusal: not a room the page would sell, and its reason is not for
+		# whoever asked about the other room type. Anything else (a database
+		# error...) raises: never the lower price on a doubt
+		if log is not None:
+			del log[said:]
+		return False
+	prop = frappe.get_cached_doc("Property", property)
+	return stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date)[0] is None
+
+
+def priced_party(property: str, rt, adults: int, children: int, check_in_date, check_out_date,
+                 exclude: str | None = None) -> tuple[int, int]:
+	"""The (adults, children) the room nights of `rt` are priced for (HR-483):
+	a type marked full_price_while_smaller_free prices a party smaller than it
+	sleeps as the full room, (full occupancy, 0), while a smaller room type
+	that sleeps the party can be sold for the stay; else the party itself.
+	`exclude`: a reservation whose hold does not count (the guest's own)."""
+	adults, children = cint(adults), cint(children)
+	guests = adults + children if cint(rt.get("children_within_base_occupancy")) else adults
+	full = full_occupancy(rt)
+	if not cint(rt.get("full_price_while_smaller_free")) or not full or guests >= full:
+		return adults, children
+	for smaller in smaller_room_types(property, rt):
+		if room_type_sellable(property, smaller, check_in_date, check_out_date,
+		                      adults, children, exclude):
+			return full, 0
+	return adults, children
+
+
 class NightWithoutPrice(frappe.ValidationError):
 	"""A night whose own price - the room type, its seasons, a package - is 0
 	or less: a price set wrong, never a sale."""
@@ -1181,11 +1280,21 @@ def quote(
 	levy_exempt: bool = False,
 	levy_free_children: int = 0,
 	require_price: bool = True,
+	smaller_room_rule: bool = True,
+	smaller_room_exclude: str | None = None,
 ) -> dict:
 	"""`require_price`: refuse a stay with a night whose price is 0 or less
 	before any discount (NightWithoutPrice). A voucher or a rate plan may still
 	bring a priced stay to 0. Only a booking a platform already sold passes
-	False."""
+	False.
+
+	`smaller_room_rule`: a room type marked full_price_while_smaller_free
+	prices a smaller party as a full room while a smaller room type that
+	sleeps it can be sold for the stay (HR-483). The channel sync and a booking
+	a platform already sold pass False. `smaller_room_exclude`: a reservation
+	whose hold does not count when looking for that smaller room (the guest's
+	own hold); `exclude_reservation` by default. "priced_guests" in the result
+	is the party the room was priced for."""
 	# a stay for a company is priced on the plan the company negotiated,
 	# unless the caller named a plan of its own
 	company_plan = False
@@ -1203,6 +1312,13 @@ def quote(
 		                         check_in_date, check_out_date)
 
 	rt = frappe.get_doc("Room Type", room_type)
+	# the party the room nights are priced for (HR-483); meals, the levy, the
+	# guests above capacity and the capacity itself go by the real party
+	if smaller_room_rule:
+		pa, pc = priced_party(property, rt, adults, children, check_in_date,
+		                      check_out_date, exclude=smaller_room_exclude or exclude_reservation)
+	else:
+		pa, pc = adults, children
 	inclusive = rates_include_tax(property)
 	levy_inside = rates_include_levy(property)
 	small_ok = small_group_allows_stay(rt, check_in_date, check_out_date)
@@ -1262,7 +1378,7 @@ def quote(
 		billable_nights = max(nights, 1)
 
 		# The package base covers up to pkg_nights
-		pkg_base_rate = pkg_doc.package_price_for(adults, children, nights=pkg_nights)
+		pkg_base_rate = pkg_doc.package_price_for(pa, pc, nights=pkg_nights)
 		stay_dates = [add_days(check_in_date, i) for i in range(billable_nights)]
 
 		if billable_nights <= pkg_nights:
@@ -1356,9 +1472,9 @@ def quote(
 			date = add_days(check_in_date, i)
 			rate = season_adjust(
 				property, date,
-				occupancy_rate(rt, adults, children, date,
+				occupancy_rate(rt, pa, pc, date,
 				               allow_small_group=small_ok),
-				room_type, adults=adults, children=children
+				room_type, adults=pa, children=pc
 			)
 			# demand pricing: when the house fills past a hurdle tier, the
 			# premium applies and the tier's floor holds - decided here, in
@@ -1680,6 +1796,9 @@ def quote(
 		},
 		"currency": prop.get("currency") or default_currency(pack_for(property)),
 		"quote_version": 1,
+		# the party the room nights were priced for: the full room while a
+		# smaller room is free (HR-483), else the party itself
+		"priced_guests": int(pa or 0) + int(pc or 0),
 		# the date rules this stay runs into, so a booking page or an agent
 		# can say why a stay needs two nights or full payment
 		"stay_rules": {k: stay_rules[k] for k in (

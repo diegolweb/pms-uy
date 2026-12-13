@@ -165,7 +165,7 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 	demand), the whole stay under each active rate plan against the plain
 	rate, and what the voucher would do. Each total is a real quote."""
 	assert_property_access(property)
-	from kamra.pricing import quote, small_group_allows_stay, validate_voucher
+	from kamra.pricing import priced_party, quote, small_group_allows_stay, validate_voucher
 	rt = frappe.get_doc("Room Type", room_type)
 	if rt.property != property:
 		frappe.throw(_("That room type is not at this property."))
@@ -173,7 +173,10 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 	if nights < 0:
 		frappe.throw(_("Check-out cannot be before check-in."))
 	small_ok = small_group_allows_stay(rt, check_in_date, check_out_date)
-	night_rows = [explain_night(property, rt, add_days(check_in_date, i), int(adults), int(children),
+	# each night at the party the stay is priced for, as quote() below prices
+	# it: the full room while a smaller room is free (HR-483)
+	pa, pc = priced_party(property, rt, int(adults), int(children), check_in_date, check_out_date)
+	night_rows = [explain_night(property, rt, add_days(check_in_date, i), pa, pc,
 	                            small_ok=small_ok) for i in range(max(nights, 1))]
 
 	def total(rate_plan=None, voucher=None):

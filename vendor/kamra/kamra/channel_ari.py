@@ -20,6 +20,11 @@ the whole snapshot every hour and after every booking:
    takes a rate per occupancy - the quote for that many adults - instead of
    one rate; the adapter says which plans those are
    (`fetch_rate_occupancies`), read at most once an hour.
+4. A room type marked full_price_while_smaller_free (HR-483) sells a party
+   smaller than the full room at the full room's rate, night by night, while
+   a smaller room type that sleeps it can be sold that night
+   (_smaller_free_nights); a change of rooms on such a property moves price
+   too, and a row that moves availability does not wait the batch window.
 
 Adapters opt in by implementing `push_ari_changes(conn, kind, changes)` (see
 kamra.channels); the others keep the hourly whole-snapshot `push_ari`.
@@ -106,7 +111,8 @@ def _plan_night_rate(property: str, room_type: str, rate_plan: str | None, d,
 		adults = cap or base or 2
 	try:
 		q = quote(property, room_type, str(d), str(add_days(d, 1)), adults=int(adults),
-		          children=0, rate_plan=rate_plan or None, check_restrictions=False)
+		          children=0, rate_plan=rate_plan or None, check_restrictions=False,
+		          smaller_room_rule=False)
 		total = Decimal(str(q["room_total"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 	except Exception:
 		return None
@@ -133,15 +139,85 @@ def _with_rate_restrictions(rules: dict | None, extra: dict) -> dict:
 	return out
 
 
-def _occupancy_rates(property: str, m, d, occupancies: list[int]) -> list[dict] | None:
+def _smaller_free_nights(property: str, room_type: str, start, end) -> dict[str, int] | None:
+	"""HR-483, night by night: for a room type marked
+	full_price_while_smaller_free, {"YYYY-MM-DD": the most guests a smaller
+	room type that can be sold that night sleeps - 0 when none can} for each
+	day of [start, end]. A smaller type (pricing.smaller_room_types) can be
+	sold a night when a room of it is left unsold - unsold_by_night without
+	the overbooking allowance, through _sellable_by_night: the count the
+	availability we send never exceeds -, the day does not stop its sale (its
+	seasons' and Channel Restrictions' stop_sell, its Rate Restrictions') and
+	the night has a price. Its minimum stay and closed arrival or departure do
+	not count: in doubt the bigger room keeps its full price, the side that
+	never sells it cheap while a smaller room is free (D-S483-5). None when
+	the room type does not ask for the rule or has no smaller type."""
+	from kamra.channel_manager import _sellable_by_night
+	from kamra.pricing import (
+		day_restrictions,
+		full_occupancy,
+		restriction_rules,
+		smaller_room_types,
+		stay_rules_by_day,
+	)
+	fields = ["name", "full_price_while_smaller_free", "max_total_occupants", "adults_capacity"]
+	rt = frappe.db.get_value("Room Type", room_type, fields, as_dict=True)
+	smaller = smaller_room_types(property, rt) if rt else []
+	if not smaller:
+		return None
+	full = full_occupancy(rt)
+	days = [getdate(add_days(start, i)) for i in range(date_diff(end, start) + 1)]
+	out = {str(d): 0 for d in days}
+	for name in smaller:
+		# a type with no capacity set sleeps any party below the full room
+		sleeps = full_occupancy(frappe.db.get_value("Room Type", name, fields, as_dict=True)) or full - 1
+		# one query each per type and window, never per day
+		left = _sellable_by_night(property, name, start, add_days(end, 1))
+		rules = stay_rules_by_day(property, name, None, start, end)
+		rate_rules = restriction_rules(property, name, None, start, end)
+		for d, unsold in zip(days, left):
+			key = str(d)
+			if unsold <= 0 or sleeps <= out[key]:
+				continue
+			if (rules.get(key) or {}).get("stop_sell") or day_restrictions(rate_rules, d)["stop_sell"]:
+				continue
+			if _plan_night_rate(property, name, None, d) is None:
+				continue
+			out[key] = sleeps
+	return out
+
+
+def _occupancy_rates(property: str, m, d, occupancies: list[int], smaller_free: int | None = None,
+                     full: int = 0) -> list[dict] | None:
 	"""A plan priced per person: [{"occupancy": n, "rate": Decimal}] for each
 	of `occupancies`, the night from `d` quoted for n adults; an occupancy
-	without a price is left out. None when none has one."""
+	without a price is left out. None when none has one.
+
+	HR-483: `smaller_free` is _smaller_free_nights' value for the night and
+	`full` the room type's full occupancy. A party smaller than the full room
+	that a sellable smaller room type sleeps pays the full room's rate - quoted
+	once for the night; if the full room cannot be quoted, the largest party
+	below it that can."""
+	quoted: dict[int, Decimal | None] = {}
+
+	def rate_for(adults: int) -> Decimal | None:
+		if adults not in quoted:
+			quoted[adults] = _plan_night_rate(property, m.room_type, m.rate_plan, d, adults=adults)
+		return quoted[adults]
+
 	rates = []
 	for n in occupancies:
-		rate = _plan_night_rate(property, m.room_type, m.rate_plan, d, adults=int(n))
+		n = int(n)
+		rate = None
+		if smaller_free and full and n < full and n <= smaller_free:
+			for adults in range(full, n, -1):
+				rate = rate_for(adults)
+				if rate is not None:
+					break
+		if rate is None:
+			rate = rate_for(n)
 		if rate is not None:
-			rates.append({"occupancy": int(n), "rate": rate})
+			rates.append({"occupancy": n, "rate": rate})
 	return rates or None
 
 
@@ -180,9 +256,11 @@ def restriction_cells(conn, date_from, date_to,
 	the front desk obey. A day without a price stops sale and carries no
 	rate. A plan in `occupancies` ({external_rate_id: [occupancy, ...]}, the
 	provider's plans priced per person) carries "rates" instead of "rate":
-	[{"occupancy": n, "rate": Decimal}], the quote for n adults."""
+	[{"occupancy": n, "rate": Decimal}], the quote for n adults - the full
+	room's on the nights a smaller room type that sleeps the party can be sold,
+	for a room type that asks for it (HR-483, _smaller_free_nights)."""
 	from kamra.channel_manager import _mappings
-	from kamra.pricing import stay_rules_by_day
+	from kamra.pricing import full_occupancy, stay_rules_by_day
 	window = _clip(date_from, date_to)
 	if not window:
 		return {}
@@ -193,6 +271,8 @@ def restriction_cells(conn, date_from, date_to,
 	uses_rules = bool(frappe.db.exists("Rate Restriction", {"property": conn.property}))
 	from kamra.pricing import day_restrictions, restriction_rules
 	out: dict[str, dict[str, dict]] = {}
+	# HR-483: per room type, once a window - (its nights with a smaller room free, its full occupancy)
+	smaller: dict[str, tuple[dict[str, int] | None, int]] = {}
 	for m in _mappings(conn.name):
 		if not m.external_rate_id:
 			continue
@@ -203,9 +283,18 @@ def restriction_cells(conn, date_from, date_to,
 			if uses_rules else None
 		plan = out.setdefault(str(m.external_rate_id), {})
 		per_person = (occupancies or {}).get(str(m.external_rate_id))
+		if per_person and m.room_type not in smaller:
+			free = _smaller_free_nights(conn.property, m.room_type, start, end)
+			full = full_occupancy(frappe.db.get_value(
+				"Room Type", m.room_type, ["max_total_occupants", "adults_capacity"], as_dict=True) or {}) \
+				if free else 0
+			smaller[m.room_type] = (free, full)
+		free, full = smaller.get(m.room_type, (None, 0))
 		for i in range(days):
 			d = getdate(add_days(start, i))
-			price = (_occupancy_rates(conn.property, m, d, per_person) if per_person
+			price = (_occupancy_rates(conn.property, m, d, per_person,
+			                          smaller_free=free.get(str(d)) if free else None, full=full)
+			         if per_person
 			         else _plan_night_rate(conn.property, m.room_type, m.rate_plan, d))
 			day = rules.get(str(d))
 			if rate_rules is not None:
@@ -462,7 +551,10 @@ def enqueue_ari_change(property: str, date_from=None, date_to=None, kinds: str =
 def _hold(conn, kind: str, rows: list, now: float) -> int:
 	"""Seconds this kind has to wait before a call: a pause (429 or a spent
 	RateLimit header), the local cap of calls per minute, or - restrictions
-	only - the batch window that lets a few edits in a row go together."""
+	only - the batch window that lets a few edits in a row go together. A
+	row that moves availability too (kinds "both": a booking, a block...)
+	does not wait it: the price of a room kept at its full rate while a
+	smaller one is free follows the smaller one's stock (HR-483)."""
 	until = frappe.cache.get_value(_ARI_PAUSE.format(connection=conn.name, kind=kind))
 	if until and float(until) > now:
 		return max(1, math.ceil(float(until) - now))
@@ -471,7 +563,7 @@ def _hold(conn, kind: str, rows: list, now: float) -> int:
 	if len(calls) >= int(conn.ari_calls_per_minute or 10):
 		return max(1, math.ceil(calls[0] + 60 - now))
 	batch = int(conn.ari_batch_seconds or 0)
-	if kind == "restrictions" and batch and not any(r.full for r in rows):
+	if kind == "restrictions" and batch and not any(r.full or r.get("moves_stock") for r in rows):
 		oldest = min((_ts(r.queued_at) for r in rows if r.queued_at), default=now)
 		if now - oldest < batch:
 			return max(1, math.ceil(oldest + batch - now))
@@ -687,6 +779,9 @@ def _flush(conn, rows: list, now: float, result: dict) -> None:
 	connection = conn.name
 	bumped: set = set()
 	sent, failed = {}, []
+	for r in rows:
+		# read before availability goes out: _done turns a "both" row into "restrictions" (HR-483, _hold)
+		r.moves_stock = r.kinds == "both"
 	for kind in KINDS:
 		krows = [r for r in rows if r.get("status") != "Failed" and r.kinds in ("both", kind)]
 		if not krows:
@@ -830,6 +925,17 @@ def _mapping_property(doc) -> str | None:
 	return frappe.db.get_value("Channel Manager Connection", doc.get("connection"), "property")
 
 
+def _rooms_kinds(property: str | None) -> str:
+	"""What a change of rooms (out of order, a block, a group's hold) moves:
+	availability, and price too on a property with a room type kept at its
+	full rate while a smaller one is free - the smaller one's stock decides it
+	(HR-483)."""
+	if property and frappe.db.exists("Room Type", {"property": property, "disabled": 0,
+	                                               "full_price_while_smaller_free": 1}):
+		return "both"
+	return "availability"
+
+
 def _source(doc, method) -> tuple[str, str | None, str | None, str] | None:
 	"""(property, date_from, date_to, kinds) a document's change can move, or
 	None when it moves nothing ARI."""
@@ -860,16 +966,16 @@ def _source(doc, method) -> tuple[str, str | None, str | None, str] | None:
 				doc.housekeeping_status == "Out of Order")
 			if not out_of_order and before.room_type == doc.room_type:
 				return None
-		return doc.property, None, None, "availability"
+		return doc.property, None, None, _rooms_kinds(doc.property)
 	if dt == "Room Block":
 		w = _window(_dates(doc.from_date, before and before.from_date),
 		            _dates(doc.to_date, before and before.to_date))
-		return (doc.property, *w, "availability") if w else None
+		return (doc.property, *w, _rooms_kinds(doc.property)) if w else None
 	if dt == "Channel Room Mapping":
 		return _mapping_property(doc), None, None, "both"
 	if dt == "Group Booking":
 		w = _group_window(doc, method, before)
-		return (doc.property, *w, "availability") if w else None
+		return (doc.property, *w, _rooms_kinds(doc.property)) if w else None
 	return None
 
 

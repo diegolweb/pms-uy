@@ -457,6 +457,8 @@ def test_the_triple_is_priced_for_two_and_three_and_nothing_else_moves(p, tmp_pa
 		"child_price": 100,
 		"extra_adult_price": 100,
 		"single_occupancy_price": 0,
+		# HR-483 (D-HR-151): con «Precio para 2», el precio de 3 mientras quede una Doble libre
+		"full_price_while_smaller_free": 1,
 	}
 	triples = [a.valores for a in pl.acciones if a.doctype == "Season" and a.tipo == "Triple"]
 	assert [(v["season_name"], v["adjustment_type"], v["adjustment_value"], v["priced_by_occupancy"],
@@ -474,8 +476,10 @@ def test_on_a_loaded_kamra_only_the_triple_and_its_seasons_change(p, tmp_path) -
 	pl = plan.planea(_con_precio2(tmp_path, _TRIPLES), cargado)
 	cambios = [(a.doctype, a.tipo, a.valores, a.antes) for a in pl.acciones if a.op != "igual"]
 	assert cambios[0] == ("Room Type", "Triple",
-	                      {"base_price": 602, "base_occupancy": 2, "child_price": 100, "extra_adult_price": 100},
-	                      {"base_price": 702, "base_occupancy": 3, "child_price": 0, "extra_adult_price": 0})
+	                      {"base_price": 602, "base_occupancy": 2, "child_price": 100, "extra_adult_price": 100,
+	                       "full_price_while_smaller_free": 1},
+	                      {"base_price": 702, "base_occupancy": 3, "child_price": 0, "extra_adult_price": 0,
+	                       "full_price_while_smaller_free": None})
 	assert [(d, t, v["adjustment_value"], v["priced_by_occupancy"], v["extra_adult_price"]) for d, t, v, _ in
 	        cambios[1:]] == [("Season", "Triple", 1302, 1, 200), ("Season", "Triple", 1002, 1, 200),
 	                         ("Season", "Triple", 602, 1, 100)]

@@ -1269,6 +1269,8 @@ class Reservation(Document):
 		          check_restrictions=False,
 		          # a platform already sold it: it comes in whatever its price
 		          require_price=self.source != "OTA",
+		          # and at the price it sold it for, whatever rooms are free now
+		          smaller_room_rule=self.source != "OTA",
 		          exclude_reservation=None if self.is_new() else self.name)
 		return quote_stay(pack_for(self.property), q, self)
 

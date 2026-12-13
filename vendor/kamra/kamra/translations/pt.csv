@@ -53,6 +53,7 @@ These dates need a stay of at least {0} nights ({1}).,"Para essas datas, a estad
 Departures are not possible on {0}.,Não é possível encerrar a estadia no dia {0}.
 Arrivals are not possible on {0}.,Não é possível chegar no dia {0}.
 These dates are closed to new bookings.,Essas datas não estão disponíveis para reserva.
+The price of this room changed while you were booking. Go back to the search to see the current price.,O preço deste quarto mudou enquanto você reservava. Volte à busca para ver o preço atual.
 Cannot move reservation from {0} to {1}.,Não é possível passar a reserva de {0} para {1}.
 Invalid status change,Mudança de status inválida
 {0}: returned count must be between 0 and {1}.,{0}: a quantidade devolvida deve estar entre 0 e {1}.

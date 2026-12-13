@@ -438,7 +438,13 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	`held_token`: the status token of the guest's own unpaid booking, which
 	`book` would replace: the room it holds is not sold to anybody else."""
 	from kamra import sold_terms
-	from kamra.pricing import NightWithoutPrice, capacity_overflow, quote, stay_restriction_error
+	from kamra.pricing import (
+		NightWithoutPrice,
+		capacity_overflow,
+		quote,
+		stay_restriction_error,
+		stay_rules_refusal,
+	)
 	from kamra.siu.availability import stays_left
 
 	nights = date_diff(check_out_date, check_in_date)
@@ -492,14 +498,15 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 				for mp in meal_plans:
 					pq = quote(property, rt, check_in_date, check_out_date,
 					           a, c, mp or None, voucher_code=voucher,
-					           pets=int(pets or 0))
+					           pets=int(pets or 0), smaller_room_exclude=mine)
 					plan = {"meal_plan": mp, "amount_after_tax": pq["amount_after_tax"],
 					        **_payment_split(prop, pq["amount_after_tax"],
 					                         pq.get("stay_rules"), nights)}
 					if voucher:
 						plan["list_amount"] = quote(
 							property, rt, check_in_date, check_out_date, a, c,
-							mp or None, pets=int(pets or 0))["amount_after_tax"]
+							mp or None, pets=int(pets or 0),
+							smaller_room_exclude=mine)["amount_after_tax"]
 					if not plans:
 						q = pq
 					plans.append(plan)
@@ -511,32 +518,13 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 					sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
 				row["quote"] = q
 				row["plans"] = plans
-				need = max(int(rules.get("minimum_nights") or 0),
-				           int(prop.get("minimum_nights") or 1))
 				# the stay rules of the dates (seasons and stay restrictions),
 				# the same ones a channel manager is sent
-				season = rules.get("season") if rules.get("minimum_rule") == rules.get("season") else None
-				from frappe.utils import formatdate
-				ci_date, co_date = formatdate(check_in_date), formatdate(check_out_date)
-				if rules.get("stop_sell"):
-					row.update(available=False, reason=frappe._(
-						"These dates are closed to new bookings."))
-				elif rules.get("closed_to_arrival"):
-					row.update(available=False, reason=frappe._(
-						"Arrivals are not possible on {0}.").format(ci_date))
-				elif rules.get("closed_to_departure"):
-					row.update(available=False, reason=frappe._(
-						"Departures are not possible on {0}.").format(co_date))
-				elif nights < need:
-					row.update(available=False, minimum_nights=need, reason=(
-						frappe._("These dates need a stay of at least {0} nights ({1}).").format(need, season)
-						if season else
-						frappe._("These dates need a stay of at least {0} nights.").format(need)))
-				elif rules.get("max_stay") and nights > int(rules["max_stay"]):
-					most = int(rules["max_stay"])
-					row.update(available=False, reason=(
-						frappe._("These dates allow a stay of at most 1 night.") if most == 1 else
-						frappe._("These dates allow a stay of at most {0} nights.").format(most)))
+				refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date)
+				if refused and need:
+					row.update(available=False, minimum_nights=need, reason=refused)
+				elif refused:
+					row.update(available=False, reason=refused)
 			except NightWithoutPrice:
 				# a price set wrong: never offered, as a channel manager closes it
 				frappe.clear_last_message()  # the desk's reason is not for the guest
@@ -964,6 +952,11 @@ def request_guest_laundry(token: str, notes: str = "", express: int = 0):
 TOO_MANY_GUESTS = "The property cannot accommodate the number of people requested."
 
 
+class PriceChanged(frappe.ValidationError):
+	"""The room is priced for another party than the search the guest booked
+	from showed (HR-483: a smaller room was sold or freed meanwhile)."""
+
+
 def _child_ages(child_ages) -> list[int] | None:
 	"""Ages from the request - a list, a JSON list or "3,8,13". None when the
 	caller sent only a children count."""
@@ -1304,7 +1297,7 @@ def book(property: str, room_type: str, check_in_date: str,
          meal_plan: str = "", special_requests: str = "", addons=None,
          voucher_code: str = "", idempotency_key: str = "", pets: int = 0,
          child_ages=None, marketing_consent: int = 0, return_url: str = "", source_tag: str = "",
-         replaces: str = ""):
+         replaces: str = "", seen_priced_guests=None):
 	"""Create a Website booking. `source_tag` is the src / utm_source tag of
 	the booking link the guest came in on, kept on the reservation when the
 	property has booking links on (#560). An existing guest profile is reused when
@@ -1330,6 +1323,11 @@ def book(property: str, room_type: str, check_in_date: str,
 	guest never holds two rooms nor finds their own sold out. With a payment
 	under way it is kept: the same stay answers with that booking, and another
 	stay is booked besides it.
+
+	`seen_priced_guests`: the quote's "priced_guests" of the search the guest
+	booked from (HR-483). When the room would now be priced for another party -
+	a smaller room sold or freed meanwhile -, nothing is booked: PriceChanged,
+	and the page sends the guest back to the search.
 	"""
 	if not guest_name.strip() or not phone.strip():
 		frappe.throw("Name and phone are required.")
@@ -1405,6 +1403,13 @@ def book(property: str, room_type: str, check_in_date: str,
 	except NightWithoutPrice:
 		frappe.clear_last_message()  # the desk's reason is not for the guest
 		frappe.throw(frappe._("These dates are closed to new bookings."))
+	# a retry with a key that already has its booking gets that booking back
+	# (create_booking), whatever the rooms free now
+	from kamra.reservation_state import find_by_idempotency
+	replay = bool(key and find_by_idempotency(property, key))
+	if (seen_priced_guests not in (None, "") and not replay
+			and cint(seen_priced_guests) != q["priced_guests"]):
+		frappe.throw(frappe._("The price of this room changed while you were booking. Go back to the search to see the current price."), exc=PriceChanged)
 	stay_rules = q.get("stay_rules") or {}
 	nights = date_diff(check_out_date, check_in_date)
 	advance_due, policy = _advance_terms(
@@ -1462,6 +1467,13 @@ def book(property: str, room_type: str, check_in_date: str,
 			)
 		finally:
 			frappe.flags.kamra_public_booking = False
+		if seen_priced_guests not in (None, "") and not result.get("idempotent_replay"):
+			# still inside the inventory lock, before anything is committed: a
+			# party priced otherwise now undoes the booking (HR-483)
+			from kamra.pricing import priced_party
+			pa, pc = priced_party(property, rtd, adults, children, check_in_date, check_out_date)
+			if pa + pc != cint(seen_priced_guests):
+				frappe.throw(frappe._("The price of this room changed while you were booking. Go back to the search to see the current price."), exc=PriceChanged)
 		# snapshot the advance owed from the policy in force RIGHT NOW, so a
 		# later change to the property's payment config never re-bills this guest
 		total = float(result["amount_after_tax"] or 0)

@@ -242,7 +242,7 @@ def _tipos(pl: Plan) -> dict[str, str | None]:
 		}
 		# lo que solo se compara: al crear ya es así en Kamra (0 = sin precio para 1 persona), y escribirlo cambiaría
 		# el plan de una planilla sin «Precio para 2»
-		solo_compara = {}
+		solo_compara = {"full_price_while_smaller_free": 0}
 		precios = None
 		if pl.planilla.condiciones.por_habitacion:
 			deseado.update(children_within_base_occupancy=1, child_price=0, extra_adult_price=0)
@@ -253,7 +253,10 @@ def _tipos(pl: Plan) -> dict[str, str | None]:
 			extra = max(0, t.precio_minimo - t.precio2_minimo)
 			deseado.update(base_occupancy=2, base_price=t.precio2_minimo, extra_adult_price=extra, child_price=extra,
 			               children_within_base_occupancy=1, single_occupancy_price=0)
+			# D-HR-151 (HR-483): a 1 o 2 personas, el precio de 3 mientras quede libre un tipo más pequeño (la Doble)
+			deseado["full_price_while_smaller_free"] = 1
 			solo_compara.pop("single_occupancy_price", None)
+			solo_compara.pop("full_price_while_smaller_free", None)
 			precios = (t.precio2_minimo, t.precio_minimo)
 		actual = por_nombre.get(_clave(t.nombre))
 		if actual is None:

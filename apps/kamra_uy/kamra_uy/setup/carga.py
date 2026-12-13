@@ -35,7 +35,7 @@ _CAMPOS = {
 	"Room Type": [
 		"name", "room_type_name", "room_type_code", "base_price", "adults_capacity", "base_occupancy",
 		"children_capacity", "max_total_occupants", "children_within_base_occupancy", "child_price", "extra_adult_price",
-		"single_occupancy_price",
+		"single_occupancy_price", "full_price_while_smaller_free",
 	],
 	"Room": ["name", "room_number", "room_type", "floor", "notes"],
 	"Season": [

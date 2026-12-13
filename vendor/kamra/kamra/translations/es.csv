@@ -298,6 +298,7 @@ No-show charge ({0}),Cargo por no presentación ({0})
 {0}% of stay,{0} % de la estadía
 First Night,primera noche,fee basis
 Full Stay,toda la estadía,fee basis
+Full price while a smaller room is free,Precio completo mientras quede libre una habitación más pequeña
 Complimentary adjustment,Ajuste de cortesía
 Rate correction,Corrección de tarifa
 Bad debt - the company will not pay,Incobrable: la empresa no pagará
@@ -1120,6 +1121,7 @@ These dates need a stay of at least {0} nights ({1}).,"Para estas fechas, la est
 Departures are not possible on {0}.,No se puede terminar la estadía el {0}.
 Arrivals are not possible on {0}.,No se puede llegar el {0}.
 These dates are closed to new bookings.,Estas fechas no están disponibles para reservar.
+The price of this room changed while you were booking. Go back to the search to see the current price.,El precio de esta habitación cambió mientras reservabas. Vuelve a la búsqueda para ver el precio actual.
 Booked by {0} outside the stay rules: {1},Reservada por {0} fuera de las restricciones de estadía: {1}
 maximum stay of 1 night,estadía máxima de 1 noche
 maximum stay of {0} nights,estadía máxima de {0} noches
