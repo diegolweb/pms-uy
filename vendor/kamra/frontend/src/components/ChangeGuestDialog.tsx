@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react"
 import { CheckCircle2, X } from "lucide-react"
 import { call, guestAlert, guestSearch, type GuestAlert, type GuestHit } from "../lib/api"
+import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { useT } from "../lib/i18n"
 import { cn } from "../lib/utils"
@@ -42,6 +43,14 @@ export default function ChangeGuestDialog(props: {
   const [done, setDone] = useState<{ name: string; removed: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Escape closes this dialog alone, never the booking under it: not while it
+  // saves, nor once a field or a choice has been touched
+  const { touched, touchProps } = useTouched()
+  useEscapeLayer(() => {
+    if (busy) return
+    if (done) props.onDone()
+    else if (!touched.current) props.onClose()
+  })
 
   /** any edit takes the summary away: what is shown must be what is saved */
   const edit = () => {
@@ -133,7 +142,7 @@ export default function ChangeGuestDialog(props: {
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={t("Change guest")}>
       <div className="absolute inset-0 bg-black/40" onClick={done ? props.onDone : props.onClose} aria-hidden />
-      <div className="relative w-full max-w-md rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
+      <div {...touchProps} className="relative w-full max-w-md rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
         <header className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold text-zinc-900">{t("Change guest")}</h2>

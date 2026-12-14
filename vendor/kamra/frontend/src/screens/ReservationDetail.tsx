@@ -961,9 +961,6 @@ export default function ReservationDetail({
         )}
       </div>
 
-      {/* the guest's messages on Booking.com / Expedia (Channex), when there are any */}
-      <OtaMessagesCard reservation={name} />
-
       {/* special requests - editable */}
       <Card icon={<FileText className="size-4" />} title={translate("Special requests")}>
         <textarea
@@ -1211,6 +1208,9 @@ export default function ReservationDetail({
           reservation={name}
           version={`${d.status}|${d.guest?.name ?? ""}|${d.guest?.email ?? ""}`}
         />
+        {/* «Start a conversation» and the guest's conversations on Booking.com /
+            Expedia (Channex), when there are any: buttons of this row, not a card */}
+        <OtaMessagesCard reservation={name} />
         <Link
           to={`/grc/${encodeURIComponent(name)}`}
           onClick={onClose}

@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { ArrowRight, BedDouble, Loader2, Search, X } from "lucide-react"
 import { call } from "../lib/api"
+import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
@@ -74,6 +75,12 @@ export default function RoomChangeDialog(props: {
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Escape closes this dialog alone, never the booking under it: not while it
+  // saves, nor once a field or a choice has been touched
+  const { touched, touchProps } = useTouched()
+  useEscapeLayer(() => {
+    if (!busy && !touched.current) props.onClose()
+  })
 
   useEffect(() => {
     call<MovableRoom[]>("kamra.api.movable_rooms", { reservation: props.reservation })
@@ -110,12 +117,6 @@ export default function RoomChangeDialog(props: {
       live = false
     }
   }, [pick, props.reservation, rateMode, agreedRate])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && props.onClose()
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
-  }, [props])
 
   const shown = useMemo(() => {
     const list = (rooms ?? []).filter(
@@ -169,7 +170,7 @@ export default function RoomChangeDialog(props: {
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={t("Change room")}>
       <div className="absolute inset-0 bg-black/40" onClick={props.onClose} aria-hidden />
-      <div className="relative flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
+      <div {...touchProps} className="relative flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
         <header className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold text-zinc-900">{t("Change room")}</h2>

@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom"
 import { call, getCurrentProperty, serverError } from "../lib/api"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
+import { useEscapeLayer } from "../lib/escapeLayer"
 import { Button } from "./ui/button"
 import { Sheet } from "./ui/sheet"
 
@@ -61,6 +62,12 @@ export default function StartConversationDialog(props: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [sentTo, setSentTo] = useState<string | null>(null)
+  // Escape closes this dialog alone, never the booking (or profile) under it,
+  // and not while it holds an unsent message or is sending (Cancel still
+  // closes it); once sent («Sent to …»), it closes
+  useEscapeLayer(() => {
+    if (!busy && (sentTo || !text.trim())) props.onClose()
+  }, props.open)
 
   useEffect(() => {
     if (!props.open) return

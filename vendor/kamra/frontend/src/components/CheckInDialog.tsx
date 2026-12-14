@@ -12,6 +12,7 @@ import {
   Wifi,
 } from "lucide-react"
 import { amendStayPreview, call, type InvoiceCurrency, type RepricePreview, type TaxResidence } from "../lib/api"
+import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { fmtMoney, sellsAlcohol } from "../lib/money"
@@ -442,6 +443,14 @@ export default function CheckInDialog(props: {
   const [keyMessage, setKeyMessage] = useState<string | null>(null)
   // an early arrival's new price, from the server's own preview
   const [early, setEarly] = useState<RepricePreview | null>(null)
+  // Escape closes this dialog alone, never the booking under it: not while it
+  // saves, nor once the desk has touched a step; once checked in, it is Done
+  const { touched, touchProps } = useTouched()
+  useEscapeLayer(() => {
+    if (busy) return
+    if (finished) props.onDone()
+    else if (!touched.current) props.onClose()
+  })
 
   // the last answer of the server: what differs from it, the desk typed
   const seen = useRef<Flow | null>(null)
@@ -904,6 +913,7 @@ export default function CheckInDialog(props: {
         />
       }
     >
+      <div className="contents" {...touchProps}>
       {!flow && !error && (
         <p className="flex items-center gap-2 text-sm text-zinc-500">
           <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -1691,6 +1701,7 @@ export default function CheckInDialog(props: {
           }}
         />
       )}
+      </div>
     </Sheet>
   )
 }

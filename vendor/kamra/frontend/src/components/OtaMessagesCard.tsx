@@ -6,9 +6,10 @@ import { useAuth } from "../lib/auth"
 import { cn } from "../lib/utils"
 import { t as translate, uiDateLocale, useUILanguage } from "../lib/i18n"
 import StartConversationDialog from "./StartConversationDialog"
+import { Button } from "./ui/button"
 
 /* The OTA guest messages (Booking.com, Expedia, Airbnb through Channex):
-   the box on a reservation, and the helpers the inbox screen shares. */
+   the buttons on a reservation, and the helpers the inbox screen shares. */
 
 export interface OtaThread {
   thread: string
@@ -97,9 +98,11 @@ interface ReservationThread {
   last_at: string | null
 }
 
-/** On a reservation: its OTA conversations, if it has any (only for whoever
-    may answer them), and «Start a conversation» (HR-430) for whoever may
-    answer the platform's messages or WhatsApp's. */
+/** On a reservation, in its bottom row of actions (not a card of its own):
+    «Start a conversation» (HR-430) for whoever may answer the platform's
+    messages or WhatsApp's, then one «Messages from {platform}» per OTA
+    conversation it has, if any (only for whoever may answer them), with the
+    red dot while it waits for an answer and its state as the button's title. */
 export default function OtaMessagesCard({ reservation }: { reservation: string }) {
   useUILanguage()
   const property = getCurrentProperty()
@@ -122,37 +125,37 @@ export default function OtaMessagesCard({ reservation }: { reservation: string }
 
   if (!mayStart) return null
   return (
-    <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-4" data-testid="ota-messages">
-      {mayAnswer &&
-        rows.map((r) => (
-          <div key={r.thread}>
-            <h3 className="text-sm font-semibold text-zinc-800">
-              {translate("Messages from {platform}", { platform: r.platform })}
-            </h3>
-            <p className="mt-1 flex items-center text-sm text-zinc-600">
-              {r.unanswered && <UnansweredDot />}
-              {r.unanswered
-                ? translate("Unanswered · the latest, {ago}", { ago: whenLabel(r.last_at) })
-                : translate("Answered · the latest, {ago}", { ago: whenLabel(r.last_at) })}
-            </p>
-            <Link
-              to={`/ota-messages?thread=${encodeURIComponent(r.thread)}`}
-              className="mt-3 inline-flex rounded-lg bg-brand-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-brand-700"
-            >
-              {translate("Open the conversation")}
-            </Link>
-          </div>
-        ))}
-      <button
-        type="button"
+    <>
+      <Button
+        variant="outline"
+        className="whitespace-nowrap"
         onClick={() => setStarting(true)}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-sm font-semibold text-zinc-800 hover:bg-zinc-100"
         data-testid="start-conversation-open"
       >
         <MessageSquarePlus className="size-4" aria-hidden />
         {translate("Start a conversation")}
-      </button>
+      </Button>
+      {mayAnswer &&
+        rows.map((r) => {
+          const heading = translate("Messages from {platform}", { platform: r.platform })
+          const state = r.unanswered
+            ? translate("Unanswered · the latest, {ago}", { ago: whenLabel(r.last_at) })
+            : translate("Answered · the latest, {ago}", { ago: whenLabel(r.last_at) })
+          return (
+            <Link
+              key={r.thread}
+              to={`/ota-messages?thread=${encodeURIComponent(r.thread)}`}
+              title={state}
+              aria-label={`${heading} · ${state}`}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-400"
+              data-testid="ota-thread-open"
+            >
+              {r.unanswered && <UnansweredDot />}
+              {heading}
+            </Link>
+          )
+        })}
       <StartConversationDialog reservation={reservation} open={starting} onClose={() => setStarting(false)} />
-    </div>
+    </>
   )
 }

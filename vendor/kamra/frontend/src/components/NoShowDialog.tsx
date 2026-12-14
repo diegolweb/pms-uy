@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react"
 import { X } from "lucide-react"
 import { call } from "../lib/api"
+import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { fmtMoney, useLocale } from "../lib/money"
 import { serverError } from "../lib/resource"
@@ -104,11 +105,17 @@ export default function NoShowDialog(props: {
         : t("No fee: the property's no-show policy charges nothing.")
 
   const close = credit > 0 ? props.onDone : props.onClose
+  // Escape closes this dialog alone, never the booking under it: not while it
+  // saves, nor once a field or a choice has been touched
+  const { touched, touchProps } = useTouched()
+  useEscapeLayer(() => {
+    if (!busy && !touched.current) close()
+  })
 
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={t("Mark no-show")}>
       <div className="absolute inset-0 bg-black/40" onClick={close} aria-hidden />
-      <div className="relative w-full max-w-md rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
+      <div {...touchProps} className="relative w-full max-w-md rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
         <header className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold text-zinc-900">

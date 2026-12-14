@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { Delete, X } from "lucide-react"
 import { cn } from "../lib/utils"
+import { useEscapeLayer } from "../lib/escapeLayer"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "./ui/button"
 
@@ -66,11 +67,14 @@ export function PinPad({
       if (e.key >= "0" && e.key <= "9") push(e.key)
       else if (e.key === "Backspace") setPin((p) => p.slice(0, -1))
       else if (e.key === "Enter") void submit()
-      else if (e.key === "Escape") onClose?.()
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [open, push, submit, onClose])
+
+  // Escape closes the pad alone, never the dialog (check-out, no-show, Caja)
+  // or the booking under it; once closed, Escape is that dialog's again
+  useEscapeLayer(() => onClose?.(), open)
 
   if (!open) return null
 

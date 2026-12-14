@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Check, ExternalLink, Lightbulb, Loader2, Printer, TriangleAlert } from "lucide-react"
 import { call, newIdempotencyKey } from "../lib/api"
+import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { MAX_LINES, allocate, isCash, splitProblem, splitTotals, type PayLine } from "../lib/splitPayment"
 import { checkOutWithCredit } from "./CreditCheckout"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -330,6 +331,7 @@ export default function CheckOutDialog(props: {
   const [skipped, setSkipped] = useState<Record<string, boolean>>({})
   const [ticked, setTicked] = useState<Record<string, boolean>>({})
   const shown = useRef(new Set<StepKey>())
+  const { touched, touchProps } = useTouched()
 
   const load = useCallback(async () => {
     try {
@@ -470,6 +472,7 @@ export default function CheckOutDialog(props: {
       const k = e.key.toLowerCase()
       if (k === "a") {
         e.preventDefault()
+        touched.current = true
         setTicked((p) => {
           const next = { ...p }
           for (const s of guestSteps) if (s.step_key) next[s.step_key] = true
@@ -482,6 +485,7 @@ export default function CheckOutDialog(props: {
         e.preventDefault()
         const key = guestSteps[n - 1]?.step_key
         if (!key) return
+        touched.current = true
         setTicked((p) => ({ ...p, [key]: !p[key] }))
       }
     }
@@ -718,6 +722,11 @@ export default function CheckOutDialog(props: {
   }
 
   const close = checkedOut ? () => void finishCheckout() : props.onClose
+  // Escape closes this dialog alone, never the booking under it: not while it
+  // saves, nor once the desk has touched it; once checked out, it closes
+  useEscapeLayer(() => {
+    if (!busy && (checkedOut || !touched.current)) close()
+  })
   const r = ctx?.reservation
 
   // ---- footer: what Continue means on each step ----------------------
@@ -789,6 +798,7 @@ export default function CheckOutDialog(props: {
       onClose={close}
       footer={footer}
     >
+      <div className="contents" {...touchProps}>
       {!ctx && !loadError && (
         <p className="flex items-center gap-2 text-sm text-zinc-500">
           <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -1632,6 +1642,7 @@ export default function CheckOutDialog(props: {
           )}
         </div>
       )}
+      </div>
     </Sheet>
   )
 }
