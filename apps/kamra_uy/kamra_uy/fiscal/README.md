@@ -3,19 +3,32 @@
 Kamra pide a core (`services/core`, HR-25 y HR-26) el IVA de cada línea y el CFE ante la DGI. Este paquete es el
 módulo de Frappe «Fiscal» de kamra_uy (sus doctypes viven en `doctype/`).
 
-## Cuándo pasa qué (D-HR-32: la factura sale en el CHECK-IN, por la estancia entera)
+## Cuándo pasa qué (D-HR-153: la factura sale de CAJA MAYOR, cuando el dueño pulsa «Generar factura»)
 
-| Momento en Kamra | Gancho (hooks.py) | Qué hace |
-|---|---|---|
-| Cobro antes del check-in: la seña o el total (`Folio.on_update`, línea `Advance`) | ninguno de este paquete (el recibo: `kamra_uy.receipts`) | **Ningún CFE** (HR-125, abajo). |
-| Check-in (`Reservation.validate`, con el huésped en casa) | `events.on_reservation_validate` | `determineIva` de cada noche con el país de residencia, el documento y si su copia está archivada; deja la tasa en `night_rates` (lo que Kamra cobra). Core caído: el de las reglas de Kamra (HR-458), sin parar el check-in; la tarea «Check-in» lo vuelve a preguntar. |
-| Check-in (`on_update`, el estado pasa a Checked In) | `events.on_reservation_update` | Tarea «Check-in» en UY CFE + cola tras el commit → CFE de la estancia, línea a línea. |
-| Cierre de la cuenta (`Folio.on_update` → Closed) | `events.on_folio_update` | Tarea «Close»: lo de todas las cuentas cerradas de la reserva contra lo ya facturado → CFE de ajuste (prolongación) o nota de crédito (salida anticipada, descuento, IVA corregido). Con el huésped en casa (factura intermedia) solo añade. |
-| Anular la factura (`Cancelled Invoice.after_insert`) | `events.on_invoice_cancelled` | Tarea «Void»: nota de crédito de lo que deja de estar facturado; al volver a cerrar, la tarea «Close» factura la cuenta corregida. |
-| Deshacer el check-in (Checked In → Confirmed, Cancelled o No Show) | `events.on_reservation_update` | Tarea «Void»: nota de crédito. |
-| Se corrige la residencia o el documento del huésped en casa | `events.on_guest_update` | El IVA de las noches que faltan; el CFE se corrige al cerrar. |
-| Cada 5 minutos | `sync.sweep` (scheduler_events) | Reintenta lo pendiente y pregunta a core (`getCfe`) por los CFE en cola o en contingencia sin aviso en 10 minutos. |
-| Core avisa `cfe.updated` | `webhook.core_event` | Serie, número, CAE, QR, estado en la DGI o contingencia en UY CFE. |
+Desde D-HR-153 (13-12-2026, cambia D-HR-32) **ningún CFE sale solo**. La factura y su nota de crédito salen del
+movimiento de Caja Mayor (`kamra_uy.caja.factura`, HR-485), con el importe puesto a mano y en la moneda del movimiento.
+El camino de la reserva sigue entero en el código, tras un interruptor único: `model.AUTO_CFE = False`. Volver atrás
+es ponerlo a `True`, y entonces vale la columna de la derecha (D-HR-32: la factura en el check-in, por la estancia).
+
+| Momento en Kamra | Gancho (hooks.py) | Qué hace (`AUTO_CFE = False`, D-HR-153) | Con `AUTO_CFE = True` (D-HR-32) |
+|---|---|---|---|
+| Cobro antes del check-in: la seña o el total (`Folio.on_update`, línea `Advance`) | ninguno de este paquete (el recibo: `kamra_uy.receipts`) | **Ningún CFE** (HR-125, abajo). | Igual. |
+| Check-in (`Reservation.validate`, con el huésped en casa) | `events.on_reservation_validate` | `determineIva` de cada noche con el país de residencia, el documento y si su copia está archivada; deja la tasa en `night_rates` (lo que Kamra cobra, D-HR-47). Core caído: el de las reglas de Kamra (HR-458), sin parar el check-in. **No cambia con D-HR-153.** | Igual, y la tarea «Check-in» lo vuelve a preguntar. |
+| La moneda de la factura en el check-in (HR-316) | `api.invoice_currency` (kamra.localization) | `None`: Kamra no enseña el paso; la moneda es la del movimiento. | Dólares o pesos, a elegir. |
+| Check-in (`on_update`, el estado pasa a Checked In) | `events.on_reservation_update` | **Ningún CFE ni tarea.** Lo cargado antes de llegar (noches y extras) a otra tasa se corrige en el momento (`connector.correct_stay_tax`): la cuenta cobra el IVA del check-in. Lo que core no contestó en el check-in no se le vuelve a preguntar (queda la regla de Kamra). | Tarea «Check-in» en UY CFE + cola tras el commit → CFE de la estancia, línea a línea. |
+| Cierre de la cuenta (`Folio.on_update` → Closed) | `events.on_folio_update` | **Nada** (`connector.queue_task` no deja tarea). | Tarea «Close»: lo de todas las cuentas cerradas de la reserva contra lo ya facturado → CFE de ajuste o nota de crédito. |
+| Anular la factura de Kamra (`Cancelled Invoice.after_insert`) | `events.on_invoice_cancelled` | **Nada.** | Tarea «Void»: nota de crédito de lo que deja de estar facturado. |
+| Deshacer el check-in (Checked In → Confirmed, Cancelled o No Show) | `events.on_reservation_update` | **Nada.** | Tarea «Void»: nota de crédito. |
+| La seña perdida (cancelada fuera de plazo o no-show) | `forfeit.on_*` y `forfeit.sweep` | **Nada**: `forfeit.queue` no deja tarea, y `process` y `sweep` no emiten (lo que quedara «Queued», queda). | e-Ticket de lo retenido (HR-347, abajo). |
+| Se corrige la residencia o el documento del huésped en casa | `events.on_guest_update` | El IVA de las noches y de los extras ya cargados (lo que Kamra cobra; `correct_stay_tax`), sin tarea. | Y el CFE se corrige (tarea «Document»). |
+| «Generar factura» y «Nota de crédito» en Caja Mayor | `kamra_uy.caja.factura` (HR-485) | El CFE del movimiento, en el momento. | Igual. |
+| Cada 5 minutos | `sync.sweep` (scheduler_events) | Reintenta lo pendiente de Caja Mayor (filas con `movement`) y pregunta a core (`getCfe`) por los CFE en cola o en contingencia sin aviso en 10 minutos. | Y lo pendiente de las reservas. |
+| Core avisa `cfe.updated` | `webhook.core_event` | Serie, número, CAE, QR, estado en la DGI o contingencia en UY CFE. | Igual. |
+
+**Lo que el camino viejo dejó preparado y nunca emitió** (C1 de D-HR-153: se retira): `retiro.listar()` lo enseña
+(filas de reserva «Pending», o «Sent» con core en `queued`/`contingency`) y `retiro.retirar(names, reason)` lo retira en
+core (`discard`, HR-488) y lo deja «Not needed» con el motivo. Nunca una emitida ni una registrada a mano. Lo corre el
+hub con `bench execute` en el despliegue, tras enseñarle la lista al fundador (docstring de `retiro.py`).
 
 La conciliación (`model.reconcile`) es la misma para todo: lo que debería estar facturado (la estancia o las cuentas
 cerradas) contra lo que cubren los CFE menos sus notas de crédito, tasa a tasa. Las notas de crédito salen antes que el

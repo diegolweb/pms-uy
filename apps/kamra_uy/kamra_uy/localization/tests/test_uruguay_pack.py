@@ -79,8 +79,11 @@ class TestUruguayResolves(IntegrationTestCase):
 				standard = next(f["options"] for f in json.loads(path.read_text())["fields"]
 				                if f["fieldname"] == fieldname).split("\n")
 				options = frappe.get_meta(doctype).get_field(fieldname).options.split("\n")
-				# la lista ENTERA: si Kamra suma o quita un modo, la guarda falla hasta alinear el fixture
-				self.assertEqual(options, standard + ["Tarjeta local", "Tarjeta extranjera"])
+				# la lista ENTERA: si Kamra suma o quita un modo, la guarda falla hasta alinear el fixture. HR-490: la
+				# línea del folio suma «Other», modo de núcleo de Kamra (CORE_PAYMENT_MODES) que su Select no trae y con
+				# el que Caja Mayor salda el folio (kamra_uy/caja/saldo.py)
+				extra = ["Other"] if doctype == "Folio Payment" else []
+				self.assertEqual(options, standard + extra + ["Tarjeta local", "Tarjeta extranjera"])
 
 
 class TestUruguayPack(AuditTestCase):

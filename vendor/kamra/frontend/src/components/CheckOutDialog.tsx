@@ -6,7 +6,7 @@ import { checkOutWithCredit } from "./CreditCheckout"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
-import { useLocale, fmtAmount, sellsAlcohol } from "../lib/money"
+import { useLocale, fmtAmount, sellsAlcohol, locale, type Locale } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { Button } from "./ui/button"
@@ -347,8 +347,20 @@ export default function CheckOutDialog(props: {
   }, [props.reservation])
 
   useEffect(() => {
-    void load()
-  }, [load])
+    void (async () => {
+      // the country pack settles first what it collected outside Kamra (Uruguay:
+      // Caja Mayor), so the bill below already shows it; a failure is shown and
+      // the check-out goes on as always
+      if ((locale() as Locale & { caja_settles?: boolean }).caja_settles) {
+        try {
+          await call("kamra_uy.caja.saldo.settle_for_checkout", { reservation: props.reservation })
+        } catch (e) {
+          setError(serverError(e))
+        }
+      }
+      await load()
+    })()
+  }, [load, props.reservation])
 
   // sensible defaults once the context arrives
   useEffect(() => {

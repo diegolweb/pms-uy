@@ -174,6 +174,8 @@ def locale(prop_doc) -> dict:
 		"tax_label": "IVA",
 		"tax_id_label": "RUT",
 		"tax_rates": tax_rate_options(prop_doc.get("name")),
+		# HR-490: el diálogo de check-out de Kamra pide primero a Caja Mayor que salde el folio (kamra_uy.caja.saldo)
+		"caja_settles": True,
 	}
 
 

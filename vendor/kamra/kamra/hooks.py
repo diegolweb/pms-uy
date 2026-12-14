@@ -534,6 +534,11 @@ override_whitelisted_methods = {
 # description, is_alcohol, rate (Kamra's), folio, reservation and posting_date,
 # and returns the rate the line carries.
 # kamra_charge_tax_rate = ["acme_kamra.tax.charge_rate"]
+# An app that settles a stay's account its own way before the automatic
+# check-out (kamra.auto_stay, auto_check_out on): each is called with the
+# reservation's name inside that stay's savepoint, right before check_out; if
+# the check-out is refused, what it posted is rolled back with it.
+# kamra_before_auto_check_out = ["acme_kamra.cash.settle_before_check_out"]
 # kamra_door_lock_adapters = {"acme": "acme_kamra.locks.AcmeAdapter"}
 kamra_door_lock_adapters = {"manual": "kamra.door_lock.ManualAdapter"}
 

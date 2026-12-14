@@ -2,3 +2,4 @@ Kamra UY
 Fiscal
 Receipts
 Conserje
+Caja

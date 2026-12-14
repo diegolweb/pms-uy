@@ -41,11 +41,16 @@ OFFER = {
 
 
 class TestTheOffer(AuditTestCase):
-	def test_a_pack_without_it_offers_nothing_and_takes_no_pick(self):
+	def test_a_pack_without_it_offers_nothing_and_ignores_a_pick(self):
 		self.assertIsNone(loc.invoice_currency(generic, "RES-X"))
 		doc = frappe._dict(name="RES-X")
-		with self.assertRaises(frappe.ValidationError):
-			loc.set_invoice_currency(generic, doc, "USD")
+		# a desk screen opened before the offer went away still sends one: it is
+		# ignored, never a refused check-in
+		loc.set_invoice_currency(generic, doc, "USD")
+		pack = MagicMock(spec=["invoice_currency", "set_invoice_currency"])
+		pack.invoice_currency.return_value = None
+		loc.set_invoice_currency(pack, doc, "EUR")
+		pack.set_invoice_currency.assert_not_called()
 
 	def test_what_the_pack_offers_is_what_the_desk_sees(self):
 		pack = MagicMock(spec=["invoice_currency"])

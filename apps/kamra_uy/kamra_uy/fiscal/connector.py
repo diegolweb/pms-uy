@@ -596,7 +596,10 @@ def document_changed(reservation: str, reason: str = texts.REASON_DOCUMENT) -> N
 	crédito y la factura que toca, sin esperar a la salida; si no, «Not needed». También repite el IVA que core no pudo
 	dar al cambiar la estancia (events.on_reservation_update). Se crea siempre, también con la del check-in «Pending»: puede estar calculándose ya con
 	los datos de antes. Lo que core rechazó (parado, «Needs attention») no está facturado: se retira y lo rehace la
-	tarea."""
+	tarea. Con la factura automática apagada (D-HR-153), sin tarea: solo lo de la cuenta (correct_stay_tax)."""
+	if not model.AUTO_CFE:
+		correct_stay_tax(frappe.get_doc("Reservation", reservation), reason)
+		return
 	if not _rows(reservation, kind="Reconcile", purpose=["in", list(STAY_TASKS)]):
 		return  # sin check-in en el conector (una estancia de antes): su factura no es de aquí
 	for row in _rows(reservation, status="Needs attention", kind=["in", ["Reconcile", "Original"]],
@@ -607,12 +610,31 @@ def document_changed(reservation: str, reason: str = texts.REASON_DOCUMENT) -> N
 
 
 # ── tareas y CFE ─────────────────────────────────────────────────────────────────────────────────────────────────
+def correct_stay_tax(res, reason: str | None = None) -> None:
+	"""Con la factura automática apagada (D-HR-153, HR-486): lo que la tarea de la estancia hacía en la cuenta, sin la
+	tarea ni el CFE. Las noches y los extras cargados (también antes de llegar, R-4 y HR-448d) a otra tasa que la que
+	lleva ahora la reserva se corrigen: la cuenta cobra el IVA que el check-in decidió por el documento (D-HR-47). Sin
+	repreguntar a core lo que no contestó en el check-in: queda la tasa de las reglas de Kamra (HR-458)."""
+	from kamra.folio import correct_night_tax
+
+	if res.status != "Checked In":
+		return
+	correct_night_tax(res)
+	correct_extra_tax(res, (reason or "").strip() or texts.REASON_STAY)
+
+
 def _guest_folio(reservation: str) -> str | None:
 	return frappe.db.get_value("Folio", {"reservation": reservation, "folio_type": "Guest"}, order_by="creation desc")
 
 
 def queue_task(res, purpose: str, folio: str | None = None, reason: str | None = None) -> str | None:
 	if not is_uruguay(res.property):
+		return None
+	if not model.AUTO_CFE:
+		# D-HR-153: la factura sale de Caja Mayor; ninguna tarea ni CFE. Lo que las de la estancia («Check-in»,
+		# «Document») hacían en la cuenta sigue, en el momento (HR-486)
+		if purpose in STAY_TASKS:
+			correct_stay_tax(res, reason)
 		return None
 	# la moneda de la factura (HR-316): la que eligió recepción en este check-in (kamra.api.check_in la deja en
 	# res.flags, api.set_invoice_currency) o la propuesta; las demás tareas siguen con la del check-in

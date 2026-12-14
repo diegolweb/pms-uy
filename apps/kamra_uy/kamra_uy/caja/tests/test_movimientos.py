@@ -1,0 +1,240 @@
+"""Caja Mayor, el registro (HR-484; kickoff D-SC-3, 8, 9): contra la base del banco. (1) uno por reserva también con
+dos clics a la vez; (2) qué se borra; (3) quién cambia qué con factura viva, y el conserje fuera; (4) el listado: rango,
+totales por moneda y búsqueda; (5) la exportación = las filas del listado; (6) Caja Mayor no es de recepción.
+
+La factura la pone aquí la prueba en los campos `invoice_*`, como hará la sincronización de HR-485."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+
+import frappe
+from frappe.utils import add_days
+from openpyxl import load_workbook
+
+from kamra.tests.audit_fixtures import AuditTestCase, d, ensure_user, make_guest, make_reservation, make_room_type
+from kamra_uy.caja import api, rules
+from kamra_uy.payments.tests.fixtures import make_uy_property
+
+PROP = "UT UY Caja"
+PROP_2 = "UT UY Caja Dos"
+ADMIN_USER = "caja-admin-ut@example.com"
+DESK_USER = "caja-recepcion-ut@example.com"
+AGENT_USER = "caja-conserje-ut@example.com"
+
+
+class TestMovimientos(AuditTestCase):
+	properties = (PROP, PROP_2)
+
+	def setUp(self):
+		super().setUp()
+		make_uy_property(PROP)
+		self.rt = make_room_type(PROP, "UYJ")
+		ensure_user(ADMIN_USER, ["Hotel Admin"])
+		ensure_user(DESK_USER, ["Front Desk"])
+		ensure_user(AGENT_USER, ["Front Desk", "Kamra Agent"])
+		self.n = 0
+
+	def booking(self) -> str:
+		self.n += 1
+		guest = make_guest(f"UT Caja {self.n}")
+		return make_reservation(PROP, self.rt, d(3 * self.n), d(3 * self.n + 2), status="Confirmed", guest=guest).name
+
+	def save(self, user: str, confirm: bool = False, **values) -> dict:
+		frappe.set_user(user)
+		try:
+			return api.save_movement(json.dumps(values), confirm_mismatch=confirm)
+		finally:
+			frappe.set_user("Administrator")
+
+	def of_reservation(self, res: str, user: str = DESK_USER, **values) -> dict:
+		return self.save(user, reservation=res, amount="350.00", currency="USD", payment_method="Tarjeta",
+		                 resident="Sí", **values)
+
+	def manual(self, **values) -> dict:
+		body = {"amount": "100.00", "currency": "UYU", "payment_method": "Efectivo", "description": "UT manual",
+		        "property": PROP, **values}
+		return self.save(ADMIN_USER, **body)
+
+	def invoiced(self, name: str, amount: float = 350, currency: str = "USD", resident: str = "Sí") -> None:
+		"""Una factura viva, como la deja HR-485 al sincronizar desde su UY CFE."""
+		cfe = frappe.get_doc({"doctype": "UY CFE", "kind": "Original", "status": "Sent", "property": PROP,
+		                      "serie": "A", "number": "4711"}).insert(ignore_permissions=True).name
+		frappe.db.set_value(rules.DOCTYPE, name, {
+			"invoice_cfe": cfe, "invoice_state": "issued", "invoice_serie": "A", "invoice_number": "4711",
+			"invoice_amount": amount, "invoice_currency": currency, "invoice_resident": resident, "had_invoice": 1})
+
+	def as_user(self, user: str, fn, *args, **kwargs):
+		frappe.set_user(user)
+		try:
+			return fn(*args, **kwargs)
+		finally:
+			frappe.set_user("Administrator")
+
+	# --- (1) dos clics a la vez: una fila, el mismo número ------------------------------------------------------
+
+	def test_two_concurrent_saves_of_one_reservation_leave_one_movement_and_the_same_name(self):
+		# el segundo clic llega sin `name` (su pantalla no vio el primero): su INSERT choca con el índice único y
+		# devuelve el del primero, sin pisarlo. Con dos conexiones de verdad, lo midió una vez el carril (FIN-HR-484).
+		res = self.booking()
+		first = self.of_reservation(res, description="el primer clic")
+		before = list(frappe.local.message_log)
+		second = self.of_reservation(res, description="el segundo clic")
+		self.assertEqual(second["name"], first["name"])
+		self.assertEqual(frappe.db.count(rules.DOCTYPE, {"reservation": res}), 1)
+		self.assertEqual(second["description"], "el primer clic")
+		self.assertEqual(frappe.local.message_log, before)  # ni el «must be unique» de Frappe
+
+	# --- (2) borrar ---------------------------------------------------------------------------------------------
+
+	def test_delete_reservation_movement_is_409_manual_without_invoice_goes_and_with_one_is_409(self):
+		of_res = self.of_reservation(self.booking())
+		with self.assertRaises(rules.CajaConflict):
+			self.as_user(ADMIN_USER, api.delete_movement, of_res["name"])
+		plain = self.manual()
+		self.assertTrue(plain["can_delete"])
+		self.assertEqual(self.as_user(ADMIN_USER, api.delete_movement, plain["name"]), {"ok": True})
+		self.assertFalse(frappe.db.exists(rules.DOCTYPE, plain["name"]))
+		billed = self.manual()
+		self.invoiced(billed["name"], amount=100, currency="UYU", resident="")
+		with self.assertRaises(rules.CajaConflict):
+			self.as_user(ADMIN_USER, api.delete_movement, billed["name"])
+		with self.assertRaises(rules.CajaConflict):  # on_trash, por cualquier camino
+			frappe.delete_doc(rules.DOCTYPE, billed["name"], ignore_permissions=True)
+
+	def test_a_deleted_manual_number_is_never_given_again(self):
+		# L39-2: Frappe hace retroceder la serie al borrar el último; el recibo impreso del borrado no puede acabar con
+		# el número de otro movimiento
+		first = self.manual()["name"]
+		self.as_user(ADMIN_USER, api.delete_movement, first)
+		second = self.manual()["name"]
+		self.assertNotEqual(second, first)
+		self.assertEqual(int(second.rsplit("-", 1)[1]), int(first.rsplit("-", 1)[1]) + 1)
+
+	# --- (3) con factura viva -----------------------------------------------------------------------------------
+
+	def test_with_a_live_invoice_desk_is_403_admin_gets_the_mismatch_409_and_the_agent_never_enters(self):
+		res = self.booking()
+		mov = self.of_reservation(res)
+		name = mov["name"]
+		# sin factura, recepción cambia el de su reserva
+		self.assertEqual(self.of_reservation(res, name=name, reference="VOUCHER-1")["reference"], "VOUCHER-1")
+		self.invoiced(name)
+		with self.assertRaises(frappe.PermissionError):
+			self.of_reservation(res, name=name, description="otra cosa")
+		# ADMIN: el monto sin confirmar, 409 invoice_mismatch; confirmado, guardado con la bandera
+		frappe.local.response.pop("code", None)
+		with self.assertRaises(rules.InvoiceMismatch):
+			self.save(ADMIN_USER, name=name, amount="300.00")
+		self.assertEqual(frappe.local.response.get("code"), "invoice_mismatch")
+		self.assertEqual(frappe.db.get_value(rules.DOCTYPE, name, "amount"), 350)
+		saved = self.save(ADMIN_USER, confirm=True, name=name, amount="300.00")
+		self.assertEqual((saved["amount"], saved["invoice_mismatch"]), ("300.00", True))
+		# vuelve al monto de la factura: la bandera se apaga sola
+		self.assertFalse(self.save(ADMIN_USER, name=name, amount="350.00")["invoice_mismatch"])
+		# un campo que la factura no fija: sin aviso
+		self.assertEqual(self.save(ADMIN_USER, name=name, description="Reserva corregida")["description"],
+		                 "Reserva corregida")
+		# el conserje, nunca (también con el papel de recepción)
+		with self.assertRaises(frappe.PermissionError):
+			self.as_user(AGENT_USER, api.movement_for_reservation, res)
+
+	def test_movement_for_reservation_gives_the_movement_or_null_and_the_defaults(self):
+		res = self.booking()
+		out = self.as_user(DESK_USER, api.movement_for_reservation, res)
+		self.assertIsNone(out["movement"])
+		self.assertEqual((out["defaults"]["reservation"], out["defaults"]["property"],
+		                  out["defaults"]["description"]), (res, PROP, f"Reserva {res}"))
+		mov = self.of_reservation(res)
+		again = self.as_user(DESK_USER, api.movement_for_reservation, res)
+		self.assertEqual(again["movement"]["name"], mov["name"])
+		self.assertIsNone(again["movement"]["invoice"])
+
+	# --- (4) el listado -----------------------------------------------------------------------------------------
+
+	def test_list_totals_by_currency_over_the_range_and_q_finds_by_reference_and_invoice_number(self):
+		day = d(0)
+		uyu = [self.manual(amount=a, movement_date=day, reference=f"UT-REF-{i}") for i, a in
+		       enumerate(("100.50", "200.25", "-50.00"))]
+		usd = [self.manual(amount=a, currency="USD", movement_date=day) for a in ("80.00", "19.99")]
+		outside = self.manual(amount="999.00", movement_date=add_days(day, -30))
+		self.invoiced(usd[1]["name"], amount=19.99, currency="USD", resident="")
+		out = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day)
+		names = [r["name"] for r in out["rows"]]
+		self.assertEqual(sorted(names), sorted(m["name"] for m in uyu + usd))
+		self.assertNotIn(outside["name"], names)
+		self.assertEqual(out["totals"], {"UYU": "250.75", "USD": "99.99"})
+		self.assertEqual((out["count"], out["date_from"], out["date_to"]), (5, day, day))
+		self.assertEqual((out["rows"][0]["reference_amounts"], out["rows"][0]["settled"]), (None, []))
+		by_ref = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day, q="ut-ref-1")
+		self.assertEqual([r["name"] for r in by_ref["rows"]], [uyu[1]["name"]])
+		by_invoice = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day, q="A-4711")
+		self.assertEqual([r["name"] for r in by_invoice["rows"]], [usd[1]["name"]])
+		# L39X-3: el importe escrito a la uruguaya
+		for q in ("100,50", "100.50", "-50,00"):
+			found = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day, q=q)
+			self.assertEqual(len(found["rows"]), 1, q)
+		big = self.manual(amount="12000.00", movement_date=day)
+		for q in ("12.000", "12.000,00", "12000"):
+			found = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day, q=q)
+			self.assertEqual([r["name"] for r in found["rows"]], [big["name"]], q)
+
+	# --- (5) la exportación -------------------------------------------------------------------------------------
+
+	def test_export_xlsx_and_csv_give_the_rows_of_the_list_with_the_currency(self):
+		day = d(0)
+		self.manual(amount="10.00", movement_date=day)
+		self.manual(amount="1234.50", currency="USD", movement_date=day)
+		self.manual(amount="5.00", movement_date=day, description="=HYPERLINK(\"x\")")
+		listed = [r["name"] for r in self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day)["rows"]]
+		currency_col = [label for _f, label in api.EXPORT_COLUMNS].index("Moneda")
+
+		self.as_user(ADMIN_USER, api.export_movements, fmt="xlsx", date_from=day, date_to=day)
+		sheet = load_workbook(io.BytesIO(frappe.response["filecontent"])).active
+		rows = list(sheet.iter_rows(values_only=True))
+		self.assertEqual([r[0] for r in rows[1:]], listed)
+		self.assertEqual(rows[0][currency_col], "Moneda")
+		self.assertEqual({r[currency_col] for r in rows[1:]}, {"UYU", "USD"})
+
+		self.as_user(ADMIN_USER, api.export_movements, fmt="csv", date_from=day, date_to=day)
+		content = frappe.response["filecontent"]
+		self.assertTrue(content.startswith("﻿".encode()))
+		# como lo abre con doble clic un Excel de Uruguay: `;`, coma decimal, sin miles; las columnas del xlsx
+		lines = list(csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), delimiter=";"))
+		self.assertEqual(lines[0], list(rows[0]))
+		self.assertEqual([r[0] for r in lines[1:]], listed)
+		amount_col = [label for _f, label in api.EXPORT_COLUMNS].index("Monto")
+		self.assertEqual(sorted(r[amount_col] for r in lines[1:]), ["10,00", "1234,50", "5,00"])
+		self.assertEqual({r[currency_col] for r in lines[1:]}, {"UYU", "USD"})
+		self.assertIn("'=HYPERLINK(\"x\")", [r[4] for r in lines[1:]])  # contra la fórmula en la planilla
+		self.assertIn(b"\r\n", content)
+
+	# --- (6) Caja Mayor no es de recepción ----------------------------------------------------------------------
+
+	def test_desk_cannot_list_movements(self):
+		with self.assertRaises(frappe.PermissionError):
+			self.as_user(DESK_USER, api.list_movements)
+
+	def test_desk_cannot_read_the_doctype_through_frappe_resource_api(self):
+		# D-HR-154 (2): ni /api/resource ni frappe.client: el doctype no da lectura a recepción (su API no la usa)
+		from frappe.api.v1 import document_list
+
+		self.manual()
+		self.assertFalse(frappe.has_permission(rules.DOCTYPE, "read", user=DESK_USER))
+		with self.assertRaises(frappe.PermissionError):
+			self.as_user(DESK_USER, document_list, rules.DOCTYPE)
+
+	# --- (7) manual con más de un hotel de Uruguay (L39-1) ------------------------------------------------------
+
+	def test_manual_with_two_uy_properties_saves_with_the_chosen_one_and_without_it_is_417(self):
+		make_uy_property(PROP_2)
+		offered = [p["name"] for p in self.as_user(ADMIN_USER, api.movement_properties)]
+		self.assertTrue({PROP, PROP_2} <= set(offered))
+		saved = self.manual(property=PROP_2)
+		self.assertEqual(saved["property"], PROP_2)
+		self.assertEqual(frappe.db.get_value(rules.DOCTYPE, saved["name"], "property"), PROP_2)
+		with self.assertRaises(frappe.ValidationError) as caught:  # 417, como hoy
+			self.manual(property=None)
+		self.assertIn(rules.NEEDS_PROPERTY, str(caught.exception))

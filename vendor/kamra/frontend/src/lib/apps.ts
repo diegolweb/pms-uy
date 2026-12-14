@@ -155,6 +155,10 @@ export const APPS: AppDef[] = [
         keywords: ["Guests", "Guest profiles", "Past guests"] },
       { to: "/companies", label: "Companies", icon: Building2, perm: ["Corporate Account", "write"],
         keywords: ["Corporate accounts", "Tax ID", "Company invoice"] },
+      // Caja Mayor (HR-487): the hotel's cash book, the admin's only (kamra_uy.caja)
+      { to: "/caja-mayor", label: "Cash Ledger", icon: Landmark, group: "Accounts",
+        roles: ["Hotel Admin", "System Manager", "Administrator"],
+        keywords: ["Caja Mayor", "Cash movements", "Movimientos de caja", "Cash book"] },
       { to: "/billing", label: "Billing", icon: Receipt,
         keywords: ["Folios", "Bills", "Invoices"] },
       { to: "/end-of-day", label: "Night Audit", icon: MoonStar,

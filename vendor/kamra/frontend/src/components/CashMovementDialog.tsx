@@ -1,0 +1,582 @@
+/*  «Movimiento de Caja» (HR-487; D-SC-3, D-SC-4, D-SC-8, D-SC-10): the form
+    of one cash movement, with the owner's fields in the owner's order. One
+    per reservation: opened from the booking it loads that one or starts it
+    from the server's defaults (caja.api.movement_for_reservation); opened
+    from Caja Mayor it starts from the list's row (the full Movement), or
+    empty for a manual one.
+
+    Who edits what is the server's (save_movement): the front desk edits until
+    the movement has an invoice and then only reads it; the admin edits every
+    field at any time. When the admin changes the amount, the currency or the
+    residence of an invoiced movement the form warns before saving, sends the
+    confirmation, and then marks it «La factura no coincide» with the credit
+    note and the new invoice on offer - nothing is issued on its own.
+
+    «Fecha de facturación», «Serie» and «Número de factura» come from the
+    invoice (Gsoft or the portal) and are never typed here.
+
+    A manual movement's hotel (L39-1): when the admin sees more than one
+    Uruguayan property (caja.api.movement_properties), «Hotel» comes first,
+    required, starting from the property chosen in the header; with one, the
+    server puts it and nothing is shown. */
+
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Printer, Receipt, Save, Trash2, TriangleAlert, X } from "lucide-react"
+import { Button } from "./ui/button"
+import InvoiceDialog, { type InvoiceMode } from "./InvoiceDialog"
+import { useT, useUILanguage } from "../lib/i18n"
+import { fmtAmount, moneyLocale } from "../lib/money"
+import { listDate, momentParts } from "../lib/localDates"
+import { hotelToday } from "../lib/stay"
+import { getCurrentProperty } from "../lib/api"
+import { typedAmount } from "../lib/typedAmount"
+import { useEscapeLayer } from "../lib/escapeLayer"
+import {
+  CASH_CURRENCIES,
+  PAYMENT_METHODS,
+  deleteMovement,
+  invoiceLive,
+  isInvoiceMismatch,
+  movementForReservation,
+  movementHistory,
+  movementProperties,
+  receiptUrl,
+  saveMovement,
+  type CashCurrency,
+  type CashProperty,
+  type HistoryEntry,
+  type Movement,
+  type MovementInput,
+  type PaymentMethod,
+  type ReferenceAmounts,
+  type Resident,
+} from "../lib/caja"
+
+const inputCls =
+  "w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600 disabled:bg-zinc-50 disabled:text-zinc-600"
+
+interface Form {
+  property: string
+  movement_date: string
+  amount: string
+  currency: CashCurrency | ""
+  description: string
+  payment_method: PaymentMethod | ""
+  reference: string
+  collection_date: string
+  resident: Resident | ""
+}
+
+const EMPTY: Form = {
+  property: "", movement_date: "", amount: "", currency: "", description: "", payment_method: "", reference: "",
+  collection_date: "", resident: "",
+}
+
+const shownAmount = (m: Movement) => fmtAmount(m.amount, m.currency)
+
+function formOf(m: Movement): Form {
+  return {
+    property: m.property,
+    movement_date: m.movement_date,
+    amount: shownAmount(m),
+    currency: m.currency,
+    description: m.description,
+    payment_method: m.payment_method,
+    reference: m.reference ?? "",
+    collection_date: m.collection_date ?? "",
+    resident: m.resident ?? "",
+  }
+}
+
+/** The amount as typed, in the property's way of writing it; a manual one may
+ *  be negative (cash out). Null when unclear or zero: never guessed. */
+function parsedAmount(text: string): string | null {
+  const s = text.trim()
+  const negative = s.startsWith("-")
+  const n = typedAmount(negative ? s.slice(1).trim() : s, moneyLocale(), 2)
+  if (n === null || n === 0) return null
+  return (negative ? -n : n).toFixed(2)
+}
+
+const sameCents = (a: string | null, b: string) => a !== null && Math.round(Number(a) * 100) === Math.round(Number(b) * 100)
+
+export default function CashMovementDialog(props: {
+  /** the booking it belongs to; absent for a manual movement */
+  reservation?: string
+  /** a movement from Caja Mayor's list (the full Movement) */
+  movement?: Movement | null
+  /** the admin edits everything; Caja Mayor's actions are theirs */
+  admin: boolean
+  /** opened from «Generar factura»: saving goes on to the invoice */
+  intent?: "invoice"
+  onClose: () => void
+  /** the saved movement, or null once deleted */
+  onChanged?: (m: Movement | null) => void
+}) {
+  const { t } = useT()
+  const lang = useUILanguage()
+  const reservation = props.reservation ?? props.movement?.reservation ?? null
+  const [m, setM] = useState<Movement | null>(props.movement ?? null)
+  const [form, setForm] = useState<Form>(props.movement ? formOf(props.movement) : EMPTY)
+  const [base, setBase] = useState<Form>(form)
+  const [refs, setRefs] = useState<ReferenceAmounts | null>(props.movement?.reference_amounts ?? null)
+  const [guest, setGuest] = useState<string | null>(props.movement?.guest_name ?? null)
+  const [loaded, setLoaded] = useState(!reservation)
+  const [confirming, setConfirming] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [invoice, setInvoice] = useState<InvoiceMode | null>(null)
+  const [history, setHistory] = useState<HistoryEntry[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  // a manual movement's hotels (null until the server answers; [] if it could not)
+  const [hotels, setHotels] = useState<CashProperty[] | null>(reservation ? [] : null)
+  const sending = useRef(false)
+
+  const adopt = useCallback((next: Movement) => {
+    setM(next)
+    const f = formOf(next)
+    setForm(f)
+    setBase(f)
+    if (next.reference_amounts) setRefs(next.reference_amounts)
+    setGuest(next.guest_name)
+    setHistory(null)
+  }, [])
+
+  // a reservation's movement: the server's, or its defaults to start one
+  useEffect(() => {
+    if (!reservation) {
+      if (!props.movement) {
+        const f = { ...EMPTY, movement_date: hotelToday() }
+        setForm(f)
+        setBase(f)
+      }
+      return
+    }
+    let live = true
+    movementForReservation(reservation).then(
+      (r) => {
+        if (!live) return
+        if (r.movement) adopt(r.movement)
+        else {
+          const d = r.defaults
+          const f = { ...EMPTY, movement_date: d.movement_date, description: d.description, resident: (d.resident ?? "") as Form["resident"] }
+          setForm(f)
+          setBase(f)
+          setGuest(d.guest_name)
+        }
+        setRefs(r.movement?.reference_amounts ?? r.defaults.reference_amounts)
+        setLoaded(true)
+      },
+      (e) => {
+        if (!live) return
+        setError((e as Error).message)
+        setLoaded(true)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [reservation, props.movement, adopt])
+
+  // a manual movement: the hotels it may go to; a new one starts from the
+  // header's property when that is one of them
+  useEffect(() => {
+    if (reservation) return
+    let live = true
+    movementProperties().then(
+      (list) => {
+        if (!live) return
+        setHotels(list)
+        const chosen = getCurrentProperty()
+        if (!props.movement && list.length > 1 && list.some((h) => h.name === chosen)) {
+          setForm((f) => ({ ...f, property: chosen }))
+          setBase((b) => ({ ...b, property: chosen }))
+        }
+      },
+      (e) => {
+        if (!live) return
+        setHotels([])
+        setError((e as Error).message)
+      },
+    )
+    return () => {
+      live = false
+    }
+  }, [reservation, props.movement])
+
+  // «Generar factura» / «Ver factura» from the booking: straight to the invoice
+  // once the movement is there (without one, the form saves and goes on)
+  const opened = useRef(false)
+  useEffect(() => {
+    if (opened.current || !loaded || props.intent !== "invoice" || !m) return
+    opened.current = true
+    if (invoiceLive(m.invoice)) setInvoice("view")
+    else if (m.can_invoice) setInvoice("generate")
+    else if (m.invoice) setInvoice("view")
+  }, [loaded, m, props.intent])
+
+  function changed(next: Movement | null) {
+    if (next) adopt(next)
+    props.onChanged?.(next)
+  }
+
+  const inv = m?.invoice ?? null
+  // the front desk reads an invoiced movement; the admin edits it all
+  const readOnly = !!m && !props.admin && !!inv
+  const fiscalLocked = readOnly || (!!m && !m.can_edit_fiscal)
+  const dirty = (Object.keys(form) as (keyof Form)[]).some((k) => form[k] !== base[k])
+  // Escape closes this dialog alone, never the booking under it, and (like a
+  // click outside) not while it holds unsaved changes or is saving
+  useEscapeLayer(() => {
+    if (!dirty && !busy) props.onClose()
+  })
+  const amount = parsedAmount(form.amount)
+  const amountOk = amount !== null && (!reservation || Number(amount) > 0)
+  const pickHotel = !reservation && (hotels?.length ?? 0) > 1
+  const valid =
+    hotels !== null && (!pickHotel || !!form.property) &&
+    !!form.movement_date && amountOk && !!form.currency && !!form.payment_method && !!form.description.trim()
+  // what the invoice says no longer matches: warn before saving (D-SC-8)
+  const breaksInvoice =
+    !!m && props.admin && invoiceLive(inv) &&
+    (!sameCents(amount, m.amount) || form.currency !== m.currency || (form.resident || null) !== m.resident)
+
+  const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
+
+  async function save(confirm: boolean): Promise<Movement | null> {
+    if (sending.current) return null // a second click never saves twice
+    if (!valid || !amount) return null
+    if (breaksInvoice && !confirm) {
+      setConfirming(true)
+      return null
+    }
+    sending.current = true
+    setBusy(true)
+    setError(null)
+    const data: MovementInput = {
+      ...(m ? { name: m.name } : {}),
+      reservation,
+      ...(pickHotel ? { property: form.property } : {}),
+      movement_date: form.movement_date,
+      amount,
+      currency: form.currency as CashCurrency,
+      description: form.description.trim(),
+      payment_method: form.payment_method as PaymentMethod,
+      reference: form.reference.trim() || null,
+      collection_date: form.collection_date || null,
+      resident: form.resident || null,
+    }
+    try {
+      const saved = await saveMovement(data, confirm)
+      setConfirming(false)
+      changed(saved)
+      return saved
+    } catch (e) {
+      if (isInvoiceMismatch(e)) setConfirming(true)
+      else setError((e as Error).message)
+      return null
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
+  }
+
+  async function saveThenInvoice(confirm = false) {
+    const saved = dirty || !m ? await save(confirm) : m
+    if (saved?.can_invoice) setInvoice("generate")
+  }
+
+  async function remove() {
+    if (!m || sending.current) return
+    sending.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      await deleteMovement(m.name)
+      props.onChanged?.(null)
+      props.onClose()
+    } catch (e) {
+      setError((e as Error).message)
+      setDeleting(false)
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
+  }
+
+  function loadHistory() {
+    if (!m || history) return
+    movementHistory(m.name).then(setHistory, (e) => setError((e as Error).message))
+  }
+
+  const stamp = (v: string) => {
+    const p = momentParts(v, lang)
+    return p ? `${p.date} ${p.time}` : v
+  }
+  const money = (v: string, c: string) => `${c} ${fmtAmount(v, c)}`
+  const settled = (m?.settled ?? []).reduce<Record<string, number>>((acc, s) => {
+    acc[s.currency] = (acc[s.currency] ?? 0) + Number(s.amount)
+    return acc
+  }, {})
+  const goesOn = props.intent === "invoice" && !inv
+  const title = reservation ? t("Cash movement") : m ? t("Manual movement") : t("Add manual movement")
+  const sub = [m?.name, reservation, guest].filter(Boolean).join(" · ")
+
+  return (
+    <>
+      <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="absolute inset-0 bg-black/40" onClick={() => !dirty && props.onClose()} aria-hidden />
+        <div className="relative flex max-h-[94vh] w-full max-w-lg flex-col rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
+          <header className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4">
+            <div className="min-w-0">
+              <h2 className="text-lg font-semibold text-zinc-900">{title}</h2>
+              {sub && <p className="truncate text-sm text-zinc-500">{sub}</p>}
+            </div>
+            <Button variant="ghost" onClick={props.onClose} aria-label={t("Close")}>
+              <X className="size-5" />
+            </Button>
+          </header>
+
+          <div className="space-y-3 overflow-y-auto px-5 py-4 text-sm" data-testid="cash-movement-form">
+            {!loaded && !error && <p className="text-zinc-500">{t("Loading…")}</p>}
+            {loaded && (
+              <>
+                {m?.invoice_mismatch && (
+                  <div role="status" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                    <p className="flex items-center gap-1.5 font-medium">
+                      <TriangleAlert className="size-4" aria-hidden />{t("The invoice does not match")}
+                    </p>
+                    {props.admin && (
+                      <p>{t("Make the credit note and then the new invoice.")}</p>
+                    )}
+                  </div>
+                )}
+                {readOnly && (
+                  <p className="rounded-lg bg-zinc-50 px-3 py-2 text-zinc-600">
+                    {t("It has an invoice: only the administrator can change it.")}
+                  </p>
+                )}
+
+                {pickHotel && (
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Hotel")}</span>
+                    <select className={inputCls} required disabled={fiscalLocked || !!inv} value={form.property}
+                      aria-invalid={!form.property}
+                      onChange={(e) => set("property", e.target.value)}>
+                      <option value="">—</option>
+                      {(hotels ?? []).map((h) => <option key={h.name} value={h.name}>{h.property_name}</option>)}
+                    </select>
+                  </label>
+                )}
+
+                <label className="block">
+                  <span className="mb-1 block text-zinc-500">{t("Movement date")}</span>
+                  <input type="date" className={inputCls} disabled={readOnly} value={form.movement_date}
+                    onChange={(e) => set("movement_date", e.target.value)} />
+                </label>
+
+                <div className="grid grid-cols-[1fr_7rem] gap-2">
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Movement amount")}</span>
+                    <input className={inputCls} inputMode="decimal" disabled={fiscalLocked} value={form.amount}
+                      aria-invalid={!!form.amount && !amountOk}
+                      onChange={(e) => set("amount", e.target.value)} />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Currency")}</span>
+                    <select className={inputCls} disabled={fiscalLocked} value={form.currency}
+                      onChange={(e) => set("currency", e.target.value as CashCurrency)}>
+                      <option value="">—</option>
+                      {CASH_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </label>
+                </div>
+                {!!form.amount && !amountOk && (
+                  <p className="text-xs text-rose-700">
+                    {reservation ? t("Write an amount above zero.") : t("Write an amount other than zero.")}
+                  </p>
+                )}
+                {(refs || Object.keys(settled).length > 0) && (
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
+                    {refs && (
+                      <>
+                        <dt>{t("Booking total")}</dt>
+                        <dd className="whitespace-nowrap text-zinc-900">{money(refs.total, refs.currency)}</dd>
+                        <dt>{t("Collected in Kamra")}</dt>
+                        <dd className="whitespace-nowrap text-zinc-900">{money(refs.paid, refs.currency)}</dd>
+                      </>
+                    )}
+                    {Object.entries(settled).map(([c, n]) => (
+                      <div key={c} className="contents">
+                        <dt>{t("Settled by Caja Mayor")}</dt>
+                        <dd className="whitespace-nowrap text-zinc-900">{money(n.toFixed(2), c)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+
+                <label className="block">
+                  <span className="mb-1 block text-zinc-500">{t("Description")}</span>
+                  <input className={inputCls} disabled={readOnly} value={form.description}
+                    onChange={(e) => set("description", e.target.value)} />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-zinc-500">{t("Payment method")}</span>
+                  <select className={inputCls} disabled={readOnly} value={form.payment_method}
+                    onChange={(e) => set("payment_method", e.target.value as PaymentMethod)}>
+                    <option value="">—</option>
+                    {PAYMENT_METHODS.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-zinc-500">{t("Reference")}</span>
+                  <input className={inputCls} disabled={readOnly} value={form.reference}
+                    onChange={(e) => set("reference", e.target.value)} />
+                </label>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Invoicing date")}</span>
+                    <input className={inputCls} disabled readOnly
+                      value={inv?.invoice_date ? listDate(inv.invoice_date, lang) : ""} />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Collection date")}</span>
+                    <input type="date" className={inputCls} disabled={readOnly} value={form.collection_date}
+                      onChange={(e) => set("collection_date", e.target.value)} />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-[5rem_1fr] gap-2">
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Series")}</span>
+                    <input className={inputCls} disabled readOnly value={inv?.serie ?? ""} />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-zinc-500">{t("Invoice number")}</span>
+                    <input className={inputCls} disabled readOnly value={inv?.number ?? ""} />
+                  </label>
+                </div>
+
+                <fieldset>
+                  <legend className="mb-1 text-zinc-500">{t("Uruguayan resident")}</legend>
+                  <div className="flex gap-4">
+                    {(["Sí", "No"] as Resident[]).map((r) => (
+                      <label key={r} className="flex items-center gap-2">
+                        <input type="radio" name="resident" className="size-4 accent-brand-600" disabled={fiscalLocked}
+                          checked={form.resident === r} onChange={() => set("resident", r)} />
+                        {r === "Sí" ? t("Yes") : t("No")}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+
+                {confirming && (
+                  <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                    <p className="font-medium">{t("The invoice no longer matches the movement")}</p>
+                    <p>
+                      {t("The issued invoice does not change. Saved, the movement is marked and you can make the credit note and the new invoice.")}
+                    </p>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>{t("Back")}</Button>
+                      <Button disabled={busy} onClick={() => void (goesOn ? saveThenInvoice(true) : save(true))}>
+                        {t("Save anyway")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {deleting && (
+                  <div role="alert" className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">
+                    <p>{t("Delete this manual movement? It cannot be undone.")}</p>
+                    <div className="flex justify-end gap-2">
+                      <Button variant="outline" disabled={busy} onClick={() => setDeleting(false)}>{t("Back")}</Button>
+                      <Button className="bg-rose-600 hover:bg-rose-700" disabled={busy} onClick={() => void remove()}>
+                        {t("Delete")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {m && (
+                  <section className="space-y-1 border-t border-zinc-100 pt-3 text-xs text-zinc-500">
+                    <p>{t("Created by {who} on {when}", { who: m.created_by, when: stamp(m.created_at) })}</p>
+                    <details onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && loadHistory()}>
+                      <summary className="cursor-pointer select-none text-zinc-700">{t("Changes")}</summary>
+                      {!history && <p className="mt-1">{t("Loading…")}</p>}
+                      {history && history.length === 0 && <p className="mt-1">{t("No changes since it was created.")}</p>}
+                      {history && history.length > 0 && (
+                        <ul className="mt-1 space-y-1.5">
+                          {history.map((h, i) => (
+                            <li key={i}>
+                              <span className="text-zinc-700">{h.by}</span> · {stamp(h.at)}
+                              <ul className="ms-3">
+                                {h.changes.map((c, j) => (
+                                  <li key={j}>
+                                    {c.field}: {String(c.from ?? "—")} → {String(c.to ?? "—")}
+                                  </li>
+                                ))}
+                              </ul>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </details>
+                  </section>
+                )}
+              </>
+            )}
+            {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">{t(error)}</p>}
+          </div>
+
+          <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 px-5 py-3">
+            {m && !m.reservation && m.can_delete && props.admin && !deleting && (
+              <Button variant="ghost" className="me-auto text-rose-700" disabled={busy} onClick={() => setDeleting(true)}>
+                <Trash2 className="size-4" aria-hidden />{t("Delete")}
+              </Button>
+            )}
+            {m && (
+              <a href={receiptUrl(m.name)} target="_blank" rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100">
+                <Printer className="size-4" aria-hidden />{t("Print the receipt")}
+              </a>
+            )}
+            {inv && (
+              <Button variant="outline" onClick={() => setInvoice("view")}>
+                <Receipt className="size-4" aria-hidden />{t("View invoice")}
+              </Button>
+            )}
+            {m?.invoice_mismatch && props.admin && invoiceLive(inv) && (
+              <Button variant="outline" onClick={() => setInvoice("credit")}>{t("Generate credit note")}</Button>
+            )}
+            {m && m.can_invoice && !goesOn && (
+              <Button variant="outline" disabled={busy || (dirty && (!valid || readOnly))} onClick={() => void saveThenInvoice()}>
+                <Receipt className="size-4" aria-hidden />{t("Generate invoice")}
+              </Button>
+            )}
+            {!readOnly && loaded && (goesOn ? (
+              <Button disabled={busy || !valid || (!!m && !dirty && !m.can_invoice)} onClick={() => void saveThenInvoice()}>
+                <Save className="size-4" aria-hidden />{busy ? t("Saving…") : t("Save and generate invoice")}
+              </Button>
+            ) : (
+              <Button disabled={busy || !valid || (!!m && !dirty)} onClick={() => void save(false)}>
+                <Save className="size-4" aria-hidden />{busy ? t("Saving…") : t("Save")}
+              </Button>
+            ))}
+          </footer>
+        </div>
+      </div>
+      {invoice && m && (
+        <InvoiceDialog
+          movement={m}
+          mode={invoice}
+          admin={props.admin}
+          onClose={() => setInvoice(null)}
+          onChanged={(next) => changed(next)}
+        />
+      )}
+    </>
+  )
+}

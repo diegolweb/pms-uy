@@ -27,6 +27,11 @@ HOME_COUNTRY = "UY"
 # el DNI solo vale como documento del receptor para estos países (formato de la DGI, tipo de documento 6)
 DNI_COUNTRIES = {"AR", "BR", "CL", "PY"}
 CFE_STATUSES = {"queued", "issued", "rejected", "contingency"}
+# D-HR-153 (13-12): ningún CFE sale solo. La factura sale de Caja Mayor cuando el dueño pulsa «Generar factura»
+# (kamra_uy.caja.factura). El camino de la reserva (check-in, cierre de la cuenta, anulación, seña perdida) queda
+# entero tras este interruptor: volver atrás es ponerlo a True. Lo leen, en el momento de llamarlas, la rama de reservas
+# del barrido (fiscal/sync.py, HR-485) y las entradas del conector y de la seña (HR-486).
+AUTO_CFE = False
 
 ROOM_KINDS = {"Room", "Extra Guests", "Discount", "Early Check-in", "Late Check-out"}
 FNB_KINDS = {"Meal Plan", "F&B", "Restaurant"}

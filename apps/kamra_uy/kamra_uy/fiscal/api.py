@@ -3,7 +3,8 @@
 - `folio_cfe` (GET): el bloque CFE del folio (serie, número, código de seguridad, CAE, QR) o su contingencia.
 - `preview` (GET): antes del check-in, qué IVA llevará cada noche y por qué, y qué falta (residencia, copia).
 - `process_now` (POST): emite ya lo pendiente de una reserva (lo mismo que hace la cola).
-- `retry` (POST, Finanzas): vuelve a intentar un CFE que quedó para revisar.
+- `retry` (POST, Finanzas): vuelve a intentar un CFE que quedó para revisar (el de una reserva o, desde HR-486, el de un
+  movimiento de Caja Mayor).
 - `record_manual` (POST, recepción y Finanzas): registra el CFE emitido en papel o en el portal de la DGI
   (recordManualCfe), y corrige con su motivo el que se registró mal (HR-460).
 - `invoice_currency` y `set_invoice_currency` (HR-316; kamra.localization, «the currency a stay is invoiced in»): la
@@ -111,7 +112,10 @@ def folio_cfe(folio: str):
 def invoice_currency(reservation: str) -> dict | None:
 	"""La elección de la moneda de la factura para el check-in (HR-316): las dos monedas, la propuesta por la fecha
 	del check-in y, en cada una, con qué cotización del BCU sale. Fuera de Uruguay, o con una propiedad en una moneda
-	que no se factura con CFE, nada que elegir."""
+	que no se factura con CFE, nada que elegir. Con la factura automática apagada (D-HR-153, `model.AUTO_CFE`) tampoco:
+	la moneda de la factura es la del movimiento de Caja Mayor, y Kamra oculta el paso del check-in con `None`."""
+	if not model.AUTO_CFE:
+		return None
 	res = frappe.get_doc("Reservation", reservation)
 	if not connector.is_uruguay(res.property):
 		return None
@@ -179,6 +183,13 @@ def retry(name: str):
 	if row.status != "Needs attention":
 		frappe.throw("Solo se reintenta un CFE que quedó para revisar.")
 	frappe.db.set_value(connector.DOCTYPE, name, {"status": "Pending", "error": ""})
+	if row.movement and not row.reservation:
+		# una factura o nota de crédito de Caja Mayor (HR-485): sale por su movimiento, no por una reserva (HR-486)
+		from kamra_uy.caja import factura
+
+		result = factura.process_movement(row.movement)
+		connector.commit()
+		return {**result, "cfe": None, "movement": row.movement}
 	return process_now(row.reservation)
 
 

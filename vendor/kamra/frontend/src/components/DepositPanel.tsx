@@ -3,7 +3,7 @@
     guest folio as an Advance, so the balance at check-in is right. Used in
     the reservation drawer and on the booking-confirmed screen. */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Check, Copy, Link2, Mail, MessageCircle, X } from "lucide-react"
 import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
@@ -47,6 +47,8 @@ export default function DepositPanel(props: {
   virtualCard?: string | null
   /** the booking's drawer: "Resend payment confirmation" next to "Send payment link" (HR-476) */
   paymentReceipt?: boolean
+  /** the booking's drawer: its cash buttons, after this card's own (Caja Mayor, HR-487) */
+  actions?: ReactNode
   onChanged: (d: DepositState) => void
 }) {
   const { t } = useT()
@@ -255,9 +257,9 @@ export default function DepositPanel(props: {
         />
       )}
 
-      {(deposit.can_take || receipt) && !mode && (
+      {((!mode && (deposit.can_take || receipt)) || props.actions) && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {deposit.can_take && (
+          {!mode && deposit.can_take && (
             <>
               <Button variant="outline" onClick={() => open("record")}>
                 {t("Record payment")}
@@ -270,9 +272,11 @@ export default function DepositPanel(props: {
               )}
             </>
           )}
-          {receipt && (
+          {!mode && receipt && (
             <PaymentReceiptButton reservation={props.reservation} paid={deposit.paid} due={deposit.due} />
           )}
+          {/* they stay while a payment is being recorded: they are not this form's */}
+          {props.actions}
         </div>
       )}
 

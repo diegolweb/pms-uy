@@ -12,6 +12,7 @@
   "column_break_main",
   "property",
   "reservation",
+  "movement",
   "folio",
   "references_cfe",
   "task",
@@ -66,7 +67,7 @@
    "fieldname": "purpose",
    "fieldtype": "Select",
    "label": "Motivo",
-   "options": "\nCheck-in\nDocument\nClose\nVoid\nForfeit",
+   "options": "\nCheck-in\nDocument\nClose\nVoid\nForfeit\nMovement",
    "in_standard_filter": 1,
    "read_only": 1
   },
@@ -109,6 +110,16 @@
    "options": "Reservation",
    "in_standard_filter": 1,
    "read_only": 1
+  },
+  {
+   "description": "El movimiento de Caja Mayor que factura esta fila; sus filas no llevan reserva.",
+   "fieldname": "movement",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Movimiento de caja",
+   "options": "UY Cash Movement",
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "folio",
@@ -342,7 +353,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-08 22:30:00.000000",
+ "modified": "2026-12-14 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Fiscal",
  "name": "UY CFE",

@@ -12,9 +12,11 @@ import {
   CreditCard,
   Fingerprint,
   FileText,
+  Landmark,
   LogIn,
   LogOut,
   Mail,
+  Receipt,
   RotateCcw,
   ShieldCheck,
   Star,
@@ -57,6 +59,8 @@ import OtaMessagesCard from "../components/OtaMessagesCard"
 import StayRates from "../components/StayRates"
 import ChangeGuestDialog from "../components/ChangeGuestDialog"
 import { useAuth } from "../lib/auth"
+import CashMovementDialog from "../components/CashMovementDialog"
+import { invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
 import { cur, fmtAmount, fmtMoney } from "../lib/money"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
@@ -68,6 +72,20 @@ const inr = (n: number) =>
   `${cur()}` + fmtAmount(n || 0)
 
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
+/** «Tarifa confirmada / noche». Nights less than one unit apart are the
+    total split over the nights, rounded: one price, the one most nights
+    have. Further apart they are prices of their own: the range, spaced. */
+function nightRateLabel(rates: number[]): string {
+  const lo = Math.min(...rates)
+  const hi = Math.max(...rates)
+  if (Math.round((hi - lo) * 100) >= 100) return `${inr(lo)} – ${inr(hi)}`
+  const nights = new Map<number, number>()
+  for (const r of rates) nights.set(r, (nights.get(r) ?? 0) + 1)
+  let most = rates[0]
+  for (const r of rates) if ((nights.get(r) ?? 0) > (nights.get(most) ?? 0)) most = r
+  return inr(most)
+}
+
 function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang: string; cancelled: boolean }) {
   const channel = c.channel || translate("The OTA")
   const day = (v: string | null) => (v ? momentParts(v, lang)?.date ?? v : "")
@@ -382,6 +400,72 @@ export function SendBookingDetails(props: { reservation: string; version: string
   )
 }
 
+/*  Caja Mayor on the booking (HR-487; D-SC-4, D-HR-154): «Movimiento de
+    Caja» and «Generar factura» (or «Ver factura» once it has one), for
+    everyone with Reservations, whatever the booking's state. The first opens
+    the booking's one movement (or starts it); the second goes to its invoice
+    or, without a movement yet, to the form that saves and then invoices. The
+    admin sees «La factura no coincide» here too. Once the dialog closes after
+    a change, `onChanged` reloads the booking: saving a movement can settle its
+    folio (a No Show's penalty, say), and the money card must say so. Not while
+    it is open: the reload can move these buttons to the other card, and the
+    dialog with them. */
+export function CashMovementButtons(props: { reservation: string; onChanged?: () => void }) {
+  const { roles } = useAuth()
+  const desk = isCashDesk(roles)
+  const admin = isCashAdmin(roles)
+  const [m, setM] = useState<Movement | null | undefined>(undefined)
+  const [open, setOpen] = useState<"form" | "invoice" | null>(null)
+  const changed = useRef(false)
+
+  useEffect(() => {
+    if (!desk) return
+    let live = true
+    movementForReservation(props.reservation).then(
+      (r) => live && setM(r.movement),
+      () => live && setM(null), // the form itself says what went wrong
+    )
+    return () => {
+      live = false
+    }
+  }, [props.reservation, desk])
+
+  if (!desk) return null
+  const invoiced = invoiceLive(m?.invoice ?? null)
+  return (
+    <>
+      <Button variant="outline" data-testid="cash-movement" onClick={() => setOpen("form")}>
+        <Landmark className="size-4" aria-hidden />{translate("Cash movement")}
+      </Button>
+      <Button variant="outline" data-testid="cash-invoice" disabled={m === undefined} onClick={() => setOpen("invoice")}>
+        <Receipt className="size-4" aria-hidden />{invoiced ? translate("View invoice") : translate("Generate invoice")}
+      </Button>
+      {m?.invoice_mismatch && (
+        <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800">
+          <TriangleAlert className="size-3.5" aria-hidden />{translate("The invoice does not match")}
+        </span>
+      )}
+      {open && (
+        <CashMovementDialog
+          reservation={props.reservation}
+          admin={admin}
+          intent={open === "invoice" ? "invoice" : undefined}
+          onClose={() => {
+            setOpen(null)
+            if (!changed.current) return
+            changed.current = false
+            props.onChanged?.()
+          }}
+          onChanged={(next) => {
+            setM(next)
+            changed.current = true
+          }}
+        />
+      )}
+    </>
+  )
+}
+
 export default function ReservationDetail({
   row,
   reload,
@@ -403,7 +487,7 @@ export default function ReservationDetail({
   // each total set by hand starts the deposit panel again: the amount it was
   // about to ask for and the link it had sent are no longer valid
   const [totalSaves, setTotalSaves] = useState(0)
-  const { allowed } = useAuth()
+  const { allowed, roles } = useAuth()
   const [declineReason, setDeclineReason] = useState("")
   // the country of the guest's document (or home), in the desk's language
   const kept = d?.residence?.country ?? ""
@@ -521,6 +605,13 @@ export default function ReservationDetail({
   const datesChanged = ci !== d.check_in_date || co !== d.check_out_date
   const money = d.money
   const lang = uiLang
+  // the booking's payment card («Pago de la reserva»): not on a stay the
+  // platform collected, nor on one that takes no advance and has none
+  const payDeposit =
+    d.deposit && (d.deposit.can_take || d.deposit.paid > 0) && d.collection?.state !== "ota_paid" ? d.deposit : null
+  // the cash buttons always go on that card: where it has no advance to show
+  // (in house, checked out, collected by the platform) the card carries them alone
+  const cashDesk = isCashDesk(roles)
 
   return (
     <div className="space-y-4">
@@ -618,19 +709,29 @@ export default function ReservationDetail({
         </p>
       </Card>
 
-      {d.deposit && (d.deposit.can_take || d.deposit.paid > 0) && d.collection?.state !== "ota_paid" && (
+      {payDeposit && (
         <DepositPanel
           key={totalSaves}
           reservation={d.name}
-          deposit={d.deposit}
+          deposit={payDeposit}
           guestPhone={d.guest?.phone}
           virtualCard={d.collection?.collector === "Virtual card" ? d.collection.channel || translate("The OTA") : null}
           paymentReceipt
+          actions={cashDesk ? <CashMovementButtons reservation={name} onChanged={() => { refresh(); reload() }} /> : undefined}
           onChanged={() => {
             refresh()
             reload()
           }}
         />
+      )}
+
+      {!payDeposit && cashDesk && (
+        <div className="rounded-xl border border-zinc-200 bg-white p-4">
+          <h3 className="text-sm font-semibold text-zinc-800">{translate("Deposit")}</h3>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <CashMovementButtons reservation={name} onChanged={() => { refresh(); reload() }} />
+          </div>
+        </div>
       )}
 
       {d.security_deposit && (
@@ -721,13 +822,7 @@ export default function ReservationDetail({
             {d.night_rates && d.night_rates.length > 0 && (
               <Field
                 label={translate("Confirmed rate / night")}
-                value={
-                  new Set(d.night_rates.map((n) => n.rate)).size === 1
-                    ? inr(d.night_rates[0].rate)
-                    : `${inr(Math.min(...d.night_rates.map((n) => n.rate)))}-${inr(
-                        Math.max(...d.night_rates.map((n) => n.rate)),
-                      )}`
-                }
+                value={nightRateLabel(d.night_rates.map((n) => n.rate))}
               />
             )}
             {d.precheckin_status && d.precheckin_status !== "Not Started" && (

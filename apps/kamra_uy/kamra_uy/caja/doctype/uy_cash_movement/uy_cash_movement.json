@@ -1,0 +1,314 @@
+{
+ "actions": [],
+ "autoname": "CM-.#####",
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "description": "Un movimiento de Caja Mayor (HR-484, D-HR-153): lo que el hotel cobró de verdad, a mano. Uno por reserva o manual. Todo cambio entra por kamra_uy.caja.api; aquí solo se lee.",
+ "field_order": [
+  "movement_date",
+  "amount",
+  "currency",
+  "description",
+  "payment_method",
+  "reference",
+  "collection_date",
+  "resident",
+  "column_break_main",
+  "property",
+  "reservation",
+  "guest_name",
+  "section_invoice",
+  "invoice_cfe",
+  "invoice_state",
+  "invoice_cfe_type",
+  "invoice_serie",
+  "invoice_number",
+  "invoice_date",
+  "invoice_by_hand",
+  "column_break_invoice",
+  "invoice_amount",
+  "invoice_currency",
+  "invoice_resident",
+  "invoice_credited",
+  "invoice_cae",
+  "invoice_dgi_status",
+  "invoice_pdf_url",
+  "invoice_qr_url",
+  "invoice_mismatch",
+  "had_invoice",
+  "section_credit_notes",
+  "credit_notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "movement_date",
+   "fieldtype": "Date",
+   "label": "Fecha",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Monto",
+   "reqd": 1,
+   "options": "currency",
+   "in_list_view": 1,
+   "description": "Lo cobrado de verdad, IVA dentro, en la moneda del movimiento. Distinto de 0; en los de reserva, mayor que 0."
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Select",
+   "label": "Moneda",
+   "reqd": 1,
+   "options": "UYU\nUSD",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Descripción",
+   "reqd": 1
+  },
+  {
+   "fieldname": "payment_method",
+   "fieldtype": "Select",
+   "label": "Medio de pago",
+   "reqd": 1,
+   "options": "Tarjeta\nEfectivo\nTransferencia\nSaldo MP\nOtro",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "label": "Referencia"
+  },
+  {
+   "fieldname": "collection_date",
+   "fieldtype": "Date",
+   "label": "Fecha de cobro"
+  },
+  {
+   "fieldname": "resident",
+   "fieldtype": "Select",
+   "label": "Residente uruguayo",
+   "options": "\nSí\nNo"
+  },
+  {
+   "fieldname": "column_break_main",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "reqd": 1,
+   "read_only": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "reservation",
+   "fieldtype": "Link",
+   "label": "Reserva",
+   "options": "Reservation",
+   "unique": 1,
+   "no_copy": 1,
+   "in_standard_filter": 1,
+   "description": "Un movimiento por reserva (índice único; los manuales van sin reserva)."
+  },
+  {
+   "fieldname": "guest_name",
+   "fieldtype": "Data",
+   "label": "Cliente"
+  },
+  {
+   "fieldname": "section_invoice",
+   "fieldtype": "Section Break",
+   "label": "Factura",
+   "description": "Solo lectura: lo copia de su UY CFE la factura del movimiento (HR-485)."
+  },
+  {
+   "fieldname": "invoice_cfe",
+   "fieldtype": "Link",
+   "label": "Factura (UY CFE)",
+   "options": "UY CFE",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_state",
+   "fieldtype": "Select",
+   "label": "Estado de la factura",
+   "options": "\npending\nissued\nneeds_attention",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_cfe_type",
+   "fieldtype": "Data",
+   "label": "Tipo de CFE",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_serie",
+   "fieldtype": "Data",
+   "label": "Serie",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_number",
+   "fieldtype": "Data",
+   "label": "Número de factura",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_date",
+   "fieldtype": "Date",
+   "label": "Fecha de facturación",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_by_hand",
+   "fieldtype": "Check",
+   "label": "Apuntada a mano",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_invoice",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "invoice_amount",
+   "fieldtype": "Currency",
+   "label": "Total de la factura",
+   "options": "invoice_currency",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_currency",
+   "fieldtype": "Data",
+   "label": "Moneda de la factura",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_resident",
+   "fieldtype": "Data",
+   "label": "Residencia de la factura",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_credited",
+   "fieldtype": "Currency",
+   "label": "Acreditado por notas de crédito",
+   "options": "invoice_currency",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_cae",
+   "fieldtype": "Data",
+   "label": "CAE",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_dgi_status",
+   "fieldtype": "Data",
+   "label": "Estado DGI",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_pdf_url",
+   "fieldtype": "Small Text",
+   "label": "PDF",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_qr_url",
+   "fieldtype": "Small Text",
+   "label": "QR",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "invoice_mismatch",
+   "fieldtype": "Check",
+   "label": "La factura no coincide",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "had_invoice",
+   "fieldtype": "Check",
+   "label": "Tuvo factura",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "section_credit_notes",
+   "fieldtype": "Section Break",
+   "label": "Notas de crédito"
+  },
+  {
+   "fieldname": "credit_notes",
+   "fieldtype": "Table",
+   "label": "Notas de crédito",
+   "options": "UY Cash Movement Credit Note",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-14 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Caja",
+ "name": "UY Cash Movement",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "write": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Administrator",
+   "read": 1,
+   "write": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "movement_date",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "description",
+ "track_changes": 1,
+ "in_create": 1
+}

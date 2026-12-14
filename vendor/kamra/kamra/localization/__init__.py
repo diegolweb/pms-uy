@@ -1107,7 +1107,8 @@ def company_fields(pack, property: str) -> list[dict]:
 #       reservation as checked in, so the pack's own hooks see the pick.
 #
 # The guided check-in shows the choice on its last screen when there are two
-# or more currencies to pick from. A pick the pack did not offer is refused.
+# or more currencies to pick from. A pick the pack did not offer is refused;
+# with nothing offered at all (no choice, or none any more) a pick is ignored.
 
 def _currency_code(value) -> str:
 	code = str(value or "").strip().upper()
@@ -1142,8 +1143,13 @@ def invoice_currency(pack, reservation: str):
 
 def set_invoice_currency(pack, doc, currency) -> None:
 	offer = invoice_currency(pack, doc.name)
+	if not offer:
+		# nothing to pick here (the pack offers no choice, or no longer does): a
+		# pick from a desk screen opened before is ignored, not a reason to refuse
+		# the check-in
+		return
 	code = _currency_code(currency)
-	if not offer or code not in [o["code"] for o in offer["options"]]:
+	if code not in [o["code"] for o in offer["options"]]:
 		frappe.throw(frappe._("This property does not invoice in {0}.").format(
 			str(currency or "").strip() or "-"))
 	pack.set_invoice_currency(doc, code)

@@ -1,0 +1,579 @@
+"""Caja Mayor: el registro de los movimientos de caja (HR-484; D-HR-153, D-HR-154; kickoff D-SC-1, 3, 8, 9, 10).
+
+El contrato está pinado en el kickoff de Caja Mayor (§4 y su añadido del 13-12); las pantallas (HR-487), la factura
+(HR-485), el recibo (HR-489) y el saldado del folio (HR-490) lo leen tal cual.
+
+- `movement_for_reservation` (GET, RES): `{movement: Movement | null, defaults: {...}}`.
+- `save_movement` (POST, RES; manual, ADMIN): crea o cambia; uno por reserva, también con dos clics a la vez.
+- `delete_movement` (POST, ADMIN): solo un manual que nunca tuvo factura.
+- `movement_properties` (GET, ADMIN): los hoteles que admite un manual, `[{name, property_name}]` (L39-1).
+- `list_movements` (GET, ADMIN): filtros, página, totales por moneda sobre todo lo filtrado, y las fechas aplicadas.
+- `export_movements` (GET, ADMIN): las mismas filas filtradas, enteras, en xlsx o CSV.
+- `history` (GET, RES; manual, ADMIN): quién cambió qué y cuándo (Version de Frappe, `track_changes`).
+
+Quién: RES = los papeles de los perfiles del panel con Reservas (Front Desk, Night Auditor) + kamra.authz.ADMIN;
+Caja Mayor, solo ADMIN. La cuenta del conserje de IA (`Kamra Agent`) nunca, aunque se le diera otro papel.
+
+`Movement.invoice` y `credit_notes` los lee en vivo de sus filas UY CFE kamra_uy.caja.factura (HR-485); `null` y `[]`
+sin factura. Su forma (los campos `invoice_*` de la fila guardan lo mismo, puesto al día por factura.refresh_movement): `{state "pending"|"issued"|"needs_attention", uy_cfe,
+cfe_type, serie|null, number|null, invoice_date|null, pdf_url|null, qr_url|null, total "0.00", currency, credited
+"0.00", cae|null, dgi_status|null, by_hand bool}`. Las reglas que dependen de la factura (D-SC-8: 403 a recepción,
+409 `invoice_mismatch`, borrado) ya leen esos campos aquí. `settled` lee las líneas que HR-490 apunta en el folio
+(clave `caja:<movimiento>:<folio>:<n>`): vacía hasta que HR-490 salde algo.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from functools import wraps
+
+import frappe
+from frappe.utils import add_days, cint, cstr, flt, get_fullname, getdate
+
+from kamra.authz import ADMIN, assert_property_access, require_roles, restricted_properties
+from kamra_uy.caja import rules
+from kamra_uy.caja.rules import DOCTYPE
+
+RES = ("Front Desk", "Night Auditor") + tuple(ADMIN)
+# las lecturas del contrato son GET, y también POST: el panel manda todo por POST con la sesión (kamra_uy/puerta.py da
+# 405 a un GET con sesión que no esté en su READS). La descarga de la exportación va por GET: está pedida en READS.
+READ_METHODS = ["GET", "POST"]
+AGENT = "Kamra Agent"
+DEFAULT_DAYS = 14  # hoy − 14 … hoy: 15 días con hoy
+MAX_PAGE = 500
+NO_DELETE_FISCAL = "Un movimiento con un intento de factura no se borra: se guarda su rastro fiscal."
+# lo que una persona escribe en el formulario; lo demás (factura, banderas, autor) lo pone el sistema
+EDITABLE = ("movement_date", "amount", "currency", "description", "payment_method", "reference", "collection_date",
+            "resident")
+FISCAL = ("amount", "currency", "resident")  # D-SC-8: lo que la factura emitida fija
+MONEY_FIELDS = ("amount", "invoice_amount", "invoice_credited")
+LIKE_FIELDS = ("m.name", "m.reservation", "m.guest_name", "m.description", "m.reference", "m.payment_method")
+
+# columnas de la exportación (todas las del listado, con la moneda)
+EXPORT_COLUMNS = (
+	("name", "Número"),
+	("movement_date", "Fecha"),
+	("reservation", "Reserva"),
+	("guest_name", "Cliente"),
+	("description", "Descripción"),
+	("amount", "Monto"),
+	("currency", "Moneda"),
+	("payment_method", "Medio de pago"),
+	("reference", "Referencia"),
+	("collection_date", "Fecha de cobro"),
+	("resident", "Residente uruguayo"),
+	("invoice_date", "Fecha de facturación"),
+	("invoice_serie", "Serie"),
+	("invoice_number", "Número de factura"),
+	("invoice_mismatch", "La factura no coincide"),  # del plan (D-SC-8)
+	("property", "Hotel"),
+	("created_by", "Creado por"),
+	("created_at", "Creado el"),
+)
+EXPORT_NAME = "caja-mayor-{date_from}-{date_to}"
+YES, NO = "Sí", "No"  # (la bandera en la exportación)
+
+
+# --- quién --------------------------------------------------------------------------------------------------------
+
+def _roles() -> set:
+	return set(frappe.get_roles())
+
+
+def is_admin() -> bool:
+	return frappe.session.user == "Administrator" or bool(set(ADMIN) & _roles())
+
+
+def _deny_agent() -> None:
+	# Administrator tiene todos los papeles en Frappe, también el del conserje: él sí entra
+	if frappe.session.user != "Administrator" and AGENT in _roles():
+		frappe.throw(rules.NO_AGENT, frappe.PermissionError)
+
+
+def caja_roles(*roles, scope: dict | None = None):
+	"""require_roles de Kamra (papeles + alcance por Property de los argumentos) sin la cuenta del conserje."""
+	inner = require_roles(*roles, scope=scope)
+
+	def deco(fn):
+		checked = inner(fn)
+
+		@wraps(fn)
+		def guarded(*args, **kwargs):
+			_deny_agent()
+			return checked(*args, **kwargs)
+
+		guarded._kamra_roles = set(checked._kamra_roles) - {AGENT}
+		return guarded
+
+	return deco
+
+
+def _delete_problem(doc) -> str | None:
+	"""D-SC-8 (rules.delete_problem) y, además, el rastro fiscal (HR-485): un manual con CUALQUIER fila `UY CFE`
+	enlazada, en cualquier estado (también un intento que core rechazó, «Not needed»), no se borra; frappe.delete_doc
+	chocaría con el enlace (LinkExistsError) y el rastro se perdería."""
+	problem = rules.delete_problem(doc)
+	if not problem and doc.name and frappe.db.exists("UY CFE", {"movement": doc.name}):
+		problem = NO_DELETE_FISCAL
+	return problem
+
+
+def _require_admin_for(doc_or_values) -> None:
+	"""Un manual (sin reserva) es de Caja Mayor: solo ADMIN (D-SC-9)."""
+	if not doc_or_values.get("reservation") and not is_admin():
+		frappe.throw(rules.ONLY_ADMIN_MANUAL, frappe.PermissionError)
+
+
+# --- lo que se devuelve -------------------------------------------------------------------------------------------
+
+def _money(value) -> str:
+	return f"{flt(value, 2):.2f}"
+
+
+def _date(value) -> str | None:
+	return str(getdate(value)) if value else None
+
+
+def _stamp(value) -> str | None:
+	return str(value).split(".")[0] if value else None
+
+
+def _settled(name: str, reservation: str | None, currency: str | None) -> list[dict]:
+	"""Lo que HR-490 saldó en el folio de la reserva por este movimiento (solo lectura)."""
+	if not reservation:
+		return []
+	rows = frappe.db.sql(
+		"""SELECT f.name AS folio, fp.amount, fp.currency, fp.creation
+		   FROM `tabFolio Payment` fp JOIN `tabFolio` f ON f.name = fp.parent
+		   WHERE fp.parenttype = 'Folio' AND f.reservation = %(res)s AND fp.idempotency_key LIKE %(key)s
+		   ORDER BY fp.creation ASC, fp.idx ASC""",
+		{"res": reservation, "key": f"caja:{name}:%"}, as_dict=True)
+	return [{"folio": r.folio, "amount": _money(r.amount), "currency": r.currency or currency, "at": _stamp(r.creation)}
+	        for r in rows]
+
+
+def _reference_amounts(reservation: str, property: str) -> dict | None:
+	"""«Total de la reserva» y «Cobrado en Kamra»: la cuenta de la ficha de la reserva (kamra.api.stay_account, las
+	mismas reglas que su cajón; una lectura: la proyección del check-out se deshace). None si no se puede calcular."""
+	from kamra.api import stay_account
+
+	account = stay_account(reservation)
+	if not account:
+		return None
+	return {"total": _money(account["total"]), "paid": _money(account["paid"]),
+	        "currency": frappe.get_cached_value("Property", property, "currency")}
+
+
+def _movement(doc, *, heavy: bool = True) -> dict:
+	"""Un movimiento con la forma del contrato. `heavy=False` (las filas del listado): sin `reference_amounts` ni
+	`settled` (añadido del 13-12: `null` y `[]`)."""
+	from kamra_uy.caja import factura  # factura importa este módulo
+
+	admin = is_admin()
+	live = rules.live_invoice(doc)
+	manual = not doc.reservation
+	return {
+		"name": doc.name,
+		"property": doc.property,
+		"reservation": doc.reservation or None,
+		"guest_name": doc.guest_name or None,
+		"movement_date": _date(doc.movement_date),
+		"amount": _money(doc.amount),
+		"currency": doc.currency,
+		"description": doc.description,
+		"payment_method": doc.payment_method,
+		"reference": doc.reference or None,
+		"collection_date": _date(doc.collection_date),
+		"resident": doc.resident or None,
+		"invoice": factura.invoice_block(doc),  # en vivo desde su UY CFE (HR-485)
+		"invoice_mismatch": bool(cint(doc.invoice_mismatch)),
+		"credit_notes": factura.credit_notes_block(doc),
+		"had_invoice": bool(cint(doc.had_invoice)),
+		# recepción cambia el de su reserva hasta que tiene factura (ni pendiente); ADMIN, todo y siempre (D-SC-8)
+		"can_edit_fiscal": admin or (not manual and not live),
+		"can_delete": admin and _delete_problem(doc) is None,
+		# «Generar factura»: sin factura viva, con monto positivo; los manuales, solo ADMIN (D-SC-4)
+		"can_invoice": (admin or not manual) and not live and flt(doc.amount, 2) > 0,
+		"reference_amounts": _reference_amounts(doc.reservation, doc.property) if heavy and doc.reservation else None,
+		"settled": _settled(doc.name, doc.reservation, doc.currency) if heavy else [],
+		"created_by": get_fullname(doc.owner),
+		"created_at": _stamp(doc.creation),
+		"modified_by": get_fullname(doc.modified_by),
+		"modified_at": _stamp(doc.modified),
+	}
+
+
+def _resident_from_document(res) -> str:
+	"""D-SC-6: el país del documento del huésped UY, o ninguno → «Sí»; extranjero → «No». Editable hasta facturar."""
+	from kamra_uy.fiscal import connector, model
+
+	g = frappe.db.get_value("Guest", res.guest, ["id_type", "uy_document_country", "nationality"],
+	                        as_dict=True) if res.get("guest") else None
+	country = connector.guest_document_country(g or frappe._dict(), res)
+	return rules.RESIDENT[0] if not country or country == model.HOME_COUNTRY else rules.RESIDENT[1]
+
+
+def _defaults(res) -> dict:
+	from kamra.business_date import hotel_today
+
+	return {"property": res.property, "reservation": res.name, "guest_name": rules.guest_name(res) or None,
+	        "movement_date": hotel_today(res.property), "description": rules.default_description(res.name),
+	        "resident": _resident_from_document(res),
+	        "reference_amounts": _reference_amounts(res.name, res.property)}
+
+
+# --- la ficha de la reserva ---------------------------------------------------------------------------------------
+
+@frappe.whitelist(methods=READ_METHODS)
+@caja_roles(*RES)
+def movement_for_reservation(reservation: str):
+	"""El movimiento de la reserva (o `null`) y lo que el formulario precarga si no lo hay (añadido del 13-12)."""
+	if not frappe.db.exists("Reservation", reservation):
+		frappe.throw(rules.NO_RESERVATION.format(name=reservation), frappe.DoesNotExistError)
+	res = frappe.get_doc("Reservation", reservation)
+	name = frappe.db.get_value(DOCTYPE, {"reservation": reservation})
+	return {"movement": _movement(frappe.get_doc(DOCTYPE, name)) if name else None, "defaults": _defaults(res)}
+
+
+# --- guardar y borrar ---------------------------------------------------------------------------------------------
+
+def _uy_properties() -> list[str]:
+	"""Las Property de Uruguay que ve el usuario (como /facturas)."""
+	from kamra_uy.fiscal import connector
+
+	allowed = restricted_properties()
+	names = [p for p in frappe.get_all("Property", pluck="name", order_by="name") if connector.is_uruguay(p)]
+	return names if allowed is None else [p for p in names if p in allowed]
+
+
+@frappe.whitelist(methods=READ_METHODS)
+@caja_roles(*ADMIN)
+def movement_properties():
+	"""Los hoteles que admite un movimiento manual (L39-1): las Property de Uruguay que ve el usuario, con su nombre.
+	Con más de una, el formulario pide elegir; con una, la pone save_movement sola."""
+	names = _uy_properties()
+	labels = dict(frappe.get_all("Property", filters={"name": ["in", names]}, fields=["name", "property_name"],
+	                             as_list=True)) if names else {}
+	return [{"name": n, "property_name": labels.get(n) or n} for n in names]
+
+
+def _clean(values: dict) -> dict:
+	"""Lo que viene del formulario, recortado y validado en forma (Frappe vuelve a validar al guardar)."""
+	out = {}
+	for field in EDITABLE + ("reservation", "guest_name", "property"):
+		if field not in values:
+			continue
+		value = values.get(field)
+		value = cstr(value).strip() if value is not None else ""
+		if field == "amount":
+			if not re.fullmatch(r"-?\d+(\.\d{1,2})?", value.replace(",", ".")):
+				frappe.throw(rules.BAD_FIELD.format(field="amount", value=value or "-"))
+			out[field] = flt(value.replace(",", "."), 2)
+			continue
+		if field in ("movement_date", "collection_date") and value:
+			if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+				frappe.throw(rules.BAD_DATE.format(value=value))
+		choices = {"currency": rules.CURRENCIES, "payment_method": rules.PAYMENT_METHODS,
+		           "resident": rules.RESIDENT}.get(field)
+		if choices and value and value not in choices:
+			frappe.throw(rules.BAD_FIELD.format(field=field, value=value))
+		out[field] = value or None
+	return out
+
+
+def _insert(doc) -> str:
+	"""D-SC-3: inserta; si la reserva ya tiene movimiento (otro clic ganó la carrera), devuelve el suyo, nunca un
+	segundo. El intento fallido se deshace entero (también el número de la serie que tomó).
+
+	Con dos conexiones de verdad (medido en el banco, MariaDB con `innodb_snapshot_isolation`), el clic que pierde no
+	llega siempre al «duplicado»: su transacción ya tiene instantánea y, al tomar la serie (o releer con cerrojo) que el
+	otro acaba de confirmar, MariaDB responde 1020 «Record has changed since last read» (QueryDeadlockError). Antes del
+	INSERT esta petición solo ha leído, así que entonces se deshace la transacción entera y se relee en una nueva, que
+	sí ve el movimiento del otro clic."""
+	sp = f"caja_insert_{frappe.generate_hash(length=8)}"  # propio: otro guardado en la misma transacción no lo pisa
+	messages = len(frappe.local.message_log or [])
+	frappe.db.savepoint(sp)
+	try:
+		doc.insert(ignore_permissions=True)
+		return doc.name
+	except (frappe.UniqueValidationError, frappe.DuplicateEntryError, frappe.QueryDeadlockError):
+		del frappe.local.message_log[messages:]  # «Reserva must be unique» no es para el usuario
+		try:
+			frappe.db.rollback(save_point=sp)
+			existing = frappe.db.get_value(DOCTYPE, {"reservation": doc.reservation}, "name", for_update=True)
+		except Exception:  # la base ya deshizo la transacción, o la relectura choca con la instantánea (1020)
+			existing = None
+		if not existing:
+			frappe.db.rollback()
+			existing = frappe.db.get_value(DOCTYPE, {"reservation": doc.reservation}, "name")
+		if not existing:
+			raise
+		return existing
+
+
+@frappe.whitelist(methods=["POST"])
+@caja_roles(*RES)
+def save_movement(data, confirm_mismatch=False):
+	"""Crea (sin `name`) o cambia un movimiento. D-SC-8/9: un manual, solo ADMIN; recepción cambia el de su reserva
+	hasta que tiene factura (después, 403); ADMIN cambia todo siempre, pero si con factura viva el monto, la moneda o la
+	residencia dejan de casar con ella, sin `confirm_mismatch` responde 409 `invoice_mismatch` (en la respuesta, `code`
+	y `invoice`); confirmado, guarda y el movimiento queda con `invoice_mismatch`."""
+	values = json.loads(data) if isinstance(data, str) else dict(data or {})
+	confirm = cint(confirm_mismatch) if not isinstance(confirm_mismatch, str) else confirm_mismatch.lower() in (
+		"1", "true", "yes")
+	admin = is_admin()
+	clean = _clean(values)
+	name = cstr(values.get("name")).strip()
+	if name:
+		doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+		assert_property_access(doc.property)
+		_require_admin_for(doc)
+		if not admin:
+			if rules.live_invoice(doc):
+				frappe.throw(rules.DESK_WITH_INVOICE, frappe.PermissionError)
+			if "reservation" in clean and clean["reservation"] != doc.reservation:
+				frappe.throw(rules.DESK_MOVES_RESERVATION, frappe.PermissionError)
+	else:
+		doc = frappe.new_doc(DOCTYPE)
+		_require_admin_for(clean)
+
+	reservation = clean.get("reservation", doc.reservation)
+	if reservation:
+		if not frappe.db.exists("Reservation", reservation):
+			frappe.throw(rules.NO_RESERVATION.format(name=reservation), frappe.DoesNotExistError)
+		assert_property_access(frappe.db.get_value("Reservation", reservation, "property"))
+		clean.pop("property", None)  # la de la reserva (el controlador la pone)
+		clean.pop("guest_name", None)  # el huésped de la reserva
+	else:
+		_require_admin_for({"reservation": None})
+		choices = _uy_properties()
+		wanted = clean.pop("property", None) or doc.property
+		if wanted:
+			assert_property_access(wanted)
+			if wanted not in choices:
+				frappe.throw(rules.NEEDS_PROPERTY)
+		elif len(choices) == 1:
+			wanted = choices[0]
+		clean["property"] = wanted
+
+	before = {f: doc.get(f) for f in FISCAL}
+	doc.update(clean)
+	if reservation is None or "reservation" in clean:
+		doc.reservation = reservation or None
+	if not doc.is_new() and rules.live_invoice(doc) and not confirm:
+		changed = any(cstr(before[f]) != cstr(doc.get(f)) if f != "amount" else
+		              flt(before[f], 2) != flt(doc.get(f), 2) for f in FISCAL)
+		if changed and rules.mismatch(doc):
+			frappe.local.response["code"] = "invoice_mismatch"
+			frappe.local.response["invoice"] = _movement(doc, heavy=False)["invoice"]
+			frappe.throw(rules.INVOICE_MISMATCH, rules.InvoiceMismatch)
+
+	if doc.is_new() and doc.reservation:
+		saved = _insert(doc)
+	elif doc.is_new():
+		doc.insert(ignore_permissions=True)
+		saved = doc.name
+	else:
+		try:
+			doc.save(ignore_permissions=True)
+		except frappe.UniqueValidationError:
+			frappe.throw(rules.RESERVATION_TAKEN.format(name=doc.reservation), rules.CajaConflict)
+		saved = doc.name
+	# guardado y confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
+	frappe.db.commit()
+	movement = frappe.get_doc(DOCTYPE, saved)
+	if movement.reservation:
+		from kamra_uy.caja import saldo
+
+		# HR-490: una Cancelada o No Show no pasa por el check-out; el movimiento salda aquí su penalidad pendiente
+		if frappe.db.get_value("Reservation", movement.reservation, "status") in saldo.ENDED:
+			saldo.settle(movement.reservation)
+			frappe.db.commit()
+	return _movement(movement)
+
+
+@frappe.whitelist(methods=["POST"])
+@caja_roles(*ADMIN, scope={"name": DOCTYPE})
+def delete_movement(name: str):
+	"""Borra un manual que nunca tuvo factura ni un intento de ella; los de reserva y los demás, 409 (D-SC-8)."""
+	doc = frappe.get_doc(DOCTYPE, name, for_update=True)
+	problem = _delete_problem(doc)
+	if problem:
+		frappe.throw(problem, rules.CajaConflict)
+	frappe.delete_doc(DOCTYPE, name, ignore_permissions=True)  # on_trash lo vuelve a comprobar
+	return {"ok": True}
+
+
+# --- Caja Mayor: listado y exportación ----------------------------------------------------------------------------
+
+def _range(date_from: str | None, date_to: str | None) -> tuple[str, str]:
+	"""Las fechas aplicadas: con las dos vacías, hoy − 14 … hoy en el día del hotel; con una sola, la otra a 14 días."""
+	for value in (date_from, date_to):
+		if value and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cstr(value)):
+			frappe.throw(rules.BAD_DATE.format(value=value))
+	if date_from and date_to:
+		return str(date_from), str(date_to)
+	if date_to:
+		return str(add_days(date_to, -DEFAULT_DAYS)), str(date_to)
+	if date_from:
+		return str(date_from), str(add_days(date_from, DEFAULT_DAYS))
+	from kamra.business_date import hotel_today
+
+	props = _uy_properties()
+	today = hotel_today(props[0] if props else None)
+	return str(add_days(today, -DEFAULT_DAYS)), str(today)
+
+
+def _like(q: str) -> str:
+	return "%" + q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _uy_amount(q: str) -> str | None:
+	"""Un importe escrito a la uruguaya (miles con punto, decimales con coma), como lo guarda la base: «12.000,00» →
+	«12000.00», «12.000» → «12000», «1500,50» → «1500.50». Lo demás, None (se busca tal cual)."""
+	if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d{1,2})?|-?\d+,\d{1,2}", q):
+		return q.replace(".", "").replace(",", ".")
+	return None
+
+
+def _where(date_from: str, date_to: str, q, payment_method, currency) -> tuple[str, dict]:
+	sql = ["m.movement_date BETWEEN %(date_from)s AND %(date_to)s"]
+	args = {"date_from": date_from, "date_to": date_to}
+	allowed = restricted_properties()
+	if allowed is not None:
+		sql.append("m.property IN %(props)s" if allowed else "1=0")
+		args["props"] = tuple(sorted(allowed)) or ("",)
+	if payment_method:
+		sql.append("m.payment_method = %(payment_method)s")
+		args["payment_method"] = payment_method
+	if currency:
+		sql.append("m.currency = %(currency)s")
+		args["currency"] = currency
+	q = cstr(q).strip()
+	if q:
+		texts = [f"LOWER(IFNULL({f}, '')) LIKE %(q)s" for f in LIKE_FIELDS]
+		texts.append("CAST(ROUND(m.amount, 2) AS CHAR) LIKE %(q)s")  # el monto como texto: 350.00
+		uy = _uy_amount(q)
+		if uy:  # L39X-3: escrito a la uruguaya («12.000», «12.000,00», «1500,50»)
+			texts.append("CAST(ROUND(m.amount, 2) AS CHAR) LIKE %(q_amount)s")
+			args["q_amount"] = _like(uy)
+		texts.append("LOWER(CONCAT(IFNULL(m.invoice_serie, ''), '-', IFNULL(m.invoice_number, ''))) LIKE %(q)s")
+		sql.append("(" + " OR ".join(texts) + ")")
+		args["q"] = _like(q)
+	return " AND ".join(sql), args
+
+
+def _filtered(date_from, date_to, q, payment_method, currency, start: int = 0, page_length: int | None = None):
+	date_from, date_to = _range(date_from, date_to)
+	where, args = _where(date_from, date_to, q, payment_method, currency)
+	limit = ""
+	if page_length is not None:
+		args["start"], args["page_length"] = max(0, cint(start)), min(max(1, cint(page_length)), MAX_PAGE)
+		limit = " LIMIT %(start)s, %(page_length)s"
+	names = frappe.db.sql(f"""SELECT m.name FROM `tab{DOCTYPE}` m WHERE {where}
+	                          ORDER BY m.movement_date DESC, m.creation DESC{limit}""", args, pluck=True)
+	return date_from, date_to, where, args, names
+
+
+@frappe.whitelist(methods=READ_METHODS)
+@caja_roles(*ADMIN)
+def list_movements(date_from=None, date_to=None, q=None, payment_method=None, currency=None, start=0,
+                   page_length=100):
+	"""Caja Mayor: la página pedida, en orden de fecha (la más nueva primero), el total de filas y la suma por moneda
+	de TODO lo filtrado (nunca convertida), con las fechas que aplicó."""
+	date_from, date_to, where, args, names = _filtered(date_from, date_to, q, payment_method, currency, start,
+	                                                   page_length)
+	count = frappe.db.sql(f"SELECT COUNT(*) FROM `tab{DOCTYPE}` m WHERE {where}", args)[0][0]
+	sums = dict(frappe.db.sql(f"""SELECT m.currency, SUM(m.amount) FROM `tab{DOCTYPE}` m WHERE {where}
+	                             GROUP BY m.currency""", args))
+	return {"rows": [_movement(frappe.get_doc(DOCTYPE, n), heavy=False) for n in names], "count": cint(count),
+	        "totals": {c: _money(sums.get(c) or 0) for c in rules.CURRENCIES},
+	        "date_from": date_from, "date_to": date_to}
+
+
+def _export_value(row: dict, field: str):
+	if field == "invoice_mismatch":
+		return YES if row[field] else NO
+	return row.get(field)
+
+
+def _csv_cell(value) -> str:
+	"""RFC 4180, y contra la inyección de fórmulas en una planilla un texto que empieza por = + - @ (o tabulador o
+	retorno) va precedido de ' (como core/src/fiscal/cfe/csv.ts); un número (-120,00) queda número."""
+	text = cstr(value) if value is not None else ""
+	if re.match(r"[=+\-@\t\r]", text) and not re.fullmatch(r"-?\d+([.,]\d+)?", text):
+		text = "'" + text
+	return text
+
+
+@frappe.whitelist(methods=READ_METHODS)
+@caja_roles(*ADMIN)
+def export_movements(fmt="xlsx", date_from=None, date_to=None, q=None, payment_method=None, currency=None):
+	"""Todas las filas que el listado filtra (sin página), con todas sus columnas y la moneda: xlsx o CSV (UTF-8 con
+	BOM para Excel, RFC 4180, fin de línea CRLF). El CSV, como lo abre con doble clic un Excel en la configuración
+	regional de Uruguay: separador `;` y el monto con coma decimal y sin separador de miles (1234,50)."""
+	if fmt not in ("xlsx", "csv"):
+		frappe.throw(rules.BAD_FIELD.format(field="fmt", value=fmt))
+	date_from, date_to, _where_sql, _args, names = _filtered(date_from, date_to, q, payment_method, currency)
+	header = [label for _field, label in EXPORT_COLUMNS]
+	body = []
+	for n in names:
+		doc = frappe.get_doc(DOCTYPE, n)
+		row = {**_movement(doc, heavy=False), "invoice_date": _date(doc.invoice_date),
+		       "invoice_serie": doc.invoice_serie or None, "invoice_number": doc.invoice_number or None}
+		body.append([_export_value(row, field) for field, _label in EXPORT_COLUMNS])
+	filename = EXPORT_NAME.format(date_from=date_from, date_to=date_to)
+	from frappe.desk.utils import provide_binary_file
+
+	if fmt == "xlsx":
+		from frappe.utils.xlsxutils import make_xlsx
+
+		amount = [f for f, _l in EXPORT_COLUMNS].index("amount")
+		for line in body:
+			line[amount] = flt(line[amount], 2)  # número en la planilla (se suma)
+		provide_binary_file(filename, "xlsx", make_xlsx([header, *body], "Caja Mayor").getvalue())
+		return
+	amount = [f for f, _l in EXPORT_COLUMNS].index("amount")
+	for line in body:
+		line[amount] = _money(line[amount]).replace(".", ",")
+	out = io.StringIO()
+	writer = csv.writer(out, delimiter=";", lineterminator="\r\n", quoting=csv.QUOTE_MINIMAL)
+	for line in [header, *body]:
+		writer.writerow([_csv_cell(v) for v in line])
+	provide_binary_file(filename, "csv", ("﻿" + out.getvalue()).encode("utf-8"))
+
+
+# --- historial ----------------------------------------------------------------------------------------------------
+
+def _plain(field: str, value):
+	"""Version guarda los importes formateados («$ 1,234.50», con el símbolo que Frappe adivina): aquí, «1234.50»."""
+	if field not in MONEY_FIELDS or not isinstance(value, str) or not value.strip():
+		return value
+	from frappe.utils import get_number_format
+
+	fmt = get_number_format()  # Frappe 16: un NumberFormat
+	decimal, group = fmt.decimal_separator, fmt.thousands_separator
+	digits = re.sub(r"[^0-9\-" + re.escape(decimal) + "]", "", value.replace(group, "") if group else value)
+	return _money(digits.replace(decimal, ".")) if re.fullmatch(r"-?\d+(\.\d+)?", digits.replace(decimal, ".")) else value
+
+
+@frappe.whitelist(methods=READ_METHODS)
+@caja_roles(*RES, scope={"name": DOCTYPE})
+def history(name: str):
+	"""«Cambios» de la ficha (D-SC-10): de lo más nuevo a lo más viejo, quién, cuándo y cada campo antes → después."""
+	doc = frappe.get_doc(DOCTYPE, name)
+	_require_admin_for(doc)
+	out = []
+	for v in frappe.get_all("Version", filters={"ref_doctype": DOCTYPE, "docname": name},
+	                        fields=["owner", "creation", "data"], order_by="creation desc, name desc"):
+		try:
+			data = json.loads(v.data or "{}")
+		except ValueError:
+			continue
+		changes = [{"field": f, "from": _plain(f, old), "to": _plain(f, new)} for f, old, new in data.get("changed") or []]
+		if changes:
+			out.append({"at": _stamp(v.creation), "by": get_fullname(v.owner), "changes": changes})
+	return out

@@ -18,6 +18,10 @@ kamra_charge_tax_rate = ["kamra_uy.fiscal.connector.charge_rate"]
 # HR-444: la reserva que se suelta con el pago del huésped sin aprobar: su correo (kamra.reservation_state)
 kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
 
+# R2-4 (HR-490): con auto_check_out = 1, el movimiento de Caja Mayor salda el folio antes del check-out automático, como
+# en el diálogo de check-out (kamra.auto_stay, kamra_uy.caja.saldo.before_auto_check_out)
+kamra_before_auto_check_out = ["kamra_uy.caja.saldo.before_auto_check_out"]
+
 # HR-332: la reserva que toma recepción sin pagar queda en «Pago pendiente» y vence sola como la de la web
 # (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). HR-437 (el fundador, 07-12, en vez de
 # los 120 minutos de H3 de D-HR-65): la hecha a mano espera el pago 24 horas (desk_hold_minutes, 1440); la de la web sigue

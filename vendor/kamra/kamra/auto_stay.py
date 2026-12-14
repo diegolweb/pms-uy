@@ -15,6 +15,8 @@ Two property settings, both off by default (Settings > Stay policies):
                   the check-out time has passed, through the same `check_out`.
                   A stay that owes (or is owed) money, or has an open bill, is
                   refused by check_out and left for staff; that is logged once.
+                  An app may settle the stay first, as its own check-out
+                  dialog does (hook kamra_before_auto_check_out).
 
 Scheduler, every 15 minutes, per property, on the property's own clock. Safe
 to repeat: only stays still Confirmed / Checked In are touched.
@@ -113,6 +115,10 @@ def auto_check_out_for_property(property: str, now: datetime | None = None) -> l
 			continue
 		frappe.db.savepoint("auto_stay")
 		try:
+			# an app's own settlement first (kamra_before_auto_check_out): in this
+			# savepoint, so a refused check-out takes it back too
+			for method in frappe.get_hooks("kamra_before_auto_check_out") or []:
+				frappe.get_attr(method)(name)
 			check_out(name)
 		except Exception as e:
 			frappe.db.rollback(save_point="auto_stay")  # this stay only

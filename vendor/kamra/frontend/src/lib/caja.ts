@@ -1,0 +1,274 @@
+/*  Caja Mayor (HR-487): the client of kamra_uy's cash book, typed exactly as
+    the pinned contract (KICKOFF-caja §4 and its 13-12 addendum):
+    kamra_uy.caja.api (HR-484) and kamra_uy.caja.factura (HR-485).
+
+    Every call goes out as POST with a JSON body (`data` and `buyer` as JSON
+    text), the reads too: with the browser's session kamra_uy's door
+    (puerta.py) answers 405 to a GET outside its READS, and caja.api and
+    caja.factura take their reads by POST (READ_METHODS). Nothing here is
+    cached for offline use: money screens read the server or nothing. */
+
+import { frappeFetch, postRaw, serverError } from "./api"
+
+export type CashCurrency = "UYU" | "USD"
+export type PaymentMethod = "Tarjeta" | "Efectivo" | "Transferencia" | "Saldo MP" | "Otro"
+export type Resident = "Sí" | "No"
+
+export const CASH_CURRENCIES: CashCurrency[] = ["UYU", "USD"]
+export const PAYMENT_METHODS: PaymentMethod[] = ["Tarjeta", "Efectivo", "Transferencia", "Saldo MP", "Otro"]
+
+export interface CashInvoice {
+  state: "pending" | "issued" | "needs_attention"
+  uy_cfe: string
+  cfe_type: string
+  serie: string | null
+  number: string | null
+  invoice_date: string | null
+  pdf_url: string | null
+  qr_url: string | null
+  credited: string
+  by_hand: boolean
+  total: string
+  currency: CashCurrency
+  cae: string | null
+  dgi_status: string | null
+}
+
+export interface CashCreditNote {
+  uy_cfe: string
+  state: string
+  serie: string | null
+  number: string | null
+  amount: string
+  date: string | null
+}
+
+export interface ReferenceAmounts {
+  total: string
+  paid: string
+  currency: string
+}
+
+export interface Movement {
+  name: string
+  property: string
+  reservation: string | null
+  guest_name: string | null
+  movement_date: string
+  amount: string
+  currency: CashCurrency
+  description: string
+  payment_method: PaymentMethod
+  reference: string | null
+  collection_date: string | null
+  resident: Resident | null
+  invoice: CashInvoice | null
+  invoice_mismatch: boolean
+  credit_notes: CashCreditNote[]
+  had_invoice: boolean
+  can_edit_fiscal: boolean
+  can_delete: boolean
+  can_invoice: boolean
+  reference_amounts: ReferenceAmounts | null
+  settled: { folio: string; amount: string; currency: string; at: string }[]
+  created_by: string
+  created_at: string
+  modified_by: string
+  modified_at: string
+}
+
+/** What a reservation without a movement starts from (addendum 2). */
+export interface MovementDefaults {
+  property: string
+  reservation: string
+  guest_name: string | null
+  movement_date: string
+  description: string
+  resident: Resident | null
+  reference_amounts: ReferenceAmounts | null
+}
+
+/** The fields save_movement takes; `name` only when editing. */
+export interface MovementInput {
+  name?: string
+  reservation?: string | null
+  /** a manual movement's hotel; sent when the admin sees more than one (L39-1) */
+  property?: string
+  movement_date: string
+  amount: string
+  currency: CashCurrency
+  description: string
+  payment_method: PaymentMethod
+  reference: string | null
+  collection_date: string | null
+  resident: Resident | null
+}
+
+/** A hotel a manual movement may go to: the Uruguayan properties the user sees. */
+export interface CashProperty {
+  name: string
+  property_name: string
+}
+
+export interface CashFilters {
+  date_from?: string
+  date_to?: string
+  q?: string
+  payment_method?: PaymentMethod | ""
+  currency?: CashCurrency | ""
+}
+
+export interface MovementList {
+  rows: Movement[]
+  count: number
+  totals: { UYU: string; USD: string }
+  date_from: string
+  date_to: string
+}
+
+export interface HistoryEntry {
+  at: string
+  by: string
+  changes: { field: string; from: unknown; to: unknown }[]
+}
+
+export type BuyerField = "name" | "doc_type" | "doc" | "country" | "rut"
+
+export interface Buyer {
+  name: string | null
+  doc_type: string | null
+  doc: string | null
+  country: string | null
+  rut: string | null
+}
+
+export interface InvoicePreview {
+  cfe_type: string
+  lines: { rate: number | string; reason_code: string | null; amount: string }[]
+  buyer: Buyer
+  needs: BuyerField[]
+}
+
+/** The papers the desk can pick for core's buyer (CfeBuyer.doc_type); a RUT goes on its own. */
+export const BUYER_DOC_TYPES = ["ci", "passport", "dni", "nife", "nie", "other"] as const
+
+/** Who uses the reservation's buttons (D-SC-9, D-HR-154): everyone with
+ *  Reservations; Caja Mayor and editing at any time, the admin only. The AI
+ *  concierge's account never. The server checks the same (require_roles). */
+export const CASH_ADMIN = ["System Manager", "Administrator", "Hotel Admin"]
+export const CASH_DESK = ["Front Desk", "Night Auditor", ...CASH_ADMIN]
+// the concierge's account is kept out, but not Administrator, who in Frappe
+// holds every role, Kamra Agent too: as the server's _deny_agent (caja/api.py).
+// Only he has the Administrator role.
+const isAgent = (roles: string[]) => roles.includes("Kamra Agent") && !roles.includes("Administrator")
+export const isCashAdmin = (roles: string[]) =>
+  !isAgent(roles) && roles.some((r) => CASH_ADMIN.includes(r))
+export const isCashDesk = (roles: string[]) =>
+  !isAgent(roles) && roles.some((r) => CASH_DESK.includes(r))
+
+const API = "kamra_uy.caja.api"
+const FACTURA = "kamra_uy.caja.factura"
+
+/** The parameters that say something: an empty filter is left out. */
+function given(params: Record<string, unknown>) {
+  return Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ""))
+}
+
+/** A read: POST like every other call (see the header), never cached. */
+const get = <T>(method: string, params: Record<string, unknown> = {}) => post<T>(method, given(params))
+
+async function post<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  const r = await frappeFetch<{ message: T }>(`/api/method/${method}`, {
+    method: "POST",
+    body: JSON.stringify(params),
+  })
+  return r.message
+}
+
+export const movementForReservation = (reservation: string) =>
+  get<{ movement: Movement | null; defaults: MovementDefaults }>(`${API}.movement_for_reservation`, { reservation })
+
+export const saveMovement = (data: MovementInput, confirmMismatch = false) =>
+  post<Movement>(`${API}.save_movement`, { data: JSON.stringify(data), confirm_mismatch: confirmMismatch ? 1 : 0 })
+
+export const movementProperties = () => get<CashProperty[]>(`${API}.movement_properties`)
+
+export const deleteMovement = (name: string) => post<{ ok: true }>(`${API}.delete_movement`, { name })
+
+export const listMovements = (f: CashFilters, start = 0, pageLength = 100) =>
+  get<MovementList>(`${API}.list_movements`, { ...f, start, page_length: pageLength })
+
+export const movementHistory = (name: string) => get<HistoryEntry[]>(`${API}.history`, { name })
+
+export const invoicePreview = (name: string) => get<InvoicePreview>(`${FACTURA}.preview`, { name })
+
+export const generateInvoice = (name: string, buyer?: Buyer) =>
+  post<Movement>(`${FACTURA}.generate`, buyer ? { name, buyer: JSON.stringify(buyer) } : { name })
+
+/** The serie and number of a document made by hand in Factura Express's
+ *  portal: the invoice or one of its credit notes (`issued_at` as the desk
+ *  types it, Montevideo time, YYYY-MM-DDTHH:MM). */
+export const recordManual = (uy_cfe: string, serie: string, number: string, issued_at: string) =>
+  post<Movement>(`${FACTURA}.record_manual`, { uy_cfe, serie, number, issued_at })
+
+export const creditNote = (name: string, amount: string, reason: string) =>
+  post<Movement>(`${FACTURA}.credit_note`, { name, amount, reason })
+
+/** Download the filtered movements (every row, not just the page shown). */
+export async function exportMovements(fmt: "xlsx" | "csv", f: CashFilters): Promise<void> {
+  const res = await postRaw(`/api/method/${API}.export_movements`, given({ ...f, fmt }))
+  if (!res.ok) {
+    const err = Object.assign(new Error(), { status: res.status, body: await res.text() })
+    err.message = serverError(err)
+    throw err
+  }
+  const blob = await res.blob()
+  const named = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(res.headers.get("Content-Disposition") ?? "")
+  const a = document.createElement("a")
+  a.href = URL.createObjectURL(blob)
+  a.download = named ? decodeURIComponent(named[1]) : `caja-mayor-${f.date_from ?? ""}-${f.date_to ?? ""}.${fmt}`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
+/** The 409 save_movement answers when an admin changes the amount, the
+ *  currency or the residence of an invoiced movement without confirming. */
+export function isInvoiceMismatch(e: unknown): boolean {
+  const { status, body } = e as { status?: number; body?: string }
+  return status === 409 && !!body && body.includes("invoice_mismatch")
+}
+
+/** The 422 generate answers when the law asks for a buyer detail. */
+export const needsBuyer = (e: unknown) => (e as { status?: number }).status === 422
+
+/** The movement's receipt to print (HR-489). */
+export const receiptUrl = (name: string) => `/recibo-caja?n=${encodeURIComponent(name)}`
+
+const cents = (s: string | null | undefined) => Math.round(Number(s ?? 0) * 100)
+
+/** What a credit note can still take: the invoice's total less what earlier
+ *  notes credited (never the movement's amount, which a mismatch changes). */
+export function liveAmount(inv: CashInvoice | null): string {
+  if (!inv) return "0.00"
+  return (Math.max(0, cents(inv.total) - cents(inv.credited)) / 100).toFixed(2)
+}
+
+/** An invoice not yet credited in full: it stands, so it is never issued again. */
+export const invoiceLive = (inv: CashInvoice | null) => !!inv && cents(liveAmount(inv)) > 0
+
+export const invoiceNumber = (inv: { serie: string | null; number: string | null } | null) =>
+  inv && (inv.serie || inv.number) ? [inv.serie, inv.number].filter(Boolean).join("-") : ""
+
+const CFE_LABELS: Record<string, string> = {
+  "e-ticket": "e-Ticket",
+  "e-factura": "e-Factura",
+  "e-factura-exportacion": "e-Factura de Exportación",
+  "nc-e-ticket": "Nota de crédito de e-Ticket",
+  "nc-e-factura": "Nota de crédito de e-Factura",
+  "nc-e-factura-exportacion": "Nota de crédito de e-Factura de Exportación",
+}
+
+/** The document's name as the DGI calls it (a name, not a phrase). */
+export const cfeLabel = (cfeType: string | null | undefined) => (cfeType ? CFE_LABELS[cfeType] ?? cfeType : "")

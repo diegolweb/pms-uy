@@ -270,7 +270,10 @@ def _waiting_document(reservation: str) -> list:
 
 
 def queue(res) -> str | None:
-	"""Deja la tarea de la seña («Queued») si hay algo que hacer y la encola tras el commit. Una sola por reserva."""
+	"""Deja la tarea de la seña («Queued») si hay algo que hacer y la encola tras el commit. Una sola por reserva. Con la
+	factura automática apagada (D-HR-153, `model.AUTO_CFE`), nada: la seña se factura desde Caja Mayor."""
+	if not model.AUTO_CFE:
+		return None
 	frappe, connector = _frappe(), _connector()
 	if res.status not in STATUSES or not connector.is_uruguay(res.property):
 		return None
@@ -397,7 +400,10 @@ def run(task, res) -> str:
 
 def process(reservation: str) -> dict:
 	"""La tarea de la seña de una reserva (cola o barrido): primero sale lo pendiente de la reserva (la nota de crédito
-	de un check-in deshecho), luego se concilia la seña y se envía lo que deje."""
+	de un check-in deshecho), luego se concilia la seña y se envía lo que deje. Con la factura automática apagada
+	(D-HR-153), no emite: la tarea que quedara «Queued» de antes se queda como está."""
+	if not model.AUTO_CFE:
+		return {"done": 0}
 	frappe, connector = _frappe(), _connector()
 	frappe.db.sql("SELECT name FROM `tabReservation` WHERE name = %s FOR UPDATE", reservation)
 	tasks = _rows(reservation, kind="Reconcile", purpose=PURPOSE, status=QUEUED)
@@ -427,9 +433,12 @@ def process(reservation: str) -> dict:
 
 def sweep() -> dict:
 	"""Cada 5 minutos (hooks.py): las tareas de la seña que siguen «Queued» (core caído, sin cotización) y el rechazo
-	por falta de documento de lo que reenvió el barrido del conector."""
-	frappe, connector = _frappe(), _connector()
+	por falta de documento de lo que reenvió el barrido del conector. Con la factura automática apagada (D-HR-153), no
+	envía nada."""
 	done = {"reservations": 0, "failed": 0}
+	if not model.AUTO_CFE:
+		return done
+	frappe, connector = _frappe(), _connector()
 	names = frappe.get_all(connector.DOCTYPE, filters={"kind": "Reconcile", "purpose": PURPOSE, "status": QUEUED},
 	                       pluck="reservation", order_by="creation asc", limit=200)
 	for name in list(dict.fromkeys(n for n in names if n))[:50]:

@@ -30,7 +30,8 @@ Rutas de Kamra (2.8.6) y su nombre en el panel:
   /  Hoy · /assistant  Agente Kamra · /reservations  Reservas · /in-house  Alojados · /tape  Calendario de ocupación ·
   /room-board  Panel de habitaciones · /ota-messages  Mensajes de las plataformas · /whatsapp  WhatsApp ·
   /guests  Historial de huéspedes · /companies  Empresas · /groups  Reserva de grupo · /billing  Facturación ·
-  /facturas  Facturas pendientes (del paquete) · /cashier  Mi caja · /end-of-day  Auditoría nocturna ·
+  /facturas  Facturas pendientes (del paquete; fuera del menú desde Caja Mayor, D-HR-153) · /caja-mayor  Caja Mayor
+  (HR-487) · /cashier  Mi caja · /end-of-day  Auditoría nocturna ·
   /reports  Informes · /calendar  Calendario · /crs  Central de reservas · /room-blocks  Bloqueos de habitaciones ·
   /recreation  Recreación · /housekeeping-board  Panel de limpieza · /housekeeping  Tareas · /laundry  Lavandería ·
   /lost-found  Objetos perdidos · /kamra/hk  Aplicación para celular · /tickets  Solicitudes de huéspedes ·
@@ -71,7 +72,8 @@ DESK_PANEL = {
 					{"title": "", "paths": ["/assistant", "/", "/reservations", "/in-house", "/tape", "/room-board"]},
 					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/tickets"]},  # Solicitudes: su campana lleva ahí
 					{"title": "Guests", "paths": ["/guests", "/companies", "/groups"]},
-					{"title": "Accounts", "paths": ["/billing", "/facturas", "/cashier", "/end-of-day"]},
+					# Caja Mayor primero (HR-487); /facturas fuera del menú (D-HR-153): sigue abierta por dirección
+					{"title": "Accounts", "paths": ["/caja-mayor", "/billing", "/cashier", "/end-of-day"]},
 					{"title": "", "paths": ["/reports"]},
 				]},
 				{"app": "housekeeping", "groups": [  # Limpieza
@@ -100,7 +102,7 @@ DESK_PANEL = {
 			"also": ["/settings"],  # todas las secciones de Configuración siguen abiertas desde su menú
 			"home": None,  # su «Hoy» de siempre: con las cifras de dinero y «Personalizar»
 		},
-		# recepción: Front Desk y Auditoría nocturna (la hace alguien de recepción). Un solo menú de 15 entradas, sin
+		# recepción: Front Desk y Auditoría nocturna (la hace alguien de recepción). Un solo menú de 14 entradas, sin
 		# selector de apps; Mi caja (de Finanzas), WhatsApp y Solicitudes (de Operaciones) se traen aquí. Solicitudes:
 		# lo que el conserje de WhatsApp pasa a recepción (create_request); su campana lleva a /tickets.
 		{
@@ -112,7 +114,7 @@ DESK_PANEL = {
 					{"title": "", "paths": ["/", "/reservations", "/in-house", "/tape", "/room-board"]},
 					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/tickets"]},
 					{"title": "Guests", "paths": ["/guests", "/companies", "/groups"]},
-					{"title": "Accounts", "paths": ["/billing", "/facturas", "/cashier", "/end-of-day"]},
+					{"title": "Accounts", "paths": ["/billing", "/cashier", "/end-of-day"]},  # /facturas, fuera (D-HR-153)
 				]},
 			],
 			"also": [],
