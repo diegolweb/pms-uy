@@ -770,3 +770,12 @@ The property can't be renamed while there are live bookings: the systems connect
 "País de residencia","País de residência"
 "País del documento","País do documento"
 Only confirmed bookings can be cancelled - checked-in stays check out.,Só é possível cancelar reservas confirmadas; uma estadia em andamento termina com o check-out.
+"Only cancelled, waitlisted or unconfirmed bookings can be deleted.","Só é possível excluir reservas canceladas, em lista de espera ou não confirmadas."
+This booking came from {0}: it cannot be deleted.,Esta reserva veio de {0}: não pode ser excluída.
+a platform,uma plataforma
+This booking is part of a group: it cannot be deleted.,Esta reserva é de um grupo: não pode ser excluída.
+This booking has payments or charges: it cannot be deleted.,Esta reserva tem pagamentos ou cobranças: não pode ser excluída.
+This booking has an invoice or a receipt: it cannot be deleted.,Esta reserva tem uma fatura ou um recibo: não pode ser excluída.
+This booking has a live payment link: void it before deleting the booking.,Esta reserva tem um link de pagamento ativo: anule-o antes de excluí-la.
+This booking has {0} linked to it: it cannot be deleted.,Esta reserva tem {0} associado: não pode ser excluída.
+Mercado Pago still has a payment of this booking open: wait until it settles.,O Mercado Pago ainda tem um pagamento desta reserva em aberto: aguarde até que seja concluído.

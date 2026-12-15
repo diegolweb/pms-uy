@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { Link } from "react-router-dom"
 import { call } from "../lib/api"
 import { bareFeeText } from "../lib/feeText"
@@ -38,13 +38,17 @@ interface Preview {
 }
 
 // Not yet paid or confirmed, or on the waitlist: they cancel too, with no fee (api.CANCELS_FREE)
-const CANCELLABLE = ["Confirmed", "Pending Payment", "Held", "Waitlist"]
+export const CANCELLABLE = ["Confirmed", "Pending Payment", "Held", "Waitlist"]
 
 const inr = (n: number) =>
   fmtAmount(n)
 
 /** `status` is the open reservation's own: the row may be just a name (?open=) or an old list. */
-export default function CancelPanel({ row, status, reload }: { row: Row; status: string; reload: () => void }) {
+/** `beside`: the sibling action shown next to "Cancel this stay…" while the
+ * panel is closed - "Delete reservation", where the booking may be deleted. */
+export default function CancelPanel({ row, status, reload, beside }: {
+  row: Row; status: string; reload: () => void; beside?: ReactNode
+}) {
   const { t, tn } = useT()
   const [open, setOpen] = useState(false)
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -92,9 +96,12 @@ export default function CancelPanel({ row, status, reload }: { row: Row; status:
   return (
     <div className="border-t border-zinc-200 pt-4">
       {!open ? (
-        <Button variant="outline" onClick={() => setOpen(true)}>
-          {t("Cancel this stay…")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => setOpen(true)}>
+            {t("Cancel this stay…")}
+          </Button>
+          {beside}
+        </div>
       ) : (
         <div className="space-y-3">
           {preview && (

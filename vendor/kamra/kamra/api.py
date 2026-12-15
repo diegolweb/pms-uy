@@ -5499,6 +5499,11 @@ def reservation_detail(reservation: str):
 			# undo check-in: same business day, nothing new on the bill (reverse_check_in)
 			"can_reverse_check_in": res.status == "Checked In"
 			and not _reverse_check_in_blocker(res),
+			# delete for real: admins, and only what holds nothing (delete_reservation);
+			# the gateway is asked on delete, never here
+			"can_delete": res.status in DELETABLE_STATUSES
+			and frappe.has_permission("Reservation", "delete", ignore_share_permissions=True)
+			and _delete_problem(res, ask_gateway=False) is None,
 		},
 		# Warnings are NOT capabilities, and they live apart on purpose. A
 		# missing ID must never appear in `actions` - the guest is standing
@@ -6502,6 +6507,147 @@ def _reverse_check_in_blocker(doc) -> str | None:
 		return _("A security deposit is held for this stay: release or refund it "
 		         "first, or check the guest out.")
 	return None
+
+
+# A booking that never became a stay, and holds nothing anyone owes or keeps,
+# may be deleted for real (delete_reservation). Requested waits for an answer;
+# Held and Pending Payment may be being paid right now - they cancel first.
+DELETABLE_STATUSES = ("Cancelled", "Waitlist", "Inquiry", "Quoted")
+# what hangs from a deletable booking, and what is done with it on delete
+_DELETED_WITH_IT = ("Payment Link Record", "Assistant Change Request")
+_UNLINKED = ("WhatsApp Message", "Channel Message Thread", "Assistant Conversation")
+# the action log keeps the booking's name as text: the trail of what was done
+_KEPT_AS_TRAIL = ("Agent Action Log",)
+
+
+def _records_linking(doctype: str, name: str, *, fresh: bool) -> list[tuple[str, str]]:
+	"""(doctype, name) of every record that names this one - its Link fields
+	and Dynamic Links, as Frappe's own delete check finds them, the
+	`ignore_links_on_delete` doctypes aside (comments, versions, files...).
+	A child-table row counts as its parent. fresh asks every Dynamic Link
+	field; otherwise only those Frappe's cached map says point at this doctype
+	(the drawer, opened all the time)."""
+	from frappe.model.delete_doc import get_linked_docs
+	from frappe.model.dynamic_links import fetch_distinct_link_doctypes, get_dynamic_links
+	ignored = set(frappe.get_hooks("ignore_links_on_delete"))
+	found = [(r["reference_doctype"], r["reference_docname"])
+	         for r in get_linked_docs(frappe._dict(doctype=doctype, name=name))]
+	for df in get_dynamic_links():
+		if df.parent in ignored:
+			continue
+		meta = frappe.get_meta(df.parent)
+		if meta.issingle:
+			continue
+		try:
+			if not fresh and doctype not in (fetch_distinct_link_doctypes(df.parent, df.options) or ()):
+				continue
+			rows = frappe.get_all(df.parent, filters={df.options: doctype, df.fieldname: name,
+			                                          "docstatus": ("!=", 2)},
+			                      fields=["name", "parent", "parenttype"] if meta.istable else ["name"],
+			                      limit=20, order_by=None)
+		except frappe.db.TableMissingError:
+			continue
+		found += [(r.parenttype, r.parent) if meta.istable else (df.parent, r.name) for r in rows]
+	return found
+
+
+def _delete_problem(res, *, ask_gateway: bool, fresh: bool | None = None) -> str | None:
+	"""Why this booking can't be deleted, or None. Nothing a guest paid, owes
+	or was invoiced for, nothing a platform or a group holds, no live payment
+	link: and anything else that names it, of a kind this rule does not know,
+	keeps it too. ask_gateway also asks the gateway whether a payment is still
+	on its way (delete_reservation only: never from the drawer); fresh (by
+	default, as ask_gateway) reads every Dynamic Link field live."""
+	fresh = ask_gateway if fresh is None else fresh
+	from kamra import localization as loc
+	from kamra.payments import RECORD, unsettled_payment
+	if res.status not in DELETABLE_STATUSES:
+		return _("Only cancelled, waitlisted or unconfirmed bookings can be deleted.")
+	if res.get("ota_ref"):
+		return _("This booking came from {0}: it cannot be deleted.").format(
+			res.get("channel") or _("a platform"))
+	folios = frappe.get_all("Folio", filters={"reservation": res.name}, pluck="name")
+	names = _records_linking("Reservation", res.name, fresh=fresh)
+	for folio in folios:
+		names += _records_linking("Folio", folio, fresh=fresh)
+	kinds = {dt for dt, _dn in names}
+	if res.get("group_booking") or "Group Booking" in kinds:
+		return _("This booking is part of a group: it cannot be deleted.")
+	if (flt(res.get("advance_paid")) > 0 or "Security Deposit" in kinds or "Folio Ledger Entry" in kinds
+			# a charge of this stay on someone else's bill
+			or any(dt == "Folio" and dn not in folios for dt, dn in names)
+			or (folios and (frappe.db.exists("Folio Payment", {"parenttype": "Folio", "parent": ("in", folios)})
+			                or frappe.db.exists("Folio Charge", {"parenttype": "Folio", "parent": ("in", folios)})))):
+		return _("This booking has payments or charges: it cannot be deleted.")
+	fiscal = set(loc.fiscal_doctypes(loc.pack_for(res.property)))
+	if kinds & fiscal:
+		return _("This booking has an invoice or a receipt: it cannot be deleted.")
+	now = now_datetime()
+	links = frappe.get_all(RECORD, filters={"name": ("in", [dn for dt, dn in names if dt == RECORD])},
+	                       fields=["state", "late_payment", "expires_at"]) if RECORD in kinds else []
+	if any(link.state == "Paid" or link.late_payment or (
+			link.state == "Open" and (not link.expires_at or get_datetime(link.expires_at) > now))
+	       for link in links):
+		return _("This booking has a live payment link: void it before deleting the booking.")
+	known = {"Folio", "Housekeeping Task", *_DELETED_WITH_IT, *_UNLINKED, *_KEPT_AS_TRAIL}
+	other = sorted(kinds - known)
+	if other:
+		return _("This booking has {0} linked to it: it cannot be deleted.").format(_(other[0]))
+	if ask_gateway and unsettled_payment(res.name)["state"] != "none":
+		return _("Mercado Pago still has a payment of this booking open: wait until it settles.")
+	return None
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Reservation", "delete")
+def delete_reservation(reservation: str):
+	"""Delete a booking for real - one that was cancelled, waitlisted or never
+	confirmed and holds nothing (_delete_problem says why not). Its empty
+	bill and dead payment links go with it; its conversations stay in the
+	inbox, unlinked; open housekeeping tasks go, done ones stay unlinked; the
+	guest is never touched. Frappe keeps a copy in Deleted Document."""
+	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
+	# the gateway first, holding no lock: core may take seconds per link, and the
+	# hotel's bookings, changes and channel deliveries must not wait on it
+	problem = _delete_problem(frappe.get_doc("Reservation", reservation), ask_gateway=True, fresh=False)
+	if problem:
+		frappe.throw(problem, frappe.ValidationError)
+	# nothing written yet: a new transaction, so the checks below read what is
+	# committed now and not the snapshot taken before the gateway answered
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- read-only so far; see above
+	lock_property_for_inventory(frappe.db.get_value("Reservation", reservation, "property"))
+	res = frappe.get_doc("Reservation", reservation, for_update=True)
+	folios = frappe.get_all("Folio", filters={"reservation": res.name}, pluck="name")
+	# a payment posts to the folio: holding its row puts one in line behind this
+	for folio in folios:
+		frappe.db.get_value("Folio", folio, "name", for_update=True)
+	# everything again, under the locks, live and without the network
+	problem = _delete_problem(res, ask_gateway=False, fresh=True)
+	if problem:
+		frappe.throw(problem, frappe.ValidationError)
+	for folio in folios:
+		for link in frappe.get_all("Payment Link Record", filters={"folio": folio}, pluck="name"):
+			frappe.delete_doc("Payment Link Record", link, ignore_permissions=True)
+	for link in frappe.get_all("Payment Link Record", filters={"reservation": res.name}, pluck="name"):
+		frappe.delete_doc("Payment Link Record", link, ignore_permissions=True)
+	for folio in folios:
+		frappe.delete_doc("Folio", folio, ignore_permissions=True)
+	for task in frappe.get_all("Housekeeping Task", filters={"reservation": res.name},
+	                           fields=["name", "status"]):
+		if task.status in ("Done", "Verified"):
+			frappe.db.set_value("Housekeeping Task", task.name, "reservation", None, update_modified=False)
+		else:
+			frappe.delete_doc("Housekeeping Task", task.name, ignore_permissions=True)
+	for doctype in _UNLINKED:
+		frappe.db.set_value(doctype, {"reservation": res.name}, "reservation", None, update_modified=False)
+	frappe.db.delete("Assistant Change Request", {"reservation": res.name})
+	# the log names a record that still exists; it stays, the name as text
+	from kamra.savings import log_action
+	log_action("delete_reservation", "Reservation", res.name, res.property,
+	           rationale=f"{res.name} ({res.status}) deleted")
+	# every link was settled above; without force the action log would hold it
+	frappe.delete_doc("Reservation", res.name, ignore_permissions=True, force=True)
+	return {"ok": True, "deleted": res.name}
 
 
 @frappe.whitelist(methods=["POST"])

@@ -1604,6 +1604,8 @@ Cancel this bill,Cancel this bill,إلغاء هذه الفاتورة,Anular esta
 Cancel this function,Cancel this function,إلغاء هذه المناسبة,Cancelar este evento,Cancele esta função,取消此活动,screens/BanquetFunction.tsx,,translated
 Cancel this order,Cancel this order,إلغاء هذا الطلب,Cancelar este pedido,Cancelar este pedido,取消此订单,screens/Laundry.tsx,,translated
 Cancel this stay…,Cancel this stay…,إلغاء هذه الإقامة…,Cancelar esta estancia…,Cancelar esta estadia…,取消此住宿…,components/CancelPanel.tsx,,translated
+Delete reservation,Delete reservation,,Eliminar reserva,Excluir reserva,,screens/ReservationDetail.tsx,,needs_translation
+Are you sure you want to delete {code}?,Are you sure you want to delete {code}?,,¿Estás seguro que quieres eliminar {code}?,Tem certeza de que quer excluir {code}?,,screens/ReservationDetail.tsx,code,needs_translation
 Cancel this wastage?,Cancel this wastage?,إلغاء هذا الهدر؟,¿Cancelar esta merma?,Cancelar esta perda?,取消此损耗记录？,screens/Inventory.tsx,,translated
 Cancel this whole batch?,Cancel this whole batch?,إلغاء هذه الدفعة بالكامل؟,¿Anular todo este lote?,Cancelar este lote inteiro?,取消整个批次？,screens/Inventory.tsx,,translated
 Cancel this whole delivery?,Cancel this whole delivery?,إلغاء عملية الاستلام بالكامل؟,¿Cancelar toda la entrega?,Cancelar toda a entrega?,取消整笔收货？,screens/Inventory.tsx,,translated

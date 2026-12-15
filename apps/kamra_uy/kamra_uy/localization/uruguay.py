@@ -93,6 +93,8 @@ CARD_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
 
 # la pasarela de cobro en línea: Kamra pide el enlace y recibe los avisos a través del servicio de cobros (HR-30)
 PAYMENT_GATEWAYS = ["Mercado Pago"]
+# lo fiscal y la caja: una reserva que nombra uno de estos no se elimina nunca (kamra.api.delete_reservation, HR-491)
+FISCAL_DOCTYPES = ("UY CFE", "UY Receipt", "UY Cash Movement")
 
 
 def payment_provider(gateway: str):

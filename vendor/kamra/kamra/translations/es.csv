@@ -1914,3 +1914,12 @@ The property can't be renamed while there are live bookings: the systems connect
 "Consent source","Origen del consentimiento"
 "This is turned off for this property.","Esta función está apagada en este hotel."
 Only confirmed bookings can be cancelled - checked-in stays check out.,Solo se pueden cancelar reservas confirmadas; una estadía en curso termina con el check-out.
+"Only cancelled, waitlisted or unconfirmed bookings can be deleted.","Solo se pueden eliminar reservas canceladas, en lista de espera o sin confirmar."
+This booking came from {0}: it cannot be deleted.,Esta reserva vino de {0}: no se puede eliminar.
+a platform,una plataforma
+This booking is part of a group: it cannot be deleted.,Esta reserva es de un grupo: no se puede eliminar.
+This booking has payments or charges: it cannot be deleted.,Esta reserva tiene pagos o cargos: no se puede eliminar.
+This booking has an invoice or a receipt: it cannot be deleted.,Esta reserva tiene una factura o un recibo: no se puede eliminar.
+This booking has a live payment link: void it before deleting the booking.,Esta reserva tiene un enlace de pago activo: anúlalo antes de eliminarla.
+This booking has {0} linked to it: it cannot be deleted.,Esta reserva tiene {0} asociado: no se puede eliminar.
+Mercado Pago still has a payment of this booking open: wait until it settles.,Mercado Pago todavía tiene un pago de esta reserva sin cerrar: espera a que se cierre.

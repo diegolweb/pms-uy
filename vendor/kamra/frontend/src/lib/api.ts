@@ -795,6 +795,10 @@ export const declineBookingRequest = (reservation: string, reason: string) =>
     { reservation, reason },
   )
 
+/** Delete a booking for real: an admin's, and only what holds nothing (actions.can_delete). */
+export const deleteReservation = (reservation: string) =>
+  call<{ ok: boolean; deleted: string }>("kamra.api.delete_reservation", { reservation })
+
 /** A booking waiting for its payment (Pending Payment / Held), confirmed
  * by hand before its hold lapses. */
 export const confirmPendingReservation = (reservation: string) =>
@@ -2178,6 +2182,8 @@ export interface ReservationDetail {
     can_reinstate: boolean
     /** same-day check-in with nothing on the bill (api.reverse_check_in) */
     can_reverse_check_in?: boolean
+    /** cancelled or never confirmed, holding nothing: an admin may delete it (api.delete_reservation) */
+    can_delete?: boolean
     /** waiting for its payment: confirm by hand (confirm_pending_reservation) */
     can_confirm?: boolean
   }

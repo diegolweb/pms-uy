@@ -593,6 +593,14 @@ def registration_card_required(pack) -> bool:
 	return bool(getattr(pack, "REGISTRATION_CARD_REQUIRED", False))
 
 
+def fiscal_doctypes(pack) -> tuple[str, ...]:
+	"""The pack's own tax and cash documents (an e-invoice, a receipt, a cash
+	movement) - records the law keeps, so a booking one of them names is never
+	deleted (api.delete_reservation). Kamra's own invoices live on the folio's
+	ledger, which already blocks it."""
+	return tuple(getattr(pack, "FISCAL_DOCTYPES", None) or ())
+
+
 def privacy_terms(pack) -> dict:
 	"""Who a guest complains to, and the statutory guest report (if any)
 	the hotel files - for the privacy notice where data is collected."""

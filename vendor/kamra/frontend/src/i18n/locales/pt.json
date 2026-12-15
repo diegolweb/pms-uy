@@ -1223,6 +1223,8 @@
   "Cancel this function": "Cancele esta função",
   "Cancel this order": "Cancelar este pedido",
   "Cancel this stay…": "Cancelar esta estadia…",
+  "Delete reservation": "Excluir reserva",
+  "Are you sure you want to delete {code}?": "Tem certeza de que quer excluir {code}?",
   "Cancel trip": "Cancelar viagem",
   "Cancel trip, fees {amount}": "Cancelar viagem, taxas {amount}",
   "Cancel whole trip": "Cancelar a viagem inteira",

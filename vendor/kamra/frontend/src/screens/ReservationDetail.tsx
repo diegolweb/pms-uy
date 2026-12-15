@@ -28,6 +28,7 @@ import {
 import {
   acceptBookingRequest,
   confirmPendingReservation,
+  deleteReservation,
   amendStayConfirmed,
   bookingSummaryRecipient,
   call,
@@ -44,7 +45,7 @@ import { IdDocumentField } from "../components/IdDocumentField"
 import { serverError, type Row } from "../lib/resource"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
-import CancelPanel from "../components/CancelPanel"
+import CancelPanel, { CANCELLABLE } from "../components/CancelPanel"
 import NoShowDialog from "../components/NoShowDialog"
 import ReinstatePanel from "../components/ReinstatePanel"
 import ReverseCheckInPanel from "../components/ReverseCheckInPanel"
@@ -479,6 +480,7 @@ export default function ReservationDetail({
   const name = String(row.name)
   const [d, setD] = useState<Detail | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [reinstated, setReinstated] = useState<string[]>([])
   const [reverseKeys, setReverseKeys] = useState<string | null>(null)
@@ -581,6 +583,23 @@ export default function ReservationDetail({
     setAskCountries(out.needs_document_country?.length ? { group, rows: out.needs_document_country } : null)
   }
 
+  // delete for real (api.delete_reservation): his sentence, with the booking's code
+  async function deleteThis() {
+    if (!window.confirm(translate("Are you sure you want to delete {code}?", { code: name }))) return
+    setBusy(true)
+    setDeleteError(null)
+    try {
+      await deleteReservation(name)
+      reload()
+      onClose()
+    } catch (e) {
+      setDeleteError(serverError(e))
+      refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function act(fn: () => Promise<unknown>) {
     setBusy(true)
     setError(null)
@@ -603,6 +622,12 @@ export default function ReservationDetail({
     )
 
   const datesChanged = ci !== d.check_in_date || co !== d.check_out_date
+  // the sibling of "Cancel this stay…", in its style: only when the server says it can go
+  const deleteButton = d.actions.can_delete ? (
+    <Button variant="outline" disabled={busy} onClick={deleteThis}>
+      {translate("Delete reservation")}
+    </Button>
+  ) : null
   const money = d.money
   const lang = uiLang
   // the booking's payment card («Pago de la reserva»): not on a stay the
@@ -1219,8 +1244,9 @@ export default function ReservationDetail({
           <FileText className="size-4" />{translate(" Registration card")}</Link>
       </div>
 
-      {/* cancel flow (self-guards to Confirmed) */}
-      {d.actions.can_cancel && (
+      {/* cancel flow (self-guards to Confirmed); "Delete reservation" sits
+          beside it, or in its place once the booking is cancelled */}
+      {d.actions.can_cancel && CANCELLABLE.includes(d.status) ? (
         <CancelPanel
           row={row}
           status={d.status}
@@ -1228,8 +1254,12 @@ export default function ReservationDetail({
             refresh()
             reload()
           }}
+          beside={deleteButton}
         />
+      ) : deleteButton && (
+        <div className="border-t border-zinc-200 pt-4">{deleteButton}</div>
       )}
+      {deleteError && <p className="text-xs text-rose-600">{translate(deleteError)}</p>}
       {markingNoShow && (
         <NoShowDialog
           reservation={name}
