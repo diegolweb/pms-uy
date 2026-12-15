@@ -34,6 +34,7 @@ import MadeRecipe from "./MadeRecipe"
 import { DayPicker, dayNames } from "./DayPicker"
 import { cur, fmtAmount } from "../lib/money"
 import { fmtUnitCost } from "../lib/stockCost"
+import { otaPlatform } from "../lib/otaPlatform"
 import { formPayload, isLocked } from "../lib/formPayload"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
@@ -182,6 +183,12 @@ export interface ScreenConfig {
     empty?: string
     /** The property's currency goes after the label. */
     money?: boolean
+    /** A booking's source: an OTA booking with this field of its row set shows
+     *  that platform as saved ("Booking.com", "Expedia"), not "OTA". */
+    otaChannel?: string
+    /** A server method that gives this column's amount by row name ({name: amount}) for
+     *  the rows shown and the CSV's; while it answers, or if it fails, the row's own field. */
+    amountOf?: string
   }[]
   form: FieldSpec[]
   propertyScoped?: boolean
@@ -524,6 +531,33 @@ const roomNumber = (room: unknown) => String(room).split("-").pop() ?? ""
 /** The whole text on hover, for the ones a cell may cut. */
 const longText = (v: unknown) => (typeof v === "string" && v.length > 20 ? v : undefined)
 
+/** The platform an OTA booking came from, when the column shows it and the row has it. */
+const otaChannelOf = (c: ScreenConfig["columns"][number], row: Row): string | null =>
+  c.otaChannel ? otaPlatform(row[c.field], row[c.otaChannel]) : null
+
+/** The amounts the server gives the columns that ask it (`amountOf`): column -> row name -> amount. */
+type Served = Record<string, Record<string, number>>
+const AMOUNTS_PER_CALL = 500 // the server's cap (channel_payments.PAID_AT_BOOKING_MAX)
+
+/** Each `amountOf` column's amounts for these rows, in batches; a column whose call fails is
+ *  left out, and its rows show their own field, as before. */
+async function amountsFor(columns: ScreenConfig["columns"], names: string[]): Promise<Served> {
+  const out: Served = {}
+  await Promise.all(
+    columns.filter((c) => c.amountOf && names.length).map(async (c) => {
+      const got: Record<string, number> = {}
+      try {
+        for (let i = 0; i < names.length; i += AMOUNTS_PER_CALL)
+          Object.assign(got, await call<Record<string, number>>(c.amountOf!, { names: names.slice(i, i + AMOUNTS_PER_CALL) }))
+        out[c.field] = got
+      } catch {
+        // the row's own field stands
+      }
+    }),
+  )
+  return out
+}
+
 /** A column's or a field's label; `{v0}` in it is the property's currency. */
 const labelText = (c: { label: string; money?: boolean }, t: typeof translate) =>
   c.money ? `${t(c.label)} ${cur()}` : c.label.includes("{v0}") ? t(c.label, { v0: cur() }) : t(c.label)
@@ -552,6 +586,7 @@ export function ResourceScreen({
   const form = config.form.filter((f) => !f.perm || may(f.perm))
   const canBackdate = roles.some((r) => BACKDATE_ROLES.includes(r))
   const [rows, setRows] = useState<Row[]>([])
+  const [served, setServed] = useState<Served>({})
   const [editing, setEditing] = useState<Row | "new" | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
   // the record as the form opened it, to tell what was changed (null: new)
@@ -655,7 +690,10 @@ export function ResourceScreen({
   }
 
   const fields = Array.from(
-    new Set(["name", ...config.columns.map((c) => c.field)]),
+    new Set([
+      "name",
+      ...config.columns.flatMap((c) => (c.otaChannel ? [c.field, c.otaChannel] : [c.field])),
+    ]),
   )
 
   // debounce the search box
@@ -683,8 +721,17 @@ export function ResourceScreen({
     })
       .then((r) => {
         if (ask !== asked.current) return // a later one is on its way
-        setRows(r)
-        if (!editingRef.current) setError(null) // not the open form's own error
+        // the rows and the amounts the server gives (amountOf) are painted together, never a
+        // stale or zero figure first; a failed call paints the rows' own fields
+        const paint = (s: Served) => {
+          if (ask !== asked.current) return // a later one is on its way
+          setServed(s)
+          setRows(r)
+          if (!editingRef.current) setError(null) // not the open form's own error
+        }
+        if (config.columns.some((c) => c.amountOf))
+          amountsFor(config.columns, r.map((x) => x.name)).then(paint, () => paint({}))
+        else paint({}) // a screen that asks no amounts paints at once, as always
       })
       .catch((e) => ask === asked.current && !editingRef.current && setError(serverError(e)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -727,14 +774,17 @@ export function ResourceScreen({
       limit: 2000,
     })
     const cols = visibleCols
+    const servedAll = await amountsFor(cols, all.map((x) => x.name))
     downloadCsv(
       `${config.doctype.toLowerCase().replace(/ /g, "-")}-${todayPlus(0)}`,
       cols.map((c) => labelText(c, t)),
       all.map((r) =>
         cols.map((c) => {
-          const v = r[c.field] as string | number | null
+          const v = (servedAll[c.field]?.[r.name] ?? r[c.field]) as string | number | null
           if (c.format === "room" && v) return roomNumber(v)
           if (c.statusCheck) return t(v ? "Disabled" : "Active")
+          const channel = otaChannelOf(c, r)
+          if (channel) return channel
           const text = cellText(c, v)
           if (text !== null) return text
           // a word the list shows translated (a badge, a source, a status) goes out as the list shows it;
@@ -1075,7 +1125,7 @@ export function ResourceScreen({
                   {visibleCols.map((c) => (
                     <td
                       key={c.field}
-                      title={longText(cellText(c, row[c.field]) ?? row[c.field])}
+                      title={longText(otaChannelOf(c, row) ?? cellText(c, row[c.field]) ?? row[c.field])}
                       className={
                         "truncate py-2.5 pr-3 last:pr-0 " +
                         (visibleCols.length > 7 ? "max-w-44 2xl:max-w-72" : "max-w-72") +
@@ -1094,6 +1144,10 @@ export function ResourceScreen({
                         >
                           {t(String(row[c.field]))}
                         </Badge>
+                      ) : otaChannelOf(c, row) ? (
+                        otaChannelOf(c, row)
+                      ) : c.amountOf ? (
+                        cellValue(served[c.field]?.[row.name] ?? row[c.field], t)
                       ) : c.format === "unitCost" && typeof row[c.field] === "number" ? (
                         fmtUnitCost(row[c.field])
                       ) : c.format === "room" && row[c.field] ? (

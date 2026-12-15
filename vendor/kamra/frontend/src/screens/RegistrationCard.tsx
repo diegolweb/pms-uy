@@ -11,6 +11,7 @@ import { nationalityName } from "../lib/nationalities"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
+import { otaPlatform } from "../lib/otaPlatform"
 import RoomChangeDialog from "../components/RoomChangeDialog"
 
 
@@ -75,6 +76,7 @@ interface Grc {
     company: string | null
     booked_by_name: string | null
     source: string
+    channel?: string | null
     special_requests: string | null
   }
   money?: {
@@ -728,7 +730,7 @@ export default function RegistrationCard() {
                   (chargesTax() ? ` (${t("incl. {tax}", { tax: d.tax_label ?? taxLabel() })})` : "")}
               />
               <Row label={t("Advance paid")} value={`${cur()}${inr(r.advance_paid)}`} />
-              <Row label={t("Source")} value={translate(r.source)} />
+              <Row label={t("Source")} value={otaPlatform(r.source, r.channel) ?? translate(r.source)} />
             </section>
           </div>
 

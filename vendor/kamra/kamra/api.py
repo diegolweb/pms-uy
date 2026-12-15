@@ -703,6 +703,7 @@ def _stay_money(res):
 def registration_card(reservation: str):
 	"""Everything the printed GRC (guest registration card) needs."""
 	from kamra.channel_manager import printable_requests
+	from kamra.channel_payments import paid_at_booking
 	from kamra.checkin import _records
 	res = frappe.get_doc("Reservation", reservation)
 	guest = frappe.get_doc("Guest", res.guest)
@@ -756,10 +757,11 @@ def registration_card(reservation: str):
 			"nights": res.nights, "adults": res.adults,
 			"children": res.children, "is_day_use": res.get("is_day_use"),
 			"rate_total": float(res.amount_after_tax or 0),
-			"advance_paid": float(res.advance_paid or 0),
+			# what the platform collected stands for it, as on the reservations list
+			"advance_paid": paid_at_booking(res),
 			"company": res.get("company"),
 			"booked_by_name": res.get("booked_by_name"),
-			"source": res.source, "eta": res.get("eta"),
+			"source": res.source, "channel": res.get("channel"), "eta": res.get("eta"),
 			"special_requests": printable_requests(res),
 			"precheckin_status": res.get("precheckin_status"),
 		},
@@ -4852,7 +4854,8 @@ def _stay_balances(names: list, exact: bool = False) -> dict:
 	  miss the nights still to come; the screens show no figure for it.
 	- A channel booking the platform collected (ota_collect "OTA", HR-380),
 	  before it is checked in: what the platform took is paid, and what the guest
-	  paid here. The extras are left, and the tax the guest's document added to
+	  paid here; an advance taken for the platform's money is that same money,
+	  counted once (_platform_line). The extras are left, and the tax the guest's document added to
 	  the total since. In house, its folio is the bill (the check-in posts the
 	  platform's payment on it)."""
 	names = list({n for n in names if n})
@@ -4908,9 +4911,10 @@ def _stay_balances(names: list, exact: bool = False) -> dict:
 			if adv > 0:
 				m["refund_due"] = adv
 		elif res.ota_collect == "OTA":
-			from kamra.channel_payments import _platform_took
+			# an advance for the platform's money is that same money: counted once (checkin.py)
+			from kamra.channel_payments import _platform_line
 			total = round(total_booked + extras.get(name, 0.0), 2)
-			paid = round(_platform_took(frappe.get_doc("Reservation", name))
+			paid = round(max(0.0, _platform_line(frappe.get_doc("Reservation", name)))
 			             + (float(folio.paid) if folio else 0.0), 2)
 			m = {"total": total, "paid": paid, "due": max(0.0, round(total - paid, 2)),
 			     "has_folio": bool(folio), "source": "ota"}

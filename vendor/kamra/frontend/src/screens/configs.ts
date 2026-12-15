@@ -758,9 +758,10 @@ export const reservationsConfig: ScreenConfig = {
     { field: "check_in_date", label: "In" },
     { field: "check_out_date", label: "Out" },
     { field: "status", label: "Status", badge: true },
-    { field: "source", label: "Source" },
+    { field: "source", label: "Source", otaChannel: "channel" },
     { field: "amount_after_tax", label: "Total", money: true },
-    { field: "advance_paid", label: "Advance paid", money: true },
+    // what the platform collected, while the hotel took nothing (channel_payments.paid_at_booking)
+    { field: "advance_paid", label: "Advance paid", money: true, amountOf: "kamra.channel_payments.paid_at_booking_of" },
   ],
   // Editing happens in the bespoke detail panel; keep a minimal form as the
   // fallback shape the generic screen still expects.

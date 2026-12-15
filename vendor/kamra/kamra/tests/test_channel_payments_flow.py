@@ -201,6 +201,17 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		money = api.reservation_detail(res.name)["money"]
 		self.assertEqual((money["total"], money["paid"], money["due"]), (1100.0, 1000.0, 100.0))
 
+	def test_c3d2_an_advance_for_the_platform_money_is_counted_once(self):
+		# the platform's money also taken down here as an advance (RES-2026-00004): paid once, not twice
+		res = self.book("ota", "bank_transfer", 0)
+		total = round(float(res.amount_after_tax), 2)
+		api.record_advance(res.name, total, "Card", reference="UT HR lote43")
+		money = api.reservation_detail(res.name)["money"]
+		self.assertEqual((money["total"], money["paid"], money["due"]), (total, total, 0.0))
+		api.check_in(res.name, room=self.room)
+		self.assertEqual(self.ota_lines(res.name), [])
+		self.assertEqual(api.stay_due(res.name), 0.0)
+
 	def test_c3e_one_not_collected_stays_listed_with_the_guest_in_house(self):
 		for ptype, collect in (("credit_card", "property"), ("credit_card", "ota")):
 			with self.subTest(collect):

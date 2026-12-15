@@ -381,6 +381,47 @@ def _platform_took(res) -> float:
 	return own if sold is None else min(own, sold)
 
 
+# a booking's "Advance paid" is what the platform took while the hotel took nothing
+PAID_AT_BOOKING_STATUSES = ("Confirmed", "Checked In", "Checked Out")
+PAID_AT_BOOKING_MAX = 500  # names per call: a page asks 25, the CSV goes in batches
+
+
+def _platform_paid_at_booking(row) -> bool:
+	return (not flt(row.get("advance_paid")) and row.get("ota_collect") == PLATFORM
+	        and row.get("status") in PAID_AT_BOOKING_STATUSES)
+
+
+def paid_at_booking(res) -> float:
+	"""A booking's "Advance paid" as the reservations list and the registration
+	card show it: what the hotel took (advance_paid); or, for one the platform
+	collects, confirmed, in house or out and with nothing taken here, what the
+	platform collected (_platform_took): never the tax of a guest's document
+	added at the hotel, nor nights the hotel added."""
+	if _platform_paid_at_booking(res):
+		return round(_platform_took(res), 2)
+	return flt(res.get("advance_paid"))
+
+
+@frappe.whitelist()
+@require_perm("Reservation", "read")
+@reads_only
+def paid_at_booking_of(names) -> dict:
+	"""paid_at_booking for each of these bookings the user may read ({name:
+	amount}); one the user may not read is left out. Up to PAID_AT_BOOKING_MAX."""
+	names = frappe.parse_json(names) if isinstance(names, str) else names
+	if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+		frappe.throw("names must be a list of reservation names.", frappe.ValidationError)
+	if len(names) > PAID_AT_BOOKING_MAX:
+		frappe.throw(f"At most {PAID_AT_BOOKING_MAX} reservations at a time.", frappe.ValidationError)
+	if not names:
+		return {}
+	rows = frappe.get_list("Reservation", filters={"name": ["in", names]},
+	                       fields=["name", "advance_paid", "ota_collect", "status"],
+	                       limit_page_length=len(names))
+	return {r.name: paid_at_booking(frappe.get_doc("Reservation", r.name))
+	        if _platform_paid_at_booking(r) else flt(r.advance_paid) for r in rows}
+
+
 def _platform_total_sold(res) -> float | None:
 	"""The total the platform last sent for a booking, in the hotel's currency;
 	None when none was kept."""
