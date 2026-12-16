@@ -34,6 +34,11 @@ export function momentParts(
   }
 }
 
+/** A stay's dates, "16/12/2026 → 17/12/2026", as the lists write each one. */
+export function stayDates(from: string | null | undefined, to: string | null | undefined, lang: string): string {
+  return `${listDate(from, lang)} → ${listDate(to, lang)}`
+}
+
 /** A server date (YYYY-MM-DD) for a list; the value itself when it is not a date. */
 export function listDate(value: string | null | undefined, lang: string, locale?: string): string {
   const match = STAMP.exec(value ?? "")
@@ -42,4 +47,20 @@ export function listDate(value: string | null | undefined, lang: string, locale?
   if (DAY_FIRST.has(lang)) return `${day}/${month}/${year}`
   return new Date(Number(year), Number(month) - 1, Number(day))
     .toLocaleDateString(kamraLocale(lang, locale), { day: "numeric", month: "short", year: "numeric" })
+}
+
+/** A server moment written as the lists write the day, "16/12/2026 10:22"; a plain date, without the time. */
+export function listStamp(value: string | null | undefined, lang: string, locale?: string): string {
+  const [, , , , hour, minute] = STAMP.exec(value ?? "") ?? []
+  return listDate(value, lang, locale) + (hour ? ` ${hour}:${minute}` : "")
+}
+
+/** A night within a stay already dated, "16/12"; the value itself when it is not a date. */
+export function listDay(value: string | null | undefined, lang: string, locale?: string): string {
+  const match = STAMP.exec(value ?? "")
+  if (!match) return value ?? ""
+  const [, year, month, day] = match
+  if (DAY_FIRST.has(lang)) return `${day}/${month}`
+  return new Date(Number(year), Number(month) - 1, Number(day))
+    .toLocaleDateString(kamraLocale(lang, locale), { day: "numeric", month: "short" })
 }

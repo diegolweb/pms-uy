@@ -100,12 +100,12 @@ master_pays must be one of: {0},master_pays deve ser um de: {0}
 "This change re-prices the stay from {0} to {1}. Show the guest the new price, then confirm it (confirm_price=1).",Esta mudança recalcula o preço da estadia de {0} para {1}. Mostre o novo preço ao hóspede e depois confirme (confirm_price=1).
 Unknown rate option: {0},Opção de tarifa desconhecida: {0}
 Room {0} is not in this property.,O quarto {0} não é desta propriedade.
-Only a housekeeping supervisor can set a room to {0}.,Só um supervisor de governança pode pôr um quarto em {0}.
+Only a housekeeping supervisor can set a room to {0}.,Só um supervisor de governança pode marcar um quarto como {0}.
 Room {0} not found.,Quarto {0} não encontrado.
 Leaving early,Saída antecipada
 "The room has been given to {0} since the checkout, so it can't be undone. Move that stay first, or make a new booking.","O quarto foi dado a {0} depois do check-out, então não dá para desfazer. Mova antes essa estadia ou faça uma nova reserva."
-"Cannot check out: the guest is owed {0}{1:,.2f}. Issue the refund before departure.","Não é possível fazer o check-out: o hóspede tem {0}{1:,.2f} a receber. Faça o reembolso antes da saída."
-"Cannot check out: {0}{1:,.2f} is still owed. Collect payment or transfer it to the city ledger before departure.","Não é possível fazer o check-out: ainda faltam {0}{1:,.2f}. Cobre ou transfira para contas a receber antes da saída."
+"Cannot check out: the guest is owed {0}. Issue the refund before departure.","Não é possível fazer o check-out: o hóspede tem {0} a receber. Faça o reembolso antes da saída."
+"Cannot check out: {0} is still owed. Collect payment or transfer it to the city ledger before departure.","Não é possível fazer o check-out: ainda faltam {0}. Cobre ou transfira para contas a receber antes da saída."
 Room {0} is not a {1} room here.,O quarto {0} não é um quarto {1} aqui.
 Check-out must be today (day use) or later ({0}).,O check-out deve ser hoje (day use) ou depois ({0}).
 This stay is {0} - no new instructions.,Esta estadia está {0}: sem novas instruções.
@@ -115,6 +115,7 @@ Guest profile {0} not found.,Perfil de hóspede {0} não encontrado.
 Provisional Bill,Conta provisória
 {0} can't approve allowances here. It needs: {1}.,{0} não pode aprovar abatimentos aqui. É preciso: {1}.
 This allowance was already {0}.,Este abatimento já está {0}.
+The company pays {0} of this bill. Collect the other {1} first.,A empresa paga {0} desta conta. Receba antes os outros {1}.
 Choose how the group bill is paid.,Escolha como a conta do grupo é paga.
 The guest has no open folio to take these charges.,O hóspede não tem um fólio aberto para estas despesas.
 This stay is {0}; its company can't change now.,Esta estadia está {0}; a empresa não pode mais mudar.
@@ -143,7 +144,12 @@ Pick an Adjust reason code for an allowance.,Escolha um código de motivo de aju
 That reason code is not in use.,Esse código de motivo não está em uso.
 Discount,Desconto
 {0} room(s) of the group are still in house. Their new charges open a new group bill.,{0} quarto(s) do grupo ainda estão ocupados. As novas despesas abrem uma nova conta de grupo.
+That {0} is not at this property.,Esse {0} não é deste hotel.
 Only a company group can go to the city ledger.,Só um grupo de empresa pode ir para contas a receber.
+No balance to transfer to city ledger.,Não há saldo para passar a contas a receber.
+A company is required for city ledger transfer.,É preciso uma empresa para passar o saldo a contas a receber.
+{0} is not allowed on city ledger (credit).,{0} não tem crédito permitido: o saldo não pode passar a contas a receber.
+No payment gateway configured for this property. Add API keys under Payment Gateway Settings.,Este hotel não tem um gateway de pagamento configurado. Adicione as chaves de API em «Configurações do gateway de pagamento».
 company change,mudança de empresa
 Name the main room's guest in the rooming list.,Informe o hóspede do quarto principal na rooming list.
 Only a Revenue Manager or Hotel Admin can set a group rate.,Só um gerente de receita ou um administrador do hotel pode definir uma tarifa de grupo.
@@ -632,6 +638,11 @@ Find a room of another type for one of the arrivals.,Encontre um quarto de outra
 {0} changed this stay in another currency: its price was left as it was. Check it.,{0} modificou esta estadia em outra moeda: o preço ficou como estava. Confira.
 {0} changed this booking to {1} and the guest is in house in room {2}: the guest stays there. Move them if it was agreed.,{0} mudou esta reserva para {1} e o hóspede está no quarto {2}: continua lá. Mude-o de quarto se foi combinado.
 {0} changed this booking to {1}: it has no room number now. Assign it one.,{0} mudou esta reserva para {1}: ficou sem número de quarto. Atribua um.
+{0} already collects this booking. The hotel only takes the extras and the tax: {1} is left to take.,{0} já cobra esta reserva. No hotel só são cobrados os extras e o imposto: faltam {1} a cobrar.
+What another room of the group owes is taken on that room's booking.,O que outro quarto do grupo deve é cobrado na reserva desse quarto.
+{0} now collects this booking and the hotel had already taken {1}.,{0} agora cobra esta reserva e o hotel já tinha cobrado {1}.
+{0} collects this booking and the hotel has taken {1} too much.,{0} cobra esta reserva e o hotel cobrou {1} a mais.
+"If it is the guest's money, give it back from the bill before check-in.","Se for dinheiro do hóspede, devolva-o pela conta antes do check-in."
 {0} sold booking {1} and it could not be entered: enter it by hand with that booking reference.,{0} vendeu a reserva {1} e ela não pôde entrar: lance-a à mão com esse número de reserva.
 {0} cancelled booking {1} and it could not be cancelled here: cancel it by hand.,{0} cancelou a reserva {1} e aqui não foi possível cancelá-la: cancele-a à mão.
 {0} changed booking {1} and the change could not be entered: check the booking against the platform and correct it by hand.,{0} modificou a reserva {1} e a mudança não pôde entrar: compare-a com a plataforma e corrija-a à mão.
@@ -779,3 +790,171 @@ This booking has an invoice or a receipt: it cannot be deleted.,Esta reserva tem
 This booking has a live payment link: void it before deleting the booking.,Esta reserva tem um link de pagamento ativo: anule-o antes de excluí-la.
 This booking has {0} linked to it: it cannot be deleted.,Esta reserva tem {0} associado: não pode ser excluída.
 Mercado Pago still has a payment of this booking open: wait until it settles.,O Mercado Pago ainda tem um pagamento desta reserva em aberto: aguarde até que seja concluído.
+{0} {1} not found,Não foi possível encontrar {0} {1}
+Cancelled,Cancelada,reservation status
+Checked In,Em andamento,reservation status
+Checked Out,Concluída,reservation status
+No Show,Sem comparecimento,reservation status
+Waitlist,Em lista de espera,reservation status
+Inquiry,Em consulta,reservation status
+Quoted,Orçada,reservation status
+Requested,Solicitada,reservation status
+This booking is {0}.,Esta reserva está {0}.
+That booking is already {0}.,Essa reserva já consta como {0}.
+Bill {0} is {1}.,A fatura {0} está {1}.
+Only a confirmed or in-house stay has check-in steps (this one is {0}).,Só uma estadia confirmada ou com o hóspede na casa tem etapas de check-in (esta está {0}).
+"This stay is {0}, so there is nothing to check out.","Esta estadia está {0}, então não há check-out a fazer."
+"{0} is {1}, not a pending request.","{0} está {1}, não é uma solicitação pendente."
+Not a booking request,Não é uma solicitação de reserva
+A security deposit can't be taken on a {0} booking.,Não é possível cobrar um depósito caução em uma reserva {0}.
+Only a Confirmed arrival can be marked no-show (this one is {0}).,Só uma chegada confirmada pode ser marcada como não comparecimento (esta está {0}).
+"Still at the laundry ({0}). It can be billed once it is back: when the bag is at the desk, mark it ready, then post it to the room.","Ainda na lavanderia ({0}). Pode ser cobrada quando voltar: quando a sacola estiver na recepção, marque-a como pronta e lance-a no quarto."
+Room {0} is {1}: ready for walk-in.,O quarto {0} está {1}: pronto para um cliente sem reserva.
+Tasting {0} for {1}: {2},Degustação de {1} ({0}): {2}
+Held,Guardada,reservation status
+Pending Payment,Com pagamento pendente,reservation status
+Confirmed,Confirmada,reservation status
+Arrived,Utilizada,recreation booking status
+Cancelled,Cancelada,recreation booking status
+No Show,Sem comparecimento,recreation booking status
+Paid,Paga,bill status
+Cancelled,Cancelada,bill status
+Approved,Aprovado,allowance status
+Rejected,Recusado,allowance status
+Pending,Pendente,task status
+In Progress,Em andamento,task status
+Done,Concluída,task status
+Verified,Verificada,task status
+Clean,Limpo,room status
+Dirty,Sujo,room status
+Inspected,Inspecionado,room status
+Ready,Pronto,room status
+Out of Order,Fora de serviço,room status
+Requested,Solicitada,laundry status
+Collected,Coletada,laundry status
+In Process,Em processo,laundry status
+Ready,Pronta,laundry status
+Delivered,Entregue,laundry status
+Cancelled,Cancelada,laundry status
+Done,Feita,tasting status
+Waived,Dispensada,tasting status
+A {0} function can't go straight to {1}. From here: {2}.,Um evento {0} não pode passar direto para {1}. Daqui: {2}.
+nowhere,nenhum lugar
+Only a confirmed function gets an event order - this one is {0}.,Só um evento confirmado recebe ordem de serviço: este está {0}.
+"Invoice a confirmed function, not a {0} one.","Fature um evento confirmado, não um que está {0}."
+"Bill a confirmed function, not a {0} one.","Cobre um evento confirmado, não um que está {0}."
+Only a confirmed function can be closed out - this one is {0}.,Só é possível encerrar um evento confirmado: este está {0}.
+Only a closed (Completed) function can be reopened - this one is {0}.,Só é possível reabrir um evento encerrado (Concluído): este está {0}.
+"Issue against a confirmed function, not a {0} one.","Emita para um evento confirmado, não para um que está {0}."
+Only a No Show's credit is settled here (this one is {0}).,Aqui só se acerta o crédito de um não comparecimento (esta reserva está {0}).
+Enquiry,Em consulta,function status
+Tentative,Provisório,function status
+Confirmed,Confirmado,function status
+Completed,Concluído,function status
+Cancelled,Cancelado,function status
+Lost,Perdido,function status
+A {0} function doesn't get a tasting.,Um evento {0} não leva degustação.
+"A booking is deleted with Delete reservation, on the booking: it checks first that nothing hangs from it.","Uma reserva é excluída com «Excluir reserva», na própria reserva: antes, verifica-se que não haja nada vinculado a ela."
+Reservation,Reserva
+Room Type,Tipo de quarto
+Rate Plan,Plano tarifário
+Meal Plan,Plano de refeição
+Season,Temporada
+Vendor,Fornecedor
+Venue,Local
+Venue Booking,Reserva de Local
+Corporate Account,Conta Corporativa
+Group Booking,Reserva Grupal
+Discount Voucher,Vale de desconto
+Laundry Order,Ordem de lavanderia
+Cashier PIN,PIN do caixa
+Housekeeping Task,Tarefa de limpeza
+Ingredient,Ingrediente
+Menu Item,Item de menu
+POS Order,Pedido de PDV
+POS Outlet,Ponto de venda
+Payment Gateway Settings,Configurações do gateway de pagamento
+Room Block,Bloqueio de Quarto
+Security Deposit,Depósito de segurança
+Service Ticket,Chamado de Serviço
+Shift Handover,Passagem de turno
+AI Assistant Settings,Configurações do Assistente de IA
+Channel Manager Connection,Conexão do Gerenciador de Canais
+Channel Provider Connection,Conexão do Provedor de Canal
+Channel Room Mapping,Mapeamento de quartos de canais
+Allowance Request,Solicitação de abatimento
+Agent Action Log,Registro de atividade
+Banquet Checklist Template,Lista de tarefas de eventos
+Banquet Dish,Prato de eventos
+Banquet Function Task,Tarefa do evento
+Banquet Menu,Cardápio de eventos
+Banquet Service Item,Serviço de eventos
+Cash Transfer,Transferência de dinheiro
+Cashier Session,Turno de caixa
+Cashier Terminal,Terminal de caixa
+Channel Booking Revision,Alteração de reserva do canal
+City Ledger Account,Conta a receber
+Company Payment Request,Solicitação de pagamento de empresa
+Copilot Conversation,Conversa
+Exchange Rate,Taxa de câmbio
+Hurdle Rate,Tarifa mínima de venda
+Indicator Month,Mês de indicadores
+Itinerary,Itinerário
+Kamra Custom Report,Relatório personalizado
+Kamra Service Account,Conta de serviço
+Kitchen Printer,Impressora de cozinha
+Laundry Rate,Tarifa de lavanderia
+Menu Modifier Group,Grupo de opções do cardápio
+Night Audit Run,Auditoria noturna
+POS Refund,Reembolso de PDV
+POS Table Reservation,Reserva de mesa
+Print Job,Impressão
+Recreation Booking,Reserva de lazer
+Recreation Customer,Cliente de lazer
+Recreation Facility,Instalação de lazer
+Recreation Membership,Plano de sócio de lazer
+Recreation Plan,Plano de lazer
+Recreation Visit,Visita de lazer
+Revenue Budget,Orçamento de receita
+Room Discrepancy,Divergência na situação do quarto
+SOP Template,Procedimento
+Sellable Unit,Unidade
+Tax Withheld,Imposto retido
+Turnover Profile,Perfil de preparação de quartos
+Unit Owner,Proprietário
+Vendor Bill,Fatura de fornecedor
+Guest,Hóspede
+Room,Quarto
+{0} is sold out for {1}: {2} of {3} rooms sold and the overbooking allowance ({4}%) is used up.,{0} está esgotado para {1}: {2} de {3} quartos vendidos e sem margem de overbooking ({4}%).
+{0} is sold out for {1}: {2} of {3} rooms sold and {4} held for group blocks until their cutoff.,{0} está esgotado para {1}: {2} de {3} quartos vendidos e {4} reservados para bloqueios de grupo até a data limite.
+{0} is sold out for {1}: {2} of {3} sellable rooms sold ({4} out of order or blocked).,{0} está esgotado para {1}: {2} de {3} quartos disponíveis vendidos ({4} fora de serviço ou bloqueados).
+Overbooking limit,Limite de overbooking
+Held for a group,Reservado para um grupo
+Not permitted - needs one of: {0}.,Não permitido: é preciso ter uma destas funções: {0}.
+Not permitted - needs IT (System Manager).,Não permitido: só o administrador do sistema pode fazer isso.
+Not permitted - needs Hotel Admin.,Não permitido: só o administrador do hotel pode fazer isso.
+{0} cannot approve this. It needs one of: {1}.,{0} não pode aprovar isto. É preciso ter uma destas funções: {1}.
+UY Cash Movement,Movimento de caixa
+UY Cash Movement Credit Note,Nota de crédito do movimento de caixa
+UY CFE,Comprovante fiscal
+UY Receipt,Recibo
+UY Conserje Settings,Configuração do assistente de mensagens
+UY Conserje Delivery,Envio ao assistente de mensagens
+UY Conserje Knowledge Review,Revisão do que a IA sabe
+UY Contingency Settings,Configuração de contingência
+UY Contingency Platform,Plataforma de contingência
+UY Contingency Snapshot,Cópia de contingência
+UY Core Event,Aviso de pagamentos e faturas
+Administrator,Administrador,role
+F&B Manager,Gerente de alimentos e bebidas,role
+Finance,Finanças,role
+Front Desk,Recepção,role
+Hotel Admin,Administrador do hotel,role
+Housekeeping,Governança,role
+Housekeeping Supervisor,Supervisor de limpeza,role
+Kamra Agent,Agente Kamra,role
+Night Auditor,Auditor noturno,role
+Owner,Proprietário,role
+POS Integrator,Integração de ponto de venda,role
+Revenue Manager,Gerente de receita,role
+System Manager,Administrador do sistema,role

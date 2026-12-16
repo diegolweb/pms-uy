@@ -14,6 +14,7 @@ import frappe
 from frappe.utils import getdate, nowdate
 from kamra import api
 from kamra import channel_manager as cm
+from kamra import channel_payments as cp
 from kamra.channels import channex
 from kamra.checkout import settlement_position
 from kamra.folio import post_remaining_nights
@@ -223,6 +224,54 @@ class TestPrecioTotal(AuditTestCase):
 		self.assertEqual(pagado(), [1810.0, 452.5])
 		self.assertEqual(post_remaining_nights(self.res(name)), 5)
 		self.assertAlmostEqual(float(frappe.db.get_value("Folio", guest_folio(name), "balance")), 226.25, places=2)
+
+	def test_lo_que_cobra_la_plataforma_de_una_reserva_a_mano_es_lo_escrito_y_el_iva_se_debe_en_el_hotel(self):
+		"""L45-1: con el precio por noche escrito (o el de la tarifa), el 10 % del residente se daba por cobrado por Airbnb."""
+		frappe.db.set_value("Room Type", self.rt, "max_extra_beds", 1)
+		for numero in range(2, 14):
+			make_room(PROP, self.rt, f"T1{numero:02d}")
+		llegada = _proximo(11, 15)  # una noche sin IVA y otra con él
+		noches = [str(llegada), str(llegada + timedelta(days=1))]
+		a_mano = [{"date": noche, "price": 500} for noche in noches]
+		datos = {"property": PROP, "check_in_date": noches[0], "check_out_date": str(llegada + timedelta(days=2)),
+		         "guest_name": "UT L45-1", "booked_via": "Airbnb"}
+
+		def mira(name: str, cobro: float, iva: float) -> None:
+			res = self.res(name)
+			self.assertEqual((res.ota_collect, float(res.amount_after_tax)), (cp.PLATFORM, cobro + iva))
+			self.assertEqual((cp.paid_at_booking(res), cp._platform_line(res), cp.left_to_take_here(res)), (cobro, cobro, iva))
+			dinero = api._stay_balances([name])[name]
+			self.assertEqual((dinero["total"], dinero["paid"], dinero["due"]), (cobro + iva, cobro, iva))
+			with self.assertRaisesRegex(frappe.ValidationError, "already collects"):
+				cp.refuse_platform_money(name, iva + 0.01)
+			if iva:
+				cp.refuse_platform_money(name, iva)
+
+		for caso, precio, cobro, iva in (
+				("las noches, escritas", {"night_prices": a_mano}, 1000, 50),
+				("el total, escrito", {"ota_total": 1000}, 1000, 50),
+				("la tarifa", {}, 300, 15),
+				("la tarifa, con huésped adicional", {"over_capacity_charge": 20, "over_capacity_reason": "UT",
+				                                      "over_capacity_guests": 1}, 340, 17)):
+			with self.subTest(caso):
+				alta = {**datos, "room_type": self.rt, "ota_ref": f"UY451-{uuid.uuid4().hex[:8]}", **precio}
+				al_reservar = api.create_booking(**alta, tax_resident="1")["reservation"]
+				mira(al_reservar, cobro, iva)
+				if "ota_total" not in precio:  # lo que dice la cotización antes de guardar
+					cotiza = {k: v for k, v in precio.items() if k in ("night_prices", "over_capacity_charge")}
+					antes = api.get_quote(PROP, self.rt, noches[0], datos["check_out_date"], tax_resident="1", **cotiza)
+					self.assertEqual((antes["amount_after_tax"], antes["residence_tax"]), (cobro + iva, iva))
+				despues = api.create_booking(**{**alta, "ota_ref": f"UY451-{uuid.uuid4().hex[:8]}"})["reservation"]
+				mira(despues, cobro, 0)
+				api.declare_residence(despues, "1")
+				mira(despues, cobro, iva)
+		with self.subTest("varias habitaciones"):
+			hechas = api.create_group_booking(
+				**datos, group_name="UT L45-1", ota_ref=f"UY451-{uuid.uuid4().hex[:8]}", tax_resident="1",
+				rooms=[{"room_type": self.rt, "count": 2, "night_prices": a_mano}])["created"]
+			self.assertEqual(len(hechas), 2)
+			for name in hechas:
+				mira(name, 1000, 50)
 
 	# --- la plataforma cambia el precio con el uruguayo en casa ---
 

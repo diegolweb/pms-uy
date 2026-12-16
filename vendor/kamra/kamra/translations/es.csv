@@ -48,6 +48,10 @@ Only a Revenue Manager or Hotel Admin can set a group rate.,Solo un gerente de i
 Name the main room's guest in the rooming list.,Indique el huésped de la habitación principal en la lista de habitaciones.
 company change,cambio de empresa
 Only a company group can go to the city ledger.,Solo un grupo de empresa puede pasar a cuentas por cobrar.
+No balance to transfer to city ledger.,No hay saldo para pasar a cuentas por cobrar.
+A company is required for city ledger transfer.,Hace falta una empresa para pasar el saldo a cuentas por cobrar.
+{0} is not allowed on city ledger (credit).,{0} no tiene crédito permitido: su saldo no puede pasar a cuentas por cobrar.
+No payment gateway configured for this property. Add API keys under Payment Gateway Settings.,Esta propiedad no tiene una pasarela de pago configurada. Agregue las claves de API en «Configuración de la pasarela de pago».
 {0} room(s) of the group are still in house. Their new charges open a new group bill.,{0} habitación(es) del grupo siguen ocupadas. Sus nuevos cargos abren una nueva cuenta de grupo.
 Discount,Descuento
 That reason code is not in use.,Ese código de motivo no está en uso.
@@ -72,6 +76,7 @@ Task {0} is already {1}.,La tarea {0} ya está {1}.
 A guest,Un huésped
 This stay is {0}; its company can't change now.,Esta estadía está {0}; ya no se puede cambiar su empresa.
 The guest has no open folio to take these charges.,El huésped no tiene un folio abierto para estos cargos.
+The company pays {0} of this bill. Collect the other {1} first.,La empresa paga {0} de esta cuenta. Cobre antes los otros {1}.
 Choose how the group bill is paid.,Elija cómo se paga la cuenta del grupo.
 This allowance was already {0}.,Esta bonificación ya está {0}.
 {0} can't approve allowances here. It needs: {1}.,{0} no puede aprobar bonificaciones aquí. Se necesita: {1}.
@@ -82,12 +87,12 @@ Instruction must be for one of: {0}.,La instrucción debe ser para uno de: {0}.
 This stay is {0} - no new instructions.,Esta estadía está {0}: no admite instrucciones nuevas.
 Check-out must be today (day use) or later ({0}).,El check-out debe ser hoy (uso diurno) o más adelante ({0}).
 Room {0} is not a {1} room here.,La habitación {0} no es una habitación {1} aquí.
-"Cannot check out: {0}{1:,.2f} is still owed. Collect payment or transfer it to the city ledger before departure.","No se puede hacer el check-out: aún se deben {0}{1:,.2f}. Cobre o transfiera el saldo a cuentas por cobrar antes de la salida."
-"Cannot check out: the guest is owed {0}{1:,.2f}. Issue the refund before departure.","No se puede hacer el check-out: se le deben {0}{1:,.2f} al huésped. Haga el reembolso antes de la salida."
+"Cannot check out: {0} is still owed. Collect payment or transfer it to the city ledger before departure.","No se puede hacer el check-out: aún se deben {0}. Cobre o transfiera el saldo a cuentas por cobrar antes de la salida."
+"Cannot check out: the guest is owed {0}. Issue the refund before departure.","No se puede hacer el check-out: se le deben {0} al huésped. Haga el reembolso antes de la salida."
 "The room has been given to {0} since the checkout, so it can't be undone. Move that stay first, or make a new booking.","La habitación se asignó a {0} después de la salida, así que no se puede deshacer. Mueva antes esa estadía o haga una nueva reserva."
 Leaving early,Salida anticipada
 Room {0} not found.,No se encontró la habitación {0}.
-Only a housekeeping supervisor can set a room to {0}.,Solo un supervisor de pisos puede poner una habitación en {0}.
+Only a housekeeping supervisor can set a room to {0}.,Solo un supervisor de pisos puede marcar una habitación como {0}.
 Room {0} is not in this property.,La habitación {0} no es de esta propiedad.
 Unknown rate option: {0},Opción de tarifa desconocida: {0}
 "This change re-prices the stay from {0} to {1}. Show the guest the new price, then confirm it (confirm_price=1).",Este cambio vuelve a calcular el precio de la estadía de {0} a {1}. Muéstrele al huésped el nuevo precio y luego confírmelo (confirm_price=1).
@@ -333,14 +338,14 @@ Only Finance or a Hotel Admin can override a credit block.,Solo Finanzas o un ad
 Company credit,Crédito de la empresa
 The credit limit can't be negative.,El límite de crédito no puede ser negativo.
 Credit days must be between 0 and 365.,Los días de crédito deben estar entre 0 y 365.
-"Over the credit limit by {0}{1:,.2f} (limit {0}{2:,.2f}, owed and billed with this {0}{3:,.2f}).","Supera el límite de crédito en {0}{1:,.2f} (límite {0}{2:,.2f}; adeudado y facturado con esto: {0}{3:,.2f})."
+"Over the credit limit by {0} (limit {1}, owed and billed with this {2}).","Supera el límite de crédito en {0} (límite {1}; adeudado y facturado con esto: {2})."
 The account is restricted{0}.,La cuenta está restringida{0}.
 {0}: {1} - {2} Credit control blocks this {3}. Finance or a Hotel Admin can override it with a reason.,{0}: {1} - {2} El control de crédito bloquea esta {3}. Finanzas o un administrador del hotel pueden levantarlo con un motivo.
 billing,facturación
 {0}: an AI agent can't override a credit block. {1} Ask Finance or a Hotel Admin.,{0}: un agente de IA no puede levantar un bloqueo de crédito. {1} Pídaselo a Finanzas o a un administrador del hotel.
 Unknown company {0}.,Empresa desconocida {0}.
-"{0}{1:,.2f} overdue by more than {2} days (oldest due {3}).","{0}{1:,.2f} vencidos hace más de {2} días (el más antiguo venció el {3})."
-"{0}{1:,.2f} overdue (oldest due {2}).","{0}{1:,.2f} vencidos (el más antiguo venció el {2})."
+"{0} overdue by more than {1} days (oldest due {2}).","{0} vencidos hace más de {1} días (el más antiguo venció el {2})."
+"{0} overdue (oldest due {1}).","{0} vencidos (el más antiguo venció el {1})."
 Add at least one stay to the itinerary.,Agregue al menos una estadía al itinerario.
 Itinerary not found.,No se encontró el itinerario.
 Nothing to cancel: no leg of this itinerary is confirmed.,Nada que cancelar: ningún tramo de este itinerario está confirmado.
@@ -391,8 +396,8 @@ Nothing is held to refund.,No hay nada retenido que reembolsar.
 No guest folio for this stay.,No hay folio del huésped para esta estadía.
 Applied to the bill at check-out,Aplicado a la cuenta en el check-out
 A security deposit can't be taken on a {0} booking.,No se puede cobrar un depósito de garantía en una reserva {0}.
-"Only {0:,.2f} of the deposit is still held.","Del depósito solo siguen retenidos {0:,.2f}."
-"The guest folio only has {0:,.2f} in credit. Settle the bill or withhold against it before refunding the deposit.","El folio del huésped solo tiene {0:,.2f} a favor. Liquide la cuenta o retenga contra ella antes de reembolsar el depósito."
+"Only {0} of the deposit is still held.","Del depósito solo siguen retenidos {0}."
+"The guest folio only has {0} in credit. Settle the bill or withhold against it before refunding the deposit.","El folio del huésped solo tiene {0} a favor. Liquide la cuenta o retenga contra ella antes de reembolsar el depósito."
 Separate bills open once the guests are checked in.,Las cuentas separadas se abren cuando se hace el check-in de los huéspedes.
 Add the other guests' names to the stay first.,Primero agregue a la estadía los nombres de los otros huéspedes.
 Pick the other guests' bills to share with.,Elija las cuentas de los otros huéspedes con quienes compartir.
@@ -400,12 +405,12 @@ Pick the charges to share.,Elija los cargos a compartir.
 Give each other bill a share above 0%; together under 100%.,"Asigne a cada una de las otras cuentas una parte mayor a 0 %; en total, menos del 100 %."
 Only charges above zero can be shared.,Solo se pueden compartir cargos mayores a cero.
 Give a reason for acknowledging the blocking checks.,Indique un motivo para dar por vistos los controles que bloquean.
-"Cannot close the folio: {0}{1:,.2f} is owed back to the guest. Issue the refund first.","No se puede cerrar el folio: se le deben {0}{1:,.2f} al huésped. Haga primero el reembolso."
+"Cannot close the folio: {0} is owed back to the guest. Issue the refund first.","No se puede cerrar el folio: se le deben {0} al huésped. Haga primero el reembolso."
 Night audit can only close the current business date ({0}).,La auditoría nocturna solo puede cerrar la fecha operativa actual ({0}).
 Business date {0} is already ahead of today ({1}). Night audit for it can run once that day has started.,La fecha operativa {0} ya va por delante de hoy ({1}). Su auditoría nocturna se podrá ejecutar cuando empiece ese día.
 Night audit pre-checks,Controles previos de la auditoría nocturna
 Charge {0} is not on {1}.,El cargo {0} no está en {1}.
-"Cannot close the folio: {0}{1:,.2f} is still owed. Collect payment, or move the company's share to the city ledger, first.","No se puede cerrar el folio: todavía se deben {0}{1:,.2f}. Cobre, o pase primero la parte de la empresa a cuentas por cobrar."
+"Cannot close the folio: {0} is still owed. Collect payment, or move the company's share to the city ledger, first.","No se puede cerrar el folio: todavía se deben {0}. Cobre, o pase primero la parte de la empresa a cuentas por cobrar."
 "Night audit is blocked: {0}. Resolve them, or acknowledge each with a reason to run anyway.","La auditoría nocturna está bloqueada: {0}. Resuélvalos, o dé por visto cada uno con un motivo para ejecutarla igual."
 The guest folio is already closed.,El folio del huésped ya está cerrado.
 Set up at least one room type first.,Primero configure al menos un tipo de habitación.
@@ -484,7 +489,7 @@ Room {0} is already booked ({1}) for these dates.,La habitación {0} ya está re
 "Room {0} is still occupied by {1} ({2}). Check them out first, or choose another room.",La habitación {0} sigue ocupada por {1} ({2}). Haga primero su check-out o elija otra habitación.
 This property cannot be booked as an Entire Villa for these dates because an individual room is already booked at {0} under Reservation {1}.,Esta propiedad no se puede reservar como villa completa en estas fechas porque una habitación individual ya está reservada en {0} con la reserva {1}.
 Held for a group,Retenida para un grupo
-{0} is sold out for {1}: {2} of {3} rooms sold and the overbooking allowance ({4}%) is used up.,{0} está agotada para {1}: vendidas {2} de {3} habitaciones y se agotó el margen de sobreventa ({4} %).
+{0} is sold out for {1}: {2} of {3} rooms sold and the overbooking allowance ({4}%) is used up.,{0} está agotada para el {1}: vendidas {2} de {3} habitaciones y se agotó el margen de sobreventa ({4} %).
 {0} extra guests (max {1}),{0} huéspedes extra (máx. {1})
 {0} adults (max {1}),{0} adultos (máx. {1})
 {0} children (max {1}),{0} menores (máx. {1})
@@ -492,7 +497,7 @@ Held for a group,Retenida para un grupo
 Free {0} rooms for these dates: {1}.,Habitaciones {0} libres en estas fechas: {1}.
 No {0} rooms are free for these dates.,No hay habitaciones {0} libres en estas fechas.
 "Room {0} belongs to {1}, not {2}.","La habitación {0} pertenece a {1}, no a {2}."
-{0} is sold out for {1}: {2} of {3} rooms sold and {4} held for group blocks until their cutoff.,{0} está agotada para {1}: vendidas {2} de {3} habitaciones y {4} retenidas para bloqueos de grupo hasta su fecha límite.
+{0} is sold out for {1}: {2} of {3} rooms sold and {4} held for group blocks until their cutoff.,{0} está agotada para el {1}: vendidas {2} de {3} habitaciones y {4} retenidas para bloqueos de grupo hasta su fecha límite.
 and,y
 The block's 'To' date must be after its 'From' date.,La fecha «Hasta» del bloqueo debe ser posterior a la fecha «Desde».
 Room {0} is not in {1}.,La habitación {0} no está en {1}.
@@ -997,6 +1002,73 @@ Recent payments,Pagos recientes
 Reference,Referencia
 Report,Informe
 Reservation,Reserva
+Room Type,Tipo de habitación
+Rate Plan,Plan tarifario
+Meal Plan,Plan de comidas
+Season,Temporada
+Vendor,Proveedor
+Venue,Espacio para eventos
+Venue Booking,Reserva de espacio para eventos
+Corporate Account,Cuenta de empresa
+Group Booking,Reserva de grupo
+Discount Voucher,Cupón de descuento
+Laundry Order,Pedido de lavandería
+Cashier PIN,PIN de cajero
+Housekeeping Task,Tarea de limpieza
+Ingredient,Ingrediente
+Menu Item,Artículo del menú
+POS Order,Pedido de punto de venta
+POS Outlet,Punto de venta
+Payment Gateway Settings,Configuración de la pasarela de pago
+Room Block,Bloqueo de habitación
+Security Deposit,Depósito de garantía
+Service Ticket,Solicitud de servicio
+Shift Handover,Entrega de turno
+AI Assistant Settings,Configuración del asistente de IA
+Channel Manager Connection,Conexión del gestor de canales
+Channel Provider Connection,Conexión del proveedor de canal
+Channel Room Mapping,Correspondencia de habitaciones del canal
+Allowance Request,Solicitud de bonificación
+Agent Action Log,Registro de actividad
+Banquet Checklist Template,Lista de tareas de eventos
+Banquet Dish,Plato de eventos
+Banquet Function Task,Tarea del evento
+Banquet Menu,Menú de eventos
+Banquet Service Item,Servicio de eventos
+Cash Transfer,Traspaso de efectivo
+Cashier Session,Turno de caja
+Cashier Terminal,Terminal de caja
+Channel Booking Revision,Cambio de reserva del canal
+City Ledger Account,Cuenta por cobrar
+Company Payment Request,Solicitud de pago de empresa
+Copilot Conversation,Conversación
+Exchange Rate,Tipo de cambio
+Hurdle Rate,Tarifa mínima de venta
+Indicator Month,Mes de indicadores
+Itinerary,Itinerario
+Kamra Custom Report,Informe personalizado
+Kamra Service Account,Cuenta de servicio
+Kitchen Printer,Impresora de cocina
+Laundry Rate,Tarifa de lavandería
+Menu Modifier Group,Grupo de opciones del menú
+Night Audit Run,Auditoría nocturna
+POS Refund,Reembolso de punto de venta
+POS Table Reservation,Reserva de mesa
+Print Job,Impresión
+Recreation Booking,Reserva de recreación
+Recreation Customer,Cliente de recreación
+Recreation Facility,Instalación de recreación
+Recreation Membership,Membresía de recreación
+Recreation Plan,Plan de recreación
+Recreation Visit,Visita de recreación
+Revenue Budget,Presupuesto de ingresos
+Room Discrepancy,Diferencia de estado de habitación
+SOP Template,Procedimiento
+Sellable Unit,Unidad
+Tax Withheld,Impuesto retenido
+Turnover Profile,Perfil de preparación de habitaciones
+Unit Owner,Propietario
+Vendor Bill,Factura de proveedor
 Resolution minutes,Minutos de resolución
 Resolved on,Resuelto el
 Response minutes,Minutos de respuesta
@@ -1207,7 +1279,7 @@ Recorded for Finance to confirm. It does not change the account until a Finance 
 This bill changed while it was being moved to the company's account. Try again.,Esta cuenta cambió mientras se pasaba a la cuenta de la empresa. Inténtelo de nuevo.
 The start date is after the end date.,La fecha de inicio es posterior a la fecha de fin.
 "Room type code must use Latin letters or digits (e.g. DLX, RWBT3).","El código del tipo de habitación debe usar letras latinas o dígitos (p. ej. DLX, RWBT3)."
-{0} is sold out for {1}: {2} of {3} sellable rooms sold ({4} out of order or blocked).,{0} está agotado para el {1}: {2} de {3} habitaciones vendibles vendidas ({4} fuera de servicio o bloqueadas).
+{0} is sold out for {1}: {2} of {3} sellable rooms sold ({4} out of order or blocked).,{0} está agotada para el {1}: vendidas {2} de {3} habitaciones disponibles ({4} fuera de servicio o bloqueadas).
 OTA Daily Rate cannot be negative.,La tarifa diaria para OTA no puede ser negativa.
 Advance Deposit % must be between 0 and 100.,El % a pagar al reservar debe estar entre 0 y 100.
 Extra Night Fixed Override cannot be negative.,El importe fijo por noche extra no puede ser negativo.
@@ -1223,7 +1295,7 @@ This payment was already {0}.,Este pago ya está en estado {0}.
 A new company payment request is always Pending.,Una nueva solicitud de pago de empresa siempre queda Pendiente.
 Confirm or reject it from the company account.,Confírmelo o rechácelo desde la cuenta de la empresa.
 What was proposed can't change. Reject it and record it again.,Lo propuesto no puede cambiar. Rechácelo y vuelva a registrarlo.
-Only a No Show's credit is settled here (this one is {0}).,Aquí solo se liquida el saldo a favor de un no presentado (este está en estado {0}).
+Only a No Show's credit is settled here (this one is {0}).,Aquí solo se liquida el saldo a favor de un no presentado (esta reserva está {0}).
 This no-show has no credit on its folio.,Este no presentado no tiene saldo a favor en su folio.
 Choose Refund or Keep as forfeited deposit.,Elija Reembolso o Retener sin devolver.
 Room type {0} does not belong to this property.,El tipo de habitación {0} no pertenece a esta propiedad.
@@ -1330,7 +1402,7 @@ A day-use booking can't arrive early; change its date first.,Una reserva de uso 
 "Pick check in, check out or cancel.","Elija check-in, check-out o cancelar."
 Pick at least one stay.,Elija al menos una estadía.
 Task {0},Tarea {0}
-"{0} is {1} now (it was {2} when you changed it offline), so your change to {3} was not applied.","{0} ahora está en {1} (estaba en {2} cuando lo cambió sin conexión), así que su cambio a {3} no se aplicó."
+"{0} is {1} now (it was {2} when you changed it offline), so your change to {3} was not applied.","{0} ahora está {1} (estaba {2} cuando lo cambió sin conexión), así que su cambio a {3} no se aplicó."
 Hand-set nightly prices: {0}. The other nights are at the rate card.,Precios por noche fijados a mano: {0}. Las demás noches van con la lista de tarifas.
 "This booking has a fixed price, so the extra night(s) can't be priced here. Book them as a separate stay, or have the price changed first.","Esta reserva tiene un precio fijo, así que aquí no se puede poner precio a la(s) noche(s) adicional(es). Resérvela(s) como una estadía aparte o haga cambiar el precio antes."
 Ask for {0} nights or fewer at a time.,Pida {0} noches o menos por vez.
@@ -1344,7 +1416,7 @@ Pick when the tasting is.,Elija cuándo es la degustación.
 A tasting is Done or Waived.,Una degustación se marca como «Degustación hecha» o «Sin degustación».
 Tasting {0} for {1}: {2},Degustación de {1} ({0}): {2}
 Online payment links are not available for this property's country.,Los enlaces de pago en línea no están disponibles para el país de esta propiedad.
-A {0} function doesn't get a tasting.,Un evento de tipo {0} no lleva degustación.
+A {0} function doesn't get a tasting.,Un evento {0} no lleva degustación.
 {0} is already received.,{0} ya se cobró.
 {0} has no amount to pay.,{0} no tiene importe a pagar.
 "<p>Dear {name},</p><p>{milestone}: <strong>{amount}</strong> is due {due} for {event} on {date}.</p>{pay}<p>If you have already paid, thank you - please ignore this note.</p>","<p>Hola, {name}:</p><p>{milestone}: <strong>{amount}</strong> vence el {due} para {event} del {date}.</p>{pay}<p>Si ya realizó el pago, muchas gracias; por favor, ignore este aviso.</p>"
@@ -1777,6 +1849,11 @@ Find a room of another type for one of the arrivals.,Busque una habitación de o
 {0} changed this stay in another currency: its price was left as it was. Check it.,{0} modificó esta estadía en otra moneda: el precio se dejó como estaba. Revíselo.
 {0} changed this booking to {1} and the guest is in house in room {2}: the guest stays there. Move them if it was agreed.,{0} cambió esta reserva a {1} y el huésped está alojado en la {2}: sigue ahí. Cámbielo de habitación si se acordó.
 {0} changed this booking to {1}: it has no room number now. Assign it one.,{0} cambió esta reserva a {1}: quedó sin número de habitación. Asígnele una.
+{0} already collects this booking. The hotel only takes the extras and the tax: {1} is left to take.,{0} ya cobra esta reserva. En el hotel solo se cobran los extras y el impuesto: quedan {1} por cobrar.
+What another room of the group owes is taken on that room's booking.,Lo que debe otra habitación del grupo se cobra en la reserva de esa habitación.
+{0} now collects this booking and the hotel had already taken {1}.,{0} cobra ahora esta reserva y el hotel ya había cobrado {1}.
+{0} collects this booking and the hotel has taken {1} too much.,{0} cobra esta reserva y el hotel ha cobrado {1} de más.
+"If it is the guest's money, give it back from the bill before check-in.","Si es dinero del huésped, devuélvalo desde la cuenta antes del check-in."
 {0} sold booking {1} and it could not be entered: enter it by hand with that booking reference.,{0} vendió la reserva {1} y no pudo entrar: cárguela a mano con ese número de reserva.
 {0} cancelled booking {1} and it could not be cancelled here: cancel it by hand.,{0} canceló la reserva {1} y aquí no se pudo cancelar: cancélela a mano.
 {0} changed booking {1} and the change could not be entered: check the booking against the platform and correct it by hand.,{0} modificó la reserva {1} y el cambio no pudo entrar: compárela con la plataforma y corríjala a mano.
@@ -1923,3 +2000,74 @@ This booking has an invoice or a receipt: it cannot be deleted.,Esta reserva tie
 This booking has a live payment link: void it before deleting the booking.,Esta reserva tiene un enlace de pago activo: anúlalo antes de eliminarla.
 This booking has {0} linked to it: it cannot be deleted.,Esta reserva tiene {0} asociado: no se puede eliminar.
 Mercado Pago still has a payment of this booking open: wait until it settles.,Mercado Pago todavía tiene un pago de esta reserva sin cerrar: espera a que se cierre.
+{0} {1} not found,No se encontró {0} {1}
+Cancelled,Cancelada,reservation status
+Checked In,En curso,reservation status
+Checked Out,Finalizada,reservation status
+No Show,No presentada,reservation status
+Waitlist,En lista de espera,reservation status
+Inquiry,En consulta,reservation status
+Quoted,Cotizada,reservation status
+Requested,Solicitada,reservation status
+"A booking is deleted with Delete reservation, on the booking: it checks first that nothing hangs from it.","Una reserva se borra con «Eliminar reserva», desde la propia reserva: antes comprueba que no tenga nada asociado."
+Held,Guardada,reservation status
+Pending Payment,Pendiente de pago,reservation status
+Confirmed,Confirmada,reservation status
+Arrived,Utilizada,recreation booking status
+Cancelled,Cancelada,recreation booking status
+No Show,No presentada,recreation booking status
+Paid,Pagada,bill status
+Cancelled,Cancelada,bill status
+Approved,Aprobada,allowance status
+Rejected,Rechazada,allowance status
+Pending,Pendiente,task status
+In Progress,En curso,task status
+Done,Lista,task status
+Verified,Verificada,task status
+Clean,Limpia,room status
+Dirty,Sucia,room status
+Inspected,Inspeccionada,room status
+Ready,Lista,room status
+Out of Order,Fuera de servicio,room status
+Requested,Solicitada,laundry status
+Collected,Recogida,laundry status
+In Process,En proceso,laundry status
+Ready,Lista,laundry status
+Delivered,Entregada,laundry status
+Cancelled,Cancelada,laundry status
+Done,Hecha,tasting status
+Waived,Omitida,tasting status
+Enquiry,En consulta,function status
+Tentative,Provisional,function status
+Confirmed,Confirmado,function status
+Completed,Completado,function status
+Cancelled,Cancelado,function status
+Lost,Perdido,function status
+Not permitted - needs one of: {0}.,No permitido: hace falta uno de estos roles: {0}.
+Not permitted - needs IT (System Manager).,No permitido: solo puede hacerlo el administrador del sistema.
+Not permitted - needs Hotel Admin.,No permitido: solo puede hacerlo el administrador del hotel.
+{0} cannot approve this. It needs one of: {1}.,{0} no puede aprobar esto. Hace falta uno de estos roles: {1}.
+UY Cash Movement,Movimiento de Caja
+UY Cash Movement Credit Note,Nota de crédito del Movimiento de Caja
+UY CFE,Comprobante fiscal
+UY Receipt,Recibo
+UY Conserje Settings,Configuración del asistente de los mensajes
+UY Conserje Delivery,Envío al asistente de los mensajes
+UY Conserje Knowledge Review,Revisión de lo que sabe la IA
+UY Contingency Settings,Configuración de contingencia
+UY Contingency Platform,Plataforma de contingencia
+UY Contingency Snapshot,Copia de contingencia
+UY Core Event,Aviso de pagos y facturas
+Administrator,Administrador,role
+F&B Manager,Gerente de alimentos y bebidas,role
+Finance,Finanzas,role
+Front Desk,Recepción,role
+Hotel Admin,Administrador del hotel,role
+Housekeeping,Limpieza,role
+Housekeeping Supervisor,Supervisor de limpieza,role
+Kamra Agent,Agente Kamra,role
+Night Auditor,Auditor nocturno,role
+Owner,Propietario,role
+POS Integrator,Integración de punto de venta,role
+Revenue Manager,Responsable de ingresos,role
+System Manager,Administrador del sistema,role

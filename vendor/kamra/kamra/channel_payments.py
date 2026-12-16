@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
 from frappe.utils import cint, flt, getdate
@@ -200,7 +201,7 @@ def _due(status: str | None, money: dict) -> float:
 		over = round(sum(x for _f, x in money["over"]), 2)
 		return -over if over else max(0.0, due)
 	if status in _TO_COME and money.get("source") == "booking":
-		due = round(flt(money.get("total")) - flt(money.get("paid")), 2)
+		due = round(flt(money.get("total")) - flt(money.get("paid")) - flt(money.get("covered")), 2)
 	return min(0.0, round(due + flt(money.get("held")), 2)) if due < 0 else due
 
 
@@ -216,6 +217,8 @@ def _with_held(money: dict) -> dict:
 	held: dict = {}
 	out: dict = {}
 	groups: dict = {}
+	# what the group's bill has over is in `over`, of the room it hangs from: not again in who settles it
+	money = {n: {**m, "due": round(flt(m["due"]) + m["group_over"], 2)} if m.get("group_over") else m for n, m in money.items()}
 	for r in frappe.get_all("Security Deposit", filters={
 			"reservation": ("in", list(money)), "balance": (">", 0)}, fields=["reservation", "balance"]):
 		held[r.reservation] = flt(r.balance)
@@ -325,7 +328,8 @@ def collection(res, money: dict) -> dict | None:
 	ota_paid (the platform collected), to_collect (something is owed: before
 	arrival, in house what will be owed at check-out, or a no-show / late-cancel
 	fee), collected, refund_due (R10: a cancelled stay in credit, or one that
-	costs less than was taken) or settled (ended, nothing to take or give).
+	costs less than was taken) or settled (nothing to take or give: ended, or
+	somebody else still pays it, `covered`).
 	None for a sale that waits as a request: it has no room to charge yet. A
 	booking with no ota_collect is the hotel's own: only its refund_due."""
 	collector = res.get("ota_collect")
@@ -348,8 +352,8 @@ def collection(res, money: dict) -> dict | None:
 		state = "settled" if ended else "ota_paid"
 	elif due > _CENT:
 		state = "to_collect"
-	elif ended:
-		state = "settled"
+	elif ended or flt(money.get("covered")) > _CENT:
+		state = "settled"  # what a company, or its group's main room, still pays is not collected
 	else:
 		state = "collected"
 	if state == "to_collect" and collector == VIRTUAL_CARD and not card_due(res.get("name")):
@@ -376,7 +380,8 @@ def _platform_took(res) -> float:
 	booking's own total may hold more since (the tax of a guest's document
 	declared at the hotel, nights the hotel added), and the guest owes that
 	part here. A booking Kamra priced itself (no total came with it, or its
-	nights were typed by hand) has no other total than its own."""
+	nights were typed by hand) has no other total than its own, less the tax
+	that document put on it (_own_total)."""
 	own, sold = _own_total(res), _platform_total_sold(res)
 	return own if sold is None else min(own, sold)
 
@@ -463,14 +468,37 @@ def _card_holds(res) -> float:
 
 def _own_total(res) -> float:
 	"""The booking's total without the tax added at the hotel."""
-	if (cint(res.get("auto_price")) or not flt(res.tax_amount)
-			or any(flt(r.get("hand_price")) > 0 for r in res.get("night_rates") or [])):
+	if not flt(res.tax_amount):
 		return flt(res.amount_after_tax)
+	if cint(res.get("auto_price")) or any(flt(r.get("hand_price")) > 0 for r in res.get("night_rates") or []):
+		return round(flt(res.amount_after_tax) - _document_tax(res), 2)
 	rows = res.stay_night_rows()
 	if not rows:
 		return flt(res.amount_after_tax)
 	from kamra.api import _platform_total
 	return _platform_total(res, rows)
+
+
+def _document_tax(res) -> float:
+	"""The tax the guest's document put on the nights of a booking Kamra priced:
+	what each one bills (its room less the voucher, and its extra guests) at its
+	tax over the one it is quoted at. 0 where the country does not tax by the
+	document (localization.asks_residence): there the quoted tax is in the price."""
+	from kamra.localization import asks_residence, pack_for
+	rows = res.held_night_rows()
+	if not rows or not asks_residence(pack_for(res.property)):
+		return 0.0
+	from kamra.folio import _voucher_share
+	from kamra.pricing import room_gst_rate
+	rt = frappe.get_doc("Room Type", res.room_type)
+	extra, left = Decimal(str(flt(res.get("over_capacity_charge")))), Decimal(str(1 - _voucher_share(res)))
+	rooms = extras = Decimal(0)
+	for r in rows:
+		rate = Decimal(str(flt(r.rate)))
+		more = (Decimal(str(flt(r.gst_rate))) - Decimal(str(room_gst_rate(res.property, rt, rate)))) / 100
+		rooms, extras = rooms + rate * left * more, extras + extra * more
+	cent = Decimal("0.01")
+	return max(0.0, float(rooms.quantize(cent, ROUND_HALF_UP) + extras.quantize(cent, ROUND_HALF_UP)))
 
 
 def platform_nights_until(res) -> date:
@@ -561,10 +589,68 @@ def _platform_line(res) -> float:
 	the guest paid here for the same money. What they owe the hotel and not the
 	platform (the tax their document added, the extras on the bill) is paid by
 	that advance first."""
-	from kamra.folio import extras_on_bill
-	took = _platform_took(res)
-	owed_here = max(0.0, flt(res.amount_after_tax) - took + extras_on_bill(res.name))
-	return round(took - max(0.0, flt(res.advance_paid) - owed_here), 2)
+	return round(_platform_took(res) - max(0.0, flt(res.advance_paid) - _owed_here(res)), 2)
+
+
+def _owed_here(res) -> float:
+	"""What a booking the platform collects costs at the hotel, paid or not: the
+	tax the guest's document added, nights the hotel added and the extras, also
+	those chosen at booking that wait for the bill to open (folio._post_addons)."""
+	from kamra.folio import extras_on_bill, waiting_extras
+	return max(0.0, flt(res.amount_after_tax) - _platform_took(res) + extras_on_bill(res.name) + waiting_extras(res))
+
+
+def _paid_here(res) -> float:
+	"""What the hotel itself holds of a stay: its guest bills' payments without
+	the platform's own lines nor a security deposit, or the advance when there is
+	no bill yet."""
+	from kamra.api import _guest_folio_sums
+	bill = _guest_folio_sums([res.name]).get(res.name)
+	if not bill:
+		return flt(res.advance_paid)
+	held = sum(flt(x) for x in frappe.get_all("Security Deposit", filters={
+		"reservation": res.name, "balance": (">", 0)}, pluck="balance"))
+	return flt(bill.paid) - held - sum(flt(p.amount) for p in platform_payment_lines(res.name))
+
+
+def over_paid_here(res) -> float:
+	"""What the hotel took for the same nights the platform collects (HR-496)."""
+	return max(0.0, round(_paid_here(res) - _owed_here(res), 2))
+
+
+def left_to_take_here(res) -> float:
+	"""The most the hotel may still take before arrival on a booking the platform
+	collects (HR-496): what it costs here, and nothing of its group's other rooms:
+	money here pays this booking's own (_platform_line), never theirs."""
+	return max(0.0, round(_owed_here(res) - _paid_here(res), 2))
+
+
+def refuse_platform_money(reservation: str, amount: float, currency: str | None = None) -> None:
+	"""An advance never takes again what the platform already collects (HR-496):
+	before arrival, only what is owed at the hotel. `currency` as in
+	api.add_folio_payment."""
+	from kamra.api import _DEPOSIT_STATUSES
+	row = frappe.db.get_value("Reservation", reservation, ["ota_collect", "status"], as_dict=True)
+	if not row or row.ota_collect != PLATFORM or row.status not in _DEPOSIT_STATUSES:
+		return
+	res = frappe.get_doc("Reservation", reservation)
+	from kamra.ledger import fx_to_home, home_currency, home_to_fx, payment_rate, round_cents
+	left = left_to_take_here(res)
+	most = left
+	if currency and currency.strip().upper() != home_currency(res.property):
+		rate = payment_rate(res.property, currency)["rate"]
+		amount = fx_to_home(round_cents(amount), rate)
+		# what the screens ask for in that currency rounds up to its cent, and
+		# notes have no cents (api._pay_held_booking)
+		most = max(left + min(flt(rate), 0.05), fx_to_home(home_to_fx(left, rate), rate))
+	if flt(amount) > most + _CENT:
+		from kamra.localization import money_text
+		said = frappe._("{0} already collects this booking. The hotel only takes the extras and the tax: "
+		                "{1} is left to take.").format(
+			res.get("channel") or frappe._("The OTA"), money_text(res.property, left))
+		if res.get("group_booking"):
+			said += " " + frappe._("What another room of the group owes is taken on that room's booking.")
+		frappe.throw(said)
 
 
 def post_platform_payment(res) -> str | None:

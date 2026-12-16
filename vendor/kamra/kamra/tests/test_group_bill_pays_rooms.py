@@ -276,7 +276,8 @@ class GroupBillPaysRoomsTestCase(AuditTestCase):
 
 	def test_a_group_with_a_main_room_is_as_it_was(self):
 		self.group(master_index=0, master_pays="Room only")
-		self.assertGreater(checkin.checkin_flow(self.stays[1])["deposit"]["advance_due"], 0)
+		# the main room is asked for it, not the room it pays (HR lote 45)
+		self.assertEqual([checkin.checkin_flow(x)["deposit"]["advance_due"] > 0 for x in self.stays[:2]], [True, False])
 		api.add_folio_payment(self.bill, "Card", self.cost(), kind="Advance")
 		self.assertFalse(frappe.db.get_value("Group Booking", self.g, "bill_pays_rooms"))
 		flow = checkin.checkin_flow(self.stays[1])  # covered by the group: nothing to take here

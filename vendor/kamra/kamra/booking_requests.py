@@ -97,7 +97,8 @@ def _load_request(reservation: str):
 	res = frappe.get_doc("Reservation", reservation)
 	if res.status != "Requested":
 		frappe.throw(
-			_("{0} is {1}, not a pending request.").format(res.name, res.status),
+			_("{0} is {1}, not a pending request.").format(
+				res.name, _(res.status, context="reservation status").lower()),
 			title=_("Not a booking request"))
 	return res
 

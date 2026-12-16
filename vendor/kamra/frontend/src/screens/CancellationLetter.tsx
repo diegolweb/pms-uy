@@ -5,6 +5,7 @@ import { call } from "../lib/api"
 import { Button } from "../components/ui/button"
 import { cur, fmtAmount } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate, shownStamp } from "../lib/shownDates"
 
 /** Printable cancellation confirmation - the guest's proof, with the
  * cancellation number front and center. */
@@ -81,7 +82,7 @@ export default function CancellationLetter() {
               {r.cancellation_number}
             </p>
             <p className="text-xs text-zinc-500">
-              {r.cancelled_on.slice(0, 16)}
+              {shownStamp(r.cancelled_on)}
             </p>
           </div>
         </div>
@@ -90,7 +91,7 @@ export default function CancellationLetter() {
           <br />
           <br />{translate("This confirms that your reservation")}{" "}
           <span className="font-medium">{r.name}</span> - {r.room_type},{" "}
-          {r.check_in_date}{translate(" to ")}{r.check_out_date} ({r.nights}{translate(" night")}{r.nights === 1 ? "" : translate("s")}{translate(") - has been cancelled")}{r.cancellation_reason
+          {shownDate(r.check_in_date)}{translate(" to ")}{shownDate(r.check_out_date)} ({r.nights}{translate(" night")}{r.nights === 1 ? "" : translate("s")}{translate(") - has been cancelled")}{r.cancellation_reason
             ? ` (${translate(r.cancellation_reason).toLowerCase()})`
             : ""}
           .

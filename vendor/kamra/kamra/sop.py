@@ -843,7 +843,8 @@ def evaluate_walkin_step(step: dict, context: dict) -> dict:
 				room_number)
 			state = "todo"
 		elif hk in ("Clean", "Inspected"):
-			tip = _("Room {0} is {1}: ready for walk-in.").format(room_number, _(hk))
+			tip = _("Room {0} is {1}: ready for walk-in.").format(
+				room_number, _(hk, context="room status").lower())
 			state = "done"
 		else:
 			tip = _("Room {0} selected.").format(room_number)

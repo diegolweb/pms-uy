@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Printer, Receipt, Save, Trash2, TriangleAlert, X } from "lucide-react"
 import { Button } from "./ui/button"
+import ResidentChargedNote from "./ResidentChargedNote"
 import InvoiceDialog, { type InvoiceMode } from "./InvoiceDialog"
 import { useT, useUILanguage } from "../lib/i18n"
 import { fmtAmount, moneyLocale } from "../lib/money"
@@ -120,6 +121,7 @@ export default function CashMovementDialog(props: {
   const [form, setForm] = useState<Form>(props.movement ? formOf(props.movement) : EMPTY)
   const [base, setBase] = useState<Form>(form)
   const [refs, setRefs] = useState<ReferenceAmounts | null>(props.movement?.reference_amounts ?? null)
+  const [charged, setCharged] = useState<Resident | null>(null)
   const [guest, setGuest] = useState<string | null>(props.movement?.guest_name ?? null)
   const [loaded, setLoaded] = useState(!reservation)
   const [confirming, setConfirming] = useState(false)
@@ -165,6 +167,7 @@ export default function CashMovementDialog(props: {
           setGuest(d.guest_name)
         }
         setRefs(r.movement?.reference_amounts ?? r.defaults.reference_amounts)
+        setCharged((r.movement ? r.movement : r.defaults).resident_charged ?? null)
         setLoaded(true)
       },
       (e) => {
@@ -472,6 +475,7 @@ export default function CashMovementDialog(props: {
                     ))}
                   </div>
                 </fieldset>
+                {!fiscalLocked && !m?.invoice && <ResidentChargedNote chosen={form.resident} charged={charged} />}
 
                 {confirming && (
                   <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">

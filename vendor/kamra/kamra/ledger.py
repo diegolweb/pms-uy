@@ -676,6 +676,20 @@ def company_payer_of(folio) -> str | None:
 	return None
 
 
+def company_part_of(folio) -> tuple[str | None, float]:
+	"""(the company that pays this folio on credit, what it takes of its balance).
+	All of it, but on the bill of a group whose rooms someone else pays, where it
+	takes only what its billing rules say (kamra.group_money.company_part)."""
+	company, balance = company_payer_of(folio), float(folio.get("balance") or 0)
+	if company and folio.get("folio_type") == "Group":
+		from kamra.group_money import company_part
+		part = company_part(folio, company)
+		if part is not None:
+			balance = round(max(0.0, min(balance, part)), 2)
+			company = company if balance > 0.009 else None
+	return company, balance if company else 0.0
+
+
 def effective_credit_days(account: str | None, property: str | None = None) -> int:
 	"""The payment terms of a city ledger account. With "use property
 	default" on (the default), the property's `default_credit_days`;
@@ -699,13 +713,31 @@ def due_date_for(account: str | None, invoice_date, property: str | None = None)
 
 def _transfer_company(folio, company: str | None = None) -> str | None:
 	"""Who a city ledger transfer bills: the company asked for, else the
-	stay's, else the group's."""
+	group's for its bill (whatever room it hangs from), else the stay's, else
+	the group's."""
+	if not company and folio.get("folio_type") == "Group" and folio.get("group_booking"):
+		company = frappe.db.get_value("Group Booking", folio.group_booking, "company")
 	if not company and folio.get("reservation"):
 		company = frappe.db.get_value("Reservation", folio.reservation, "company")
 	if not company and folio.get("group_booking"):
 		company = frappe.db.get_value(
 			"Group Booking", folio.group_booking, "company")
 	return company
+
+
+def _refuse_guests_part(folio, company: str) -> None:
+	"""A group's bill goes to a company's account only when all that is left on it
+	is that company's (company_part_of, as check-out sorts it): the rest is the
+	guests' to pay first."""
+	if folio.get("folio_type") != "Group":
+		return
+	payer, part = company_part_of(folio)
+	# both rounded alike, as check-out does: the bill may hold half a cent
+	balance, part = round(float(folio.balance or 0), 2), round(part, 2) if payer == company else 0.0
+	if balance - part > 0.009:
+		from kamra.localization import money_text
+		frappe.throw(frappe._("The company pays {0} of this bill. Collect the other {1} first.").format(
+			money_text(folio.property, part), money_text(folio.property, balance - part)))
 
 
 def transfer_to_city_ledger(folio: str, company: str | None = None,
@@ -735,15 +767,16 @@ def transfer_to_city_ledger(folio: str, company: str | None = None,
 	# nights are not all posted yet (folio._booked_rounding), not the company's
 	balance = float(Decimal(str(doc.balance or 0)).quantize(Decimal("0.01"), ROUND_HALF_UP))
 	if locked <= 0:
-		frappe.throw("No balance to transfer to city ledger.")
+		frappe.throw(frappe._("No balance to transfer to city ledger."))
 	if abs(locked - float(doc.balance or 0)) > 0.005:
 		frappe.throw(frappe._("This bill changed while it was being moved to the "
 		                      "company's account. Try again."))
 	company = _transfer_company(doc, company)
 	if not company:
-		frappe.throw("A company is required for city ledger transfer.")
+		frappe.throw(frappe._("A company is required for city ledger transfer."))
 	if not frappe.db.get_value("Corporate Account", company, "credit_allowed"):
-		frappe.throw(f"{company} is not allowed on city ledger (credit).")
+		frappe.throw(frappe._("{0} is not allowed on city ledger (credit).").format(company))
+	_refuse_guests_part(doc, company)
 	credit = None
 	if credit_check:
 		from kamra.credit import enforce_company_credit
@@ -886,7 +919,8 @@ def city_ledger_transfer(folio: str, company: str | None = None,
 	"""Move a folio's unpaid balance to the company's city ledger. Runs the
 	property's credit control: over the credit limit or with overdue bills
 	it warns, or refuses (CREDIT_BLOCKED) unless Finance or a Hotel Admin
-	passes `credit_override_reason`. Agents can't override."""
+	passes `credit_override_reason`. Agents can't override. A group's bill is
+	refused while part of it is the guests' to pay."""
 	from kamra.authz import require_cashier_pin
 	from kamra.receivables import assert_billable
 	doc = frappe.get_doc("Folio", folio)
@@ -1128,6 +1162,8 @@ def _allocation_plan(account: str, amount: float, allocations=None,
 	if isinstance(allocations, str):
 		allocations = json.loads(allocations)
 	plan, seen, total = [], set(), 0.0
+	from kamra.localization import money_text
+	property = frappe.db.get_value("City Ledger Account", account, "property")
 	for a in allocations or []:
 		folio = (a or {}).get("folio")
 		amt = round(float((a or {}).get("amount") or 0), 2)
@@ -1142,13 +1178,13 @@ def _allocation_plan(account: str, amount: float, allocations=None,
 		if amt < 0:
 			frappe.throw("Allocation amounts must be positive.")
 		if amt > item["outstanding"] + 0.005:
-			frappe.throw(f"{folio} owes {item['outstanding']:,.2f} - "
-			             f"can't apply {amt:,.2f} to it.")
+			frappe.throw(f"{folio} owes {money_text(property, item['outstanding'])} - "
+			             f"can't apply {money_text(property, amt)} to it.")
 		total += amt
 		plan.append({"folio": folio, "amount": amt})
 	if total > float(amount) + 0.005:
-		frappe.throw(f"Allocations ({total:,.2f}) are more than the payment "
-		             f"({float(amount):,.2f}).")
+		frappe.throw(f"Allocations ({money_text(property, total)}) are more than the payment "
+		             f"({money_text(property, amount)}).")
 	return plan
 
 

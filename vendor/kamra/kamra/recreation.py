@@ -581,7 +581,8 @@ def arrive(booking: str, complimentary: int = 0, mode: str = "Cash") -> dict:
 	one (the treatment's price, else the facility's)."""
 	doc = frappe.get_doc("Recreation Booking", booking, for_update=True)
 	if doc.status != "Booked":
-		frappe.throw(_("That booking is already {0}.").format(_(doc.status).lower()))
+		frappe.throw(_("That booking is already {0}.").format(
+			_(doc.status, context="recreation booking status").lower()))
 	return _enter(doc.facility, doc.reservation, doc.customer, complimentary, mode,
 	              booking=doc)
 
@@ -591,7 +592,8 @@ def arrive(booking: str, complimentary: int = 0, mode: str = "Cash") -> dict:
 def cancel_booking(booking: str, no_show: int = 0) -> dict:
 	doc = frappe.get_doc("Recreation Booking", booking)
 	if doc.status != "Booked":
-		frappe.throw(_("That booking is already {0}.").format(_(doc.status).lower()))
+		frappe.throw(_("That booking is already {0}.").format(
+			_(doc.status, context="recreation booking status").lower()))
 	doc.status = "No Show" if cint(no_show) else "Cancelled"
 	doc.save()
 	return {"name": doc.name, "status": doc.status}

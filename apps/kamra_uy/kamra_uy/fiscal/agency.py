@@ -1,4 +1,9 @@
-"""La agencia de viajes inscripta en el MINTUR con su constancia vigente (HR-236, D-HR-74 pregunta 11).
+"""Los campos propios del hotel en la ficha de la empresa: la constancia del MINTUR y el domicilio fiscal (HR-495).
+
+El domicilio fiscal (dirección y ciudad) lo pide la ley en toda e-Factura. Se escribe la primera vez en «Generar factura»
+(`caja.factura`) o en «Empresas»; `fiscal_address` es la única que lo lee.
+
+La agencia de viajes inscripta en el MINTUR con su constancia vigente (HR-236, D-HR-74 pregunta 11).
 
 El estudio (24-11): una agencia que «presenta su constancia vigente» no paga IVA por las noches fuera de la alta
 temporada (services/core/config/iva-rules.uy.yaml, `hospedaje_fuera_temporada`, comprador `mintur_agency`); dentro de
@@ -24,6 +29,8 @@ MODULE = "Kamra UY"
 DOCTYPE = "Corporate Account"
 CONSTANCIA = "uy_mintur_constancia"
 VALID_UNTIL = "uy_mintur_valid_until"
+ADDRESS = "uy_fiscal_address"
+CITY = "uy_fiscal_city"
 
 _DESCRIPTION = ("Solo para una agencia de viajes inscripta en el MINTUR. Con la constancia adjunta y la fecha hasta la "
                 "que vale, la agencia no paga IVA por las noches fuera de la temporada alta hasta esa fecha (dentro de "
@@ -31,16 +38,26 @@ _DESCRIPTION = ("Solo para una agencia de viajes inscripta en el MINTUR. Con la 
 
 FIELDS = {
 	DOCTYPE: [
+		# lo que admite el CFE: 70 y 30 caracteres (A-C64 y A-C65)
+		{"fieldname": ADDRESS, "label": "Domicilio fiscal (está en la constancia de RUT)", "fieldtype": "Data",
+		 "length": 70, "insert_after": "gstin", "module": MODULE},
+		{"fieldname": CITY, "label": "Ciudad", "fieldtype": "Data", "length": 30, "insert_after": ADDRESS,
+		 "module": MODULE},
 		{"fieldname": CONSTANCIA, "label": "Constancia del MINTUR (agencia de viajes)", "fieldtype": "Attach",
-		 "insert_after": "gstin", "module": MODULE, "no_copy": 1, "print_hide": 1, "description": _DESCRIPTION},
+		 "insert_after": CITY, "module": MODULE, "no_copy": 1, "print_hide": 1, "description": _DESCRIPTION},
 		{"fieldname": VALID_UNTIL, "label": "Constancia del MINTUR vigente hasta", "fieldtype": "Date",
 		 "insert_after": CONSTANCIA, "module": MODULE, "no_copy": 1, "print_hide": 1, "description": _DESCRIPTION},
 	],
 }
 
 
-# HR-465: los mismos dos, en la ficha de «Empresas» de Kamra (`uruguay.company_fields`), que no pinta los campos propios
+# HR-465: los mismos, en la ficha de «Empresas» de Kamra (`uruguay.company_fields`), que no pinta los campos propios
 FORM = [
+	{"field": ADDRESS, "type": "data",
+	 "labels": {"es": "Domicilio fiscal (está en la constancia de RUT)",
+	            "pt": "Domicílio fiscal (está no certificado de RUT)",
+	            "en": "Tax address (it is on the RUT certificate)"}},
+	{"field": CITY, "type": "data", "labels": {"es": "Ciudad", "pt": "Cidade", "en": "City"}},
 	{"field": CONSTANCIA, "type": "file",
 	 "labels": {"es": "Constancia del MINTUR (agencia de viajes)", "pt": "Certificado do MINTUR (agência de viagens)",
 	            "en": "MINTUR certificate (travel agency)"},
@@ -57,7 +74,7 @@ FORM = [
 
 
 def ensure_fields() -> None:
-	"""Crea o pone al día los dos campos de la Corporate Account (after_install, after_migrate). Idempotente."""
+	"""Crea o pone al día los campos de la Corporate Account (after_install, after_migrate). Idempotente."""
 	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 	create_custom_fields(FIELDS, update=True)
@@ -66,6 +83,24 @@ def ensure_fields() -> None:
 def _has_fields() -> bool:
 	meta = frappe.get_meta(DOCTYPE)
 	return meta.has_field(CONSTANCIA) and meta.has_field(VALID_UNTIL)
+
+
+def _has_address_fields() -> bool:
+	meta = frappe.get_meta(DOCTYPE)
+	return meta.has_field(ADDRESS) and meta.has_field(CITY)
+
+
+def fiscal_address(company: str | None) -> dict:
+	"""El domicilio fiscal de la ficha, como lo lleva el comprador de `caja.factura`: {address, city}, o vacío."""
+	if not company or not _has_address_fields():
+		return {}
+	row = frappe.db.get_value(DOCTYPE, company, [ADDRESS, CITY], as_dict=True)
+	return {"address": row[ADDRESS], "city": row[CITY]} if row else {}
+
+
+def save_fiscal_address(company: str, address: str, city: str) -> None:
+	if _has_address_fields():
+		frappe.db.set_value(DOCTYPE, company, {ADDRESS: address, CITY: city})
 
 
 def constancia_until(company: str | None) -> str | None:

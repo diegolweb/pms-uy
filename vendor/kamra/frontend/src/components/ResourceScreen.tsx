@@ -40,6 +40,7 @@ import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
 import { downloadCsv } from "../lib/csv"
 import { todayPlus } from "../lib/stay"
+import { shownStamp } from "../lib/shownDates"
 
 const BACKDATE_ROLES = ["Finance", "Hotel Admin", "System Manager", "Administrator"]
 
@@ -568,7 +569,7 @@ const cellValue = (v: unknown, t: (s: string) => string = translate) =>
     : v == null || v === ""
       ? "-"
       : typeof v === "string"
-        ? t(v)
+        ? (/^\d{4}-\d{2}-\d{2}( \d{2}:|$)/.test(v) ? shownStamp(v) : t(v))
         : String(v)
 
 export function ResourceScreen({

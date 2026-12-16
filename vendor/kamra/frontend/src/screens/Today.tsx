@@ -24,6 +24,7 @@ import {
   type Snapshot,
 } from "../lib/api"
 import { reservationPath } from "../lib/routing"
+import { GroupOwes, OnCredit } from "../components/GroupMoney"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import {
@@ -212,6 +213,9 @@ function PaymentChip({ row }: { row: ReservationRow }) {
   const { t } = useT()
   const paid = Number(row.paid_total ?? 0)
   const due = Number(row.balance_due ?? 0)
+  // the main room of its group, or a company on credit, still pays part of it: nothing to ask here, but not paid
+  if (due <= 0 && Number(row.group_owes ?? 0) > 0) return <Badge tone="amber"><GroupOwes amount={row.group_owes} /></Badge>
+  if (due <= 0 && Number(row.covered ?? 0) > 0) return null
   if (due <= 0 && paid > 0) return <Badge tone="green">{t("Paid")}</Badge>
   if (paid > 0)
     return (
@@ -565,10 +569,14 @@ function InHouseTable({
               {row.balance_due == null ? (
                 <span className="shrink-0 text-sm text-zinc-400">—</span>
               ) : due > 0 ? (
-                <span className="shrink-0 tabular-nums text-sm text-amber-700">
-                  {cur()}
-                  {inr0(due)} {t("Due")}
+                <span className="flex shrink-0 flex-col items-end text-end tabular-nums text-sm text-amber-700">
+                  <span className="whitespace-nowrap">{cur()}{inr0(due)} {t("Due")}</span>
+                  <OnCredit m={row} className="max-w-40 text-xs text-zinc-500" />
                 </span>
+              ) : Number(row.group_owes ?? 0) > 0 ? (
+                <GroupOwes amount={row.group_owes} className="shrink-0 tabular-nums text-sm text-amber-700" />
+              ) : Number(row.covered ?? 0) > 0 && row.covered_by?.company ? (
+                <OnCredit m={row} className="max-w-[45%] text-end tabular-nums text-xs text-zinc-500" />
               ) : (
                 <span className="shrink-0 tabular-nums text-sm text-zinc-400">{cur()}0</span>
               )}
@@ -616,11 +624,18 @@ function InHouseTable({
                   {row.balance_due == null ? (
                     <span className="text-zinc-400">—</span>
                   ) : due > 0 ? (
-                    <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-700">
-                      {cur()}
-                      {inr0(due)}
-                      <Badge tone="amber">{t("Due")}</Badge>
-                    </span>
+                    <>
+                      <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-700">
+                        {cur()}
+                        {inr0(due)}
+                        <Badge tone="amber">{t("Due")}</Badge>
+                      </span>
+                      <OnCredit m={row} className="block tabular-nums text-xs text-zinc-500" />
+                    </>
+                  ) : Number(row.group_owes ?? 0) > 0 ? (
+                    <GroupOwes amount={row.group_owes} className="whitespace-nowrap tabular-nums text-amber-700" />
+                  ) : Number(row.covered ?? 0) > 0 && row.covered_by?.company ? (
+                    <OnCredit m={row} className="tabular-nums text-xs text-zinc-500" />
                   ) : (
                     <span className="tabular-nums text-zinc-400">{cur()}0</span>
                   )}

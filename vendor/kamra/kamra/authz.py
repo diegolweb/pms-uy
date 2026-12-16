@@ -568,8 +568,8 @@ def require_perm(doctype: str, ptype: str, scope: dict | None = None):
 				# every role that holds it; IT always may, so it isn't listed
 				shown = sorted(perm_roles(doctype, ptype) - set(IT_ADMIN))
 				frappe.throw(
-					f"Not permitted - needs one of: {', '.join(shown)}."
-					if shown else "Not permitted - needs IT (System Manager).",
+					_("Not permitted - needs one of: {0}.").format(role_names(shown))
+					if shown else _("Not permitted - needs IT (System Manager)."),
 					frappe.PermissionError)
 			_enforce_property_scope(fn, args, kwargs, scope)
 			return fn(*args, **kwargs)
@@ -578,6 +578,11 @@ def require_perm(doctype: str, ptype: str, scope: dict | None = None):
 		guarded._kamra_roles = PermRoles(doctype, ptype)
 		return guarded
 	return deco
+
+
+def role_names(roles) -> str:
+	"""Roles as the reader's screens call them, for a refusal."""
+	return ", ".join(_(r, context="role") for r in sorted(roles))
 
 
 def require_roles(*roles, scope: dict | None = None):
@@ -607,8 +612,8 @@ def require_roles(*roles, scope: dict | None = None):
 		def guarded(*args, **kwargs):
 			if not allowed & set(frappe.get_roles()):
 				frappe.throw(
-					f"Not permitted - needs one of: {', '.join(sorted(roles))}."
-					if roles else "Not permitted - needs Hotel Admin.",
+					_("Not permitted - needs one of: {0}.").format(role_names(roles))
+					if roles else _("Not permitted - needs Hotel Admin."),
 					frappe.PermissionError)
 			_enforce_property_scope(fn, args, kwargs, scope)
 			return fn(*args, **kwargs)
@@ -756,8 +761,8 @@ def verify_supervisor(property: str, supervisor: str | None, pin,
 		             frappe.PermissionError)
 	if not frappe.db.get_value("User", supervisor, "enabled") or \
 			not is_supervisor(supervisor, perm):
-		frappe.throw(f"{supervisor} cannot approve this. It needs one of: "
-		             f"{', '.join(supervisor_roles(perm))}.", frappe.PermissionError)
+		frappe.throw(_("{0} cannot approve this. It needs one of: {1}.").format(
+			supervisor, role_names(supervisor_roles(perm))), frappe.PermissionError)
 	allowed = restricted_properties(supervisor)
 	if property and allowed is not None and property not in allowed:
 		frappe.throw(f"{supervisor} has no access to {property}.",

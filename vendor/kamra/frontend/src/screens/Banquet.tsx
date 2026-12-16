@@ -47,6 +47,7 @@ import {
   today,
 } from "./banquet/shared"
 import { useT, t as translate } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 
 type Tab = "today" | "pipeline" | "functions" | "equipment"
@@ -334,9 +335,9 @@ export default function Banquet() {
                         className="cursor-pointer border-b border-zinc-100 hover:bg-zinc-50"
                       >
                         <td className="py-2 pr-3 whitespace-nowrap tabular-nums">
-                          {r.event_date}
+                          {shownDate(r.event_date)}
                           {r.end_date && r.end_date !== r.event_date && (
-                            <span className="text-zinc-400"> → {r.end_date}</span>
+                            <span className="text-zinc-400"> → {shownDate(r.end_date)}</span>
                           )}
                         </td>
                         <td className="py-2 pr-3">
@@ -450,7 +451,7 @@ function RemindersBoard({
                 <span className="font-medium">{f.customer_name}</span>
                 <StatusPill status={f.status} />
                 <span className="text-xs text-zinc-400">
-                  {f.venue} · {f.event_date}
+                  {f.venue} · {shownDate(f.event_date)}
                 </span>
               </div>
               <ul className="mt-1 space-y-0.5">
@@ -502,7 +503,7 @@ function PipelineBoard({ data }: { data: BanquetPipeline | null }) {
             </span>
           </CardTitle>
           <span className="text-xs text-zinc-400">
-            {data.from} → {data.to}, {t("by event date")}
+            {shownDate(data.from)} → {shownDate(data.to)}, {t("by event date")}
           </span>
         </CardHeader>
         <CardContent>

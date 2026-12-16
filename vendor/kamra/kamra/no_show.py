@@ -216,10 +216,11 @@ def audit_outcome(res, pol, business_date, run_at: datetime) -> frappe._dict:
 
 def _paid_in_full(res) -> bool:
 	"""Nothing is left to pay on this booking, and something was paid - here or
-	to the platform that collects it."""
+	to the platform that collects it. A room of a group with a part that its main
+	room, or a company on credit, still pays (`covered`) is not paid yet."""
 	from kamra.api import stay_account
 	account = stay_account(res.name)
-	return bool(account and account["paid"] > 0 and account["due"] < 0.005)
+	return bool(account and account["paid"] > 0 and account["due"] < 0.005 and not account.get("covered"))
 
 
 def fee_decision(res, pol) -> frappe._dict:

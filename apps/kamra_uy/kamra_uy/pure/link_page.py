@@ -170,6 +170,16 @@ def charges_too_much(link_amount, due) -> bool:
     return amount.is_finite() and left.is_finite() and amount > left + TOLERANCE
 
 
+def guest_total(account: dict) -> float:
+    """El total que se le enseña al huésped de su cuenta (`kamra.api.stay_account` o `_stay_balance`): lo suyo, sin lo que
+    paga por él una empresa a crédito o la principal de su grupo (`covered`) y, en la principal, con lo de las habitaciones
+    que paga. Mientras debe algo, total − pagado = pendiente; con todo pagado, lo que costó (si pagó de más, se ve)."""
+    due = float(account.get("due") or 0)
+    if due > 0:
+        return round(float(account.get("paid") or 0) + due, 2)
+    return round(float(account.get("total") or 0) - float(account.get("covered") or 0), 2)
+
+
 def remote_refusal(link_status, expired: bool, payments_total, cents: int, in_process: bool = False) -> str | None:
     """Lo que falta tras los rechazos locales, en su orden: `paid` (core lo dio por pagado), `payment_in_process` (hay un
     pago en revisión, también con el enlace ya vencido), `expired` (core no lo tiene `pending`, o su caducidad pasó),

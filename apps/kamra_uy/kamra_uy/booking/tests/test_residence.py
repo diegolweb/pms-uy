@@ -308,6 +308,39 @@ class TestResidence(AuditTestCase):
 			residence.drop_photo_note(res.name)
 			self.assertNotIn(note, self.notes(res))
 
+	def test_el_aviso_de_la_foto_dice_lo_que_se_suma_con_los_extras_y_el_huesped_de_mas(self):
+		# 45j: 2 noches de 100, 30 de huésped de más por noche y un extra de 50: decía 26 y se sumaban 31
+		from kamra import api
+		extra = frappe.get_doc({"doctype": "Experience", "property": PROP, "experience_name": "UT Bici", "price": 50,
+		                        "gst_rate": 22}).insert(ignore_permissions=True).name
+		frappe.db.set_value("Room Type", self.rt, "max_extra_beds", 1)
+		frappe.db.set_value("Property", PROP, "business_date", d(0))
+		frappe.clear_document_cache("Property", PROP)
+		self.at(d(0), "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.api")
+		said = lambda: residence.desk_residence(res.name)["photo_missing_tax"]
+		total = lambda: float(api._stay_balance(res.name)["total"])
+
+		def rules(doc, timeout=None):
+			connector.apply_room_rates(doc, residence.iva_rates_in_house(doc))
+			return {}
+
+		with (patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True),
+		      patch.object(connector, "adjust_iva", side_effect=rules),
+		      patch.object(connector, "account_rates", side_effect=connector.booked_rates)):
+			guest = make_guest("UT Huésped Sin Foto", id_type="Passport", id_number="X1", uy_document_country="Argentina")
+			res = make_reservation(PROP, self.rt, d(0), d(2), source="Website", guest=guest, over_capacity_guests=1,
+			                       over_capacity_charge=30, over_capacity_reason="UT", addons=[{
+				                       "experience": extra, "description": "UT Bici", "qty": 1, "rate": 50, "amount": 50}],
+			                       **{residence.FIELD: uy_tax.NON_RESIDENT})
+			before = total()
+			self.assertEqual((before, said()), (310.0, 31.0))
+			api.check_in(res.name, room=self.room)
+			self.assertEqual((round(total() - before, 2), said()), (31.0, 31.0))  # lo dicho, y en casa lo ya sumado
+			[note] = [n for n in self.notes(res) if "IVA" in n]
+			self.assertIn("31", note)  # la nota de la cuenta, lo mismo
+			api.post_stay_charge(res.name, "Misc", "UT Minibar", 20)  # lo que se consume también lo lleva
+			self.assertEqual((round(total() - before - 20, 2), said()), (33.0, 33.0))
+
 	def test_la_nota_de_la_foto_se_va_tambien_con_el_check_in_deshecho(self):
 		# HR-458: deshecho el check-in, la foto llega antes de volver a entrar
 		from kamra.localization import guest_document_changed
@@ -408,6 +441,28 @@ class TestResidenceAtTheDesk(AuditTestCase):
 				self.assertAlmostEqual(float(self.quote(resident)["amount_after_tax"]), total, places=2)
 				for res in self.group(resident):
 					self.assertEqual((res.get(residence.FIELD), float(res.amount_after_tax)), (declared, total))
+
+	def test_un_extra_elegido_al_reservar_se_pide_con_el_iva_con_que_se_cobra(self):
+		"""L45-23: con el 22 % de la experiencia guardado, se pedían 61 por el de 50 y la cuenta cobraba 55 o 50."""
+		from kamra import api
+		from kamra.channel_payments import left_to_take_here
+
+		self.high = _future(12, 10)  # seis noches al 10 %
+		extra = frappe.get_doc({"doctype": "Experience", "property": PROP, "experience_name": "UT Bici", "price": 50,
+		                        "gst_rate": 22}).insert(ignore_permissions=True).name
+		said = lambda: float(api._stay_balance(res.name)["total"]) - float(res.reload().amount_after_tax)
+		for resident, want in (("1", 55.0), ("0", 50.0)):
+			with self.subTest(resident=resident):
+				res = self.booking(resident, addons=[{"experience": extra, "qty": 1}], booked_via="Airbnb",
+				                   ota_ref=f"UT-{uuid.uuid4().hex[:8]}", ota_total=600)
+				self.assertEqual(said(), want)
+				self.assertEqual(left_to_take_here(res), want + float(res.tax_amount))
+				# la seña abre la cuenta y lo carga con esa misma tasa
+				api.record_advance(res.name, want, "Cash", reference="UT")
+				self.assertEqual(said(), want)
+				# dice luego que su documento es del otro país: lo ya cargado lo sigue
+				residence.declare(res.name, resident == "0")
+				self.assertEqual(said(), 105.0 - want)
 
 	def test_la_de_plataforma_tecleada_por_recepcion_suma_el_iva_a_lo_que_vendio(self):
 		# como la que entra por el canal (HR-438): 900 vendidos y el 10 % de 3 de las 6 noches

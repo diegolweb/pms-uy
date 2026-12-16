@@ -15,6 +15,8 @@ import { cn } from "../lib/utils"
 import { dayOf, hotelToday, isUnpaid, noteHotelDay, parseDate, shiftDate } from "../lib/stay"
 import { cur, fmtMoney, moneyLocale } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import { listDate, stayDates } from "../lib/localDates"
+import { shownDate } from "../lib/shownDates"
 import CheckOutDialog from "../components/CheckOutDialog"
 import CheckInDialog from "../components/CheckInDialog"
 import RoomChangeDialog from "../components/RoomChangeDialog"
@@ -185,7 +187,7 @@ interface Drag {
 }
 
 export default function TapeChart() {
-  const { t, tn } = useT()
+  const { t, tn, lang } = useT()
   const [start, setStart] = useState(hotelToday())
   const [data, setData] = useState<TapeData | null>(null)
   const [sel, setSel] = useState<TapeBooking | null>(null)
@@ -628,7 +630,7 @@ export default function TapeChart() {
                                   "repeating-linear-gradient(45deg, #d4d4d8 0 6px, #e4e4e7 6px 12px)",
                               }}
                               className="absolute top-1.5 flex h-8 items-center gap-1 truncate rounded-md border border-zinc-300 px-1.5 text-start text-[11px] font-medium text-zinc-600"
-                              title={`${t(k.reason)}${k.note ? ` · ${k.note}` : ""} · ${k.from_date} → ${k.to_date}`}>
+                              title={`${t(k.reason)}${k.note ? ` · ${k.note}` : ""} · ${stayDates(k.from_date, k.to_date, lang)}`}>
                               <Lock className="size-3 shrink-0" aria-hidden />
                               <span className="truncate">{k.reason}</span>
                             </div>
@@ -675,8 +677,8 @@ export default function TapeChart() {
                                 inConflict && "ring-2 ring-rose-500 ring-offset-1",
                                 dd && "pointer-events-none z-20 cursor-grabbing opacity-90 shadow-lg ring-2 ring-white",
                               )}
-                              title={(`${b.guest_name} · ${isUnpaid(b.status) ? `${t(b.status)} · ` : ""}${t(seg.label)} · ${b.check_in_date}${eta ? ` ${eta}` : ""} → ${b.check_out_date}${etd ? ` ${etd}` : ""}` +
-                                (b.overdue ? ` · ${t("Overdue since {date}", { date: b.check_out_date })}` : "") +
+                              title={(`${b.guest_name} · ${isUnpaid(b.status) ? `${t(b.status)} · ` : ""}${t(seg.label)} · ${listDate(b.check_in_date, lang)}${eta ? ` ${eta}` : ""} → ${listDate(b.check_out_date, lang)}${etd ? ` ${etd}` : ""}` +
+                                (b.overdue ? ` · ${t("Overdue since {date}", { date: listDate(b.check_out_date, lang) })}` : "") +
                                 (inConflict ? ` · ${t("CHANGEOVER CONFLICT")}` : ""))}>
                               {/* drag handles: arrival (not once checked in) and departure */}
                               {resizable && b.status === "Confirmed" && s0 >= 0 && (
@@ -743,7 +745,7 @@ export default function TapeChart() {
       {alloc && (
         <Sheet
           title={t("Auto-assign arrivals")}
-          description={t("Suggested room plan for {date}", { date: alloc.date })}
+          description={t("Suggested room plan for {date}", { date: shownDate(alloc.date) })}
           onClose={() => setAlloc(null)}
           footer={
             <div className="flex justify-end gap-2">
@@ -867,11 +869,11 @@ export default function TapeChart() {
               </div>
               <div>
                 <dt className="text-xs text-zinc-500">{t("Check-in")}</dt>
-                <dd className="font-semibold tabular-nums">{sel.check_in_date}</dd>
+                <dd className="font-semibold tabular-nums">{shownDate(sel.check_in_date)}</dd>
               </div>
               <div>
                 <dt className="text-xs text-zinc-500">{t("Check-out")}</dt>
-                <dd className="font-semibold tabular-nums">{sel.check_out_date}</dd>
+                <dd className="font-semibold tabular-nums">{shownDate(sel.check_out_date)}</dd>
               </div>
             </dl>
 
@@ -914,7 +916,7 @@ export default function TapeChart() {
             {isUnpaid(sel.status) && <Badge tone="amber">{t(sel.status)}</Badge>}
             {sel.status === "Confirmed" && !checkInDue && (
               <p className="text-xs text-zinc-500">
-                {t("Check-in opens on the arrival date ({date}).", { date: sel.check_in_date })}
+                {t("Check-in opens on the arrival date ({date}).", { date: shownDate(sel.check_in_date) })}
               </p>
             )}
 

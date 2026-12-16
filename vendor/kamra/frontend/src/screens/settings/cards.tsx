@@ -16,6 +16,7 @@ import { Button } from "../../components/ui/button"
 import ImageField from "../../components/ImageField"
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card"
 import { cur, moneyLocale, useLocale } from "../../lib/money"
+import { shownDate, shownStamp } from "../../lib/shownDates"
 
 
 /** Self-contained cards the settings hub (./SettingsHub) places on its
@@ -1642,10 +1643,10 @@ export function NightAuditScheduleCard({ property }: { property: string }) {
             <CardTitle>{t("Night audit runs")}</CardTitle>
             {data && (
               <p className="mt-0.5 text-xs text-zinc-500">
-                {t("Business date {bd}", { bd: data.business_date })}
+                {t("Business date {bd}", { bd: shownDate(data.business_date) })}
                 {" · "}
                 {data.next_run
-                  ? t("Next automatic run {at} ({tz})", { at: data.next_run.slice(0, 16), tz: data.timezone })
+                  ? t("Next automatic run {at} ({tz})", { at: shownStamp(data.next_run), tz: data.timezone })
                   : t("Manual only")}
               </p>
             )}
@@ -1675,8 +1676,8 @@ export function NightAuditScheduleCard({ property }: { property: string }) {
               <tbody className="divide-y divide-zinc-100">
                 {data.runs.map((r, i) => (
                   <tr key={i} className="align-top">
-                    <td className="py-1.5 pe-3 whitespace-nowrap tabular-nums">{r.started_at?.slice(0, 16)}</td>
-                    <td className="py-1.5 pe-3 whitespace-nowrap tabular-nums">{r.business_date}</td>
+                    <td className="py-1.5 pe-3 whitespace-nowrap tabular-nums">{shownStamp(r.started_at)}</td>
+                    <td className="py-1.5 pe-3 whitespace-nowrap tabular-nums">{shownDate(r.business_date)}</td>
                     <td className={`py-1.5 pe-3 whitespace-nowrap ${RUN_TONE[r.status]}`}>
                       {t(r.status)}
                       <span className="block text-xs text-zinc-400">

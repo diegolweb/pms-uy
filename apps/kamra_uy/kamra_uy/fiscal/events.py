@@ -92,6 +92,10 @@ def on_reservation_update(doc, method=None):
 			_safe("IVA de la estancia, otra vez", connector.document_changed, doc.name, texts.REASON_STAY)
 		elif before.get("company") != doc.get("company"):
 			_safe("factura a otra empresa", connector.document_changed, doc.name, texts.REASON_COMPANY)
+	elif before and doc.status not in (*connector.AT_HOME, *forfeit.STATUSES) and connector.is_uruguay(doc.property):
+		# antes de llegar, con la cuenta ya abierta (una seña) y otro IVA en sus noches (dijo de qué país es su documento,
+		# cambió las fechas): lo cargado en ella lleva el mismo (L45-23)
+		_safe("IVA de los extras antes de llegar", connector.correct_extra_tax, doc, texts.REASON_STAY)
 
 
 def on_folio_update(doc, method=None):

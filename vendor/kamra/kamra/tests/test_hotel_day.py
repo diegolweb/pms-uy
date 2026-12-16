@@ -137,3 +137,20 @@ class TestHotelDay(AuditTestCase):
 		self.assertEqual([(b.name, b.overdue) for b in bars], [(res.name, 1)])
 		self.assertEqual([c["state"] for c in rooms.room_availability(self.rooms[0], days=2)["cells"]],
 		                 ["booked", "free"])
+
+	def test_what_a_bill_opens_with_goes_on_the_day_still_open(self):
+		"""The extras chosen at booking, the cleaning fee and the pets, charged at 01:30: with the payment
+		taken then, so the close of the day has both (L45-17)."""
+		frappe.db.set_value("Property", PROP_A, {"cleaning_fee": 40, "pets_allowed": 1, "pet_charge": 15,
+		                                         "pet_charge_basis": "Per stay"})
+		frappe.clear_document_cache("Property", PROP_A)
+		extra = frappe.get_doc({"doctype": "Experience", "property": PROP_A, "experience_name": "UT Night Bike",
+		                        "price": 50}).insert(ignore_permissions=True)
+		res = self.stay(d(2), d(4), pets=1, addons=[{
+			"experience": extra.name, "description": "UT Night Bike", "qty": 1, "rate": 50, "amount": 50}])
+		folio = open_folio(res)
+		api.add_folio_payment(folio, "Cash", 50, kind="Advance")
+		doc = frappe.get_doc("Folio", folio)
+		self.assertEqual({r.charge_type: str(r.posting_date) for r in doc.charges},
+		                 {"Misc": YESTERDAY, "Cleaning Fee": YESTERDAY, "Pet Charge": YESTERDAY})
+		self.assertEqual([str(p.posting_date) for p in doc.payments], [YESTERDAY])

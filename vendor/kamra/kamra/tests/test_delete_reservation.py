@@ -5,7 +5,9 @@ platform or group holds and that holds nothing anyone paid, owes or was
 invoiced for. Its empty bill and dead payment links go with it, its
 conversations stay in the inbox unlinked, the guest and the action log stay,
 and Frappe keeps a copy in Deleted Document. Only who may delete a
-Reservation (Hotel Admin, System Manager) - checked on the server.
+Reservation (Hotel Admin, System Manager) - checked on the server - and only
+by this way: not by the Desk nor Frappe's own API (Reservation.on_trash), but
+for Administrator.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from kamra.tests.audit_fixtures import (
 )
 
 DESK = "desk-delete-ut@example.com"
+ADMIN = "admin-delete-ut@example.com"
 
 
 class DeleteReservationTestCase(AuditTestCase):
@@ -199,3 +202,35 @@ class DeleteReservationTestCase(AuditTestCase):
 		finally:
 			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
 		self.assertTrue(frappe.db.exists("Reservation", name))
+
+	def test_a_hotel_admin_deletes_only_with_the_button(self):
+		"""Not by the Desk nor Frappe's own API, which skip these rules (D-HR-159):
+		DELETE /api/resource and the Desk's form both end in frappe.delete_doc."""
+		import frappe.client
+		gone, kept = self.booking(), self.booking()
+		frappe.set_user(ensure_user(ADMIN, ["Hotel Admin"]))
+		try:
+			self.assertTrue(frappe.has_permission("Reservation", "delete", doc=kept))
+			for delete in (lambda: frappe.client.delete("Reservation", kept),
+			               lambda: frappe.delete_doc("Reservation", kept),
+			               lambda: frappe.delete_doc("Reservation", kept, force=True)):
+				with self.assertRaises(frappe.PermissionError):
+					delete()
+			self.assertTrue(self.can_delete(gone))
+			self.assertEqual(api.delete_reservation(gone), {"ok": True, "deleted": gone})
+		finally:
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		self.assertTrue(frappe.db.exists("Reservation", kept))
+		self.assertFalse(frappe.db.exists("Reservation", gone))
+		frappe.delete_doc("Reservation", kept, force=True)  # Administrator still can
+		self.assertFalse(frappe.db.exists("Reservation", kept))
+
+	def test_the_night_audit_still_purges_stale_waitlist_entries(self):
+		from kamra.kamra.doctype.reservation.reservation import delete_for_good
+		name = self.booking("Waitlist")
+		frappe.set_user(ensure_user(ADMIN, ["Hotel Admin"]))
+		try:
+			delete_for_good(name)
+		finally:
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		self.assertFalse(frappe.db.exists("Reservation", name))

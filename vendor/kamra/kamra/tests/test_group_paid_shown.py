@@ -1,0 +1,574 @@
+"""What a group's room shows as paid is money that came in (HR lote 45).
+
+A main room that pays the nights of the others, or a company on credit, is not
+money in: that part is `covered`, the main room's due holds it as `for_others`,
+and neither the desk's "it is not cancelled on its own" nor the no-show's hold of
+a paid stay reads it as paid. What is due, and the money's moves, are as they were."""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import flt
+
+from kamra import api, books, channel_payments, checkin, checkout, ledger, payment_receipt
+from kamra.folio import open_folio, post_remaining_nights, post_room_night
+from kamra.group_deposit import deposit_state
+from kamra.group_money import Position
+from kamra.no_show import _paid_in_full
+from kamra.tests.audit_fixtures import (
+	TODAY,
+	AuditTestCase,
+	d,
+	make_property,
+	make_reservation,
+	make_room,
+	make_room_type,
+)
+from kamra.tests.test_bill_settlement import _corp
+
+PROP = "UT Group Paid Shown"
+MODULES = ("kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.api", "kamra.books")
+
+
+class GroupPaidShownTestCase(AuditTestCase):
+	properties = (PROP,)
+
+	def setUp(self):
+		super().setUp()
+		make_property(PROP, business_date=TODAY, booking_payment_mode="First night", country="India",
+		              free_cancel_days=7, cancellation_fee="Full Stay")
+		self.rt = make_room_type(PROP, "STD", base_price=1000)
+		self.rooms = [make_room(PROP, self.rt, n) for n in ("101", "102")]
+		self.at(d(0), *MODULES)
+
+	def group(self, nights=2, **kw):
+		"""Two rooms, waiting for their money as the desk books them."""
+		out = api.create_group_booking(PROP, "UT Paid Shown", d(0), d(nights), [{"room_type": self.rt, "count": 2, "adults": 2}],
+		                               guest_name="UT Paid Shown", phone="+910000045699", **kw)
+		self.assertEqual(len(out["created"]), 2, out["skipped"])
+		self.g = out["group_booking"]
+		self.bill = api.group_master_folio(self.g)["folio"]
+		return out["created"]
+
+	def cost(self, *names):
+		return round(sum(flt(frappe.db.get_value("Reservation", n, "amount_after_tax")) for n in names), 2)
+
+	def money(self, name):
+		m = api._stay_balance(name)
+		return {k: round(flt(m.get(k)), 2) for k in ("paid", "covered", "due", "for_others")}
+
+	def test_nobody_paid(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		self.assertEqual(self.money(b), {"paid": 0.0, "covered": self.cost(b), "due": 0.0, "for_others": 0.0})
+		self.assertEqual(api._stay_balance(b)["covered_by"], {"reservation": main})
+		self.assertEqual(self.money(main), {"paid": 0.0, "covered": 0.0, "due": self.cost(main, b),
+		                                    "for_others": self.cost(b)})
+		# nothing keeps it: not the no-show's hold of a paid stay, nor the desk's notice
+		self.assertFalse(_paid_in_full(frappe.get_doc("Reservation", b)))
+		self.assertEqual(frappe.db.get_value("Reservation", b, "status"), "Pending Payment")
+		detail = api.reservation_detail(b)
+		self.assertEqual((detail["money"]["paid"], detail["paid_on_bills"], detail["group_paid"]), (0.0, 0.0, 0.0))
+
+	def test_the_group_s_bill_paid_all(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		api.add_folio_payment(self.bill, "Card", self.cost(main, b), kind="Advance")
+		for x in (main, b):
+			self.assertEqual(self.money(x), {"paid": self.cost(x), "covered": 0.0, "due": 0.0, "for_others": 0.0})
+		self.assertTrue(_paid_in_full(frappe.get_doc("Reservation", b)))
+
+	def test_the_group_s_bill_paid_one_room(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		api.add_folio_payment(self.bill, "Card", self.cost(b), kind="Advance")
+		# the others first, as due asks the main room for what lacks
+		self.assertEqual(self.money(b), {"paid": self.cost(b), "covered": 0.0, "due": 0.0, "for_others": 0.0})
+		self.assertEqual(self.money(main), {"paid": 0.0, "covered": 0.0, "due": self.cost(main), "for_others": 0.0})
+
+	def test_a_room_paid_itself(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", b)), "Cash", self.cost(b), kind="Advance")
+		self.assertEqual(self.money(b), {"paid": self.cost(b), "covered": 0.0, "due": 0.0, "for_others": 0.0})
+		self.assertEqual(self.money(main), {"paid": 0.0, "covered": 0.0, "due": self.cost(main), "for_others": 0.0})
+
+	def test_the_main_room_paid_all_on_its_own_bill(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", main)), "Cash", self.cost(main, b), kind="Advance")
+		for x in (main, b):
+			self.assertEqual(self.money(x), {"paid": self.cost(x), "covered": 0.0, "due": 0.0, "for_others": 0.0})
+		# that money waits on the main room's bill: it does not keep the other's hold
+		if frappe.db.get_value("Reservation", b, "status") in ("Pending Payment", "Held"):
+			self.assertEqual(api.reservation_detail(b)["paid_on_bills"], 0.0)
+
+	def test_a_company_on_credit(self):
+		corp = _corp("UT Paid Shown Corp", 1, rules=("Room",))
+		stays = self.group(company=corp)
+		for x in stays:
+			self.assertEqual(self.money(x), {"paid": 0.0, "covered": self.cost(x), "due": 0.0, "for_others": 0.0})
+			self.assertEqual(api._stay_balance(x)["covered_by"], {"company": corp})
+
+	def test_half_paid_is_not_paid_in_full(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		half = round(self.cost(b) / 2, 2)
+		api.add_folio_payment(self.bill, "Card", half, kind="Advance")
+		self.assertEqual(self.money(b), {"paid": half, "covered": round(self.cost(b) - half, 2), "due": 0.0, "for_others": 0.0})
+		# not held as a paid stay at its no-show, no payment confirmation, no "Paid" on the board
+		self.assertFalse(_paid_in_full(frappe.get_doc("Reservation", b)))
+		frappe.db.set_value("Reservation", b, "status", "Confirmed")
+		self.assertEqual(payment_receipt.payment_receipt_recipient(b)["reason"], "Available once the booking is paid in full.")
+		row = next(r for r in api.front_desk_snapshot(PROP, d(0))["arrivals"] if r.name == b)
+		self.assertEqual((row["paid_total"], row["balance_due"], row["covered"]), (half, 0.0, round(self.cost(b) - half, 2)))
+		# nor once in house with its own extras paid, while the group owes
+		self.stay(main, b)
+		laundry = api.post_stay_charge(b, "Laundry", "UT washed", 50)["folio"]
+		api.add_folio_payment(laundry, "Cash", flt(frappe.db.get_value("Folio", laundry, "balance")))
+		row = next(r for r in api.front_desk_snapshot(PROP, d(0))["in_house"] if r.name == b)
+		self.assertEqual((row["balance_due"], row["group_owes"]), (0.0, round(self.cost(main, b) - half, 2)))
+		self.assertEqual(payment_receipt.payment_receipt_recipient(b)["reason"], "Available once the booking is paid in full.")
+
+	def test_an_extra_paid_on_a_bill_already_closed(self):
+		for first in (0, 1):  # the main room's, then the other's
+			with self.subTest(room=first):
+				frappe.db.savepoint("ut_closed_bill")
+				stays = self.group(master_index=0, master_pays="Room only")
+				main, b = stays
+				x = stays[first]
+				bill = open_folio(frappe.get_doc("Reservation", x))
+				api.add_folio_charge(bill, "Laundry", "UT extra", 100)
+				total = flt(frappe.db.get_value("Folio", bill, "grand_total"))
+				api.add_folio_payment(bill, "Cash", total, kind="Payment")
+				before = self.money(main), self.money(b)
+				self.assertEqual(self.money(x)["paid"], total)
+				frappe.db.set_value("Folio", bill, "status", "Closed")
+				self.assertEqual((self.money(main), self.money(b)), before)
+				frappe.db.rollback(save_point="ut_closed_bill")
+				frappe.local.document_cache = {}
+
+	def test_a_cent_of_rounding_is_nobody_s(self):
+		main, b = self.group(master_index=0, master_pays="Room only")
+		api.add_folio_payment(self.bill, "Card", self.cost(main, b), kind="Advance")
+		# the nights, each rounded, came to a cent less than the booking's total
+		split = Position.paid_split
+		with patch.object(Position, "paid_split", lambda p: {n: round(x - 0.01, 2) for n, x in split(p).items()}):
+			for x in (main, b):
+				self.assertEqual(self.money(x), {"paid": self.cost(x), "covered": 0.0, "due": 0.0, "for_others": 0.0})
+				self.assertNotIn("covered_by", api._stay_balance(x))
+
+	def stay(self, *names):
+		for n, name in enumerate(names):
+			api.confirm_pending_reservation(name) if frappe.db.get_value("Reservation", name, "status") != "Confirmed" else None
+			api.check_in(name, room=self.rooms[n])
+		for day in (0, 1):
+			for name in names:
+				post_room_night(frappe.get_doc("Reservation", name), d(day))
+
+	def expected(self):
+		"""What the forecast expects of the group's rooms."""
+		return round(sum(x["amount"] for day in books.cash_forecast(PROP, opening=0)["days"] for x in day["items"]
+		                 if x["kind"] in ("departures", "deposits")), 2)
+
+	def test_the_forecast_does_not_expect_a_paid_group_again(self):
+		stays = self.group(master_index=0, master_pays="Room only")
+		cost = self.cost(*stays)
+		self.assertEqual(self.expected(), cost)  # to come, nobody paid: once
+		api.add_folio_payment(self.bill, "Card", cost - 500, kind="Advance")
+		self.assertEqual(self.expected(), 500.0)
+		for n, name in enumerate(stays):
+			if frappe.db.get_value("Reservation", name, "status") != "Confirmed":
+				api.confirm_pending_reservation(name)
+			api.check_in(name, room=self.rooms[n])
+			self.assertEqual(self.expected(), 500.0, n)  # one in house, then the two
+		api.add_folio_payment(self.bill, "Card", 500)
+		self.assertEqual(self.expected(), 0.0)
+
+	def test_a_company_on_credit_that_does_not_pay_the_rooms(self):
+		corp = _corp("UT Paid Shown Laundry Corp", 1, rules=("Laundry",))
+		main, b = self.group(company=corp, master_index=0, master_pays="Room only")
+		cost = self.cost(main, b)
+		self.assertEqual(self.money(main), {"paid": 0.0, "covered": 0.0, "due": cost, "for_others": self.cost(b)})
+		self.assertEqual(api._stay_balance(b)["covered_by"], {"reservation": main})
+		self.assertEqual(self.expected(), cost)
+		self.stay(main, b)
+		# what its rules do say goes on the group's bill, and is the company's
+		laundry = api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		self.assertEqual(frappe.db.get_value("Folio", laundry["folio"], "folio_type"), "Group", laundry)
+		extra = round(flt(frappe.db.get_value("Folio", self.bill, "balance")) - cost, 2)
+		self.assertGreater(extra, 0)
+		self.at(d(2), "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.checkout", "kamra.api")
+		self.assertEqual(checkout.checkout_context(main)["collect"], [])
+		api.check_out(main)
+		# the last to leave is asked for the rooms, not for the company's part
+		self.assertEqual(flt(api._stay_balance(b)["due"]), cost)
+		ctx = checkout.checkout_context(b)
+		self.assertEqual([(c["folio"], c["amount"]) for c in ctx["collect"]], [(self.bill, cost)])
+		with self.assertRaises(frappe.ValidationError):
+			api.check_out(b)
+		api.add_folio_payment(self.bill, "Cash", cost)
+		api.check_out(b)
+		self.assertEqual(frappe.get_all("City Ledger Entry", filters={"folio": self.bill}, pluck="debit"), [extra])
+
+	def last_day(self, n=2):
+		self.at(d(n), "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.checkout", "kamra.api", "kamra.books")
+
+	def leave(self, name):
+		"""Check-out as the desk does it: what the booking's page asks for, paid, and out. What it paid."""
+		ctx = checkout.checkout_context(name)
+		asked = round(sum(c["amount"] for c in ctx["collect"]), 2)
+		self.assertEqual((flt(api._stay_balance(name)["due"]), ctx["refunds"]), (asked, []))
+		for c in ctx["collect"]:
+			api.add_folio_payment(c["folio"], "Cash", c["amount"])
+		api.check_out(name)
+		return asked
+
+	def billed(self, bill=None):
+		"""What the company was billed for."""
+		return round(sum(flt(x.debit) - flt(x.credit) for x in frappe.get_all(
+			"City Ledger Entry", filters={"folio": bill or self.bill}, fields=["debit", "credit"])), 2)
+
+	def test_the_company_s_part_is_billed_once(self):
+		corp = _corp("UT Paid Shown Laundry Corp", 1, rules=("Laundry",))
+		main, b = self.group(company=corp, master_index=0, master_pays="Room only")
+		self.stay(main, b)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		cost = self.cost(main, b)
+		extra = round(flt(frappe.db.get_value("Folio", self.bill, "balance")) - cost, 2)
+		self.last_day()
+		self.assertEqual((self.leave(main), self.leave(b)), (0.0, cost))
+		self.assertEqual(self.billed(), extra)
+		# the last to leave comes back for one night more: that is all there is to pay
+		api.reinstate_checkout(b, "UT one night more")
+		api.amend_stay(b, d(0), d(3), confirm_price=1)
+		post_room_night(frappe.get_doc("Reservation", b), d(2))
+		self.last_day(3)
+		self.assertEqual(self.leave(b), round(self.cost(main, b) - cost, 2))
+		self.assertEqual(self.billed(), extra)
+		self.assertEqual(flt(frappe.db.get_value("Folio", self.bill, "balance")), 0.0)
+
+	def test_settling_the_bill_asks_the_guests_for_their_part(self):
+		corp = _corp("UT Paid Shown Laundry Corp", 1, rules=("Laundry",))
+		main, b = self.group(company=corp, master_index=0, master_pays="Room only")
+		self.stay(main, b)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		cost, balance = self.cost(main, b), flt(frappe.db.get_value("Folio", self.bill, "balance"))
+		extra = round(balance - cost, 2)
+		self.assertEqual(api.group_detail(self.g)["master_folio_company_part"], extra)
+		with self.assertRaisesRegex(frappe.ValidationError, "Collect the other"):
+			api.settle_group_bill(self.g, to_city_ledger=1)
+		self.assertEqual(self.billed(), 0.0)
+		out = api.settle_group_bill(self.g, mode="Cash")  # no amount: the guests' part
+		self.assertEqual((out["balance"], out["closed"]), (extra, False))
+		self.assertTrue(api.settle_group_bill(self.g, to_city_ledger=1)["closed"])
+		self.assertEqual(self.billed(), extra)
+
+	def test_no_advance_is_asked_that_is_not_owed(self):
+		a, b = self.group(nights=1)
+		cost = self.cost(a, b)
+		api.add_folio_payment(self.bill, "Card", cost - 500, kind="Advance")
+		owes = {x: self.money(x)["due"] for x in (a, b)}
+		self.assertEqual(sorted(owes.values()), [0.0, 500.0])  # the group's money pays one of them in full
+		asked = {x: flt(deposit_state(frappe.get_doc("Reservation", x))["due"]) for x in (a, b)}
+		self.assertEqual(asked, owes)
+		self.assertEqual(self.expected(), 500.0)
+
+	def test_no_advance_is_asked_again_with_a_main_room(self):
+		main, b = self.group(nights=1, master_index=0, master_pays="Room only")
+		api.add_folio_payment(self.bill, "Card", self.cost(main, b) - 500, kind="Advance")  # the other's is paid
+		self.assertEqual([flt(deposit_state(frappe.get_doc("Reservation", x))["due"]) for x in (main, b)], [500.0, 0.0])
+
+	def test_the_main_room_s_extras_are_not_the_company_s(self):
+		corp = _corp("UT Paid Shown Corp", 1, rules=("Room",))
+		main, b = self.group(company=corp, master_index=0, master_pays="Everything except liquor")
+		self.assertEqual(self.expected(), 0.0)
+		self.stay(main, b)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		api.post_stay_charge(b, "Food & Beverage", "UT dinner", 52.5)  # its tax leaves half a cent
+		cost = self.cost(main, b)
+		extras = round(flt(frappe.db.get_value("Folio", self.bill, "balance")) - cost, 2)
+		self.assertEqual(self.expected(), extras)  # the company's part is not cash of these days
+		self.last_day()
+		self.assertEqual((self.leave(main), self.leave(b)), (0.0, extras))
+		self.assertAlmostEqual(self.billed(), cost, delta=0.011)
+		self.assertEqual(flt(frappe.db.get_value("Folio", self.bill, "balance")), 0.0)
+
+	def test_a_company_without_credit_is_billed_nothing(self):
+		corp = _corp("UT Paid Shown Plain Corp", 0, rules=("Room",))
+		x = make_reservation(PROP, self.rt, d(0), d(2), company=corp).name
+		self.stay(x)
+		laundry = api.post_stay_charge(x, "Laundry", "UT washed", 100)["folio"]
+		total = round(self.cost(x) + flt(frappe.db.get_value("Folio", laundry, "balance")), 2)
+		self.last_day()
+		self.assertEqual(self.leave(x), total)
+		self.assertEqual(self.money(x)["paid"], total)
+
+	def test_the_company_s_account_never_takes_the_guests_part(self):
+		"""By the folio's own transfer (ledger.city_ledger_transfer), as by «Settle the group's bill»."""
+		corp = _corp("UT Paid Shown Laundry Corp", 1, rules=("Laundry",))
+		main, b = self.group(company=corp, master_index=0, master_pays="Room only")
+		self.stay(main, b)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		cost = self.cost(main, b)
+		extra = round(flt(frappe.db.get_value("Folio", self.bill, "balance")) - cost, 2)
+		other = _corp("UT Paid Shown Corp", 1, rules=("Room",))
+		for company in (None, corp, other):
+			with self.subTest(company=company), self.assertRaisesRegex(frappe.ValidationError, "Collect the other"):
+				ledger.city_ledger_transfer(self.bill, company)
+		self.assertEqual(self.billed(), 0.0)
+		api.add_folio_payment(self.bill, "Cash", cost)
+		self.assertEqual(ledger.city_ledger_transfer(self.bill)["amount"], extra)
+		self.assertEqual(self.billed(), extra)
+
+	def test_no_advance_is_asked_of_what_the_stay_s_company_pays(self):
+		meal = frappe.get_doc({"doctype": "Meal Plan", "property": PROP, "code": "CP", "label": "UT Breakfast",
+		                       "price_per_adult": 100, "price_per_child": 0}).insert(ignore_permissions=True).name
+		book = lambda **kw: make_reservation(PROP, self.rt, d(0), d(2), meal_plan=meal, **kw).name
+		asks = lambda x: flt(deposit_state(frappe.get_doc("Reservation", x))["due"])
+		plain = book()
+		usual = asks(plain)  # one night, with its meals
+		meals = round(self.cost(plain) - self.cost(make_reservation(PROP, self.rt, d(5), d(7)).name), 2)
+		self.assertGreater(meals, 0)
+		self.assertEqual((usual, self.expected()), (self.cost(plain) / 2, self.cost(plain)))
+		api.cancel_reservation(plain, "UT")
+		# no credit, or a company that does not pay the stay: its guest is asked as ever
+		for credit, rules in ((0, ("Room",)), (1, ("Laundry",))):
+			with self.subTest(credit=credit, rules=rules):
+				x = book(company=_corp("UT Paid Shown One Corp", credit, rules=rules))
+				self.assertEqual((asks(x), self.expected()), (usual, self.cost(x)))
+				api.cancel_reservation(x, "UT")
+		# it pays all of it: nothing; only the room: the meals
+		for rules, part in (((), 0.0), (("Room",), meals)):
+			with self.subTest(rules=rules):
+				x = book(company=_corp("UT Paid Shown One Corp", 1, rules=rules))
+				self.assertEqual((asks(x), self.expected()), (part, part))
+				if part:  # paid, it is not asked again
+					api.record_advance(x, part, "Cash")
+					self.assertEqual((asks(x), self.expected()), (0.0, 0.0))
+				api.cancel_reservation(x, "UT")
+
+	def with_meals(self, rules):
+		"""(a room of two nights with meals, of a company on credit; what its meals cost)."""
+		meal = frappe.db.exists("Meal Plan", {"property": PROP}) or frappe.get_doc({
+			"doctype": "Meal Plan", "property": PROP, "code": "CP", "label": "UT Breakfast", "price_per_adult": 100,
+			"price_per_child": 0}).insert(ignore_permissions=True).name
+		corp = _corp("UT Paid Shown One Corp", 1, rules=rules)
+		x = make_reservation(PROP, self.rt, d(0), d(2), meal_plan=meal, company=corp).name
+		return x, round(self.cost(x) - self.cost(make_reservation(PROP, self.rt, d(5), d(7)).name), 2)
+
+	def test_what_the_stay_s_company_takes_on_credit_is_not_its_guest_s_to_pay(self):  # HR-497
+		for rules in ((), ("Room",)):
+			with self.subTest(rules=rules):
+				frappe.db.savepoint("ut_hr497")
+				x, meals = self.with_meals(rules)
+				cost, mine = self.cost(x), meals if rules else 0.0
+				covered = round(cost - mine, 2)
+				self.assertEqual(self.money(x), {"paid": 0.0, "covered": covered, "due": mine, "for_others": 0.0})
+				self.assertEqual(api._stay_balance(x)["covered_by"], {"company": "UT Paid Shown One Corp"})
+				self.assertEqual(checkin.checkin_flow(x)["billing"]["balance_due"], mine)
+				# a link asks the guest for no more than their part
+				self.assertRaises(frappe.ValidationError, api.deposit_payment_link, x, mine + 1)
+				if mine:
+					api.record_advance(x, mine, "Cash")
+				self.assertEqual(self.money(x), {"paid": mine, "covered": covered, "due": 0.0, "for_others": 0.0})
+				# nothing is left to ask, and it is not paid: nothing says so, nor holds it as paid
+				res = frappe.get_doc("Reservation", x)
+				self.assertFalse(_paid_in_full(res))
+				self.assertIsNotNone(payment_receipt.payment_receipt_recipient(x)["reason"])
+				res.ota_collect = "Hotel"
+				self.assertEqual(channel_payments.collection(res, api._stay_balance(x))["state"], "settled")
+				# as check-out asks for it, and in house it still says what the company takes (45j)
+				api.check_in(x, room=self.rooms[0])
+				self.assertEqual((self.money(x)["due"], self.money(x)["covered"]), (0.0, covered))
+				self.last_day()
+				self.assertEqual(self.leave(x), 0.0)
+				frappe.db.rollback(save_point="ut_hr497")
+				frappe.local.document_cache = {}
+				self.at(d(0), *MODULES, "kamra.checkout")
+
+	def test_the_forecast_leaves_out_the_meals_the_stay_s_company_pays(self):  # HR-497
+		x, meals = self.with_meals(("Meal Plan",))
+		self.assertGreater(meals, 0)
+		self.assertEqual(self.expected(), round(self.cost(x) - meals, 2))
+
+	def test_the_nights_one_by_one_or_all_at_once_ask_the_same(self):  # HR-498
+		# the company pays the room: the guest's money pays first what is the guest's, the rest the room
+		for group in (False, True):
+			for pays, minibar in (("meals", 0), ("all", 0), ("all", 50)):
+				asked = []
+				for one_by_one in (True, False):
+					frappe.db.savepoint("ut_hr498")
+					x, meals = self.with_meals(("Room",))
+					if group:
+						g = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR498",
+						                    "status": "Confirmed", "company": "UT Paid Shown One Corp"})
+						g.insert(ignore_permissions=True, ignore_mandatory=True)
+						frappe.db.set_value("Reservation", x, "group_booking", g.name)
+					room = round(self.cost(x) - meals, 2)
+					api.record_advance(x, meals if pays == "meals" else self.cost(x), "Cash")
+					api.check_in(x, room=self.rooms[0])
+					for n in (0, 1) if one_by_one else ():
+						post_room_night(frappe.get_doc("Reservation", x), d(n))
+					self.last_day()
+					if minibar:
+						api.post_stay_charge(x, "Minibar", "UT water", minibar)
+					asked.append((self.leave(x), round(sum(flt(e.debit) - flt(e.credit) for e in frappe.get_all(
+						"City Ledger Entry", filters={"property": PROP}, fields=["debit", "credit"])), 2)))
+					frappe.db.rollback(save_point="ut_hr498")
+					frappe.local.document_cache = {}
+					self.at(d(0), *MODULES, "kamra.checkout")
+				with self.subTest(group=group, pays=pays, minibar=minibar):
+					self.assertEqual(asked[0], asked[1])
+					self.assertEqual(asked[0][0], 0.0)
+					if not minibar:
+						self.assertEqual(asked[0][1], room if pays == "meals" else 0.0)
+
+	def test_a_night_voided_on_the_company_s_bill_gives_its_guest_their_money_back(self):  # HR-498
+		x, meals = self.with_meals(("Room",))
+		api.record_advance(x, self.cost(x), "Cash")
+		api.check_in(x, room=self.rooms[0])
+		post_room_night(frappe.get_doc("Reservation", x), d(0))
+		guest, company = (frappe.db.get_value("Folio", {"reservation": x, "folio_type": t}) for t in ("Guest", "Company"))
+
+		def held():
+			return [round(flt(frappe.db.get_value("Folio", f, "balance")), 2) for f in (guest, company)]
+
+		room = round((self.cost(x) - meals) / 2, 2)
+		self.assertEqual(held(), [round(-room - meals / 2, 2), 0.0])
+		night = next(c.name for c in frappe.get_doc("Folio", company).charges if c.charge_type == "Room")
+		api.void_folio_charge(company, night, "UT wrong night")
+		self.assertEqual(held(), [round(-2 * room - meals / 2, 2), 0.0])
+		api.refund_folio_payment(guest, 2 * room, "Cash", "UT they leave")  # more than their own bill had before
+
+	def test_the_forecast_in_house_leaves_out_the_meals_the_company_pays(self):  # HR-498
+		x, meals = self.with_meals(("Meal Plan",))
+		api.check_in(x, room=self.rooms[0])
+		self.assertEqual(self.expected(), round(self.cost(x) - meals, 2))
+
+	def test_a_new_price_says_what_the_booking_will(self):  # HR-498
+		x, meals = self.with_meals(("Room",))
+		api.record_advance(x, 100, "Cash")
+		total = self.cost(x) + 300
+		nights = [{"date": d(0), "price": 1200}]
+		shown = [api.stay_prices_preview(x, nights)["new_balance"], api.stay_total_preview(x, total)["new_balance"]]
+		self.assertEqual(shown, [round(meals - 100, 2)] * 2)
+		api.set_stay_total(x, total, seen_total=self.cost(x))
+		self.assertEqual(self.money(x)["due"], shown[1])
+
+	def test_what_a_company_without_credit_is_charged_before_arrival_is_owed(self):
+		corp = _corp("UT Paid Shown Plain Corp", 0, rules=("Laundry",))
+		x = make_reservation(PROP, self.rt, d(0), d(1), company=corp).name
+		folio = api.post_stay_charge(x, "Laundry", "UT washed", 200)["folio"]
+		self.assertEqual(frappe.db.get_value("Folio", folio, "folio_type"), "Company")
+		extra, cost = flt(frappe.db.get_value("Folio", folio, "balance")), self.cost(x)
+		api.add_folio_payment(folio, "Cash", extra)
+		api.record_advance(x, cost - 200, "Cash")
+		self.assertEqual((self.money(x)["paid"], self.money(x)["due"]), (round(cost - 200 + extra, 2), 200.0))
+		self.assertEqual(payment_receipt.payment_receipt_recipient(x)["reason"], "Available once the booking is paid in full.")
+		api.record_advance(x, 200, "Cash")
+		self.assertEqual(self.money(x)["due"], 0.0)
+
+	def test_the_last_room_with_something_on_the_group_s_bill_settles_it(self):  # HR-499
+		# `a` leaves after a night, `b` after two; whoever the bill hangs from, nothing is left on it
+		x, meals = self.with_meals(())
+		one, room, meal = meals / 2, (self.cost(x) - meals) / 2, frappe.db.get_value("Reservation", x, "meal_plan")  # of a night
+		api.cancel_reservation(x, "UT")
+		credit, plain = (_corp(f"UT Paid Shown Group {c}", c, rules=("Meal Plan",)) for c in (1, 0))
+		washes = _corp("UT Paid Shown Washes", 0, rules=("Laundry",))
+		own = _corp("UT Paid Shown One Corp", 1, rules=("Room",))
+		# (the group's company, what each room has, paid on the bill, laundry of `b`): asked of `a`, of `b`, to that company
+		for case, company, a_is, b_is, on_bill, laundry, want in (
+				("the company pays the meals", credit, {}, {}, 0, 0, (room, 2 * room, 3 * one)),
+				("the same, without credit", plain, {}, {}, 0, 0, (room, 2 * room + 3 * one, 0.0)),
+				("the money of the bill pays the meals and one room", None, {}, {"company": own}, 500, 0, (0.0, 500.0 + 3 * one, 0.0)),
+				("an extra, with the nights paid elsewhere", washes, {}, {"meal_plan": None}, 0, 100, (room + one, None, 0.0)),
+				("money on the bill of nobody", None, {"pays_own_charges": 1}, {"pays_own_charges": 1}, 300, 0,
+				 (room + one, 2 * room + 2 * one - 300, 0.0))):
+			told = []
+			for one_by_one in (True, False):
+				frappe.db.savepoint("ut_hr499")
+				a, b = (make_reservation(PROP, self.rt, d(0), d(n), **{"meal_plan": meal, **kw}).name
+				        for n, kw in ((1, a_is), (2, b_is)))
+				g = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR499",
+				                    "status": "Confirmed", "company": company})
+				g.insert(ignore_permissions=True, ignore_mandatory=True)
+				for x in (a, b):
+					frappe.db.set_value("Reservation", x, "group_booking", g.name)
+				if on_bill:
+					api.add_folio_payment(api.group_master_folio(g.name)["folio"], "Cash", on_bill, kind="Advance")
+				before = round(sum(flt(api._stay_balance(x)["due"]) for x in (a, b)), 2)
+				for x, number in zip((a, b), self.rooms):
+					api.check_in(x, room=number)
+					if one_by_one:
+						post_room_night(frappe.get_doc("Reservation", x), d(0))
+				asked = []
+				for n, x in ((1, a), (2, b)):
+					self.last_day(n)
+					if laundry and x == b:
+						api.post_stay_charge(b, "Laundry", "UT washed", laundry)
+					ctx = checkout.checkout_context(x)
+					asked.append(round(sum(c["amount"] for c in ctx["collect"]) - sum(r["amount"] for r in ctx["refunds"]), 2))
+					self.assertAlmostEqual(flt(api._stay_balance(x)["due"]), asked[-1], 2)
+					if ctx["collect"] or ctx["refunds"]:  # as the desk's check-out does before it takes the money
+						post_remaining_nights(frappe.get_doc("Reservation", x))
+					for c in ctx["collect"]:
+						api.add_folio_payment(c["folio"], "Cash", c["amount"])
+					for r in ctx["refunds"]:
+						api.refund_folio_payment(r["folio"], r["amount"], r["mode"], "UT")
+					api.check_out(x)
+					if one_by_one and x == a:
+						post_room_night(frappe.get_doc("Reservation", b), d(1))
+				left = [f for f in frappe.get_all("Folio", or_filters={"reservation": ("in", (a, b)), "group_booking": g.name},
+				                                  fields=["name", "balance"]) if abs(flt(f.balance)) > 0.009]
+				if not laundry and not a_is:  # nothing new since: their pages said it before they came
+					self.assertAlmostEqual(before, sum(asked), 2, msg=case)
+				told.append((*asked, round(sum(flt(e.debit) - flt(e.credit) for e in frappe.get_all("City Ledger Entry", filters={
+					"property": PROP, "account": ("in", frappe.get_all("City Ledger Account", filters={
+						"company": company or "-"}, pluck="name") or [""])}, fields=["debit", "credit"])), 2), left))
+				frappe.db.rollback(save_point="ut_hr499")
+				frappe.local.document_cache = {}
+				self.at(d(0), *MODULES, "kamra.checkout")
+			with self.subTest(case):
+				self.assertEqual(told[0], told[1])
+				self.assertEqual(told[0][3], [])
+				for got, exp in zip(told[0], want):
+					if exp is not None:
+						self.assertAlmostEqual(got, exp, 2)
+
+	def test_the_bill_of_a_group_a_platform_collects_is_settled_too(self):  # HR-499
+		# its nights are on no bill of the group: an extra the main room pays, or money put there, are
+		for what, first, want in (("extra", "a", {"a": 100.0}), ("extra", "b", {"a": 100.0}), ("late", "a", {"b": 100.0}),
+		                          ("money", "a", {"a": -330.0}), ("money", "b", {"a": -330.0})):
+			with self.subTest(what=what, first=first):
+				frappe.db.savepoint("ut_hr499")
+				stays = {k: make_reservation(PROP, self.rt, d(0), d(1), source="OTA", channel="Airbnb", ota_ref=f"UT499{k}",
+				                             ota_collect="OTA").name for k in "ab"}
+				g = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR499", "status": "Confirmed",
+				                    "master_reservation": stays["a"], "master_pays": "Everything except liquor"})
+				g.insert(ignore_permissions=True, ignore_mandatory=True)
+				for x in stays.values():
+					frappe.db.set_value("Reservation", x, "group_booking", g.name)
+				if what == "money":
+					api.add_folio_payment(api.group_master_folio(g.name)["folio"], "Cash", 330, kind="Advance")
+				for x, number in zip(stays.values(), self.rooms):
+					api.check_in(x, room=number)
+				if what == "extra":
+					api.post_stay_charge(stays["b"], "Laundry", "UT washed", 100)
+				self.last_day(1)
+				asked = {}
+				for k in sorted(stays, key=lambda k: k != first):
+					if what == "late" and k == "b":  # the main room is gone: it is its own
+						api.post_stay_charge(stays["b"], "Laundry", "UT washed", 100)
+					ctx = checkout.checkout_context(stays[k])
+					due = round(sum(c["amount"] for c in ctx["collect"]) - sum(r["amount"] for r in ctx["refunds"]), 2)
+					self.assertAlmostEqual(flt(api._stay_balance(stays[k])["due"]), due, 2)
+					if due:
+						asked[k] = due
+						post_remaining_nights(frappe.get_doc("Reservation", stays[k]))
+					for c in ctx["collect"]:
+						api.add_folio_payment(c["folio"], "Cash", c["amount"])
+					for r in ctx["refunds"]:
+						api.refund_folio_payment(r["folio"], r["amount"], r["mode"], "UT")
+					api.check_out(stays[k])
+				left = [f.balance for f in frappe.get_all("Folio", filters={"group_booking": g.name}, fields=["balance"]) if abs(flt(f.balance)) > 0.009]
+				self.assertEqual((asked, left), (want, []))
+				frappe.db.rollback(save_point="ut_hr499")
+				frappe.local.document_cache = {}
+				self.at(d(0), *MODULES, "kamra.checkout")

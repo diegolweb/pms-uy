@@ -13,6 +13,7 @@ import { GuestLaundryCard } from "./laundry/GuestLaundryCard"
 import { adoptUiLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { adoptGuestLanguage } from "../lib/dir"
+import { shownDate } from "../lib/shownDates"
 import { LanguageSwitcher } from "../components/LanguageSwitcher"
 import { SourceCodeLink } from "../components/SourceCodeLink"
 
@@ -264,7 +265,7 @@ export default function PublicCheckin() {
           </p>
           <p className="mt-1 flex items-center gap-2 text-zinc-500">
             <CalendarDays className="size-4" aria-hidden />
-            <span dir="ltr">{stay.check_in_date} → {stay.check_out_date}</span> ·{" "}
+            <span dir="ltr">{shownDate(stay.check_in_date)} → {shownDate(stay.check_out_date)}</span> ·{" "}
             {tn(stay.nights, "{n} night", "{n} nights")} ·{" "}
             {tn(stay.adults, "{n} adult", "{n} adults")}
             {stay.children ? ` + ${t("{n} child", { n: stay.children })}` : ""}

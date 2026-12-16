@@ -13,6 +13,7 @@ import { downloadCsv } from "../lib/csv"
 import CityLedgerPayment from "./CityLedgerPayment"
 import AllowanceRequests from "../components/AllowanceRequests"
 import { serverLang, t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 // Accounts receivable: the company accounts the hotel bills on credit.
 // /receivables lists them; /receivables/:account is one account - its bills,
@@ -330,7 +331,7 @@ function AccountList() {
         ) : null}
         <CardContent>
           {!rows ? <p className="py-8 text-center text-sm text-zinc-400">{translate("Loading…")}</p> : (
-          <DataTable<AccountRow>
+          <DataTable<AccountRow> oneLineHead
             id="receivables.accounts.v2" exportName="receivables" rows={shown} rowKey={(r) => r.name}
             onRowClick={(r) => navigate(`/receivables/${encodeURIComponent(r.name)}`)}
             empty={rows.length ? translate("No account matches.") : translate("No company accounts yet. Open one, or check out a stay billed to a company on credit.")}
@@ -357,7 +358,7 @@ function AccountList() {
               { key: "d90p", label: "90+", align: "right", render: (r) => late(r.d90p) },
               { key: "balance", label: translate("Balance"), align: "right", render: (r) => <span className="font-medium">{fmtMoney(r.balance)}</span> },
               { key: "last_payment_date", label: translate("Last paid"), align: "right", render: (r) => r.last_payment_date ? (
-                <span className="text-xs text-zinc-500">{fmtMoney(r.last_payment ?? 0)}<span className="block">{r.last_payment_date}</span></span>) : "-" },
+                <span className="text-xs text-zinc-500">{fmtMoney(r.last_payment ?? 0)}<span className="block whitespace-nowrap">{shownDate(r.last_payment_date)}</span></span>) : "-" },
             ]}
           />
           )}
@@ -502,7 +503,7 @@ function AccountPage({ account }: { account: string }) {
         </p>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <Stat label={translate("Balance")} value={fmtMoney(acc.balance)} />
         {/* billed: invoices on the account; unbilled: stays in house still running on the company's folio */}
         <Stat label={translate("Billed, unpaid")} value={fmtMoney(acc.open_balance)} />
@@ -542,29 +543,29 @@ function AccountPage({ account }: { account: string }) {
       {tab === "open" || tab === "bills" ? (
       <Card>
         <CardContent className="pt-4">
-          <DataTable<OpenItem>
+          <DataTable<OpenItem> oneLineHead
             id="receivables.invoices" exportName={`${tab === "open" ? "open-bills" : "bills"}-${acc.company}`}
             rows={(tab === "open" ? acc.open_items : (acc.bills ?? acc.open_items)).slice().reverse()} rowKey={(it) => it.folio}
             onRowClick={(it) => setSheet({ view: it.folio })}
             empty={translate("No invoices yet.")}
             columns={[
               { key: "invoice_number", label: translate("Invoice"), value: (it) => it.invoice_number || it.folio,
-                render: (it) => <span className="font-mono text-xs">{it.invoice_number || it.folio}</span> },
+                render: (it) => <span className="whitespace-nowrap font-mono text-xs">{it.invoice_number || it.folio}</span> },
               { key: "guest_name", label: translate("For"), render: (it) => it.folio_type === "Account"
                 ? <span className="text-zinc-500">{translate("Direct invoice")}</span>
-                : <>{it.guest_name || "-"}{it.reservation ? <span className="block font-mono text-[11px] text-zinc-400">{it.reservation}</span> : null}</> },
-              { key: "invoice_date", label: translate("Billed on") },
-              { key: "due_date", label: translate("Due"), render: (it) => it.days_overdue ? (
+                : <>{it.guest_name || "-"}{it.reservation ? <span className="block whitespace-nowrap font-mono text-[11px] text-zinc-400">{it.reservation}</span> : null}</> },
+              { key: "invoice_date", label: translate("Billed on"), render: (it) => <span className="whitespace-nowrap">{shownDate(it.invoice_date)}</span> },
+              { key: "due_date", label: translate("Due date"), render: (it) => it.days_overdue ? (
                 <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${it.days_overdue > 30 ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-800"}`}>
                   {translate("{n} days late", { n: it.days_overdue })}</span>
-              ) : <span>{it.due_date || "-"}</span> },
+              ) : <span className="whitespace-nowrap">{shownDate(it.due_date) || "-"}</span> },
               { key: "billed", label: translate("Debit"), align: "right", render: (it) => fmtMoney(it.billed) },
               { key: "paid", label: translate("Credit"), align: "right", render: (it) => it.paid ? fmtMoney(it.paid) : "-" },
               { key: "outstanding", label: translate("Total Balance"), align: "right", render: (it) => it.outstanding > 0.005
                 ? <span className="font-medium">{fmtMoney(it.outstanding)}</span>
                 : <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-700">{translate("Paid")}</span> },
               { key: "actions", label: "", noSort: true, align: "right", render: (it) => (
-                <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+                <div className="flex flex-wrap justify-end gap-1.5 [&>button]:whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                   <Button variant="outline" onClick={() => setSheet({ view: it.folio })}>{translate("View")}</Button>
                   {isFinance ? (
                     <>
@@ -602,7 +603,7 @@ function AccountPage({ account }: { account: string }) {
                     <b className="tabular-nums">{fmtMoney(r.amount)}</b> · {translate(r.mode || "Bank Transfer")}
                     {r.reference ? ` · ${r.reference}` : ""}
                     <span className="block text-xs text-zinc-500">
-                      {translate("Received {v0}, recorded by {v1}", { v0: r.received_on || "-", v1: r.requested_by })}
+                      {translate("Received {v0}, recorded by {v1}", { v0: shownDate(r.received_on) || "-", v1: r.requested_by })}
                       {r.channel ? ` (${r.channel})` : ""}
                     </span>
                   </span>
@@ -629,9 +630,9 @@ function AccountPage({ account }: { account: string }) {
               {acc.payments.map((p) => (
                 <li key={p.name} className="flex flex-wrap items-center justify-between gap-2 py-2">
                   <span>
-                    {p.posting_date} · {p.reference || "-"}
+                    {shownDate(p.posting_date)} · {p.reference || "-"}
                     {p.received_on && p.received_on !== p.posting_date
-                      ? <span className="ml-1 text-xs text-zinc-500">({translate("received {v0}", { v0: p.received_on })})</span>
+                      ? <span className="ml-1 text-xs text-zinc-500">({translate("received {v0}", { v0: shownDate(p.received_on) })})</span>
                       : null}
                     {p.reversed ? <span className="ml-2 rounded bg-zinc-100 px-1.5 text-[11px] text-zinc-600">{translate("Reversed")}</span> : null}
                   </span>
@@ -660,7 +661,7 @@ function AccountPage({ account }: { account: string }) {
               rows={history.slice().reverse()} rowKey={(h) => h.name}
               empty={translate("Nothing on the account yet.")}
               columns={[
-                { key: "posting_date", label: translate("Date"), render: (h) => <span className="whitespace-nowrap">{h.posting_date}</span> },
+                { key: "posting_date", label: translate("Date"), render: (h) => <span className="whitespace-nowrap">{shownDate(h.posting_date)}</span> },
                 { key: "kind", label: translate("Entry"), value: (h) => translate(h.kind), render: (h) => translate(h.kind) },
                 { key: "details", label: translate("Details"),
                   value: (h) => [h.invoice_number || h.folio || h.reference || h.notes || "",
@@ -879,11 +880,11 @@ function AccountAction(props: { acc: Account; action: Action; onClose: () => voi
 function AgingBar({ acc }: { acc: Account }) {
   useUILanguage()
   const parts = [
-    { k: "Not due", v: acc.not_due, cls: "bg-emerald-600" },
-    { k: "1 to 30 late", v: acc.d1_30, cls: "bg-amber-400" },
-    { k: "31 to 60 late", v: acc.d31_60, cls: "bg-orange-500" },
-    { k: "61 to 90 late", v: acc.d61_90, cls: "bg-rose-500" },
-    { k: "90+ late", v: acc.d90p, cls: "bg-rose-800" },
+    { k: translate("Not due"), v: acc.not_due, cls: "bg-emerald-600" },
+    { k: translate("1 to 30 late"), v: acc.d1_30, cls: "bg-amber-400" },
+    { k: translate("31 to 60 late"), v: acc.d31_60, cls: "bg-orange-500" },
+    { k: translate("61 to 90 late"), v: acc.d61_90, cls: "bg-rose-500" },
+    { k: translate("90+ late"), v: acc.d90p, cls: "bg-rose-800" },
   ]
   const total = parts.reduce((a, p) => a + Math.max(0, p.v), 0)
   if (total < 0.005) return null
@@ -897,7 +898,7 @@ function AgingBar({ acc }: { acc: Account }) {
         {parts.map((p) => (
           <li key={p.k} className="inline-flex items-center gap-1.5">
             <span className={`size-2 rounded-full ${p.cls}`} aria-hidden />
-            <b className="tabular-nums text-zinc-800">{fmtMoney(p.v)}</b> {translate(p.k)}
+            <b className="tabular-nums text-zinc-800">{fmtMoney(p.v)}</b> {p.k}
           </li>
         ))}
       </ul>
@@ -1345,7 +1346,7 @@ function InvoiceView(props: { folio: string; company: string; onClose: () => voi
           <p className="text-zinc-500">
             {inv.folio_type === "Account" ? translate("Raised on the account") : (inv.guest_name || "")}
             {inv.reservation ? ` · ${inv.reservation}` : ""}
-            {inv.closed_on ? ` · ${inv.closed_on.slice(0, 10)}` : ""}
+            {inv.closed_on ? ` · ${shownDate(inv.closed_on)}` : ""}
           </p>
           <table className="w-full text-left">
             <thead className="text-xs uppercase text-zinc-400">
@@ -1361,7 +1362,7 @@ function InvoiceView(props: { folio: string; company: string; onClose: () => voi
             <tbody>
               {inv.lines.map((l, i) => (
                 <tr key={i} className="border-t border-zinc-100">
-                  <td className="py-2 pr-3">{l.posting_date}</td>
+                  <td className="whitespace-nowrap py-2 pr-3">{shownDate(l.posting_date)}</td>
                   <td className="py-2 pr-3">
                     {l.transaction_code ? <span className="mr-1.5 font-mono text-xs text-zinc-400">{l.transaction_code}</span> : null}
                     {l.description}
@@ -1509,7 +1510,7 @@ function WithheldTax({ account }: { account?: string }) {
                   {account ? null : <b>{r.company} · </b>}
                   <span className="font-mono text-xs">{r.invoice_number || r.folio}</span>
                   {" · "}{translate(r.tax_label)}{r.rate ? ` ${r.rate}%` : ""}
-                  {r.withheld_on ? <span className="text-zinc-400"> · {r.withheld_on}</span> : null}
+                  {r.withheld_on ? <span className="text-zinc-400"> · {shownDate(r.withheld_on)}</span> : null}
                 </span>
                 <span className="flex items-center gap-2">
                   <b className="tabular-nums">{fmtMoney(r.amount)}</b>

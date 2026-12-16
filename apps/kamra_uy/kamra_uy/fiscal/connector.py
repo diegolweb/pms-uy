@@ -53,6 +53,7 @@ DISCOUNTED = ("Room", "Meal Plan")
 RATE_ADJUSTMENT = "Rate Adjustment"
 # las tareas que facturan la estancia entera, con el huésped en casa; las demás, lo que dicen las cuentas
 STAY_TASKS = ("Check-in", "Document")
+AT_HOME = ("Checked In", "Checked Out")  # ya manda el documento, no lo declarado al reservar
 # core no deja usar la clave (sin el permiso, o revocada): es la configuración, no el comprobante, y se reintenta
 KEY_REFUSED = (401, 403)
 
@@ -790,19 +791,31 @@ def _is_extra(charge_type: str | None) -> bool:
 	return bool(charge_type) and charge_type not in _NOT_EXTRAS and model.kind_for(charge_type) != "room"
 
 
-def _nearest_night(rates: dict[str, Decimal], day: str) -> Decimal:
-	nights = sorted(rates)
-	return rates[day] if day in rates else rates[nights[-1] if day > nights[-1] else nights[0]]
+def nearest_night(nights: dict, day: str | None):
+	"""Lo de la noche de ese día en {fecha: …}; un día fuera de la estancia, la más cercana; sin día, la primera."""
+	days = sorted(nights)
+	return nights[day] if day in nights else nights[days[-1] if day and day > days[-1] else days[0]]
+
+
+def booked_rates(res, lines: list[dict]) -> dict[str, Decimal] | None:
+	"""Antes de llegar, lo cargado en la cuenta de la estancia lleva la tasa con que la reserva tiene ahora la noche de su
+	día (la primera, antes de la estancia): la que le dará el check-in si el documento es el que se dijo (L45-23). None sin
+	noches."""
+	nights = {str(getdate(r.stay_date)): Decimal(str(r.gst_rate or 0)) for r in res.held_night_rows()}
+	return {ln["line_id"]: nearest_night(nights, ln["date"]) for ln in lines} if nights else None
 
 
 def account_rates(res, lines: list[dict]) -> dict[str, Decimal] | None:
-	"""{line_id: tasa} que el CFE dará a cada línea cargada en la cuenta de la reserva (`line_id`, `kind`, `date`): la de
+	"""{line_id: tasa} que el CFE dará a cada línea cargada en la cuenta de la reserva (`line_id`, `kind`, `date`). Antes de
+	llegar, la de la noche que lleva la reserva (booked_rates). En casa, la de
 	core, la misma petición que _desired; con core caído o sin respuesta, la de la noche de ese día de las reglas que
 	Kamra usa sin core (residence.iva_rates_in_house: lo cargado en la cuenta del pasajero es hospedaje, y core le da
 	la tasa de la noche; un día fuera de la estancia, la de la noche más cercana). None si no se puede saber (sin el
 	país del documento): queda la de Kamra, y el aviso de otra tasa del folio (_posted_at_other_rate) lo dice."""
 	if not lines:
 		return {}
+	if res.status not in AT_HOME:
+		return booked_rates(res, lines)
 	try:
 		inputs = guest_inputs(res)
 		core_property, client = client_for(res.property, INLINE_TIMEOUT)
@@ -814,7 +827,7 @@ def account_rates(res, lines: list[dict]) -> dict[str, Decimal] | None:
 		local = residence.iva_rates_in_house(res)
 		if not local:
 			return None
-		return {ln["line_id"]: _nearest_night(local, ln["date"]) for ln in lines}
+		return {ln["line_id"]: nearest_night(local, ln["date"]) for ln in lines}
 
 
 def charge_rate(property: str, charge_type: str, description: str, is_alcohol: int, rate: float, folio: str,
@@ -822,9 +835,15 @@ def charge_rate(property: str, charge_type: str, description: str, is_alcohol: i
 	"""El gancho `kamra_charge_tax_rate` (kamra.api._resolve_charge_gst): lo que se carga en la cuenta de una estancia
 	en Uruguay lleva el IVA con el que saldrá en su CFE, no el de la comida de la localización (22 %): el minibar de un
 	alojado es hospedaje (iva-rules.uy.yaml, las reglas `*_cuenta`), y la cuenta cobra lo que se factura. Lo de la estancia
-	(las noches y lo suyo) y la cuenta corriente de una empresa, como venía."""
+	(las noches y lo suyo) y la cuenta corriente de una empresa, como venía. Sin `folio`, un extra elegido al reservar que
+	aún no está en la cuenta (kamra.folio.addon_tax; `reservation` es la reserva): lo que se pide por él es lo que se
+	cobrará, y en el check-in sus noches ya llevan el IVA del documento, sin volver a preguntar a core."""
 	if not is_uruguay(property) or not _is_extra(charge_type):
 		return rate
+	if not folio:
+		day = str(getdate(posting_date)) if posting_date else None
+		booked = booked_rates(reservation, [{"line_id": "extra", "date": day}]) or {}
+		return float(booked.get("extra", rate))
 	f = frappe.db.get_value("Folio", folio, ["name", "folio_type", "reservation", "group_booking"], as_dict=True)
 	if not f or f.folio_type == "Account":
 		return rate
@@ -840,13 +859,10 @@ def charge_rate(property: str, charge_type: str, description: str, is_alcohol: i
 	return rate if found is None else float(found)
 
 
-def correct_extra_tax(res, reason: str) -> int:
-	"""Lo cargado en las cuentas abiertas de la reserva a otra tasa que la que le da ahora su CFE (cambió el documento o
-	la empresa después de cargarlo): se anula y se vuelve a cargar igual, con esa tasa (kamra.folio.void_charge y
-	kamra.api._post_folio_charge, que la toma de charge_rate). Como las noches (kamra.folio.correct_night_tax): la cuenta
-	cobra lo que se factura. Devuelve cuántos corrigió."""
-	from kamra.api import _post_folio_charge
-	from kamra.folio import void_charge, voided_rows
+def extras_on_account(res) -> list[tuple]:
+	"""[(cuenta, cargo)] de lo cargado en las cuentas abiertas de la reserva cuyo IVA sigue al de sus noches: lo que
+	corrige `correct_extra_tax` al cambiar el documento, y lo que cuenta el aviso de la foto (residence.photo_missing_tax)."""
+	from kamra.folio import voided_rows
 
 	extras = []
 	for name in frappe.get_all("Folio", pluck="name", order_by="creation asc", filters={
@@ -857,6 +873,18 @@ def correct_extra_tax(res, reason: str) -> int:
 		           if _is_extra(c.charge_type) and model.dec(c.amount) > 0 and c.name not in voided
 		           and not c.get("reversal_of") and c.name not in corrected
 		           and (c.get("reservation") or res.name) == res.name]
+	return extras
+
+
+def correct_extra_tax(res, reason: str) -> int:
+	"""Lo cargado en las cuentas abiertas de la reserva a otra tasa que la que le da ahora su CFE (cambió el documento o
+	la empresa después de cargarlo): se anula y se vuelve a cargar igual, con esa tasa (kamra.folio.void_charge y
+	kamra.api._post_folio_charge, que la toma de charge_rate). Como las noches (kamra.folio.correct_night_tax): la cuenta
+	cobra lo que se factura. Devuelve cuántos corrigió."""
+	from kamra.api import _post_folio_charge
+	from kamra.folio import void_charge
+
+	extras = extras_on_account(res)
 	rates = account_rates(res, [{"line_id": c.name, "kind": model.kind_for(c.charge_type),
 	                             "date": str(getdate(c.posting_date)), "amount": model.money(c.amount)}
 	                            for _f, c in extras]) or {}

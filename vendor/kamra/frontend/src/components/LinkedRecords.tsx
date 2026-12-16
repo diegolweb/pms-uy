@@ -95,7 +95,7 @@ export default function LinkedRecords({
           title={(f.invoice_number ? translate("Invoice {v0}", { v0: String(f.invoice_number) }) : translate("Open folio"))}
         >
           <Receipt className="size-3.5" aria-hidden />
-          {translate(f.folio_type)}{translate(" folio")}<span
+          {translate("{type} folio", { type: translate(f.folio_type) })}<span
             className={
               f.balance > 0 ? "text-amber-600" : "text-zinc-400"
             }

@@ -12,13 +12,16 @@ from __future__ import annotations
 import frappe
 from frappe.utils import add_days, getdate, nowdate
 
-from kamra import api, cashier, checkout, ledger, no_show
+from kamra import api, cashier, checkout, ledger, no_show, notifications, payments
 from kamra import channel_manager as cm
 from kamra import channel_payments as cp
+from kamra.business_date import get_business_date
 from kamra.channels import channex
-from kamra.folio import open_folio, post_remaining_nights
+from kamra.folio import open_folio, open_group_folio, post_remaining_nights
+from kamra.localization import money_text
 from kamra.tests.audit_fixtures import (AuditTestCase, ensure_user, guest_folio, make_property, make_room,
                                         make_room_type)
+from kamra.tests.test_bill_settlement import _corp
 from kamra.tests.test_billing_approvals_split import set_setting
 
 PROP = "UT HR380 Cobros"
@@ -66,6 +69,12 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 			out = cm._apply_event(self.conn, e)
 			self.assertEqual(out["result"], "booked", out)
 		return frappe.get_doc("Reservation", {"property": PROP, "ota_ref": ref})
+
+	def advance_then_platform(self, res, amount, mode, reference):
+		"""An advance taken while the hotel collected the booking, which the platform collects since (HR-496)."""
+		frappe.db.set_value("Reservation", res.name, "ota_collect", "Hotel", update_modified=False)
+		api.record_advance(res.name, amount, mode, reference=reference)
+		frappe.db.set_value("Reservation", res.name, "ota_collect", "OTA", update_modified=False)
 
 	def cancel(self, res, fee=None, **rev):
 		if fee is not None:  # as in Channex's "Booking Cancellation" example
@@ -132,7 +141,7 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 	def test_c_check_in_posts_the_platform_payment_without_a_till(self):
 		self.tills_on()
 		res = self.book("ota", "bank_transfer", 0)
-		api.record_advance(res.name, 100, "Cash", reference="UT HR380")
+		self.advance_then_platform(res, 100, "Cash", "UT HR380")
 		# the night auditor checks in: Reservation check_in_out, no Folio bill, no till open
 		night = ensure_user("ut.hr380.night@test.local", ["Night Auditor"])
 		self.assertFalse(frappe.db.exists("Cashier Session", {"property": PROP, "user": night, "status": "Open"}))
@@ -205,12 +214,199 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		# the platform's money also taken down here as an advance (RES-2026-00004): paid once, not twice
 		res = self.book("ota", "bank_transfer", 0)
 		total = round(float(res.amount_after_tax), 2)
-		api.record_advance(res.name, total, "Card", reference="UT HR lote43")
+		self.advance_then_platform(res, total, "Card", "UT HR lote43")
 		money = api.reservation_detail(res.name)["money"]
 		self.assertEqual((money["total"], money["paid"], money["due"]), (total, total, 0.0))
 		api.check_in(res.name, room=self.room)
 		self.assertEqual(self.ota_lines(res.name), [])
 		self.assertEqual(api.stay_due(res.name), 0.0)
+
+	def test_c3f_the_hotel_never_takes_an_advance_for_what_the_platform_collects(self):  # HR-496
+		res = self.book("ota", "bank_transfer", 0)
+		folio = open_folio(res)
+		self.assertFalse(api._deposit_state(res)["can_take"])
+		for take in (lambda: api.record_advance(res.name, 200, "Cash", reference="UT HR496"),
+		             lambda: api.add_folio_payment(folio, "Cash", 200, kind="Advance")):
+			self.assertRaisesRegex(frappe.ValidationError, "already collects this booking", take)
+		self.assertEqual(frappe.db.count("Folio Payment", {"parent": folio}), 0)
+		self.assertEqual(float(frappe.db.get_value("Reservation", res.name, "advance_paid")), 0.0)
+		# what is owed at the hotel is taken, to the cent, also in another currency; and nothing over it
+		for row in res.night_rates:
+			frappe.db.set_value("Reservation Night Rate", row.name, "gst_rate", 10)
+		frappe.db.set_value("Reservation", res.name, {"amount_before_tax": 1000, "tax_amount": 100,
+		                                              "amount_after_tax": 1100})
+		self.assertTrue(api._deposit_state(frappe.get_doc("Reservation", res.name))["can_take"])
+		self.assertRaises(frappe.ValidationError, api.record_advance, res.name, 101, "Cash")
+		api.record_advance(res.name, 60, "Cash", reference="UT HR496")
+		frappe.get_doc({"doctype": "Exchange Rate", "property": PROP, "currency": "USD", "buy_rate": 39.97,
+		                "sell_rate": 39.97, "rate_date": get_business_date(PROP)}).insert(ignore_permissions=True)
+		asked = ledger.home_to_fx(40, 39.97)  # what the screens ask for: it rounds up
+		self.assertGreater(ledger.fx_to_home(asked, 39.97), 40.05)
+		api.record_advance(res.name, asked, "Cash", reference="UT HR496", currency="USD")
+		self.assertEqual(api.stay_due(res.name), 0.0)
+		self.assertRaises(frappe.ValidationError, api.record_advance, res.name, 1, "Cash")
+
+	def test_c3g_in_a_group_a_platform_room_never_takes_what_another_owes(self):  # HR-496
+		for collect, ptype, owed, day in (("property", "credit_card", 1000, 10), ("ota", "bank_transfer", 0, 20)):
+			with self.subTest(collect):
+				rooms = [self.book("ota", "bank_transfer", day), self.book(collect, ptype, day)]
+				group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR496",
+				                        "status": "Confirmed"})
+				group.insert(ignore_permissions=True, ignore_mandatory=True)
+				for r in rooms:
+					frappe.db.set_value("Reservation", r.name, "group_booking", group.name)
+				self.assertFalse(api._deposit_state(frappe.get_doc("Reservation", rooms[0].name))["can_take"])
+				# the desk is told where to take the other's
+				self.assertRaisesRegex(frappe.ValidationError, "on that room's booking",
+				                       api.record_advance, rooms[0].name, 50, "Cash")
+				if owed:
+					api.record_advance(rooms[1].name, owed, "Cash", reference="UT HR496")
+				self.assertEqual([api.stay_due(r.name) for r in rooms], [0.0, 0.0])
+				# the platform's money pays its own room, whole: nothing taken here stood in for it
+				self.assertEqual(cp._platform_line(frappe.get_doc("Reservation", rooms[0].name)), 1000.0)
+
+	def test_c3j_a_room_whose_main_room_a_platform_collects_says_what_it_owes(self):  # HR-497
+		main, other = self.book("ota", "bank_transfer", 10), self.book("property", "credit_card", 10)
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR497", "status": "Confirmed",
+		                        "master_reservation": main.name, "master_pays": "Room only"})
+		group.insert(ignore_permissions=True, ignore_mandatory=True)
+		for r in (main, other):
+			frappe.db.set_value("Reservation", r.name, "group_booking", group.name)
+		said = lambda: [(m["paid"], m["due"], m.get("covered", 0)) for m in (api._stay_balance(r.name) for r in (main, other))]
+		# the main room takes nothing here of the other's: the other, which does, says it
+		self.assertEqual(said(), [(1000.0, 0.0, 0), (0.0, 1000.0, 0)])
+		self.assertEqual(self.collection(other.name)["state"], "to_collect")
+		api.record_advance(other.name, 1000, "Cash", reference="UT HR497")
+		self.assertEqual(said(), [(1000.0, 0.0, 0), (1000.0, 0.0, 0)])
+		self.assertEqual(self.collection(other.name)["state"], "collected")
+
+	def test_c3h_an_extra_chosen_at_booking_is_taken_before_its_bill_opens(self):  # HR-496
+		extra = frappe.get_doc({"doctype": "Experience", "property": PROP, "experience_name": "UT Traslado",
+		                        "price": 300}).insert(ignore_permissions=True)
+		extra.db_set("gst_rate", 10)
+		name = api.create_booking(PROP, self.rt, str(self.today), str(add_days(self.today, 2)), "UT Airbnb",
+		                          booked_via="Airbnb", ota_ref="UT496", ota_total=1000,
+		                          addons=[{"experience": extra.name}])["reservation"]
+		self.assertFalse(frappe.db.exists("Folio", {"reservation": name}))
+		self.assertTrue(api._deposit_state(frappe.get_doc("Reservation", name))["can_take"])
+		self.assertRaises(frappe.ValidationError, api.record_advance, name, 331, "Cash")
+		api.record_advance(name, 330, "Cash", reference="UT HR496")
+		self.assertRaises(frappe.ValidationError, api.record_advance, name, 1, "Cash")  # posted: counted once
+		api.check_in(name, room=self.room)
+		self.assertEqual([r.amount for r in self.ota_lines(name)], [1000.0])
+		self.assertEqual(api.stay_due(name), 0.0)
+
+	def test_c3i_a_dinner_paid_on_the_group_s_bill_does_not_pay_its_rooms(self):  # HR-496
+		mine, other = self.book("ota", "bank_transfer", 10), self.book("property", "credit_card", 10)
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR496 cena",
+		                        "status": "Confirmed"})
+		group.insert(ignore_permissions=True, ignore_mandatory=True)
+		for r in (mine, other):
+			frappe.db.set_value("Reservation", r.name, "group_booking", group.name)
+		bill = open_group_folio(group.name)
+		api.add_folio_charge(bill, "Misc", "Cena", 500)
+		api.add_folio_payment(bill, "Cash", float(frappe.db.get_value("Folio", bill, "grand_total")))
+		self.assertEqual(api.stay_due(other.name), 1000.0)
+		self.assertRaises(frappe.ValidationError, api.record_advance, mine.name, 1000, "Cash")
+		api.record_advance(other.name, 1000, "Cash", reference="UT HR496")
+		self.assertEqual((api.stay_due(mine.name), api.stay_due(other.name)), (0.0, 0.0))
+
+	def test_m19_the_desk_is_told_when_what_was_owed_here_goes_down_after_it_was_paid(self):  # HR-496
+		def bells(name):
+			return [x for x in frappe.get_all("Kamra Notification", filters={"reference_name": name}, pluck="subject",
+			                                  order_by="creation asc, name asc") if "too much" in x]
+
+		def extra(res, amount):
+			folio = open_folio(res)
+			api.add_folio_charge(folio, "Misc", "Traslado", amount)
+			api.record_advance(res.name, amount, "Cash", reference="UT HR496")
+			return folio, frappe.get_doc("Folio", folio).charges[-1].name
+
+		def said(res, *amounts):
+			got = bells(res.name)
+			self.assertEqual(len(got), len(amounts), got)
+			for bell, amount in zip(got, amounts, strict=True):
+				self.assertIn(f"has taken {money_text(PROP, amount)} too much", bell)
+			self.assertIsNone(self.listed(res.name))  # told, never a debt
+
+		# an extra paid and then voided: once; given back, a new one rings again; the same one made cheaper, the rest
+		res = self.book("ota", "bank_transfer", 10)
+		folio, row = extra(res, 200)
+		said(res)
+		api.void_folio_charge(folio, row, "UT no va")
+		said(res, 200)
+		frappe.get_doc("Reservation", res.name).save(ignore_permissions=True)
+		said(res, 200)
+		api.refund_folio_payment(folio, amount=200, mode="Cash", reason="UT traslado anulado")
+		folio, row = extra(res, 120)
+		api.correct_folio_charge(folio, row, reason="UT otro precio", amount=50)
+		said(res, 200, 70)
+		# the tax of a document, taken off when it is put right
+		res = self.book("ota", "bank_transfer", 20)
+		res.db_set({"amount_after_tax": 1100}, update_modified=False)
+		api.record_advance(res.name, 100, "Cash", reference="UT HR496")
+		res = frappe.get_doc("Reservation", res.name)
+		res.amount_after_tax = 1000
+		res.save(ignore_permissions=True)
+		said(res, 100)
+		# a link that is paid late, after the platform started to collect
+		res = self.book("property", "credit_card", 30)
+		folio = open_folio(res)
+		self.modify(res, 2, 500)
+		payments.settle_payment_link(folio, "ut_late", 1000, reference="ut_pay")
+		payments.settle_payment_link(folio, "ut_late", 1000, reference="ut_pay")
+		said(res, 1000)
+		# one the hotel collects shows it as money to give back: no bell
+		res = self.book("property", "credit_card", 40)
+		folio = open_folio(res)
+		api.add_folio_charge(folio, "Misc", "Traslado", 200)
+		api.record_advance(res.name, 1200, "Cash", reference="UT HR496")
+		api.void_folio_charge(folio, frappe.get_doc("Folio", folio).charges[-1].name, "UT no va")
+		self.assertEqual(bells(res.name), [])
+
+	def test_m19b_whoever_took_the_extra_off_is_told_too(self):  # HR lote 45, L45-7: alone on the shift, nobody else sees it
+		res = self.book("ota", "bank_transfer", 10)
+		folio = open_folio(res)
+		api.add_folio_charge(folio, "Misc", "Traslado", 61)
+		api.record_advance(res.name, 61, "Cash", reference="UT L45-7")
+		row = frappe.get_doc("Folio", folio).charges[-1].name
+		desk = ensure_user("ut.l457.desk@test.local", ["Front Desk"])
+		frappe.set_user(desk)  # nosemgrep: frappe-setuser -- the role under test
+		try:
+			api.void_folio_charge(folio, row, "UT no va")
+			notifications.record(PROP, "front-desk", "UT one's own action", name=res.name)
+			mine = [x["subject"] for x in notifications.bell(PROP, limit=100)["items"] if res.name in x["subject"]
+			        or x["subject"].startswith("UT")]
+		finally:
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- back to the fixture user
+		self.assertEqual(len(mine), 1, mine)  # the rest of one's own actions stay out
+		self.assertIn(f"has taken {money_text(PROP, 61)} too much", mine[0])
+
+	def test_m18_the_desk_is_told_when_the_platform_starts_to_collect_a_paid_booking(self):  # HR-496
+		def bells(name):
+			return [x for x in frappe.get_all("Kamra Notification", filters={"reference_name": name}, pluck="subject")
+			        if "now collects this booking" in x]
+		for arrived in (False, True):
+			with self.subTest(arrived=arrived):
+				res = self.book("property", "credit_card", 0)
+				api.record_advance(res.name, 200, "Cash", reference="UT HR496")
+				if arrived:
+					api.check_in(res.name, room=self.room)
+				self.modify(res, 2, 500)
+				self.modify(frappe.get_doc("Reservation", res.name), 2, 500)
+				(bell,) = bells(res.name)  # once
+				self.assertIn(money_text(PROP, 200), bell)
+				self.assertEqual("before check-in" in bell, not arrived)
+				self.assertEqual(float(frappe.db.get_value("Reservation", res.name, "advance_paid")), 200.0)
+				self.assertIsNone(self.listed(res.name))  # told, never a debt
+		# nothing taken: no bell; and the link for the old amount is annulled though the total is the same
+		res = self.book("property", "credit_card", 10)
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		api.deposit_payment_link(res.name, 1000)
+		self.assertEqual(len(api._open_stay_links(res.name)), 1)
+		self.modify(res, 2, 500)
+		self.assertEqual((api._open_stay_links(res.name), bells(res.name)), ([], []))
 
 	def test_c3e_one_not_collected_stays_listed_with_the_guest_in_house(self):
 		for ptype, collect in (("credit_card", "property"), ("credit_card", "ota")):
@@ -366,6 +562,20 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.modify(frappe.get_doc("Reservation", res.name), 3, 500, rev_id=rev)
 		self.assertEqual([r.amount for r in self.all_ota_lines(res.name)], [1000.0, 500.0])
 
+	def test_m1b_the_platform_collects_now_and_the_company_gives_the_nights_back(self):  # HR lote 45, 45h
+		res = self.book("property", "credit_card", 0, nights=2, rate=500)
+		frappe.db.set_value("Reservation", res.name, "company", _corp("UT Own Credit", 1, rules=("Room", "Laundry")))
+		api.check_in(res.name, room=self.room)
+		api.post_stay_charge(res.name, "Laundry", "UT shirts", 100)
+		self.assertEqual(post_remaining_nights(frappe.get_doc("Reservation", res.name)), 2)
+		company = {"reservation": res.name, "folio_type": "Company"}
+		laundry = float(frappe.db.get_value("Folio", company, "grand_total")) - 1000
+		self.modify(res, 2, 500)
+		self.assertEqual(round(float(frappe.db.get_value("Folio", company, "grand_total")), 2), round(laundry, 2))
+		self.assertEqual([r.amount for r in self.all_ota_lines(res.name)], [1000.0])
+		self.assertEqual(float(frappe.db.get_value("Folio", guest_folio(res.name), "balance")), 0.0)
+		self.assertNotIn(guest_folio(res.name), self.unreconciled())
+
 	def test_m2_a_shorter_stay_takes_the_difference_off_without_a_refund(self):
 		res = self.in_house(3)
 		folio = guest_folio(res.name)
@@ -418,7 +628,7 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 	def test_m5_an_advance_that_covered_the_stay_still_gets_the_longer_part(self):
 		# the advance paid the whole stay: check-in posts no platform line, and a longer stay posts the difference
 		res = self.book("ota", "bank_transfer", 0, nights=2, rate=500)
-		api.record_advance(res.name, float(res.amount_after_tax), "Cash", reference="UT HR380 anticipo")
+		self.advance_then_platform(res, float(res.amount_after_tax), "Cash", "UT HR380 anticipo")
 		api.check_in(res.name, room=self.room)
 		self.assertEqual(self.all_ota_lines(res.name), [])
 		rev = self.modify(frappe.get_doc("Reservation", res.name), 3, 500)

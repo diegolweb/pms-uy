@@ -6,6 +6,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { shownStamp } from "../lib/shownDates"
 
 /** The printable allowance voucher: the digital form of the paper slip,
  * numbered, with the manager who signed it off with their PIN. Data from
@@ -88,7 +89,7 @@ export default function AllowanceVoucher() {
           <div className="text-right">
             <p className="text-sm font-semibold">{t("ALLOWANCE VOUCHER")}</p>
             <p className="font-mono text-lg font-bold text-brand-700">{v.serial}</p>
-            <p className="text-xs text-zinc-500">{v.posted_on.slice(0, 16)}</p>
+            <p className="text-xs text-zinc-500">{shownStamp(v.posted_on)}</p>
           </div>
         </div>
 
@@ -109,7 +110,7 @@ export default function AllowanceVoucher() {
         <Row label={t("Reason")}>{v.reason}</Row>
         <Row label={t("Requested by")}>
           {v.requested_by_name}{" "}
-          <span className="text-zinc-500">({v.requested_on.slice(0, 16)}{v.channel && v.channel !== "Desk" ? `, ${v.channel}` : ""})</span>
+          <span className="text-zinc-500">({shownStamp(v.requested_on)}{v.channel && v.channel !== "Desk" ? `, ${v.channel}` : ""})</span>
         </Row>
         <Row label={t("Approved by")}>
           {v.approved_by ? (
@@ -117,7 +118,7 @@ export default function AllowanceVoucher() {
               {v.approved_by_name}
               {v.approved_by_title && <span className="text-zinc-500">, {translate(v.approved_by_title)}</span>}
               <span className="block text-xs text-zinc-500">
-                {v.approved_with_pin ? t("Approved with PIN") : t("Approved")}, {v.approved_on.slice(0, 16)}
+                {v.approved_with_pin ? t("Approved with PIN") : t("Approved")}, {shownStamp(v.approved_on)}
               </span>
             </>
           ) : (

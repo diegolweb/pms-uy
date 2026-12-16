@@ -9,6 +9,7 @@ import { serverError } from "../lib/resource"
 import { fmtMoney } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
+import { shownDate } from "../lib/shownDates"
 import { StatCard } from "./ui/stat-card"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 
@@ -91,7 +92,7 @@ export default function RoomInsights(props: { onOpenRoom: (room: string) => void
         />
         {d && (
           <span className="text-sm text-zinc-500">
-            {t("{from} to {to}, nights up to last night", { from: d.from_date, to: d.to_date })}
+            {t("{from} to {to}, nights up to last night", { from: shownDate(d.from_date), to: shownDate(d.to_date) })}
           </span>
         )}
       </div>

@@ -33,6 +33,7 @@ import { Sheet } from "../../components/ui/sheet"
 import { sellsAlcohol, taxLabel } from "../../lib/money"
 import { Empty, ErrorNote, Field, inputCls, inr, Select } from "./shared"
 import { t as translate, useUILanguage } from "../../lib/i18n"
+import { shownDate } from "../../lib/shownDates"
 
 type Act = (
   work: () => Promise<unknown>,
@@ -466,7 +467,7 @@ function IndentSheet({
   return (
     <Sheet
       title={translate("Kitchen indent")}
-      description={translate("{v0} pax · {v1} · {v2}", { v0: String(indent.pax), v1: String(indent.venue), v2: String(indent.event_date) })}
+      description={translate("{v0} pax · {v1} · {v2}", { v0: String(indent.pax), v1: String(indent.venue), v2: shownDate(indent.event_date) })}
       onClose={close}
       wide
       footer={

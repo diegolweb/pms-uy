@@ -10,6 +10,7 @@ import { call, getCurrentProperty, serverError, setCurrentProperty } from "../li
 import { fmtAmount } from "../lib/money"
 import { useAuth } from "../lib/auth"
 import { tn, useT } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 const ADMIN = ["Hotel Admin", "System Manager", "Administrator"]
 
@@ -574,7 +575,7 @@ function PortalPanel() {
                   const stay = data.bookings.some((b) => b.room_number === unit.room_number && covers(day, b.check_in, b.check_out))
                   const held = blocks.some((b) => b.room === unit.room && covers(day, b.from_date, b.to_date))
                   return (
-                    <div key={day} title={day}
+                    <div key={day} title={shownDate(day)}
                       className={"rounded px-1 py-1 text-center text-[10px] " +
                         (stay ? "bg-zinc-900 text-white" : held ? "bg-amber-100 text-amber-900" : "bg-zinc-100 text-zinc-500")}>
                       {day.slice(8)}
@@ -589,7 +590,7 @@ function PortalPanel() {
               <li key={b.reservation} className="rounded-2xl border border-zinc-200 bg-white p-3 text-sm">
                 <div className="font-medium">{b.room_number} · {b.guest}</div>
                 <div className="text-zinc-500">
-                  {b.check_in} – {b.check_out} · {b.status}
+                  {shownDate(b.check_in)} – {shownDate(b.check_out)} · {b.status}
                   {b.phone ? ` · ${b.phone}` : ""}
                 </div>
               </li>
@@ -620,7 +621,7 @@ function PortalPanel() {
               <ul className="space-y-1">
                 {blocks.filter((b) => b.mine).map((b) => (
                   <li key={b.name} className="flex items-center justify-between text-sm">
-                    <span>{b.room_number} · {b.from_date} – {b.to_date}</span>
+                    <span>{b.room_number} · {shownDate(b.from_date)} – {shownDate(b.to_date)}</span>
                     <button type="button" className="underline" disabled={busy}
                       onClick={() => act(() => call("kamra.owners.release_block", { name: b.name }))}>
                       {t("Release")}
@@ -701,7 +702,7 @@ function PortalPanel() {
             </button>
             {statement && (
               <div className="space-y-2 text-sm">
-                <div>{statement.from_date} – {statement.to_date}</div>
+                <div>{shownDate(statement.from_date)} – {shownDate(statement.to_date)}</div>
                 <div className="grid grid-cols-2 gap-2">
                   <Stat label={t("Room revenue")} value={String(statement.revenue)} />
                   <Stat label={t("Commission")} value={String(statement.commission)} />

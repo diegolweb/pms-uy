@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from kamra.authz import require_perm, require_roles
+from kamra.over_paid import bell_if_over
 
 RECORD = "Payment Link Record"
 # a stay change's link (kamra.assistant_changes) is only the difference of
@@ -28,10 +29,8 @@ def _settings(property: str):
 	name = frappe.db.get_value(
 		"Payment Gateway Settings", {"property": property, "enabled": 1})
 	if not name:
-		frappe.throw(
-			"No payment gateway configured for this property. "
-			"Add API keys under Payment Gateway Settings."
-		)
+		frappe.throw(frappe._("No payment gateway configured for this property. "
+		                      "Add API keys under Payment Gateway Settings."))
 	return frappe.get_doc("Payment Gateway Settings", name)
 
 
@@ -349,12 +348,17 @@ def unsettled_payment(reservation: str) -> dict:
 	return out
 
 
-def annul_outdated_links(res, was_total, *, refuse: bool = False) -> dict:
+def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_collects: bool = False,
+                         company_pays: bool = False) -> dict:
 	"""A booking whose total just changed (`was_total` is what it was): its
 	open links that ask for an amount that is no longer the right one - neither
 	what is left to pay nor the deposit still due - are annulled, as a total set
 	by hand annuls them. Call it last: the gateway cannot be rolled back.
 
+	`platform_collects`: the platform has just started to collect it, which leaves
+	another amount to pay here even with the same total.
+	`company_pays`: who pays it has changed, and a company on credit may take part of it: what the
+	desk asked for stands as long as it is no more than what is left for the guest to pay.
 	`refuse` is for a change the desk is making: a link the gateway says was
 	paid, or a gateway that does not answer, raises and the change is undone.
 	Without it (a platform's change, a check-in) the change stands and the desk
@@ -365,7 +369,7 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False) -> dict:
 	from kamra.api import _DEPOSIT_STATUSES, _deposit_state, _open_stay_links, stay_due
 	from kamra.localization import money_text
 	out = {"annulled": [], "notice": None}
-	if abs(flt(res.amount_after_tax) - flt(was_total)) < 0.005:
+	if not (platform_collects or company_pays) and abs(flt(res.amount_after_tax) - flt(was_total)) < 0.005:
 		return out
 	links = _open_stay_links(res.name)
 	if not links:
@@ -382,7 +386,8 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False) -> dict:
 			right.append(deposit)
 	lines = []
 	for link in links:
-		if any(abs(link["amount"] - amount) < 0.005 for amount in right):
+		if any(abs(link["amount"] - amount) < 0.005 for amount in right) or (
+				company_pays and (due is None or link["amount"] < due)):
 			continue
 		try:
 			annul_link(link["link_id"], outdated=True)
@@ -445,7 +450,7 @@ def annul_links_of_cancelled(res, refuse_paid: bool = True) -> None:
 		"reservation": res.name, "state": "Paid"}, fields=["link_id", "amount"], limit=1, order_by="creation desc")
 	if known and unsettled_payment(res.name)["state"] == "paid":
 		links = [(known[0].link_id, known[0].amount)]
-	lines, alarm = [], False
+	lines, alarm, give_back = [], False, False
 	for link_id, amount in links:
 		shown = money_text(res.property, amount)
 		try:
@@ -458,6 +463,7 @@ def annul_links_of_cancelled(res, refuse_paid: bool = True) -> None:
 				                      "the payment to show on it and cancel it then.").format(shown),
 				             exc=LinkAlreadyPaid)
 			alarm = True
+			give_back = True
 			lines.append(frappe._("The link of {0} was already paid: give the payment back once it shows on "
 			                      "the booking.").format(shown))
 		except Exception:
@@ -471,7 +477,7 @@ def annul_links_of_cancelled(res, refuse_paid: bool = True) -> None:
 	res.add_comment("Comment", text)
 	if alarm:
 		record(res.property, "front-desk", f"{res.name}: {text}", doctype="Reservation",
-		       name=res.name, route=f"/reservations?open={res.name}")
+		       name=res.name, route=f"/reservations?open={res.name}", to_author=give_back)
 
 
 def on_folio_payment(doc, method=None) -> None:
@@ -515,7 +521,7 @@ def close_links_paid_another_way(folio: str, since: str) -> list[str]:
 	if not rows:
 		return []
 	doc = frappe.get_doc("Folio", folio)
-	annulled, lines, alarm = [], [], False
+	annulled, lines, alarm, give_back = [], [], False, False
 	for row in rows:
 		shown = money_text(doc.property, row.amount)
 		try:
@@ -525,6 +531,7 @@ def close_links_paid_another_way(folio: str, since: str) -> list[str]:
 		except LinkAlreadyPaid:
 			frappe.clear_last_message()  # the gateway's words: the desk reads its own
 			alarm = True
+			give_back = True
 			lines.append(frappe._("The link of {0} was already paid: give the payment back once it shows on "
 			                      "the booking.").format(shown))
 		except Exception:
@@ -537,7 +544,7 @@ def close_links_paid_another_way(folio: str, since: str) -> list[str]:
 	res.add_comment("Comment", text)
 	if alarm:
 		record(res.property, "front-desk", f"{res.name}: {text}", doctype="Reservation",
-		       name=res.name, route=f"/reservations?open={res.name}")
+		       name=res.name, route=f"/reservations?open={res.name}", to_author=give_back)
 	from kamra.realtime import notify
 	notify(doc, "on_update")
 	return annulled
@@ -582,6 +589,7 @@ def booking_deposit_link(reservation: str, amount: float,
 	                           guest_page=guest_page)
 
 
+@bell_if_over("folio_name")
 def settle_payment_link(folio_name: str, link_id: str, amount: float,
                         mode: str = "Payment Link",
                         reference: str | None = None,

@@ -196,7 +196,8 @@ def create_vendor_bill(property: str, vendor: str, bill_date: str, amount: float
 def _open_bill(bill: str):
 	doc = frappe.get_doc("Vendor Bill", bill)
 	if doc.status not in OPEN:
-		frappe.throw(_("Bill {0} is {1}.").format(doc.name, _(doc.status).lower()))
+		frappe.throw(_("Bill {0} is {1}.").format(
+			doc.name, _(doc.status, context="bill status").lower()))
 	return doc
 
 
@@ -233,8 +234,9 @@ def pay_vendor_bill(bill: str, amount: float, mode: str = "Bank Transfer",
 	if amount <= 0:
 		frappe.throw(_("The amount must be more than zero."))
 	if amount > flt(doc.outstanding) + 0.005:
+		from kamra.localization import money_text
 		frappe.throw(_("Bill {0} only has {1} left to pay.").format(
-			doc.name, f"{flt(doc.outstanding):,.2f}"))
+			doc.name, money_text(doc.property, doc.outstanding)))
 	paid_on = getdate(payment_date or nowdate())
 	if paid_on > getdate(nowdate()) or paid_on < getdate(doc.bill_date):
 		frappe.throw(_("The payment date must be between the bill date and today."))

@@ -30,6 +30,8 @@ type Props<R> = {
   exportName?: string
   empty?: ReactNode
   pageSize?: number
+  /** Headers stay on one line; a table too wide for the screen scrolls on its own bar. */
+  oneLineHead?: boolean
 }
 
 const PAGE_SIZES = [10, 25, 50, 100]
@@ -60,7 +62,7 @@ function raw<R>(c: Column<R>, row: R): string | number | null | undefined {
 /** A table every list in Kamra can share: centred headers, click a header
  *  to sort, choose the columns, export what is shown to CSV, and page
  *  through long lists. */
-export function DataTable<R>({ id, columns, rows, rowKey, onRowClick, exportName, empty, pageSize = 25 }: Props<R>) {
+export function DataTable<R>({ id, columns, rows, rowKey, onRowClick, exportName, empty, pageSize = 25, oneLineHead }: Props<R>) {
   useUILanguage()
   const [hidden, setHidden] = useState<string[]>(
     () => load(id) ?? columns.filter((c) => c.hidden).map((c) => c.key))
@@ -128,7 +130,7 @@ export function DataTable<R>({ id, columns, rows, rowKey, onRowClick, exportName
           <thead className="text-xs uppercase text-zinc-400">
             <tr>
               {shown.map((c) => (
-                <th key={c.key} className="px-2 py-2 text-center font-medium">
+                <th key={c.key} className={`px-2 py-2 text-center font-medium ${oneLineHead ? "whitespace-nowrap" : ""}`}>
                   {c.noSort || !c.label ? c.label : (
                     <button type="button" className="inline-flex items-center gap-1 uppercase hover:text-zinc-700"
                       onClick={() => setSort((s) => s?.key === c.key

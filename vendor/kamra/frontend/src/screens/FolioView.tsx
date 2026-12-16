@@ -30,6 +30,7 @@ import {
 } from "../components/ui/card"
 import { CardNetworkPicker } from "../components/CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+import { shownDate, shownStamp } from "../lib/shownDates"
 import VirtualCardCheck, { isCardMode, paymentKeyFor } from "../components/VirtualCardCheck"
 
 
@@ -1137,7 +1138,7 @@ export default function FolioView() {
                 {doc?.number ?? folio.invoice_number ?? folio.name}
               </p>
               <p className="text-sm text-zinc-500">
-                {doc?.date ?? ""}
+                {shownDate(doc?.date)}
               </p>
               {property.place_of_supply && (
                 <p className="mt-1 text-xs text-zinc-500">
@@ -1188,7 +1189,7 @@ export default function FolioView() {
               )}
             </Fact>
             <Fact label={t("Stay")}>
-              {stay.check_in} → {stay.check_out} · {tn(stay.nights, "{n} night", "{n} nights")}
+              {shownDate(stay.check_in)} → {shownDate(stay.check_out)} · {tn(stay.nights, "{n} night", "{n} nights")}
             </Fact>
             <Fact label={t("Pax / plan")}>
               {stay.pax || stay.adults || "-"}
@@ -1202,9 +1203,9 @@ export default function FolioView() {
             </Fact>
             {(stay.arrival || stay.departure) && (
               <Fact label={t("In / out")}>
-                {(stay.arrival ?? "").slice(0, 16).replace("T", " ") || "-"}
+                {shownStamp(stay.arrival) || "-"}
                 {" → "}
-                {(stay.departure ?? "").slice(0, 16).replace("T", " ") || "-"}
+                {shownStamp(stay.departure) || "-"}
               </Fact>
             )}
             </>)}
@@ -1435,7 +1436,7 @@ export default function FolioView() {
                               />}
                             </td>
                           )}
-                          <td className="py-2 pr-3 text-zinc-500">{c.posting_date}</td>
+                          <td className="py-2 pr-3 text-zinc-500">{shownDate(c.posting_date)}</td>
                           <td className="py-2 pr-3">
                             {/* on the guest's bill an allowance reads as a discount */}
                             <span className="font-medium">{translate(c.charge_type === "Allowance" ? "Discount" : c.charge_type)}</span>
@@ -1633,7 +1634,7 @@ export default function FolioView() {
                 <p className="text-xs text-zinc-600">
                   {t("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.", {
                     cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
-                    rate: shown.rate, date: shown.rate_date, home: shown.home_currency,
+                    rate: shown.rate, date: shownDate(shown.rate_date), home: shown.home_currency,
                   })}
                 </p>
               )}
@@ -1690,7 +1691,7 @@ export default function FolioView() {
                   <Fragment key={i}>
                   <li className="flex justify-between py-1.5">
                     <span>
-                      {p.posting_date} · {translate(p.mode)}
+                      {shownDate(p.posting_date)} · {translate(p.mode)}
                       {p.payment_kind && p.payment_kind !== "Payment" && (
                         <span className={"ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-semibold " +
                           (p.payment_kind === "Refund" ? "bg-rose-50 text-rose-600"
@@ -1767,7 +1768,7 @@ export default function FolioView() {
                       }}>
                       {toRefund.map((p) => (
                         <option key={p.row} value={p.row}>
-                          {p.posting_date} · {translate(p.mode)} · {cur()}{inr(p.left)}
+                          {shownDate(p.posting_date)} · {translate(p.mode)} · {cur()}{inr(p.left)}
                         </option>
                       ))}
                     </select>
@@ -2066,7 +2067,7 @@ export default function FolioView() {
                     {toCorrect.map((n) => (
                       <li key={n.date}>
                         {t("Night of {date}: {from} to {to}", {
-                          date: n.date, from: inr(n.charged), to: inr(n.new),
+                          date: shownDate(n.date), from: inr(n.charged), to: inr(n.new),
                         })}
                       </li>
                     ))}

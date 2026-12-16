@@ -16,8 +16,9 @@ from frappe.utils import add_days, cint, flt, formatdate, get_datetime, getdate,
 from kamra.authz import act_as, assert_property_access, require_it_admin, require_perm, require_roles
 from kamra.day_use import hhmm
 from kamra.install import AGENT_EMAIL
+from kamra.over_paid import bell_if_over
 from kamra.reads import reads_only
-from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES, UNSECURED_STATUSES
+from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES, UNSECURED_STATUSES, _paid_on_bills
 
 # The apps a property actually runs. The launcher and the sidebar read
 # this so a serviced-apartment operator never sees an empty restaurant.
@@ -175,7 +176,7 @@ def upload_room_image():
 
 
 def _assert_within_guardrails(guardrails, room_type, rate: float,
-                              start_date, end_date) -> list:
+                              start_date, end_date, property: str | None = None) -> list:
 	"""Refuse a rate that breaks the owner's rails on any day in the range,
 	and return the rails that were actually applied.
 
@@ -189,6 +190,7 @@ def _assert_within_guardrails(guardrails, room_type, rate: float,
 		return applied
 	from frappe.utils import add_days, date_diff
 
+	from kamra.localization import money_text
 	from kamra.pricing import rail_for_day
 
 	span = min(int(date_diff(end_date, start_date)) + 1, 92)
@@ -207,13 +209,13 @@ def _assert_within_guardrails(guardrails, room_type, rate: float,
 		scope = f" on {day_abbr.title()}" if rail.days_of_week else ""
 		if rate < float(rail.floor_price):
 			frappe.throw(
-				f"Blocked by guardrail {rail.name}: \u20b9{rate:,.0f} is below "
-				f"the floor of \u20b9{float(rail.floor_price):,.0f}{scope}."
+				f"Blocked by guardrail {rail.name}: {money_text(property, rate)} is below "
+				f"the floor of {money_text(property, rail.floor_price)}{scope}."
 			)
 		if rate > float(rail.ceiling_price):
 			frappe.throw(
-				f"Blocked by guardrail {rail.name}: \u20b9{rate:,.0f} is above "
-				f"the ceiling of \u20b9{float(rail.ceiling_price):,.0f}{scope}."
+				f"Blocked by guardrail {rail.name}: {money_text(property, rate)} is above "
+				f"the ceiling of {money_text(property, rail.ceiling_price)}{scope}."
 			)
 	return applied
 
@@ -241,7 +243,7 @@ def set_room_rate(property: str, room_type: str, start_date: str,
 		        "days_of_week"],
 	)
 	rails_applied = _assert_within_guardrails(guardrails, room_type, rate,
-	                                          start_date, end_date)
+	                                          start_date, end_date, property)
 
 	# the hurdle is the DYNAMIC floor: when demand tiers are active for any
 	# date in range, a manual rate can't undercut the minimum sell rate
@@ -927,13 +929,24 @@ def _deposit_state(res) -> dict:
 	(_stay_balances). advance_paid alone misses a payment taken as a Payment
 	and loses a refund given against one, so the box asked again for money
 	already paid. What the bill holds for its extras does not secure the
-	room."""
+	room. What the stay's company takes on credit is not asked of its guest.
+
+	A booking the platform collects has no advance to secure it: what is asked is
+	all that is left to pay at the hotel, the tax of the guest's document and the
+	extras, as its page says (channel_payments.left_to_take_here)."""
+	from kamra.channel_payments import PLATFORM, _owed_here, left_to_take_here
+	from kamra.folio import company_takes
 	from kamra.pricing import advance_amount
 	total = float(res.amount_after_tax or 0)
 	pct, expected = _deposit_terms(res, total)
-	if res.get("ota_collect") == "OTA":
+	platform = res.get("ota_collect") == PLATFORM
+	if platform:
 		# the platform collected the room (HR-380): nothing to secure here
-		expected = 0.0
+		pct = expected = 0.0
+	if expected > 0 and (company := company_takes(res.get("name"))):
+		mine = max(0.0, advance_amount(res.property, total - company))
+		if mine < expected:
+			pct, expected = _share_percent(mine, total), mine
 	paid = float(res.advance_paid or 0)
 	toward = paid
 	bill = _guest_folio_sums([res.name]).get(res.name) if res.get("name") else None
@@ -941,15 +954,20 @@ def _deposit_state(res) -> dict:
 		from kamra.folio import extras_on_bills
 		paid = advance_amount(res.property, float(bill.paid))  # in the currency's advance decimals
 		toward = paid - extras_on_bills([res.name]).get(res.name, 0.0)
+	due = max(0.0, advance_amount(res.property, expected - toward))
+	if platform:
+		doc = frappe.get_doc("Reservation", res.name) if res.get("name") else None
+		expected, due = (_owed_here(doc), left_to_take_here(doc)) if doc else (0.0, 0.0)
 	link = frappe.db.get_value(
 		"Folio", {"reservation": res.name, "folio_type": "Guest"},
 		["payment_link_url", "payment_link_amount"], as_dict=True) or {}
 	return {
 		"pct": pct, "expected": expected, "paid": paid,
-		"due": max(0.0, advance_amount(res.property, expected - toward)),
+		"due": due,
 		"link_url": link.get("payment_link_url"),
 		"link_amount": float(link.get("payment_link_amount") or 0) or None,
-		"can_take": res.status in _DEPOSIT_STATUSES,
+		# nothing of what the platform collects is left to take here: no advance is offered (HR-496)
+		"can_take": res.status in _DEPOSIT_STATUSES and not (platform and due < 0.005),
 	}
 
 
@@ -992,7 +1010,7 @@ def _deposit_reservation(reservation: str):
 	if res.status not in _DEPOSIT_STATUSES:
 		frappe.throw(_("A deposit is taken before arrival - this booking is "
 		               "{0}. Take in-house payments on the folio.").format(
-			res.status))
+			_(res.status, context="reservation status").lower()))
 	return res
 
 
@@ -1034,6 +1052,8 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
 	modes = payment_modes(pack_for(res.property))
 	if mode not in modes:
 		frappe.throw(_("Pick a payment mode: {0}.").format(", ".join(modes)))
+	from kamra.channel_payments import refuse_platform_money
+	refuse_platform_money(res.name, amount, currency)
 	# money guards before any write: a locked till refuses cleanly
 	from kamra.authz import require_cashier_pin
 	from kamra.cashier import require_open_session
@@ -1453,7 +1473,9 @@ def hk_update_task(task: str, status: str, expected: str | None = None):
 	if status not in ("In Progress", "Done", "Verified"):
 		frappe.throw("Status must be In Progress, Done or Verified.")
 	doc = frappe.get_doc("Housekeeping Task", task)
-	_offline_conflict(_("Task {0}").format(task), expected, doc.status, status)
+	number = frappe.db.get_value("Room", doc.room, "room_number") or doc.room
+	_offline_conflict(f"{_(doc.task_type)} · {_('Room {0}').format(number)}", expected, doc.status, status,
+	                  "task status")
 	if doc.task_type == "Inspection" and status == "Done":
 		status = "Verified"
 	if status == "Verified" and not _is_room_supervisor():
@@ -1603,7 +1625,8 @@ def hk_assign_task(task: str, user: str):
 		             frappe.PermissionError)
 	doc = frappe.get_doc("Housekeeping Task", task)
 	if doc.status not in ("Pending", "In Progress"):
-		frappe.throw(_("Task {0} is already {1}.").format(doc.name, doc.status))
+		frappe.throw(_("Task {0} is already {1}.").format(
+			doc.name, _(doc.status, context="task status").lower()))
 	if user not in {s["user"] for s in _hk_staff(doc.property)}:
 		frappe.throw(_("{0} is not housekeeping staff at this property.").format(user))
 	doc.assigned_to_user = user
@@ -1980,6 +2003,9 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 			out["idempotent_replay"] = 1
 			return out
 	doc = frappe.get_doc("Folio", folio)
+	if kind == "Advance" and doc.reservation and (doc.folio_type or "Guest") == "Guest":
+		from kamra.channel_payments import refuse_platform_money
+		refuse_platform_money(doc.reservation, amount, currency)
 	from kamra.localization import assert_payment_mode
 	assert_payment_mode(doc.property, mode)
 	from kamra.card_network import clean as clean_card
@@ -2601,6 +2627,7 @@ _UNCORRECTABLE = ("Room", "Room Levy", "Rate Adjustment", "Allowance",
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Front Desk", "Kamra Agent")
+@bell_if_over("folio")
 def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
                          amount: float | None = None,
                          gst_rate: float | None = None,
@@ -3137,13 +3164,16 @@ def change_stay_company(reservation: str, reason: str,
 	guest's), `move="guest"` sends everything on the company bill back to
 	the guest. Refused once a bill was issued to the old company. Credit
 	control runs for the new company. The rate stays as booked; who and
-	why go on the record."""
+	why go on the record. An open payment link for more than the guest is now
+	left to pay is annulled (`link_notice`). A booking still waiting for its
+	payment is confirmed when the company takes all of it on credit: there is
+	no money to wait for."""
 	from kamra.credit import credit_applies, enforce_company_credit
-	from kamra.folio import _company_pays, open_company_folio, transfer_charges
+	from kamra.folio import open_company_folio, own_company_pays, transfer_charges
 	res = frappe.get_doc("Reservation", reservation)
 	if res.status in ("Checked Out", "Cancelled", "No Show"):
 		frappe.throw(_("This stay is {0}; its company can't change now.").format(
-			_(res.status).lower()))
+			_(res.status, context="reservation status").lower()))
 	if not (reason or "").strip():
 		frappe.throw(_("Say why the company changes - it goes on the record."))
 	if move not in ("rules", "guest"):
@@ -3176,8 +3206,7 @@ def change_stay_company(reservation: str, reason: str,
 	res.db_set({"company": company, "booking_type": booking_type})
 
 	def company_pays(c) -> bool:
-		return bool(company) and not c.is_alcohol and _company_pays(
-			company, c.charge_type, res.property)
+		return not c.is_alcohol and own_company_pays(res, c.charge_type)
 
 	moved = 0
 	guest = frappe.db.get_value(
@@ -3244,8 +3273,16 @@ def change_stay_company(reservation: str, reason: str,
 	           after_snapshot={"company": company, "move": move, "moved": moved})
 	from kamra.localization import stay_company_changed
 	stay_company_changed(res.name)
+	if company and res.status in ("Pending Payment", "Held"):
+		from kamra.folio import company_takes
+		if company_takes(res.name) > 0 and flt(stay_due(res.name)) < 0.005:
+			confirm_pending_reservation(res.name)
+	# last, because the gateway cannot be rolled back
+	from kamra.payments import annul_outdated_links
+	links = annul_outdated_links(frappe.get_doc("Reservation", res.name), res.amount_after_tax,
+	                             refuse=True, company_pays=True)
 	return {"ok": True, "reservation": res.name, "company": company,
-	        "previous_company": old, "moved": moved,
+	        "previous_company": old, "moved": moved, "link_notice": links["notice"],
 	        "credit_warning": (credit or {}).get("warning")}
 
 
@@ -3369,6 +3406,29 @@ def set_pays_own_charges(reservation: str, value: int = 1):
 	return {"ok": True, "reservation": res.name, "pays_own_charges": value}
 
 
+def _what_the_company_pays(company: str | None, property: str) -> dict:
+	"""What the group's page says of its company: whether the rooms go to its
+	account (its rules say so and it has credit), and whether it pays any extras."""
+	from kamra.folio import _ROOM_CHARGES, _company_pays
+	if not company:
+		return {"company_pays_rooms": False, "company_on_credit": False, "company_pays_extras": False}
+	kinds = frappe.get_meta("Folio Charge").get_options("charge_type").split("\n")
+	return {
+		"company_pays_rooms": _company_pays(company, "Room", property),
+		"company_on_credit": bool(frappe.db.get_value("Corporate Account", company, "credit_allowed")),
+		"company_pays_extras": any(_company_pays(company, k, property) for k in kinds if k and k not in _ROOM_CHARGES),
+	}
+
+
+def _company_part_of_bill(folio: str | None) -> float:
+	"""What the group's company takes on credit of the balance of its bill
+	(ledger.company_part_of); the rest is the guests' to pay."""
+	from kamra.ledger import company_part_of
+	bill = folio and frappe.db.get_value("Folio", folio, [
+		"name", "folio_type", "group_booking", "reservation", "balance"], as_dict=True)
+	return round(company_part_of(bill)[1], 2) if bill and flt(bill.balance) > 0 else 0.0
+
+
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "bill_group")
 def settle_group_bill(group_booking: str, mode: str | None = None,
@@ -3378,10 +3438,12 @@ def settle_group_bill(group_booking: str, mode: str | None = None,
                       card_network: str | None = None,
                       card_last4: str | None = None):
 	"""Settle the group's master bill: take a payment on it (`mode`, and
-	`amount`, default the whole balance) or, for a group whose company has
-	credit, move the balance to the city ledger. The bill closes (and is
-	invoiced) once nothing is left on it. Allowed while rooms are still in
-	house: the reply warns, and their later charges open a new group bill."""
+	`amount`, default the balance less what a company on credit pays of it) or,
+	for a group whose company has credit, move the balance to the city ledger:
+	refused while part of it is the guests' to pay (ledger._refuse_guests_part).
+	The bill closes (and is invoiced) once nothing is left on it. Allowed while
+	rooms are still in house: the reply warns, and their later charges open a new
+	group bill."""
 	gb = frappe.get_doc("Group Booking", group_booking)
 	from kamra.authz import assert_property_access
 	assert_property_access(gb.property)
@@ -3400,7 +3462,9 @@ def settle_group_bill(group_booking: str, mode: str | None = None,
 	elif balance > 0:
 		if not mode:
 			frappe.throw(_("Choose how the group bill is paid."))
-		add_folio_payment(folio, mode, flt(amount) or balance,
+		# the company's part is not the guests' to pay, unless the whole bill is
+		part = _company_part_of_bill(folio)
+		add_folio_payment(folio, mode, flt(amount) or (round(balance - part, 2) if balance - part > 0.009 else balance),
 		                  reference=reference, pin=pin,
 		                  card_network=card_network, card_last4=card_last4)
 	balance = round(flt(frappe.db.get_value("Folio", folio, "balance")), 2)
@@ -3801,7 +3865,7 @@ def decide_allowance(allowance_request: str, approve: int = 1,
 	req = frappe.get_doc("Allowance Request", allowance_request, for_update=True)
 	if req.status != "Pending":
 		frappe.throw(_("This allowance was already {0}.").format(
-			_(req.status).lower()))
+			_(req.status, context="allowance status").lower()))
 	approver = (supervisor or "").strip() or frappe.session.user
 	if cint(approve) and approver == req.requested_by:
 		frappe.throw(_("You asked for this allowance; another manager approves it."),
@@ -4600,7 +4664,7 @@ def change_booking_guest(reservation: str, guest: str | None = None,
 	assert_property_access(res.property)
 	if res.status in _GUEST_CHANGE_CLOSED:
 		frappe.throw(_("The guest can only be changed before check-in. This booking is {0}.")
-		             .format(_(res.status)))
+		             .format(_(res.status, context="reservation status").lower()))
 	old = res.guest
 	profiles_before = frappe.db.count("Guest")
 	if guest:
@@ -4682,6 +4746,7 @@ def guest_journey(guest: str):
 	This is the CRM detail view - and the context an AI concierge loads
 	before speaking to a returning guest."""
 	from kamra.guest_documents import guest_documents
+	from kamra.localization import money_text
 
 	doc = frappe.get_doc("Guest", guest)
 
@@ -4735,8 +4800,7 @@ def guest_journey(guest: str):
 			timeline.append({
 				"ts": str(r.actual_check_out), "type": "check_out",
 				"title": "Checked out",
-				"detail": f"Folio {_currency_symbol(r.property)}"
-				          f"{float(r.amount_after_tax or 0):,.0f}",
+				"detail": f"Folio {money_text(r.property, r.amount_after_tax)}",
 				"reference": r.name,
 			})
 		if r.status == "Cancelled":
@@ -4829,26 +4893,39 @@ def my_properties():
 	)
 
 
-def _stay_balances(names: list, exact: bool = False) -> dict:
+def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False) -> dict:
 	"""What each stay costs, has paid and still owes - one rule set shared
 	by the Today board and the reservation drawer so they never disagree. `due`
 	is below 0 when the bill of a stay in house, or one that ended, is in credit.
 
 	Only the Guest folio counts (summed, so a part-settled stay with a fresh
 	folio still adds up). The group master is the company's bill and Extra /
-	Company folios are routed elsewhere, so neither is this guest's balance.
+	Company folios are routed elsewhere, so neither is this guest's balance;
+	but a company with no credit is billed nothing: its folio is the guest's.
 
 	- Checked In: the bill as it will stand at check-out, every night on it. A
 	  stay whose payments are what it was sold at, extras included, owes nothing
-	  and is not worked out night by night, unless `exact`.
+	  and is not worked out night by night, unless `exact` or a company may take
+	  part of it.
 	- Checked Out / No Show / Cancelled with a Guest folio: the folio is the bill.
 	- No Show / Cancelled with no folio: nothing is owed; any advance taken
 	  is a refund due.
 	- Confirmed with an early deposit folio: the booking total and the extras on
 	  the folio (folio.extras_on_bills) are the bill, the folio holds what was paid.
 	- Confirmed with no folio: the booking-time advance is all we know.
+	- Not ended: the extras chosen at booking count before they are on the bill too
+	  (folio.extras_to_bill), for what is owed does not change when it opens.
+	- Confirmed, either way, of a company that pays on credit (folio.company_takes): its
+	  part is `covered`, neither paid nor its guest's to pay. total = paid + covered + due.
+	- In house or gone, the same, with what that company has on its bill
+	  (_guest_folio_sums' on_credit), or on its group's (group_money.credit_split).
 	- Confirmed, in a group whose bill pays it: its extras, and its part of what
 	  the whole group has still to pay (kamra.group_money).
+	  Paid is the money that came in for it (Position.paid_split); what the main
+	  room or a company on credit still pays for it is `covered`.
+	- Checked In or Out, in a group whose bill pays it: its own bill; what the group
+	  still owes, if this room's check-out does not ask for it, is `group_owes`: every
+	  screen that shows the stay's balance says it, for the room's own may be 0.
 	- Checked In whose bill could not be worked out now (a row another writer
 	  held, _checkout_projection): `unknown`, with the posted figures, which
 	  miss the nights still to come; the screens show no figure for it.
@@ -4857,34 +4934,44 @@ def _stay_balances(names: list, exact: bool = False) -> dict:
 	  paid here; an advance taken for the platform's money is that same money,
 	  counted once (_platform_line). The extras are left, and the tax the guest's document added to
 	  the total since. In house, its folio is the bill (the check-in posts the
-	  platform's payment on it)."""
+	  platform's payment on it).
+
+	`deposit_apart`: a security deposit held on the bill pays nothing of it (the
+	check-in, which shows it on its own line: it is held to be given back)."""
 	names = list({n for n in names if n})
 	if not names:
 		return {}
 	resv = {r.name: r for r in frappe.get_all(
 		"Reservation", filters={"name": ("in", names)},
 		fields=["name", "status", "amount_after_tax", "advance_paid",
-		        "check_out_date", "ota_collect", "group_booking"])}
+		        "check_out_date", "ota_collect", "group_booking", "company", "property"])}
 	folios = _guest_folio_sums(names)
 	# the rooms their group's bill pays (kamra.group_money)
-	from kamra.group_money import in_the_end
-	groups = {g: in_the_end(g) for g in {r.group_booking for r in resv.values() if r.group_booking}}
+	from kamra.group_money import LIVE as IN_GROUP_LIVE
+	from kamra.group_money import ROUNDING, Position
+	groups = {g: Position(g).in_the_end() for g in {r.group_booking for r in resv.values() if r.group_booking}}
 	by_group = {n: groups[r.group_booking] for n, r in resv.items()
-	            if groups.get(r.group_booking) and n in groups[r.group_booking].covered}
+	            if r.group_booking and n in groups[r.group_booking].covered}
 	# A guest due out has nights the night audit has not posted yet;
 	# check-out posts them before it counts what is owed, so the board does
 	# the same (and throws the postings away) rather than show a balance
 	# that check-out then refuses.
-	from kamra.folio import extras_on_bills
+	from kamra.folio import company_takes, extras_on_bills, extras_to_bill
+	from kamra.ledger import home_currency
+	from kamra.pricing import advance_digits
 	extras = extras_on_bills([n for n in folios if resv[n].status not in (
 		"Checked Out", "No Show", "Cancelled")])
+	to_bill = extras_to_bill([n for n, r in resv.items() if r.status not in (
+		"Checked In", "Checked Out", "No Show", "Cancelled")])
+	for n, x in to_bill.items():
+		extras[n] = extras.get(n, 0.0) + x
 	today = getdate(nowdate())
 	settled, unknown = set(), set()
 	for n, r in resv.items():
 		if r.status != "Checked In":
 			continue
 		folio = folios.get(n)
-		if folio and not exact and n not in by_group and r.check_out_date and getdate(r.check_out_date) > today \
+		if folio and not exact and n not in by_group and not r.company and r.check_out_date and getdate(r.check_out_date) > today \
 				and abs(flt(r.amount_after_tax) + extras.get(n, 0.0) - flt(folio.paid)) < 0.005:
 			settled.add(n)
 		else:  # one at a time: one that cannot be worked out does not spoil the rest
@@ -4893,7 +4980,12 @@ def _stay_balances(names: list, exact: bool = False) -> dict:
 				folios.update(got)
 			else:  # a row another writer held: its posted figures miss the nights still to come
 				unknown.add(n)
-	out = {}
+	if deposit_apart:
+		for d in frappe.get_all("Security Deposit", filters={
+				"reservation": ("in", list(folios) or [""]), "balance": (">", 0)}, fields=["reservation", "balance"]):
+			row = folios[d.reservation]
+			row.paid, row.due = float(row.paid) - float(d.balance), float(row.due) + float(d.balance)
+	out, split, credit = {}, {}, {}  # split, credit: group_money.paid_split and credit_split, once a group
 	for name, res in resv.items():
 		folio = folios.get(name)
 		total_booked = float(res.amount_after_tax or 0)
@@ -4905,6 +4997,10 @@ def _stay_balances(names: list, exact: bool = False) -> dict:
 		elif folio and (ended or res.status in ("Checked In", "Checked Out")):
 			m = {"total": float(folio.total), "paid": float(folio.paid),
 			     "due": float(folio.due), "has_folio": True, "source": "folio"}
+			position = by_group.get(name)
+			taken, company = _on_credit(name, folio, res.company, position, credit)
+			if taken > ROUNDING:
+				m.update(total=round(m["total"] + taken, 2), covered=taken, covered_by={"company": company})
 		elif ended:
 			m = {"total": 0.0, "paid": adv, "due": 0.0, "has_folio": False,
 			     "source": "none"}
@@ -4915,44 +5011,96 @@ def _stay_balances(names: list, exact: bool = False) -> dict:
 			from kamra.channel_payments import _platform_line
 			total = round(total_booked + extras.get(name, 0.0), 2)
 			paid = round(max(0.0, _platform_line(frappe.get_doc("Reservation", name)))
-			             + (float(folio.paid) if folio else 0.0), 2)
+			             + (float(folio.paid) if folio else adv), 2)
 			m = {"total": total, "paid": paid, "due": max(0.0, round(total - paid, 2)),
 			     "has_folio": bool(folio), "source": "ota"}
 		elif name in by_group and name in (left := by_group[name].due()):
+			# paid is money that came in (group_money.paid_split), never what someone
+			# else pays for it: `covered` is what the main room, or a company on
+			# credit, still pays for this room; `for_others`, what the main room's
+			# due holds of the others'. total = paid + covered + due, and
+			# total + for_others = paid + due for the main room.
+			position, due = by_group[name], round(left[name] + to_bill.get(name, 0.0), 2)
 			total = round(total_booked + extras.get(name, 0.0), 2)
-			m = {"total": total, "paid": max(0.0, round(total - left[name], 2)), "due": left[name],
-			     "has_folio": bool(folio), "source": "group"}
-		elif folio:
-			total, paid = round(total_booked + extras.get(name, 0.0), 2), float(folio.paid)
-			m = {"total": total, "paid": paid,
-			     "due": max(0.0, round(total - paid, 2)),
-			     "has_folio": True, "source": "booking"}
+			main = name == position.main_name
+			paid = round(min(split.setdefault(position.group, position.paid_split()).get(name, 0.0),
+			                 max(0.0, total - (0.0 if main else due))), 2)
+			# the extras on the group's bill a company on credit leaves to the main room are no part of its nights
+			extra = position.asks() if main and position.on_credit else 0.0
+			covered = max(0.0, round(total - paid - due + extra, 2))
+			others = max(0.0, round(due - extra - (total - paid), 2)) + extra
+			if covered <= ROUNDING:  # a cent of its nights, each rounded: nobody pays it
+				paid, covered = round(paid + (covered if paid and not due else 0.0), 2), 0.0
+			m = {"total": total, "paid": paid, "due": due, "has_folio": bool(folio), "source": "group",
+			     "covered": covered}
+			if main:
+				m["for_others"] = others if others > ROUNDING else 0.0
+			if m["covered"] and position.on_credit:
+				m["covered_by"] = {"company": position.company}
+			elif m["covered"] and not main and position.main and position.main.status in IN_GROUP_LIVE:
+				m["covered_by"] = {"reservation": position.main_name}
 		else:
-			m = {"total": total_booked, "paid": adv,
-			     "due": max(0.0, round(total_booked - adv, 2)),
-			     "has_folio": False, "source": "booking"}
-		if name in by_group and res.status == "Checked In" and (bill := by_group[name].settles(name)):
-			# the last room of its group to leave: the group's bill is settled with it
-			m = {**m, "total": round(m["total"] + max(0.0, bill), 2), "due": round(m["due"] + bill, 2)}
+			digits = advance_digits(home_currency(res.property))  # a dinar has three
+			total, paid = round(total_booked + extras.get(name, 0.0), digits), float(folio.paid) if folio else adv
+			m = {"total": total, "paid": paid, "due": max(0.0, round(total - paid, digits)),
+			     "has_folio": bool(folio), "source": "booking"}
+			if m["due"] and (res.company or res.group_booking) and res.status not in ("Checked In", "Checked Out") \
+					and (covered := min(m["due"], company_takes(name))):
+				m.update(due=round(m["due"] - covered, 2), covered=covered, covered_by={
+					"company": res.company or groups[res.group_booking].company})
+		if res.group_booking and res.status in ("Checked In", "Checked Out"):
+			if res.status == "Checked In" and (bill := groups[res.group_booking].settles(name)):
+				# the last room of its group to leave: the group's bill is settled with it
+				m = {**m, "total": round(m["total"] + max(0.0, bill), 2), "due": round(m["due"] + bill, 2)}
+				if bill < 0 and name not in by_group:
+					m["group_over"] = -bill  # the list of what to give back tells it on its own (channel_payments._with_held)
+			elif name in by_group and (lacks := by_group[name].unpaid()) > ROUNDING:
+				m["group_owes"] = lacks  # its own bill may be paid, its group's is not: not "Paid"
 		if name in unknown:
 			m["unknown"] = True
 		out[name] = m
 	return out
 
 
+def _on_credit(name: str, folio, company: str | None, position, splits: dict) -> tuple[float, str | None]:
+	"""(what a company takes on credit of a stay in house or gone, which company):
+	its own, what is on its bill (`folio`, _guest_folio_sums); its group's
+	(`position`, when the group's bill pays its nights), its part of that bill."""
+	if (own := flt(folio.on_credit)) > 0:
+		return round(own, 2), company
+	if not position or not position.on_credit:
+		return 0.0, None
+	if position.group not in splits:
+		splits[position.group] = position.credit_split()
+	return splits[position.group].get(name, 0.0), position.company
+
+
 def _guest_folio_sums(names: list) -> dict:
-	"""Guest-folio total / paid / balance per reservation."""
+	"""Guest-folio total / paid / balance per reservation. With it goes the Company
+	folio of a stay whose company has no credit: check-out asks the guest for it
+	(ledger.company_payer_of); what that company took on credit before is neither
+	the guest's nor paid by them. `on_credit`: what a company that has credit owes on
+	its folio or, the stay ended, took with it to its account."""
 	if not names:
 		return {}
 	return {row.reservation: row for row in frappe.db.sql(
 		"""
-		SELECT reservation,
-		       COALESCE(SUM(grand_total), 0) AS total,
-		       COALESCE(SUM(payments_total), 0) AS paid,
-		       COALESCE(SUM(balance), 0) AS due
-		FROM `tabFolio`
-		WHERE reservation IN %(names)s AND folio_type = 'Guest'
-		GROUP BY reservation
+		SELECT f.reservation,
+		       COALESCE(SUM(IF(f.folio_type = 'Guest', f.grand_total, IF(c.credit_allowed, 0, f.grand_total - COALESCE(cc.amount, 0)))), 0) AS total,
+		       COALESCE(SUM(IF(f.folio_type = 'Guest', f.payments_total, IF(c.credit_allowed, 0, f.payments_total - COALESCE(cc.amount, 0)))), 0) AS paid,
+		       COALESCE(SUM(IF(f.folio_type = 'Guest' OR IFNULL(c.credit_allowed, 0) = 0, f.balance, 0)), 0) AS due,
+		       GREATEST(0, COALESCE(SUM(IF(f.folio_type = 'Company' AND c.credit_allowed, f.balance + COALESCE(cc.amount, 0), 0)), 0)) AS on_credit
+		FROM `tabFolio` f
+		JOIN `tabReservation` r ON r.name = f.reservation
+		LEFT JOIN `tabCorporate Account` c ON c.name = r.company
+		LEFT JOIN (SELECT p.parent, SUM(p.amount) AS amount FROM `tabFolio Payment` p
+		           JOIN `tabFolio` pf ON pf.name = p.parent AND p.parenttype = 'Folio'
+		           WHERE p.mode = 'Company Credit' AND pf.folio_type = 'Company' AND pf.reservation IN %(names)s
+		           GROUP BY p.parent) cc ON cc.parent = f.name
+		WHERE f.reservation IN %(names)s
+		  AND f.folio_type IN ('Guest', 'Company')
+		GROUP BY f.reservation
+		HAVING SUM(f.folio_type = 'Guest') > 0
 		""",
 		{"names": list(names)}, as_dict=True,
 	)}
@@ -5046,26 +5194,34 @@ def _checkout_projection(names: list, docs: dict | None = None) -> dict:
 			frappe.log_error(title="Kamra: check-out balance projection", message=note)
 
 
-def _stay_balance(reservation: str) -> dict:
+def _stay_balance(reservation: str, deposit_apart: bool = False) -> dict:
 	"""_stay_balances for one booking, to the cent."""
-	return _stay_balances([reservation], exact=True).get(reservation) or {
+	return _stay_balances([reservation], exact=True, deposit_apart=deposit_apart).get(reservation) or {
 		"total": 0.0, "paid": 0.0, "due": 0.0, "has_folio": False,
 		"source": "none"}
 
 
 def stay_account(reservation: str) -> dict | None:
 	"""{"total", "paid", "due"} of a booking now, extras included
-	(_stay_balances). In house: the bill as it will stand at check-out, with the
-	nights still to be posted. None when that cannot be worked out."""
-	if frappe.db.get_value("Reservation", reservation, "status") == "Checked In":
+	(_stay_balances), and `covered` when its group's main room, or a company on
+	credit (its group's or its own), still pays part of it: then it is not paid in full. In house: the
+	bill as it will stand at check-out, with the nights still to be posted. None
+	when that cannot be worked out."""
+	res = frappe.db.get_value("Reservation", reservation, ["status", "company", "group_booking"], as_dict=True)
+	if res and res.status == "Checked In":
 		row = _checkout_projection([reservation]).get(reservation)
 		if not row:
 			return None
-		total, paid, due = flt(row.total), flt(row.paid), flt(row.due)
+		from kamra.group_money import Position
+		position = Position(res.group_booking).in_the_end() if res.group_booking else None
+		covered = _on_credit(reservation, row, res.company, position, {})[0]
+		total, paid, due = flt(row.total) + covered, flt(row.paid), flt(row.due)
 	else:
 		money = _stay_balance(reservation)
 		total, paid, due = flt(money["total"]), flt(money["paid"]), flt(money["due"])
-	return {"total": round(total, 2), "paid": round(paid, 2), "due": round(max(0.0, due), 2)}
+		covered = flt(money.get("covered"))
+	return {"total": round(total, 2), "paid": round(paid, 2), "due": round(max(0.0, due), 2),
+	        **({"covered": round(covered, 2)} if covered else {})}
 
 
 def stay_due(reservation: str) -> float | None:
@@ -5147,6 +5303,9 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 		# a bill that could not be worked out now shows no figure rather than one that is not
 		r["paid_total"] = None if m.get("unknown") else m.get("paid", 0.0)
 		r["balance_due"] = None if m.get("unknown") else m.get("due", 0.0)
+		r["covered"] = m.get("covered", 0.0)  # still to pay by its group's main room or company: not "Paid"
+		r["covered_by"] = m.get("covered_by")
+		r["group_owes"] = m.get("group_owes", 0.0)  # in house, what its group still owes: not "Paid" either
 	rooms = frappe.get_all(
 		"Room",
 		filters=room_filters,
@@ -5213,7 +5372,7 @@ def find_reservations(property: str, query: str | None = None,
 		filters=filters,
 		or_filters=or_filters,
 		fields=[
-			"name", "guest", "guest_name", "room", "room_type", "status",
+			"name", "guest", "guest_name", "room", "room.room_number as room_number", "room_type", "status",
 			"check_in_date", "check_out_date", "nights", "adults", "children",
 			"amount_after_tax", "advance_paid",
 		],
@@ -5284,7 +5443,8 @@ def add_stay_instruction(reservation: str, department: str, instruction: str):
 		frappe.throw(_("Reservation {0} not found.").format(reservation),
 		             frappe.DoesNotExistError)
 	if res.status in ("Cancelled", "Checked Out", "No Show"):
-		frappe.throw(_("This stay is {0} - no new instructions.").format(res.status))
+		frappe.throw(_("This stay is {0} - no new instructions.").format(
+			_(res.status, context="reservation status").lower()))
 	idx = (frappe.db.sql(
 		"""SELECT MAX(idx) FROM `tabStay Instruction`
 		WHERE parent=%s AND parenttype='Reservation' AND parentfield='instructions'""",
@@ -5457,6 +5617,9 @@ def reservation_detail(reservation: str):
 		# money on its group's bill: while there is any, it does not lapse
 		"group_paid": money_on_bill(res.get("group_booking"))
 		if res.status in UNSECURED_STATUSES else 0.0,
+		# and on its own bills (reservation_state._keep_paid_hold reads the two): a
+		# group's room shows as paid what its main room holds, which does not keep it
+		"paid_on_bills": _paid_on_bills(res.name) if res.status in UNSECURED_STATUSES else 0.0,
 		# the scan itself is never in this payload - id_document is only the
 		# private path, fetched separately through id_document_image so one
 		# role gate governs who ever sees the picture
@@ -5750,7 +5913,7 @@ def check_in(reservation: str, room: str | None = None,
 				frappe.throw(_("This booking has a fixed price, so the extra night(s) "
 				               "can't be priced here. Book them as a separate stay, or "
 				               "have the price changed first."))
-			_require_price_confirmation(preview, confirm_price)
+			_require_price_confirmation(preview, confirm_price, doc.property)
 		assert_ready(doc, room=room)
 	if invoice_currency:
 		from kamra.localization import pack_for, set_invoice_currency
@@ -5862,13 +6025,14 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 	# a same-day check-out is a day-use walk-in (hourly), never the past
 	if str(check_out_date) < check_in_date:
 		frappe.throw(_("Check-out must be today (day use) or later ({0}).")
-		             .format(check_in_date))
+		             .format(formatdate(check_in_date, "dd/MM/yyyy")))
 
 	r = frappe.db.get_value("Room", room, ["property", "room_type"],
 	                        as_dict=True)
 	if not r or r.property != property or r.room_type != room_type:
+		from kamra.notifications import room_no, room_type_name
 		frappe.throw(_("Room {0} is not a {1} room here.").format(
-			room, room_type))
+			room_no(room), room_type_name(room_type)))
 
 	# Money guards first, so a locked till refuses before anything is booked
 	# rather than after the guest already holds a key.
@@ -5940,6 +6104,10 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 			   if booked.get("credit_warning") else {}),
 		}
 
+	if amount:
+		# as record_advance above: never again what the platform already collects (HR-496)
+		from kamra.channel_payments import refuse_platform_money
+		refuse_platform_money(reservation, amount)
 	check_in(reservation, room)
 	folio = frappe.db.get_value("Folio", folio_filter)
 
@@ -6375,23 +6543,21 @@ def _assert_settled(doc, credit_override_reason: str | None = None) -> list[dict
 		return []
 	from kamra.checkout import settlement_position
 	from kamra.folio import post_remaining_nights
-	from kamra.localization import pack_for
+	from kamra.localization import money_text
 
 	post_remaining_nights(doc)
-	symbol = pack_for(doc.property).locale(
-		frappe.get_cached_doc("Property", doc.property)).get("currency_symbol", "")
 	# the one judgement of what is owed either way, shared with the desk's
 	# check-out sheet (checkout_context)
 	position = settlement_position(doc.name)
 	owed, refund = position["owed"], position["refund_due"]
 	to_city_ledger = [(f, c) for f, c, _b in position["to_city_ledger"]]
 	if owed:
-		frappe.throw(_("Cannot check out: {0}{1:,.2f} is still owed. Collect payment "
-		               "or transfer it to the city ledger before departure.").format(symbol, owed),
+		frappe.throw(_("Cannot check out: {0} is still owed. Collect payment "
+		               "or transfer it to the city ledger before departure.").format(money_text(doc.property, owed)),
 		             title=_("Settle before check-out"))
 	if refund:
-		frappe.throw(_("Cannot check out: the guest is owed {0}{1:,.2f}. Issue the "
-		               "refund before departure.").format(symbol, refund),
+		frappe.throw(_("Cannot check out: the guest is owed {0}. Issue the "
+		               "refund before departure.").format(money_text(doc.property, refund)),
 		             title=_("Settle before check-out"))
 	# nothing moves until the guest's side is settled - and the company's
 	# credit is checked once for everything the stay bills to it
@@ -6646,7 +6812,8 @@ def delete_reservation(reservation: str):
 	log_action("delete_reservation", "Reservation", res.name, res.property,
 	           rationale=f"{res.name} ({res.status}) deleted")
 	# every link was settled above; without force the action log would hold it
-	frappe.delete_doc("Reservation", res.name, ignore_permissions=True, force=True)
+	from kamra.kamra.doctype.reservation.reservation import delete_for_good
+	delete_for_good(res.name)
 	return {"ok": True, "deleted": res.name}
 
 
@@ -6891,15 +7058,17 @@ _ATTENDANT_STATUSES = {"Clean", "Dirty"}
 
 
 def _offline_conflict(what: str, expected: str | None, current: str | None,
-                      wanted: str) -> None:
+                      wanted: str, context: str) -> None:
 	"""A change made offline carries the status it was made from. Someone
 	else changed it meanwhile (and not already to the same thing): refuse,
-	so the later change on the server is never overwritten."""
+	so the later change on the server is never overwritten. `context` is the
+	translation context of the status ("room status", "task status")."""
 	if expected is None or (current or "") == expected or current == wanted:
 		return
 	frappe.throw(_("{0} is {1} now (it was {2} when you changed it offline), so "
 	               "your change to {3} was not applied.").format(
-		what, _(current or "-"), _(expected or "-"), _(wanted)))
+		what, _(current or "-", context=context), _(expected or "-", context=context),
+		_(wanted, context=context)))
 
 
 def _is_room_supervisor() -> bool:
@@ -6919,7 +7088,7 @@ def set_housekeeping_status(room: str, status: str, expected: str | None = None)
 	allowed = {"Clean", "Dirty", "Inspected", "Ready", "Out of Order"}
 	if status not in allowed:
 		frappe.throw(f"Invalid status. Use one of {sorted(allowed)}")
-	r = frappe.db.get_value("Room", room, ["property", "housekeeping_status"],
+	r = frappe.db.get_value("Room", room, ["property", "housekeeping_status", "room_number"],
 	                        as_dict=True)
 	if not r:
 		frappe.throw(_("Room {0} not found.").format(room), frappe.DoesNotExistError)
@@ -6928,9 +7097,11 @@ def set_housekeeping_status(room: str, status: str, expected: str | None = None)
 	frappe.has_permission("Room", "write", doc=room, throw=True)
 	if status not in _ATTENDANT_STATUSES and not _is_room_supervisor():
 		frappe.throw(
-			_("Only a housekeeping supervisor can set a room to {0}.").format(status),
+			_("Only a housekeeping supervisor can set a room to {0}.").format(
+				_(status, context="room status")),
 			frappe.PermissionError)
-	_offline_conflict(_("Room {0}").format(room), expected, r.housekeeping_status, status)
+	_offline_conflict(_("Room {0}").format(r.room_number or room), expected, r.housekeeping_status, status,
+	                  "room status")
 	if status == r.housekeeping_status:
 		return {"ok": True, "room": room, "status": status}
 	frappe.db.set_value("Room", room, "housekeeping_status", status)
@@ -7632,7 +7803,7 @@ def move_reservation(reservation: str, new_room: str,
 	old_amount = float(doc.amount_after_tax or 0)
 	new_type = frappe.db.get_value("Room", new_room, "room_type")
 	_require_price_confirmation(
-		_move_price(doc, new_type, rate_mode, agreed_rate), confirm_price)
+		_move_price(doc, new_type, rate_mode, agreed_rate), confirm_price, doc.property)
 	doc.room = new_room
 	if rate_mode == "source":
 		# keep what the guest pays: re-key the lock so the save keeps the rates
@@ -8147,8 +8318,7 @@ def _paid_before_arrival(res) -> float:
 	"""What the guest has paid on a booking that has not checked in. Read with
 	the booking locked, advance_paid holds a payment posted while this request
 	waited for the lock; the folio, read from its snapshot, may not."""
-	paid, _balance = _stay_balance_after(res, {"new_amount": 0.0})
-	return round(max(paid, flt(res.get("advance_paid"))), 2)
+	return round(max(_paid_on_stay(res), flt(res.get("advance_paid"))), 2)
 
 
 def _check_stay_total(res, total) -> Decimal:
@@ -8219,7 +8389,8 @@ def stay_total_preview(reservation: str, total=None) -> dict:
 	before_tax = flt(res.amount_before_tax) or new - flt(res.tax_amount)
 	return {
 		"current_amount": current, "new_amount": new, "difference": round(new - current, 2),
-		"needs_confirmation": changes, "paid": paid, "new_balance": round(new - paid, 2),
+		"needs_confirmation": changes, "paid": paid,
+		"new_balance": _stay_balance_after(res, {"new_amount": new})[1],
 		"amount_before_tax": round(before_tax, 2), "tax_amount": round(flt(res.tax_amount), 2),
 		"nights": [{"date": n["date"], "rate": n["rate"], "tax_rate": n["gst_rate"]} for n in nights],
 		"links": _open_stay_links(res.name),
@@ -8348,6 +8519,12 @@ def _require_shown_total(property: str, preview: dict, expected_total) -> None:
 			exc=PriceConfirmationRequired, title=_("Confirm the new price"))
 
 
+def _paid_on_stay(res, folio=None) -> float:
+	"""What the guest has paid on their own bill, or ahead while there is none."""
+	folio = folio or _guest_folio_sums([res.name]).get(res.name)
+	return float(folio.paid) if folio else float(res.get("advance_paid") or 0)
+
+
 def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 	"""What the guest has paid on a stay, and what they will still owe once its
 	new prices are saved (below zero: in credit).
@@ -8356,13 +8533,19 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 	folio as it will stand at check-out at the new prices: the extras already on
 	it are in, so is any credit the save posts for a billed night, and nights
 	billed to a company or group folio are not. The remaining nights are posted
-	inside a savepoint that is rolled back (None when that fails). Before arrival the booking total is the bill: the new total less the
-	folio's payments, else the advance. `res` carries the new prices and is
+	inside a savepoint that is rolled back (None when that fails). Before arrival it
+	is what the booking's page will say with the new total (_stay_balance): not what a
+	company on credit, or whoever else, pays of it. `res` carries the new prices and is
 	changed in memory only."""
 	folio = _guest_folio_sums([res.name]).get(res.name)
-	paid = float(folio.paid) if folio else float(res.get("advance_paid") or 0)
+	paid = _paid_on_stay(res, folio)
 	if not (folio and res.status == "Checked In"):
-		return round(paid, 2), round(preview["new_amount"] - paid, 2)
+		from kamra.checkout import _NoTrace
+		with _NoTrace("kamra_new_total"):
+			frappe.db.set_value("Reservation", res.name, "amount_after_tax", preview["new_amount"], update_modified=False)
+			m = _stay_balance(res.name)
+		over = min(0.0, flt(m["total"]) - flt(m["paid"]) - flt(m.get("covered")))
+		return round(paid, 2), round(flt(m["due"]) or over, 2)
 	if preview["reprices"]:  # put the nights the save would lock on the doc
 		q = res.requote()
 		rows = res.quote_night_rows(q)
@@ -8516,13 +8699,14 @@ def _charged_nights_summary(hold: dict) -> dict:
 	}
 
 
-def _require_price_confirmation(preview: dict, confirm_price) -> None:
+def _require_price_confirmation(preview: dict, confirm_price, property: str | None = None) -> None:
 	if preview["needs_confirmation"] and not cint(confirm_price):
+		from kamra.localization import money_text
 		frappe.throw(
 			_("This change re-prices the stay from {0} to {1}. Show the guest "
 			  "the new price, then confirm it (confirm_price=1).").format(
-				f"{preview['current_amount']:,.2f}",
-				f"{preview['new_amount']:,.2f}"),
+				money_text(property, preview["current_amount"]),
+				money_text(property, preview["new_amount"])),
 			exc=PriceConfirmationRequired, title=_("Confirm the new price"))
 
 
@@ -8670,7 +8854,7 @@ def _amend_dates(doc, check_in_date: str, check_out_date: str,
 	_keep_booked_nights(doc, check_in_date, check_out_date)
 	_require_price_confirmation(
 		_reprice_preview(doc, check_in_date=check_in_date,
-		                 check_out_date=check_out_date), confirm_price)
+		                 check_out_date=check_out_date), confirm_price, doc.property)
 	doc.save(ignore_permissions=True)
 	# nights billed ahead (Advance bill, or tonight's by the audit) the stay no
 	# longer has: they are not slept, and an early departure's charge stands for
@@ -8832,6 +9016,7 @@ def booking_options(property: str):
 	"""Everything the booking form needs to render its dropdowns."""
 	from kamra.business_date import hotel_today
 	from kamra.channel_manager import channel_commission_pcts
+	from kamra.channel_payments import PLATFORM_ALWAYS
 	return {
 		"today": hotel_today(property, nowdate()),  # the first night on sale
 		"room_types": frappe.get_all(
@@ -8868,6 +9053,8 @@ def booking_options(property: str):
 		),
 		"property": _booking_property_policy(property),
 		"ota_channels": _ota_channels(property),
+		# the sites that take the guest's money themselves: at the desk only the rest is owed
+		"platform_collects": list(PLATFORM_ALWAYS),
 		"ota_commission": channel_commission_pcts(),
 		# who may type a night's price on the booking screen (night_prices)
 		"can_set_rate": _can_set_rate(),
@@ -10217,7 +10404,7 @@ def create_group_with_rooming_list(property: str, group_name: str,
 	from kamra.business_date import hotel_today
 	if getdate(check_in_date) < getdate(hotel_today(property, nowdate())):
 		frappe.throw(_("Check-in {0} has already passed. Pick today or a later date.")
-		             .format(check_in_date))
+		             .format(formatdate(check_in_date, "dd/MM/yyyy")))
 	if getdate(check_out_date) <= getdate(check_in_date):
 		frappe.throw(_("Departure must be after arrival."))
 	if master_pays and master_pays not in COMPANY_BILLING_DEFAULTS:
@@ -10811,11 +10998,36 @@ def group_quotation(group_booking: str):
 	}
 
 
+def _on_company_credit(folios: list) -> dict:
+	"""Of these bills: `taken`, the payments that are only a transfer to a
+	company's account; `cleared`, what the companies have paid of them since;
+	`owed`, what each still owes: [{"company", "amount"}]."""
+	args = {"f": folios or [""]}
+	taken = flt(frappe.db.sql(
+		"""SELECT SUM(amount) FROM `tabFolio Payment`
+		   WHERE parenttype = 'Folio' AND parent IN %(f)s AND mode = 'Company Credit'""", args)[0][0])
+	billed = frappe.db.sql(
+		"""SELECT a.company, SUM(c.debit - c.credit) FROM `tabCity Ledger Entry` c
+		   JOIN `tabCity Ledger Account` a ON a.name = c.account
+		   WHERE c.folio IN %(f)s AND c.kind != 'Payment' GROUP BY a.company ORDER BY a.company""", args)
+	# a company's payment is applied to each bill on that bill's ledger (ledger.city_ledger_open_folios)
+	cleared = dict(frappe.db.sql(
+		"""SELECT a.company, SUM(e.credit - e.debit) FROM `tabFolio Ledger Entry` e
+		   JOIN `tabCity Ledger Entry` c ON c.name = e.source_name
+		   JOIN `tabCity Ledger Account` a ON a.name = c.account
+		   WHERE e.source_doctype = 'City Ledger Entry' AND e.folio IN %(f)s GROUP BY a.company""", args))
+	owed = [{"company": company, "amount": round(flt(amount) - flt(cleared.get(company)), 2)}
+	        for company, amount in billed]
+	return {"taken": taken, "cleared": sum(flt(x) for x in cleared.values()),
+	        "owed": [r for r in owed if r["amount"] >= 0.01]}
+
+
 def _group_money(gb, prices: dict, rooming: list) -> dict:
 	"""The group's room money: what the block is worth, what the named
 	rooms are booked at, the advance on the group bill, everything paid so
-	far on the group's bills, and what is still to pay - the open balances
-	on those bills, plus the booked room nights not charged yet."""
+	far on the group's bills (`on_credit` apart: what was sent to a company's
+	account), and what is still to pay - the open balances on those bills,
+	plus the booked room nights not charged yet."""
 	live = [r for r in rooming if r.status in ("Confirmed", "Pending Payment", "Checked In", "Checked Out")]
 	booked = sum(flt(r.amount_after_tax) for r in live)
 	group_folios = frappe.get_all(
@@ -10836,9 +11048,11 @@ def _group_money(gb, prices: dict, rooming: list) -> dict:
 		"""SELECT COALESCE(SUM(amount), 0) FROM `tabFolio Payment`
 		   WHERE parent IN %(f)s AND payment_kind = 'Advance'""",
 		{"f": [f.name for f in group_folios] or [""]})[0][0])
-	paid = sum(flt(f.payments_total) for f in group_folios + member_folios)
+	# what a bill sent to a company's account holds as paid is owed until the company pays it
+	credit = _on_company_credit(folios)
+	paid = sum(flt(f.payments_total) for f in group_folios + member_folios) - credit["taken"] + credit["cleared"]
 	return {"block_value": prices["total"], "booked": round(booked, 2),
-	        "deposits": round(deposits, 2), "paid": round(paid, 2),
+	        "deposits": round(deposits, 2), "paid": round(paid, 2), "on_credit": credit["owed"],
 	        "deposit_due": flt(gb.get("deposit_due")),
 	        "due": round(max(0.0, open_balances + max(0.0, booked - posted)), 2)}
 
@@ -10958,6 +11172,7 @@ def group_detail(group_booking: str):
 			"master_reservation": gb.get("master_reservation"),
 			"master_pays": gb.get("master_pays"),
 			"bill_pays_rooms": pays_rooms(gb.name),
+			**_what_the_company_pays(gb.company, gb.property),
 			"in_house": sum(1 for r in rooming if r.status == "Checked In"),
 			"check_in_date": str(gb.check_in_date),
 			"check_out_date": str(gb.check_out_date),
@@ -10980,6 +11195,8 @@ def group_detail(group_booking: str):
 		"master_folio": master,
 		"master_folio_status": bill.status if bill else None,
 		"master_folio_balance": round(flt(bill.balance), 2) if bill else 0,
+		# what its company takes of it on credit: the rest is collected first (settle_group_bill)
+		"master_folio_company_part": _company_part_of_bill(master),
 	}
 
 
@@ -11217,13 +11434,14 @@ def group_amend_dates(group_booking: str, check_in_date: str,
 	gb.save(ignore_permissions=True)
 	if gb.status == "Confirmed" and not gb.get("released_on") \
 			and effective_cutoff(gb.cutoff_date, new_ci) >= getdate(nowdate()):
+		from kamra.notifications import room_type_name
 		short = []
 		for b in gb.blocks:
 			held = _unpicked(gb.name, b.room_type)
 			free = free_to_sell(gb.property, b.room_type, str(new_ci), str(new_co),
 			                    for_group=gb.name) if held else 0
 			if held > free:
-				short.append(_("{0}: {1} kept, {2} free").format(b.room_type, held, free))
+				short.append(_("{0}: {1} kept, {2} free").format(room_type_name(b.room_type), held, free))
 		if short:
 			frappe.db.rollback(save_point=sp)
 			frappe.clear_messages()

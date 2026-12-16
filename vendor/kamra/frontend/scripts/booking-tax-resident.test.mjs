@@ -81,7 +81,8 @@ after(async () => {
 
 const OPTIONS = {
   room_types: [{ name: "RT-1", room_type_name: "Doble", base_price: 160, adults_capacity: 2, children_capacity: 0 }],
-  meal_plans: [], rate_plans: [], companies: [], travel_agents: [], ota_channels: [], ota_commission: {},
+  meal_plans: [], rate_plans: [], companies: [], travel_agents: [], ota_channels: ["Airbnb", "Booking.com"], ota_commission: {},
+  platform_collects: ["Airbnb"],
   can_set_rate: false, experiences: [],
   property: {
     sell_message: null, offer_day_use: 0, free_cancel_days: 7, cancellation_fee: "Full Stay",
@@ -92,18 +93,23 @@ const OPTIONS = {
 
 /** 7 nights at 160, plus the 10% of a guest with a document from here; what the bill charges an
  *  add-on at, the stay's rate, once the document is known (kamra_uy residence.quote_for). */
-function quote(asked) {
-  const tax = asked.tax_resident === "1" ? 112 : 0
+function quote(asked, { nights, rate, own = {} } = { nights: 7, rate: 160 }) {
+  const room = nights * rate
+  const tax = asked.tax_resident === "1" ? room / 10 : 0
   return {
-    nights: 7, nightly: [{ date: ARRIVAL, rate: 160 }], room_total: 1120, meal_total: 0, discount: 0,
-    amount_before_tax: 1120, tax_percent: tax ? 10 : 0, tax_amount: tax, amount_after_tax: 1120 + tax,
+    nights, nightly: Array.from({ length: nights }, () => ({ date: ARRIVAL, rate, gst_rate: tax ? 10 : 0 })),
+    room_total: room, meal_total: 0, discount: 0,
+    amount_before_tax: room, tax_percent: tax ? 10 : 0, tax_amount: tax, amount_after_tax: room + tax, residence_tax: tax,
+    advance: { percent: 100, amount: room + tax },
+    ...own,
     ...(asked.tax_resident ? { account_tax_rate: tax ? 10 : 0 } : {}),
   }
 }
 
 class Server {
-  constructor(asks, experiences = []) {
+  constructor(asks, experiences = [], options = {}) {
     this.asks = asks
+    this.options = options
     this.experiences = experiences
     this.created = []
     this.unknown = []
@@ -138,13 +144,13 @@ class Server {
           default_nationality: "Uruguayan", ...(this.asks ? { asks_residence: true, residence_basis: "document" } : {}),
         })
       case "kamra.api.booking_options":
-        return reply({ ...OPTIONS, experiences: this.experiences })
+        return reply({ ...OPTIONS, ...this.options, experiences: this.experiences })
       case "kamra.api.rooms_to_sell":
         return reply({ "RT-1": { free: 5, without_room: false } })
       case "kamra.api.guest_search":
         return reply(this.hits.filter((h) => h.full_name.startsWith(sent().q ?? sent().query ?? "")))
       case "kamra.api.get_quote":
-        return reply(quote(sent()))
+        return reply(quote(sent(), this.priced))
       case "kamra.api.available_rooms":
         return reply([{ name: "R-101", room_number: "101", housekeeping_status: "Clean" }])
       case WALK_IN:
@@ -171,8 +177,8 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened({ asks = true, experiences = [] } = {}) {
-  const server = new Server(asks, experiences)
+async function opened({ asks = true, experiences = [], options = {} } = {}) {
+  const server = new Server(asks, experiences, options)
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -258,6 +264,145 @@ describe("The guest's document goes from the quote to the booking", () => {
     const [sent] = page.server.created
     assert.deepEqual([sent.method, sent.tax_resident, sent.payment_amount, sent.nationality], [WALK_IN, "1", 1232, undefined])
   })
+
+  // HR-500: the site already collected the stay; the server refuses to take it again
+  for (const [site, name, due] of [["Airbnb", "Document from Uruguay", 112], ["Airbnb", "Foreign document", 0],
+    ["Booking.com", "Document from Uruguay", 1232]]) {
+    test(`a walk-in from ${site}, "${name}": proposes to collect ${due}`, async () => {
+      const page = await opened()
+      // the form asks for the site on a new booking and keeps it when it turns into a walk-in
+      await page.locator("select", { has: page.locator(`option[value="${site}"]`) }).selectOption(site)
+      await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+      await pickDocument(page, name)
+      const amount = page.getByRole("spinbutton", { name: /Amount collected/ })
+      await page.waitForFunction(([el, want]) => Number(el.value) === want, [await amount.elementHandle(), due])
+      const go = page.getByRole("button", { name: /continue to check-in/i })
+      await go.and(page.locator(":enabled")).click()
+      for (let i = 0; i < 20 && !page.server.created.length; i++) await page.waitForTimeout(50)
+      assert.deepEqual([page.server.created[0].booked_via, page.server.created[0].payment_amount], [site, due])
+    })
+  }
+
+  // 45j: the site has the money: nothing is required now, by the rate nor by what the site sold it for
+  for (const [site, sold, rooms] of [["Airbnb", "", 1], ["Airbnb", "1500", 1], ["Airbnb", "", 2], ["Booking.com", "", 1]]) {
+    test(`a booking from ${site}, ${rooms} room(s), sold for "${sold}": says what is required now only if the hotel collects`, async () => {
+      const page = await opened()
+      await page.locator("select", { has: page.locator(`option[value="${site}"]`) }).selectOption(site)
+      if (sold) await page.getByPlaceholder("Rate card price").fill(sold)
+      for (let i = 1; i < rooms; i++) await page.getByRole("button", { name: "Add another room" }).click()
+      await pickDocument(page, "Document from Uruguay")
+      await page.waitForFunction(() => /sold it for/.test(document.querySelector("aside")?.innerText ?? ""))
+      const said = await page.locator("aside").innerText()
+      if (site === "Airbnb") assert.doesNotMatch(said, /Deposit expected now|Advance US\$/)
+      else assert.match(said, /Deposit expected now: US\$1,232/)
+    })
+  }
+
+  // L45F-B12: the hotel asks 110 for the night and the site sold it for 200: [room, tax, total], what is
+  // said to be required now and what is proposed to collect
+  for (const [site, name, sums, required, due] of [
+    ["Airbnb", "Document from Uruguay", [200, 20, 220], null, 20],
+    ["Airbnb", "Foreign document", [200, 0, 200], null, 0],
+    ["Booking.com", "Document from Uruguay", [200, 20, 220], 220, 220]]) {
+    test(`a walk-in ${site} sold for 200, "${name}": the quote adds up to ${sums[2]}`, async () => {
+      const page = await opened()
+      page.server.priced = { nights: 1, rate: 110 }
+      await page.locator("select", { has: page.locator(`option[value="${site}"]`) }).selectOption(site)
+      await page.getByPlaceholder("Rate card price").fill("200")
+      await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+      await pickDocument(page, name)
+      const amount = page.getByRole("spinbutton", { name: /Amount collected/ })
+      await page.waitForFunction(([el, want]) => Number(el.value) === want &&
+        /1 night(?!s)/.test(document.querySelector("aside")?.innerText ?? ""), [await amount.elementHandle(), due])
+      const said = (await page.locator("aside").innerText()).replace(/\s+/g, " ")
+      const money = (text) => [...text.matchAll(/US\$([\d.,]+\d)/g)].map((m) => Number(m[1].replaceAll(",", "")))
+      assert.deepEqual(money(said).slice(0, 3), sums, said)
+      assert.equal(money(/Deposit expected now.*/.exec(said)?.[0] ?? "")[0] ?? null, required, said)
+    })
+  }
+
+  // the server saves a site's booking at what it sold it for plus the tax of a guest who lives here, that of
+  // the agreed extra guests included; their charge, the pets and the cleaning go on the hotel's bill: 3
+  // nights sold for 200. [room, tax, total], required now, proposed to collect, and what the bill adds
+  const GUEST = { over_capacity_total: 90 }
+  const FEES = { pet_charge: 12, cleaning_fee: 15 }
+  for (const [site, name, own, sums, required, due, bill] of [
+    ["Airbnb", "Document from Uruguay", GUEST, [200, 29, 229], null, 29, "extra guests US$90.00"],
+    ["Airbnb", "Foreign document", GUEST, [200, 0, 200], null, 0, "extra guests US$90.00"],
+    ["Booking.com", "Document from Uruguay", GUEST, [200, 29, 229], 229, 229, "extra guests US$90.00"],
+    ["Booking.com", "Foreign document", GUEST, [200, 0, 200], 200, 200, "extra guests US$90.00"],
+    ["Airbnb", "Document from Uruguay", FEES, [200, 20, 220], null, 20, "pets US$13.20 and cleaning US$16.50"],
+    ["Booking.com", "Foreign document", FEES, [200, 0, 200], 200, 200, "pets US$12.00 and cleaning US$15.00"],
+    ["Airbnb", "Document from Uruguay", { meal_total: 30 }, [200, 20, 220], null, 20, null]]) {
+    test(`a walk-in ${site} sold for 200, "${name}", and ${Object.keys(own)}: ${sums.join(" ")}, then ${bill}`, async () => {
+      const page = await opened()
+      page.server.priced = { nights: 3, rate: 110, own }
+      await page.locator("select", { has: page.locator(`option[value="${site}"]`) }).selectOption(site)
+      await page.getByPlaceholder("Rate card price").fill("200")
+      await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+      const requoted = page.waitForResponse((r) =>
+        r.url().endsWith("/kamra.api.get_quote") && !!r.request().postDataJSON().tax_resident)
+      await pickDocument(page, name)
+      await requoted
+      await page.waitForTimeout(100)
+      const said = (await page.locator("aside").innerText()).replace(/\s+/g, " ")
+      const money = (text) => [...text.matchAll(/US\$([\d.,]+\d)/g)].map((m) => Number(m[1].replaceAll(",", "")))
+      assert.deepEqual(money(said).slice(0, sums.length), sums, said)
+      assert.equal(money(/Deposit expected now.*/.exec(said)?.[0] ?? "")[0] ?? null, required, said)
+      assert.equal(/The hotel's bill also charges: (.*?)\.(?= |$)/.exec(said)?.[1] ?? null, bill, said)
+      assert.equal(Number(await page.getByRole("spinbutton", { name: /Amount collected/ }).inputValue()), due)
+    })
+  }
+
+  // create_group_booking keeps neither the extra guests nor the pets
+  for (const site of ["", "Booking.com"]) {
+    test(`a second room, sold by "${site || "the hotel"}": extra guests and pets leave the quote and come back without it`, async () => {
+      const page = await opened({ options: {
+        room_types: [{ ...OPTIONS.room_types[0], max_extra_beds: 1 }],
+        property: { ...OPTIONS.property, pets_allowed: 1, pet_charge: 12 },
+      } })
+      const asked = []
+      page.on("request", (r) => r.url().endsWith("/kamra.api.get_quote") && asked.push(r.postDataJSON()))
+      const last = async (n) => {
+        for (let i = 0; i < 60 && asked.length < n; i++) await page.waitForTimeout(50)
+        await page.waitForTimeout(400)
+        return asked.splice(0)
+      }
+      const party = (q) => [q.over_capacity_charge ?? 0, q.pets ?? 0]
+      if (site) {
+        await page.locator("select", { has: page.locator(`option[value="${site}"]`) }).selectOption(site)
+        await page.getByPlaceholder("Rate card price").fill("200")
+      }
+      await page.getByLabel("Pets").fill("1")
+      const beds = page.locator("label", { hasText: /^Extra guests/ }).locator("input")
+      await beds.fill("1")
+      await beds.blur()
+      await page.getByPlaceholder("What you agreed for them").fill("30")
+      assert.deepEqual(party((await last(1)).at(-1)), [30, 1])
+
+      // no reason was written: with one room it cannot be booked, and with two there is nothing to explain
+      const confirm = page.getByRole("button", { name: "Confirm booking" })
+      assert.equal(await confirm.isDisabled(), true)
+      await page.getByRole("button", { name: "Add another room" }).click()
+      const two = await last(2)
+      assert.ok(two.length >= 2)
+      assert.deepEqual(two.map(party), two.map(() => [0, 0]))
+      assert.deepEqual([await page.getByLabel("Pets").count(), await beds.count()], [0, 0])
+      await page.getByText("With several rooms, pets are added later, on each room's card.").waitFor()
+      assert.equal(await confirm.isDisabled(), false)
+
+      await page.getByRole("button", { name: "Remove room" }).click()
+      assert.deepEqual(party((await last(1)).at(-1)), [30, 1])
+      assert.deepEqual([await page.getByLabel("Pets").inputValue(), await beds.inputValue()], ["1", "1"])
+      assert.equal(await page.getByText("With several rooms, pets").count(), 0)
+      await page.getByRole("button", { name: "Add another room" }).click()
+      await last(2)
+      await pickDocument(page, "Foreign document")
+      const sent = await book(page)
+      assert.equal(sent.method, CREATE_GROUP)
+      assert.doesNotMatch(JSON.stringify(sent), /pets|over_capacity/)
+    })
+  }
 
   test("where nobody asks, nothing is sent", async () => {
     const page = await opened({ asks: false })

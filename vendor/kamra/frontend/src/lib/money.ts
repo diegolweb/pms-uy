@@ -48,12 +48,13 @@ export interface Locale {
    *  the management see); lib/deskPanel.ts applies it. Absent: Kamra's menu. */
   desk_panel?: DeskPanel | null
   /** The country pack's own fields on a company (Uruguay: a travel agency's
-   *  certificate and its date), labels and hints by language code. */
+   *  certificate and its date, its tax address), labels and hints by language
+   *  code. */
   /** Kamra Agent has its AI key here; without it the menu leaves it out. */
   ai_assistant?: boolean
   company_fields?: {
     field: string
-    type: "file" | "date"
+    type: "file" | "date" | "data"
     labels: Record<string, string>
     hints: Record<string, string>
   }[]

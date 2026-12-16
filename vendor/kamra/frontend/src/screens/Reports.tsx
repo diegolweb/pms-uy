@@ -8,6 +8,7 @@ import { cur, fmtAmount } from "../lib/money"
 import { useT, serverLang, t as translate } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
 import { useAuth } from "../lib/auth"
+import { shownDate } from "../lib/shownDates"
 
 const VOID_REPORT_ROLES = ["Finance", "Hotel Admin", "System Manager", "Administrator"]
 const EDIT_ROLES = ["Finance", "Hotel Admin", "System Manager", "Administrator"]
@@ -1087,9 +1088,9 @@ function FlashPanel(props: {
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle>{ranged ? `${d.from_date} → ${d.date}` : t("Last 14 days")}</CardTitle>
+            <CardTitle>{ranged ? `${shownDate(d.from_date)} → ${shownDate(d.date)}` : t("Last 14 days")}</CardTitle>
             {todayData?.through && todayData.through !== d.date && (
-              <p className="text-xs text-zinc-500">{t("Counted up to {d}", { d: todayData.through })}</p>
+              <p className="text-xs text-zinc-500">{t("Counted up to {d}", { d: shownDate(todayData.through) })}</p>
             )}
           </CardHeader>
           <CardContent className="overflow-x-auto">
@@ -1106,7 +1107,7 @@ function FlashPanel(props: {
               <tbody className="divide-y divide-zinc-100">
                 {d.trend.map((r) => (
                   <tr key={r.date}>
-                    <td className="py-1.5 pr-3 text-zinc-500">{r.date}</td>
+                    <td className="py-1.5 pr-3 text-zinc-500">{shownDate(r.date)}</td>
                     <td className="py-1.5 pr-3 text-right">{r.occupancy_pct}</td>
                     <td className="py-1.5 pr-3 text-right">{inr(r.adr)}</td>
                     <td className="py-1.5 pr-3 text-right">{inr(r.revpar)}</td>

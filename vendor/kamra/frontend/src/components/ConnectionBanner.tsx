@@ -86,7 +86,11 @@ export default function ConnectionBanner() {
       {refused.length > 0 && (
         <div className="flex flex-wrap items-center justify-center gap-x-3 bg-rose-600 px-4 py-1.5">
           <span>{t("Not applied after the outage:")}</span>
-          {refused.map((f) => <span key={f.id}>{f.label}: {f.error}</span>)}
+          {refused.map((f) => (
+            <span key={f.id}>
+              {f.room ? t("Room {n}", { n: f.room.split("-").pop() ?? "" }) : t("Task")} → {t(String(f.params.status))}: {f.error}
+            </span>
+          ))}
           <button type="button" className="underline"
             onClick={() => { const s = store(); if (s) offline.clearFailed(s); setRefused([]) }}>
             {t("Dismiss")}

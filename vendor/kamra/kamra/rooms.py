@@ -222,6 +222,8 @@ def room_detail(room: str):
 			stay["total"] = m.get("total", 0.0)
 			stay["paid"] = m.get("paid", 0.0)
 			stay["balance_due"] = max(0.0, m.get("due", 0.0))
+			stay["group_owes"] = m.get("group_owes", 0.0)
+			stay["covered"], stay["covered_by"] = m.get("covered", 0.0), m.get("covered_by")
 	if nxt:
 		nxt["arriving_today"] = getdate(nxt.check_in_date) <= today
 		nxt["check_in_date"] = str(nxt.check_in_date)

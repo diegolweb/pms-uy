@@ -11,6 +11,9 @@ mano en el movimiento, el IVA dentro. El contrato está pinado en el kickoff de 
   (fiscal/sync.py).
 - `record_manual(uy_cfe, serie, number, issued_at)` (RES la factura de un movimiento de reserva; ADMIN la de un manual y
   las notas): el puente sin Gsoft (D-HR-46), el número que dio el portal de Factura Express (fiscal.api.record_manual).
+- la estancia que cruza el cambio de IVA sale en DOS facturas (D-HR-57, HR-500): core no las emite juntas (422
+  `split_required`) y `_split` hace de la fila pedida una por parte, cada una con su número, su estado y sus notas. Las
+  partes llevan en `task` la fila pedida; `invoice.parts` las enseña, y el movimiento las cuenta como una sola venta.
 - `credit_note(name, amount, reason)` (ADMIN): la nota de crédito de core (102/112/122) por `amount` ≤ lo facturado vivo
   (`invoice.total − invoice.credited`), repartida entre las líneas de la factura en proporción, con el motivo.
 
@@ -37,15 +40,18 @@ from frappe.utils import cint, cstr, flt
 
 from kamra.authz import ADMIN, act_as, assert_property_access
 from kamra_uy.caja import rules
-from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _require_admin_for, caja_roles, is_admin
+from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _require_admin_for, _resident_charged_of, caja_roles, is_admin
 from kamra_uy.caja.rules import DOCTYPE
 from kamra_uy.core.client import CoreError
-from kamra_uy.fiscal import connector, forfeit, fx, model, texts
+from kamra_uy.fiscal import agency, connector, forfeit, fx, model, texts
 
 CFE = connector.DOCTYPE
 CREDIT_CHILD = "UY Cash Movement Credit Note"
 PURPOSE = "Movement"
-BUYER_KEYS = ("name", "doc_type", "doc", "country", "rut")
+# El domicilio del comprador (HR-495): calle y número, ciudad, provincia y país (ISO 2), con lo que admite cada uno el CFE
+# (Formato de los CFE v25-2, A-C64 a A-C66.1) y el `buyer.address` de core.
+ADDRESS_MAX = {"address": 70, "city": 30, "state": 30, "address_country": 2}
+BUYER_KEYS = ("name", "doc_type", "doc", "country", "rut", *ADDRESS_MAX)
 DOC_TYPES = ("ci", "rut", "dni", "passport", "nife", "nie", "other")  # CfeBuyer.doc_type de core
 YES, NO = rules.RESIDENT
 # «No» sin el país del documento todavía: solo para la vista previa (determineIva decide la residencia por
@@ -56,7 +62,20 @@ UNKNOWN_FOREIGN = "ZZ"
 # quien decide es core, y su 422 en /body/buyer/doc_number también vuelve como `needs`.
 ETICKET_ID_UI = Decimal("5000")
 UI_VALUE = Decimal("6.4234")
+# El comprobante de un huésped extranjero sin RUT (exportación de servicios): "e-factura-exportacion", que lleva su
+# domicilio entero, o "e-ticket", que no pide nada más. Copia de `export_consumer` de services/core/config/cfe.uy.yaml:
+# MISMO VALOR que allí, cambiados los dos en el mismo commit; quien decide es core. Espera la respuesta del contador.
+EXPORT_INVOICE = "e-factura-exportacion"
+EXPORT_CONSUMER_TYPE = "e-factura-exportacion"
+# D-HR-57 (HR-500): las noches exentas en una factura y las demás en otra. Copia de `exempt_mix: split` de
+# services/core/config/cfe.uy.yaml, para que el modal diga ANTES de emitir cuántas salen: si cambia allí, cambia aquí (lo
+# vigila tests/unit/fiscal/test_wiring.py). Quien parte de verdad es core.
+EXEMPT_MIX = "split"
+EXEMPT_CATEGORY, TAXED_CATEGORIES = "exempt", ("minimum", "basic")
+AND = " y "  # «A-123 y A-124»: las dos facturas de un movimiento, en un solo dato
+NO_NUMBER_YET = "pendiente"
 TOTAL_ROOM_KIND, FORFEIT_KIND = "room", "forfeit"
+STAY_FEES = ("Cleaning Fee", "Pet Charge")  # los cargos únicos de la estancia (kamra.folio.stay_fees)
 FULL_TOLERANCE = Decimal("0.005")
 
 LINE_RESERVATION = "Alojamiento · Reserva {reservation}"  # D-SC-6 (sale en el CFE)
@@ -151,7 +170,7 @@ def _counts(row) -> bool:
 
 ROW_FIELDS = ("name", "kind", "status", "core_status", "references_cfe", "cfe_type", "serie", "number", "issued_at",
               "issued_via", "cae", "dgi_status", "pdf_url", "qr_url", "total", "currency", "lines_json", "request_json",
-              "core_cfe_id", "reference_number", "creation")
+              "core_cfe_id", "reference_number", "creation", "task", "error")
 
 
 def _rows(movement: str) -> list:
@@ -159,20 +178,65 @@ def _rows(movement: str) -> list:
 	                      order_by="creation asc, name asc")
 
 
-def _computed(doc, rows: list | None = None) -> tuple[dict, list[dict], object]:
-	"""Los campos `invoice_*` del movimiento, sus notas de crédito y la última factura (la que enseña la API), según sus
-	filas UY CFE. Una factura muerta (`_dead`) se enseña, pero `invoice_cfe` (lo que hace viva la factura en
-	`rules.live_invoice`) queda vacío: no bloquea «Generar factura»."""
+def _invoice(originals: list) -> list:
+	"""La factura de hoy: la última original o, si core la partió (HR-500), sus partes (las filas con la misma `task`, la
+	que se pidió entera), en el orden de sus líneas: primero las noches exentas."""
+	if not originals or not originals[-1].task:
+		return originals[-1:]
+	return sorted((r for r in originals if r.task == originals[-1].task),
+	              key=lambda r: ((_lines(r) or [{}])[0].get("line_id") or ""))
+
+
+def _credited(row, notes: list) -> Decimal:
+	"""Lo acreditado de una factura. Con el IVA dentro, hay importes a los que no llega ningún neto y core emite la nota un
+	céntimo corta; pero de las líneas de la factura descuenta lo pedido. Cuenta lo pedido: si no, quedaba por acreditar un
+	céntimo que core ya no admite y la venta no se terminaba de anular (L45-24)."""
+	def asked(note) -> Decimal:
+		return sum((model.dec(ln["amount"]) for ln in _lines(note) or []), Decimal(0))
+	return sum((max(_row_total(n), asked(n)) for n in notes if n.references_cfe == row.name and _counts(n)), Decimal(0))
+
+
+def _number(row) -> str:
+	return "-".join(x for x in (row.serie, row.number) if x)
+
+
+def _split_values(parts: list, notes: list) -> dict:
+	"""Los campos `invoice_*` de una venta que salió en varias facturas: UNA venta, con la suma de las dos. Emitida, solo
+	cuando lo están todas. `invoice_cfe` es la fila que se pidió entera, y queda vacío si de las partes no hay ninguna
+	viva que acreditar: entonces «Generar factura» vuelve a hacer la venta entera."""
+	states = [_state(r) for r in parts]
+	numbers = [_number(r) for r in parts]
+	credited = {r.name: _credited(r, notes) for r in parts}
+	dead = [r for r in parts if _dead(r)]
+	open_ = [r for r in parts if not _dead(r) and credited[r.name] < _row_total(r)]
+	return {
+		"invoice_cfe": parts[0].task if open_ or not dead else None,
+		"invoice_state": next((s for s in ("needs_attention", "pending") if s in states), "issued"),
+		"invoice_cfe_type": parts[0].cfe_type or None,
+		"invoice_number": AND.join(n or NO_NUMBER_YET for n in numbers) if any(numbers) else None,
+		"invoice_date": max((d for d in map(_issued_date, parts) if d), default=None),
+		"invoice_by_hand": int(any(model.by_hand(r) for r in parts)),
+		"invoice_amount": flt(sum(map(_row_total, parts), Decimal(0)), 2),
+		"invoice_currency": parts[0].currency or None,
+		"invoice_credited": flt(sum(credited.values(), Decimal(0)), 2)}
+
+
+def _computed(doc, rows: list | None = None) -> tuple[dict, list[dict], list]:
+	"""Los campos `invoice_*` del movimiento, sus notas de crédito y las filas de la última factura (la que enseña la API;
+	dos, si la estancia cruza el cambio de IVA), según sus filas UY CFE. Una factura muerta (`_dead`) se enseña, pero
+	`invoice_cfe` (lo que hace viva la factura en `rules.live_invoice`) queda vacío: no bloquea «Generar factura»."""
 	rows = _rows(doc.name) if rows is None else rows
-	originals = [r for r in rows if r.kind == "Original"]
-	current = originals[-1] if originals else None
+	invoice = _invoice([r for r in rows if r.kind == "Original"])
 	notes = [r for r in rows if r.kind == "Credit note"]
 	values = {"invoice_cfe": None, "invoice_state": None, "invoice_cfe_type": None, "invoice_serie": None,
 	          "invoice_number": None, "invoice_date": None, "invoice_by_hand": 0, "invoice_amount": 0,
 	          "invoice_currency": None, "invoice_credited": 0, "invoice_cae": None, "invoice_dgi_status": None,
 	          "invoice_pdf_url": None, "invoice_qr_url": None}
-	if current:
-		credited = sum((_row_total(n) for n in notes if n.references_cfe == current.name and _counts(n)), Decimal(0))
+	if invoice and invoice[0].task:
+		values.update(_split_values(invoice, notes))
+	elif invoice:
+		[current] = invoice
+		credited = _credited(current, notes)
 		values.update({
 			"invoice_cfe": None if _dead(current) else current.name, "invoice_state": _state(current), "invoice_cfe_type": current.cfe_type or None,
 			"invoice_serie": current.serie or None, "invoice_number": current.number or None,
@@ -183,17 +247,34 @@ def _computed(doc, rows: list | None = None) -> tuple[dict, list[dict], object]:
 			"invoice_qr_url": current.qr_url or None})
 	credit_notes = [{"uy_cfe": n.name, "state": _state(n), "serie": n.serie or None, "number": n.number or None,
 	                 "amount": flt(_row_total(n), 2), "date": _issued_date(n)} for n in notes]
-	return values, credit_notes, current
+	return values, credit_notes, invoice
+
+
+def _part_block(row, notes: list) -> dict:
+	"""Una de las facturas de la venta, con la forma de `invoice`; `missing`, no salió y hay que volver a pedirla."""
+	return {"state": _state(row), "uy_cfe": row.name, "cfe_type": row.cfe_type or None, "serie": row.serie or None,
+	        "number": row.number or None, "invoice_date": _issued_date(row), "pdf_url": row.pdf_url or None,
+	        "qr_url": row.qr_url or None, "total": _money(_row_total(row)), "currency": row.currency or None,
+	        "credited": _money(_credited(row, notes)), "cae": row.cae or None, "dgi_status": row.dgi_status or None,
+	        "by_hand": bool(model.by_hand(row)), "rates": sorted({ln["rate"] for ln in _lines(row) or []}),
+	        "missing": _dead(row), "error": (row.error or None) if _dead(row) else None}
 
 
 def invoice_block(doc) -> dict | None:
-	"""`Movement.invoice` (contrato, añadido del 13-12, punto 4), en vivo desde su UY CFE."""
+	"""`Movement.invoice` (contrato, añadido del 13-12, punto 4), en vivo desde su UY CFE. Solo si la venta salió en dos
+	facturas (HR-500), además, `parts`: cada una con lo suyo; arriba, la suma de las dos."""
 	if not doc.get("invoice_cfe") and not cint(doc.get("had_invoice")):
 		return None
-	values, _notes, current = _computed(doc)
-	if current is None:
+	rows = _rows(doc.name)
+	values, _notes, invoice = _computed(doc, rows)
+	if not invoice:
 		return None
-	return {"state": values["invoice_state"], "uy_cfe": current.name, "cfe_type": values["invoice_cfe_type"],
+	split = {}
+	if invoice[0].task:
+		notes = [r for r in rows if r.kind == "Credit note"]
+		split["parts"] = [_part_block(r, notes) for r in invoice]
+	return {**split, "state": values["invoice_state"], "uy_cfe": invoice[0].task or invoice[0].name,
+	        "cfe_type": values["invoice_cfe_type"],
 	        "serie": values["invoice_serie"], "number": values["invoice_number"],
 	        "invoice_date": values["invoice_date"], "pdf_url": values["invoice_pdf_url"],
 	        "qr_url": values["invoice_qr_url"], "total": _money(values["invoice_amount"]),
@@ -206,18 +287,24 @@ def credit_notes_block(doc) -> list[dict]:
 	"""`Movement.credit_notes`, en vivo desde sus filas UY CFE."""
 	if not doc.get("invoice_cfe") and not cint(doc.get("had_invoice")):
 		return []
-	_values, notes, _current = _computed(doc)
-	return [{**n, "amount": _money(n["amount"])} for n in notes]
+	rows = _rows(doc.name)
+	_values, notes, invoice = _computed(doc, rows)
+	out = [{**n, "amount": _money(n["amount"])} for n in notes]
+	if invoice and invoice[0].task:  # de una venta en dos facturas (HR-500): cuál corrige cada una
+		original = {r.name: r.references_cfe for r in rows}
+		out = [{**n, "references_cfe": original[n["uy_cfe"]]} for n in out]
+	return out
 
 
-def refresh_movement(name: str, resident: str | None = None) -> bool:
+def refresh_movement(name: str, resident: str | None = None, asking: bool = False) -> bool:
 	"""Copia al movimiento lo que dicen sus filas UY CFE (sin Version ni `modified`: no es un cambio de una persona) y
-	recalcula «La factura no coincide». `resident`: la residencia con que se emitió una factura nueva. True si cambió."""
+	recalcula «La factura no coincide». `resident`: la residencia con que se emitió una factura nueva. `asking`: todavía no se
+	mandó a core, que puede rechazarla: aún no cuenta como «tuvo factura». True si cambió."""
 	doc = frappe.get_doc(DOCTYPE, name)
-	values, notes, current = _computed(doc)
+	values, notes, invoice = _computed(doc)
 	if values["invoice_cfe"] and values["invoice_cfe"] != doc.invoice_cfe:
 		values["invoice_resident"] = resident or doc.resident
-	if current is not None:
+	if invoice and not asking:
 		values["had_invoice"] = 1
 	before = {k: doc.get(k) for k in values}
 	before["invoice_mismatch"] = cint(doc.invoice_mismatch)
@@ -275,11 +362,44 @@ def _reservation_buyer(res) -> tuple[dict, dict]:
 			company = frappe.db.get_value("Corporate Account", res.company, ["company_name", "gstin"], as_dict=True)
 			if company and model.valid_rut(re.sub(r"\D", "", company.gstin or "")):
 				rut, name = company.gstin, company.company_name
-		return _from_model(model.buyer(name, None, rut=rut)), {}
+		return _with_company_address(_from_model(model.buyer(name, None, rut=rut)), res), {}
 	extra = {"copy_url": inputs["copy_url"], "annex": inputs["annex"],
 	         "mintur_agency_until": inputs["mintur_agency_until"],
 	         "rut": inputs["buyer"].get("rut") if inputs["buyer"]["type"] == "rut" else None}
-	return _from_model(inputs["buyer"]), extra
+	return _with_company_address(_from_model(inputs["buyer"]), res), extra
+
+
+def _with_company_address(b: dict, res) -> dict:
+	"""El domicilio fiscal que ya guarda la ficha de la empresa, si la factura va a su RUT (HR-495)."""
+	if b["rut"]:
+		b.update(agency.fiscal_address(res.company))
+	return b
+
+
+def _guest_home(res) -> tuple[dict, bool]:
+	"""Dónde vive el huésped, para la e-Factura de Exportación: lo de su ficha. Sin país de residencia, se PROPONE el del
+	documento, que no prueba dónde vive: True = recepción lo tiene que confirmar en el modal."""
+	g = frappe.db.get_value("Guest", res.guest, ["address_line", "city", "residence_country", "id_type", "nationality",
+	                                             "uy_document_country"], as_dict=True) if res.guest else None
+	if not g:
+		return {}, False
+	lives = connector._iso(g.residence_country)
+	return {"address": g.address_line, "city": g.city,
+	        "address_country": lives or connector.guest_document_country(g, res)}, not lives
+
+
+def _remember_address(snap: dict) -> None:
+	"""El domicilio fiscal que se escribió en el modal, a la ficha de la empresa de la reserva: la próxima factura ya no
+	lo pide (HR-495). En la transacción de la fila UY CFE, y antes de mandar nada a core."""
+	given = snap.get("buyer") or {}
+	if not snap.get("reservation") or not (given.get("address") and given.get("city")):
+		return
+	res = frappe.get_doc("Reservation", snap["reservation"])
+	default = _merged(_reservation_buyer(res)[0], {})
+	b = _merged(default, given)
+	if default["rut"] and b["rut"] == default["rut"] and b["address"] and b["city"] and (
+			(b["address"], b["city"]) != (default["address"], default["city"])):
+		agency.save_fiscal_address(res.company, b["address"], b["city"])
 
 
 def _parse(buyer) -> dict:
@@ -308,13 +428,32 @@ def _merged(default: dict, given: dict) -> dict:
 		out["name"] = out["name"][:150]
 	if out["doc"]:
 		out["doc"] = out["doc"][:40]
+	if default.get("rut") and out["rut"] != default["rut"]:  # a otro comprador: el domicilio de la empresa no vale
+		out.update({key: None for key in ADDRESS_MAX if key not in given})
+	for key, most in ADDRESS_MAX.items():
+		out[key] = " ".join(cstr(out[key]).split())[:most].strip() or None
+	if out["address_country"]:
+		out["address_country"] = out["address_country"].upper()
 	return out
 
 
 def _model_buyer(b: dict) -> dict:
+	"""El `buyer` de core. A un RUT, del domicilio solo van dirección y ciudad (A-C64 y A-C65): la provincia y el país son
+	de dónde vive una persona, y una e-Factura emitida con ellos no se corrige."""
 	doc = ({"doc_type": b["doc_type"], "country": b["country"], "doc_number": b["doc"]}
 	       if b["doc"] and b["doc_type"] and b["country"] else None)
-	return model.buyer(b["name"], doc, rut=b["rut"] if b["rut"] and model.valid_rut(b["rut"]) else None)
+	block = model.buyer(b["name"], doc, rut=b["rut"] if b["rut"] and model.valid_rut(b["rut"]) else None)
+	if b["address"] and b["city"]:
+		block["address"] = {"street": b["address"], "city": b["city"]}
+		if b["state"] and block["type"] != "rut":
+			block["address"]["state"] = b["state"]
+		if _is_iso(b["address_country"]) and block["type"] != "rut":
+			block["address"]["country"] = b["address_country"]
+	return block
+
+
+def _is_iso(country: str | None) -> bool:
+	return bool(re.fullmatch(r"[A-Z]{2}", country or ""))
 
 
 def _over_threshold(lines: list[dict], currency: str, fx_rate: str | None) -> bool:
@@ -326,16 +465,17 @@ def _over_threshold(lines: list[dict], currency: str, fx_rate: str | None) -> bo
 	return net * model.dec(fx_rate or 1) > ETICKET_ID_UI * UI_VALUE
 
 
-def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: str | None) -> list[str]:
-	"""D-SC-7: lo que la ley pide del comprador y falta. La e-Factura, el RUT con su dígito verificador y el nombre; la
-	exportación (no residente) y el e-Ticket por encima del tope, nombre, tipo y número de documento y país."""
+def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: str | None, cfe_type: str) -> list[str]:
+	"""D-SC-7: lo que la ley pide del comprador y falta. La e-Factura, el RUT con su dígito verificador, el nombre y el
+	domicilio fiscal (dirección y ciudad); la exportación (no residente) y el e-Ticket por encima del tope, nombre, tipo y
+	número de documento y país; y la e-Factura de Exportación, además, dónde vive (HR-495)."""
 	needs: list[str] = []
 	if b["rut"]:
 		if not model.valid_rut(b["rut"]):
 			needs.append("rut")
 		if not b["name"]:
 			needs.append("name")
-		return needs
+		return needs + [key for key in ("address", "city") if not b[key]]
 	given = any(b[k] for k in ("doc_type", "doc", "country"))
 	identify = resident == NO or given or _over_threshold(lines, currency, fx_rate)
 	if not identify:
@@ -347,9 +487,12 @@ def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: st
 		needs.append("doc_type")
 	if not b["doc"]:
 		needs.append("doc")
-	if (not b["country"] or not re.fullmatch(r"[A-Z]{2}", b["country"])
-	        or (resident == NO and b["country"] == model.HOME_COUNTRY)):
+	if not _is_iso(b["country"]) or (resident == NO and b["country"] == model.HOME_COUNTRY):
 		needs.append("country")
+	if cfe_type == EXPORT_INVOICE:
+		needs += [key for key in ("address", "city", "state") if not b[key]]
+		if not _is_iso(b["address_country"]):
+			needs.append("address_country")
 	return needs
 
 
@@ -366,16 +509,92 @@ def _kind(res) -> str:
 	return FORFEIT_KIND if res is not None and res.status in forfeit.STATUSES else TOTAL_ROOM_KIND
 
 
+def _besides_nights(res) -> list[tuple[str | None, Decimal]]:
+	"""Lo que vale la estancia y no es de ninguna noche: los extras elegidos al reservar, la limpieza y las mascotas, [(día,
+	importe sin IVA)]. Lo que ya está en la cuenta, con el día en que se cargó, que decide su tasa (connector.charge_rate),
+	y sin lo anulado; lo que espera a que la cuenta se abra, sin día: se cargará al llegar."""
+	from kamra.folio import stay_fees, voided_rows
+
+	out = [(None, model.dec(a.amount)) for a in res.get("addons") or [] if not a.posted]
+	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": ["!=", "Account"]}, pluck="name")
+	if not folios:
+		return out + [(None, model.dec(amount)) for amount, _rate in stay_fees(res)]
+	moved = frappe.get_all("Folio Charge", filters={"reservation": res.name, "parenttype": "Folio"}, pluck="parent")
+	for name in dict.fromkeys([*folios, *moved]):
+		folio = frappe.get_doc("Folio", name)
+		voided = voided_rows(folio)
+		for c in folio.charges:
+			if c.name in voided or c.get("reversal_of") or (c.get("reservation") or folio.reservation) != res.name:
+				continue
+			if c.charge_type in STAY_FEES or connector._from_addon(c):
+				out.append((str(c.posting_date), model.dec(c.amount)))
+	return out
+
+
 def _night_lines(snap: dict, res, kind: str) -> list[dict]:
-	"""D-SC-6: con estancia, el monto repartido entre sus noches en proporción a lo que vale cada una (connector.spread
-	sobre connector.stay_lines), cada trozo con la fecha de su noche (core le pone la tasa de esa noche); sin estancia (un
-	manual, la seña de una cancelada o un no-show), una línea con la fecha del movimiento."""
-	pieces = []
+	"""D-SC-6: con estancia, una línea por noche con lo que vale sin su IVA (connector.stay_lines, con su pensión y su
+	parte del vale), para que core diga la tasa de cada una; el monto cobrado lo reparte `_share` después. `meals`, la
+	pensión que va dentro de ese valor. Lo que no es de ninguna noche va entero a la del día en que se carga, la primera, con
+	cuya tasa lo cobra la cuenta (L45-21): repartido entre todas, pasaba dinero de la factura exenta a la otra. Sin estancia (un manual, la seña de una cancelada o un no-show), una línea con el
+	monto y la fecha del movimiento."""
+	nights: dict[str, dict[str, Decimal]] = {}
 	if res is not None and kind == TOTAL_ROOM_KIND:
-		pieces = connector.spread(snap["amount"], connector._night_amounts(connector.stay_lines(res)))
-	if not pieces:
-		pieces = [(snap["movement_date"], model.money(snap["amount"]))]
-	return [{"line_id": day, "kind": kind, "amount": piece, "date": day} for day, piece in pieces]
+		for ln in connector.stay_lines(res):
+			nights.setdefault(ln["date"], {})[ln["line_id"].split(":")[1]] = model.dec(ln["amount"])
+		for day, amount in _besides_nights(res) if nights else []:
+			parts = connector.nearest_night(nights, day)
+			parts["Extras"] = parts.get("Extras", Decimal(0)) + amount
+	out = []
+	for day, parts in sorted(nights.items()):
+		value, meals = sum(parts.values()), parts.get("Meal Plan", Decimal(0))
+		if value <= 0:
+			continue
+		if meals and "Discount" in parts:  # el vale rebaja por igual la habitación y la pensión
+			meals += parts["Discount"] * meals / sum(x for k, x in parts.items() if k in connector.DISCOUNTED)
+		out.append({"line_id": day, "kind": kind, "amount": model.money(value), "date": day, "meals": meals})
+	day = snap["movement_date"]
+	return out or [{"line_id": day, "kind": kind, "amount": model.money(snap["amount"]), "date": day}]
+
+
+def _payable(amount: str, rate: str) -> bool:
+	"""Si un comprobante con el IVA dentro puede sumar `amount` justo: neto + su IVA al céntimo (core, `netInsideGross`)."""
+	cents = int(model.dec(amount) * 100)
+	guess = int(cents * 100 / (100 + model.dec(rate)))
+	return any(net + int(net * model.dec(rate) / 100 + Decimal("0.5")) == cents for net in range(guess - 1, guess + 2))
+
+
+def _to_the_cent(pieces: list[tuple[str, str]], determined: list[dict]) -> list[tuple[str, str]]:
+	"""Con el IVA dentro hay importes a los que no llega ningún neto (al 10 %, uno de cada once) y core emite un céntimo
+	menos. Si la venta va en dos facturas, ese céntimo pasa a la exenta: las dos suman lo cobrado (HR-500)."""
+	exempt = next((ln["rate"] for ln in determined if ln.get("tax_category") == EXEMPT_CATEGORY), None)
+	out = {rate: model.dec(piece) for rate, piece in pieces}
+	if exempt not in out:
+		return pieces
+	for rate in out:
+		if rate != exempt and not _payable(model.money(out[rate]), rate):
+			out[rate] -= model.CENT
+			out[exempt] += model.CENT
+	return [(rate, model.money(piece)) for rate, piece in out.items()]
+
+
+def _share(snap: dict, res, determined: list[dict]) -> list[dict]:
+	"""El monto cobrado (con el IVA dentro) repartido entre las noches según lo que vale cada una CON su IVA, que es lo
+	que la cuenta cobra por ella (L45-2): 110 exentas y 110 al 10 % son 110 y 121, no la mitad cada una. La pensión
+	cuenta con el IVA con que la cobra la cuenta. Primero entre las tasas y después dentro de cada una, así que el redondeo
+	de las noches no pasa dinero de una tasa a otra y el IVA de la factura es el de la cuenta."""
+	from kamra.folio import _fnb_gst
+
+	meal_rate = model.dec(_fnb_gst(res.property)) if any(ln.get("meals") for ln in determined) else Decimal(0)
+	rates: dict[str, dict[str, Decimal]] = {}
+	for ln in determined:
+		meals = ln.get("meals") or Decimal(0)
+		value = (model.dec(ln["amount"]) - meals) * (1 + model.dec(ln["rate"]) / 100) + meals * (1 + meal_rate / 100)
+		rates.setdefault(ln["rate"], {})[ln["line_id"]] = value
+	pieces: dict[str, str] = {}
+	by_rate = connector.spread(snap["amount"], {rate: sum(nights.values()) for rate, nights in rates.items()})
+	for rate, part in _to_the_cent(by_rate, determined):
+		pieces.update(connector.spread(part, rates[rate]))
+	return [{**ln, "amount": pieces[ln["line_id"]]} for ln in determined if ln["line_id"] in pieces]
 
 
 def _description(snap: dict, res) -> str:
@@ -412,12 +631,32 @@ def _grouped(determined: list[dict], description: str) -> list[dict]:
 	return out
 
 
+def _documents(lines: list[dict], rut: bool) -> list[dict]:
+	"""Los comprobantes en que saldrán estas líneas, [{"cfe_type", "lines"}]: la regla de core (`planOriginal`,
+	services/core/src/fiscal/cfe/compute.ts), para enseñarlos antes de emitir. Casi siempre uno."""
+	own = "e-factura" if rut else "e-ticket"
+	export = [ln for ln in lines if ln.get("tax_category") == model.EXPORT_CATEGORY]
+	rest = [ln for ln in lines if ln.get("tax_category") != model.EXPORT_CATEGORY]
+	if not export or rut or EXPORT_CONSUMER_TYPE == own:
+		documents = [(own, lines)]
+	else:
+		documents = [(EXPORT_CONSUMER_TYPE, export), *([(own, rest)] if rest else [])]
+	out = []
+	for cfe_type, some in documents:
+		exempt = [ln for ln in some if ln.get("tax_category") == EXEMPT_CATEGORY]
+		taxed = any(ln.get("tax_category") in TAXED_CATEGORIES for ln in some)
+		groups = [exempt, [ln for ln in some if ln not in exempt]] if EXEMPT_MIX == "split" and exempt and taxed else [some]
+		out += [{"cfe_type": cfe_type, "lines": group} for group in groups]
+	return out
+
+
 def _plan(property: str, snap: dict, client=None, core_property: str | None = None) -> dict:
 	"""Las líneas con su tasa (determineIva), el comprador, lo que falta de él y el cuerpo del CFE. CoreError si core no
 	contesta."""
 	res = frappe.get_doc("Reservation", snap["reservation"]) if snap.get("reservation") else None
 	default, extra = _reservation_buyer(res) if res is not None else (_empty_buyer(), {})
-	b = _merged(default, snap.get("buyer") or {})
+	given = snap.get("buyer") or {}
+	b = _merged(default, given)
 	if core_property is None:
 		core_property, client = connector.client_for(property, timeout=connector.INLINE_TIMEOUT)
 	kind = _kind(res)
@@ -428,19 +667,24 @@ def _plan(property: str, snap: dict, client=None, core_property: str | None = No
 		client, core_property, res, _night_lines(snap, res, kind),
 		{"guest": _guest(snap["resident"], b), "buyer": buyer_block, "mintur_agency_until": mintur},
 		snap["currency"], pays)
-	lines = _grouped(determined, _description(snap, res))
+	lines = _grouped(_share(snap, res, determined), _description(snap, res))
 	try:
 		fx_rate = connector.fx_rate(property, snap["currency"])
 	except fx.FxPendingError:
 		fx_rate = None
-	if buyer_block["type"] == "rut":
-		cfe_type = "e-factura"
-	elif any(ln.get("tax_category") == model.EXPORT_CATEGORY for ln in lines):
-		cfe_type = "e-factura-exportacion"
-	else:
-		cfe_type = "e-ticket"
+	export = any(ln.get("tax_category") == model.EXPORT_CATEGORY for ln in lines)
+	cfe_type = "e-factura" if buyer_block["type"] == "rut" else EXPORT_CONSUMER_TYPE if export else "e-ticket"
+	confirm_country = False
+	if cfe_type == EXPORT_INVOICE and res is not None:
+		home, proposed = _guest_home(res)
+		b = _merged({**b, **home}, given)
+		buyer_block = _model_buyer(b)
+		confirm_country = proposed and "address_country" not in given
+	needs = _needs(b, snap["resident"], lines, snap["currency"], fx_rate, cfe_type)
+	if confirm_country and "address_country" not in needs:
+		needs.append("address_country")
 	return {"buyer": b, "buyer_block": buyer_block, "lines": lines, "rules_version": version, "fx": fx_rate,
-	        "needs": _needs(b, snap["resident"], lines, snap["currency"], fx_rate), "cfe_type": cfe_type,
+	        "needs": needs, "cfe_type": cfe_type, "export": export,
 	        "copy_url": extra.get("copy_url") if snap["resident"] == NO else None,
 	        "annex": extra.get("annex") or [], "payments": pays, "core_property": core_property}
 
@@ -494,21 +738,100 @@ def _build(row, client, core_property) -> list[str]:
 	return []
 
 
-def _deliver(row, client, core_property) -> str:
-	"""Manda una fila a core: «sent», «pending» (core no contesta, la clave sin permiso, sin cotización, la nota que espera
-	a su factura: lo reintenta el barrido) o «attention» (lo que no se arregla reintentando)."""
+def _with_fx(row) -> bool:
+	"""Una parte que se vuelve a pedir (`_reissue`) lleva la cotización del día en que sale, no la de la primera vez. True
+	si la puso ahora."""
+	body = json.loads(row.request_json or "{}")
+	if row.kind != "Original" or "lines" not in body or "fx_rate" in body:
+		return False
+	row.request_json = json.dumps({**body, "fx_rate": connector.fx_rate(row.property, row.currency)})
+	frappe.db.set_value(CFE, row.name, "request_json", row.request_json)
+	return True
+
+
+def _keep(row) -> bool:
+	"""Lo que se va a mandar queda guardado ANTES de mandarlo (L45-19): si el proceso se corta después de que core lo
+	acepte, la fila sigue «Pending» con ese cuerpo y el barrido repite lo mismo con la misma clave, cambie lo que cambie
+	entretanto (el comprador, la reserva, la cotización), y core devuelve el mismo CFE. Guardar suelta el cerrojo del
+	movimiento: se vuelve a tomar, y False si otro la mandó mientras tanto."""
+	connector.commit()
+	frappe.get_doc(DOCTYPE, row.movement, for_update=True)
+	return frappe.db.get_value(CFE, row.name, "status") == "Pending"
+
+
+def _split(row, parts: list[dict] | None) -> bool:
+	"""Core no emite lo pedido en un solo comprobante (422 `split_required`, D-HR-57, HR-500): como `connector.split`, una
+	fila «Pending» por parte, con su número y sus líneas, y la pedida queda «Not needed». Todo se guarda de una vez y
+	antes de mandar ninguna: lo que se corte aquí lo termina el barrido, con las mismas claves. False si no hay partes o
+	no son las líneas que se mandaron."""
+	if not parts or row.kind != "Original" or row.task:
+		return False
 	try:
-		if not _built(row):
+		pieces = model.split_request(json.loads(row.request_json), _lines(row) or [], parts)
+	except ValueError:
+		return False
+	n = frappe.db.count(CFE, {"movement": row.movement, "kind": "Original"})
+	copy = frappe.db.get_value(CFE, row.name, "document_copy")
+	for i, (piece, part) in enumerate(zip(pieces, parts, strict=True), 1):
+		number = f"{row.movement}-F{n + i}"
+		_insert({"kind": "Original", "purpose": PURPOSE, "status": "Pending", "property": row.property,
+		         "movement": row.movement, "task": row.name, "reference_number": number, "cfe_type": part["type"],
+		         "currency": row.currency, "document_copy": copy, "lines_json": json.dumps(piece["lines"]),
+		         "request_json": json.dumps({**piece["body"], "invoice_number": number})})
+	titles = ", ".join(model.TYPE_TITLES.get(p["type"] or "", p["type"] or "") for p in parts)
+	frappe.db.set_value(CFE, row.name, {"status": "Not needed",
+	                                    "error": texts.SPLIT_INTO.format(count=len(parts), types=titles)})
+	refresh_movement(row.movement)
+	connector.commit()
+	return True
+
+
+def _together(row) -> list[str]:
+	"""Las otras partes de la misma venta."""
+	if not row.task or row.kind != "Original":
+		return []
+	return frappe.get_all(CFE, filters={"task": row.task, "kind": "Original", "status": ["!=", "Not needed"],
+	                                    "name": ["!=", row.name]}, pluck="name")
+
+
+def _refused(row, error: Exception, status: str, others: list[str]) -> bool:
+	"""Lo que core rechaza por los datos. `others`, lo que sale junto con esta fila (la otra factura de la venta, la otra
+	nota): si ninguna está en core, no sale ninguna y quedan todas en `status`; si alguna está, solo falta esta, que
+	queda «Needs attention» para volver a pedirla. Devuelve si ya había alguna fuera."""
+	rows = [frappe.get_doc(CFE, name) for name in others]
+	if any(other.core_cfe_id for other in rows):
+		connector._fail(row, error, "Needs attention")
+		return True
+	connector._fail(row, error, status)
+	for other in rows:
+		if other.status == "Pending":
+			connector._fail(other, error, status)
+	return False
+
+
+def _deliver(row, client, core_property) -> str:
+	"""Manda una fila a core: «sent», «again» (hay que releer la cola: core la quiere en dos y sus partes esperan, o la
+	mandó otro entretanto), «pending» (core no contesta, la clave sin permiso, sin cotización, la nota que espera a su factura: lo reintenta el barrido) o
+	«attention» (lo que no se arregla reintentando)."""
+	try:
+		built = _built(row)
+		if not built:
 			needs = _build(row, client, core_property)
 			if needs:
 				connector._fail(row, NeedsBuyer(f"{NEEDS_BUYER} ({', '.join(needs)})"), "Needs attention")
 				return "attention"
+		if (_with_fx(row) or not built) and not _keep(row):
+			return "again"
 		connector.store_cfe(row.name, _send(row, client), status="Sent")
 		return "sent"
 	except CoreError as e:
-		retry = _retryable(e)
-		connector._fail(row, e, "Pending" if retry else "Needs attention")
-		return "pending" if retry else "attention"
+		if _retryable(e):
+			connector._fail(row, e, "Pending")
+			return "pending"
+		if e.status == 422 and _split(row, model.split_parts(e.errors)):
+			return "again"
+		_refused(row, e, "Needs attention", _together(row))
+		return "attention"
 	except connector.ResidenceMissingError as e:
 		connector._fail(row, e, "Pending")
 		return "pending"
@@ -520,23 +843,28 @@ def _deliver(row, client, core_property) -> str:
 def process_movement(name: str) -> dict:
 	"""El barrido (fiscal/sync.py): manda en orden las filas «Pending» del movimiento (la factura antes que su nota) y
 	para en la primera que no sale. Devuelve {"sent", "pending", "attention"}."""
-	frappe.get_doc(DOCTYPE, name, for_update=True)
-	rows = frappe.get_all(CFE, filters={"movement": name, "status": "Pending"}, fields=["*"],
-	                      order_by="creation asc, name asc")
 	out = {"sent": 0, "pending": 0, "attention": 0}
-	if rows:
-		try:
-			core_property, client = connector.client_for(rows[0].property)
-		except CoreError as e:
-			connector._fail(rows[0], e, "Pending")
-			out["pending"] = len(rows)
-			rows = []
-		for row in rows:
-			outcome = _deliver(row, client, core_property)
-			out[outcome] += 1
-			if outcome != "sent":
+	core_property = client = None
+	while True:
+		frappe.get_doc(DOCTYPE, name, for_update=True)  # en cada vuelta: guardar lo enviado suelta el cerrojo
+		rows = frappe.get_all(CFE, filters={"movement": name, "status": "Pending"}, fields=["*"],
+		                      order_by="creation asc, name asc")
+		if not rows:
+			break
+		if client is None:
+			try:
+				core_property, client = connector.client_for(rows[0].property)
+			except CoreError as e:
+				connector._fail(rows[0], e, "Pending")
+				out["pending"] = len(rows)
 				break
-			connector.commit()
+		outcome = _deliver(rows[0], client, core_property)
+		if outcome == "again":
+			continue
+		out[outcome] += 1
+		if outcome != "sent":
+			break
+		connector.commit()
 	refresh_movement(name)
 	return out
 
@@ -550,20 +878,31 @@ def _insert(values: dict) -> str:
 	return row.name
 
 
-def _inline(name: str, client, core_property) -> None:
+def _inline(name: str, client, others: list[str] | None = None) -> None:
 	"""Manda la fila recién creada en el momento; lo que no contesta queda «Pending» para el barrido. Lo que core rechaza
 	por los datos (4xx) se le dice a quien pulsó, que puede corregir y volver a pulsar. Core guarda también el 4xx bajo
 	la `Idempotency-Key` (solo libera los 5xx): la fila no se deshace, queda «Not needed» con el error y se guarda antes
 	del error, así el número no vuelve atrás y el siguiente intento lleva la clave siguiente (`F<n+1>`, `NC<k+1>`); con
-	la misma clave y otro cuerpo, core respondería 409 idempotency_conflict para siempre."""
+	la misma clave y otro cuerpo, core respondería 409 idempotency_conflict para siempre.
+
+	Si core la quiere en dos facturas, salen las dos (`_split`, `_send_parts`). `others`: lo que sale junto con esta fila
+	(`_refused`); si algo de eso ya está en core no hay error que dar: el movimiento enseña cuál falta y por qué.
+
+	La fila llega ya guardada (`_keep`): aquí solo se vuelve a guardar si se le pone la cotización."""
 	row = frappe.get_doc(CFE, name)
 	try:
+		if _with_fx(row) and not _keep(row):
+			return
 		connector.store_cfe(name, _send(row, client), status="Sent")
 	except CoreError as e:
 		if _retryable(e):
 			connector._fail(row, e, "Pending")
 			return
-		connector._fail(row, e, "Not needed")
+		if e.status == 422 and _split(row, model.split_parts(e.errors)):
+			_send_parts(row.movement, row.name, client)
+			return
+		if _refused(row, e, "Not needed", others or []):
+			return
 		refresh_movement(row.movement)
 		connector.commit()  # el error de abajo deshace la petición: lo de core ya consumió el número
 		if e.status == 422 and model.split_parts(e.errors):
@@ -572,8 +911,24 @@ def _inline(name: str, client, core_property) -> None:
 		if needs:
 			_throw_needs(needs)
 		frappe.throw(str(e)[:1000], Unprocessable)
-	except connector.ResidenceMissingError as e:  # la nota que espera a su factura
+	except connector.ResidenceMissingError as e:  # la nota que espera a su factura, la parte sin cotización
 		connector._fail(row, e, "Pending")
+
+
+def _send_parts(movement: str, task: str, client) -> None:
+	"""Manda las facturas «Pending» de una venta partida, en orden: cada una queda guardada antes de pedir la siguiente, y
+	se para en la primera que no contesta (la manda el barrido, con su misma clave). El cerrojo del movimiento se vuelve
+	a tomar en cada vuelta, y se relee qué falta: si el barrido mandó una entretanto, no se manda otra vez."""
+	tried: set[str] = set()
+	while True:
+		frappe.get_doc(DOCTYPE, movement, for_update=True)
+		pending = frappe.get_all(CFE, filters={"movement": movement, "task": task, "kind": "Original",
+		                                       "status": "Pending"}, order_by="creation asc, name asc", pluck="name")
+		if not pending or pending[0] in tried:
+			return
+		tried.add(pending[0])
+		_inline(pending[0], client, _together(frappe.get_doc(CFE, pending[0])))
+		connector.commit()
 
 
 def _core_needs(error: CoreError) -> list[str]:
@@ -586,6 +941,12 @@ def _core_needs(error: CoreError) -> list[str]:
 		needs += ["doc_type", "doc", "country"]
 	if "/body/buyer/doc_type" in paths and "doc_type" not in needs:
 		needs.append("doc_type")
+	if "/body/buyer/address" in paths:
+		needs += ["address", "city"]
+	if "/body/buyer/address/state" in paths:
+		needs.append("state")
+	if "/body/buyer/address/country" in paths:
+		needs.append("address_country")
 	return needs if error.status == 422 else []
 
 
@@ -623,7 +984,8 @@ def _locked(name: str):
 
 def _retire_dead(name: str) -> None:
 	"""La factura muerta (`_dead`) y las notas que la esperaban pasan a «Not needed»: la siguiente la rehace con los datos
-	corregidos y el número siguiente (también el barrido deja de pararse en esa nota)."""
+	corregidos y el número siguiente (también el barrido deja de pararse en esa nota). De una venta en dos facturas, las
+	que no salieron."""
 	for row in frappe.get_all(CFE, filters={"movement": name, "kind": "Original", "status": ["!=", "Not needed"]},
 	                          fields=["name", "kind", "status", "core_status", "core_cfe_id"]):
 		if not _dead(row):
@@ -634,32 +996,127 @@ def _retire_dead(name: str) -> None:
 			frappe.db.set_value(CFE, note, {"status": "Not needed", "error": texts.REDONE})
 
 
-def _check_invoiceable(doc) -> None:
-	doc.update(_computed(doc)[0])  # en memoria: lo que dicen ahora sus filas (una rechazada por el aviso de core, muerta)
+def _check_still_matches(doc, values: dict, invoice: list) -> None:
+	"""Una factura que no salió lleva lo que se confirmó entonces. Si el movimiento cambió después (el monto, la moneda, la
+	residencia), no sale: se facturaría otra cosa que lo que dice el movimiento (L45-20). Con una de las dos ya emitida,
+	primero su nota de crédito; sin ninguna, «Generar factura» hace otra con los datos de ahora."""
+	asked = frappe._dict(doc.as_dict())
+	asked.update(values, invoice_cfe=values["invoice_cfe"] or invoice[0].name)
+	if rules.mismatch(asked):
+		todo = ALREADY_INVOICED if any(not _dead(r) for r in invoice) else NEVER_ISSUED
+		frappe.throw(f"{rules.INVOICE_MISMATCH}. {todo}", rules.CajaConflict)
+
+
+def check_retry(movement: str) -> None:
+	"""«Reintentar» de Finanzas sobre una factura de Caja Mayor que quedó para revisar (`fiscal.api.retry`)."""
+	doc = _locked(movement)
+	values, _notes, invoice = _computed(doc)
+	if invoice:
+		_check_still_matches(doc, values, invoice)
+
+
+def _check_invoiceable(doc) -> list:
+	"""Si se puede facturar. Devuelve las facturas que faltan de una venta en dos (una salió y la otra no, HR-500): solo
+	se piden esas, con lo que se confirmó entonces; vacío, la venta entera."""
+	values, _notes, invoice = _computed(doc)
+	doc.update(values)  # en memoria: lo que dicen ahora sus filas (una rechazada por el aviso de core, muerta)
 	if rules.live_invoice(doc):
+		missing = [r for r in invoice if _dead(r)]
+		if missing:
+			_check_still_matches(doc, values, invoice)
+			return missing
 		frappe.throw(ALREADY_INVOICED, rules.CajaConflict)
 	if flt(doc.amount, 2) <= 0:
 		frappe.throw(NOT_POSITIVE, Unprocessable)  # un manual negativo es una salida de caja (D-SC-8)
 	if doc.resident not in rules.RESIDENT:
 		frappe.throw(NEEDS_RESIDENT, Unprocessable)
+	return []
+
+
+def _missing_plan(doc, missing: list, given: dict) -> dict:
+	"""Lo que falta de una venta en dos facturas: sus mismas líneas y su comprador, con lo que se corrija en el modal."""
+	was = json.loads(missing[0].request_json)["buyer"]
+	address = was.get("address") or {}
+	default = {**_from_model(was), "address": address.get("street"), "city": address.get("city"),
+	           "state": address.get("state"), "address_country": address.get("country")}
+	b = _merged(default, given)
+	try:
+		fx_rate = connector.fx_rate(doc.property, missing[0].currency)
+	except fx.FxPendingError:
+		fx_rate = json.loads(missing[0].request_json).get("fx_rate")
+	resident = doc.invoice_resident or doc.resident
+	lines = [ln for r in missing for ln in _lines(r)]
+	needs = [key for r in missing for key in _needs(b, resident, _lines(r), r.currency, fx_rate, r.cfe_type)]
+	return {"buyer": b, "needs": list(dict.fromkeys(needs)), "lines": lines, "cfe_type": missing[0].cfe_type,
+	        "export": any(ln.get("tax_category") == model.EXPORT_CATEGORY for ln in lines),
+	        "documents": [{"cfe_type": r.cfe_type, "lines": _lines(r)} for r in missing]}
+
+
+def _reissue(doc, missing: list, given: dict) -> dict:
+	"""Vuelve a pedir SOLO las facturas que faltan de la venta, con el número siguiente (core guarda el rechazo bajo la
+	clave del anterior). La que salió no se toca."""
+	plan = _missing_plan(doc, missing, given)
+	if plan["needs"]:
+		_throw_needs(plan["needs"])
+	try:
+		_, client = connector.client_for(doc.property, timeout=connector.INLINE_TIMEOUT)
+	except CoreError as e:
+		if not _retryable(e):
+			frappe.throw(str(e)[:1000], Unprocessable)
+		client = None  # las manda el barrido
+	_retire_dead(doc.name)
+	n = frappe.db.count(CFE, {"movement": doc.name, "kind": "Original"})
+	for i, row in enumerate(missing, 1):
+		number = f"{doc.name}-F{n + i}"
+		body = {**json.loads(row.request_json), "buyer": _model_buyer(plan["buyer"]), "invoice_number": number}
+		for key in ("fx_rate", "manual", "manual_history"):  # la cotización, la del día en que sale (`_with_fx`)
+			body.pop(key, None)
+		_insert({"kind": "Original", "purpose": PURPOSE, "status": "Pending", "property": doc.property,
+		         "movement": doc.name, "task": row.task, "reference_number": number, "cfe_type": row.cfe_type,
+		         "currency": row.currency, "lines_json": row.lines_json, "request_json": json.dumps(body),
+		         "document_copy": frappe.db.get_value(CFE, row.name, "document_copy")})
+	connector.commit()
+	if client is not None:
+		_send_parts(doc.name, missing[0].task, client)
+	refresh_movement(doc.name)
+	connector.commit()
+	return _movement(frappe.get_doc(DOCTYPE, doc.name))
 
 
 @frappe.whitelist(methods=READ_METHODS)
 @caja_roles(*RES, scope={"name": DOCTYPE})
 def preview(name: str, buyer=None):
 	"""Lo que enseña el modal de «Generar factura» (D-SC-4): tipo de comprobante, líneas con su tasa (el IVA va dentro),
-	el comprador y lo que la ley pide de él y falta. `buyer` (opcional): lo que ya escribió en el modal."""
+	el comprador y lo que la ley pide de él y falta; `export`, si lleva alguna línea de exportación (se guarda la copia del
+	documento, sea cual sea el comprobante); `resident_charged`, con qué residencia se cobró la estancia, para avisar si el
+	movimiento dice otra. `buyer` (opcional): lo que ya escribió en el modal."""
 	doc = _movement_for(name)
-	_check_invoiceable(doc)
+	missing = _check_invoiceable(doc)
+	if missing:
+		return _previewed(_missing_plan(doc, missing, _parse(buyer)), missing=True)
 	try:
 		plan = _plan(doc.property, _snapshot(doc, _parse(buyer)))
 	except CoreError as e:
 		if not _retryable(e):
 			frappe.throw(str(e)[:1000], Unprocessable)
 		frappe.throw(CORE_DOWN, CoreDown)
-	return {"cfe_type": plan["cfe_type"],
-	        "lines": [{"rate": ln["rate"], "reason_code": ln["reason_code"], "amount": ln["unit_amount"]}
-	                  for ln in plan["lines"]],
+	shown = _previewed({**plan, "documents": _documents(plan["lines"], plan["buyer_block"]["type"] == "rut")})
+	return {**shown, "resident_charged": _resident_charged_of(doc)}
+
+
+def _previewed(plan: dict, missing: bool = False) -> dict:
+	"""La respuesta de `preview`. Solo si salen dos facturas (o falta una de las dos, `missing`), `parts`: cada una con su
+	importe."""
+	def shown(lines: list[dict]) -> list[dict]:
+		return [{"rate": ln["rate"], "reason_code": ln["reason_code"], "amount": ln["unit_amount"]} for ln in lines]
+
+	split = {}
+	if missing or len(plan["documents"]) > 1:
+		split = {"missing": missing, "parts": [
+			{"cfe_type": d["cfe_type"], "lines": shown(d["lines"]),
+			 "amount": model.money(sum((model.dec(ln["unit_amount"]) for ln in d["lines"]), Decimal(0)))}
+			for d in plan["documents"]]}
+	return {**split, "cfe_type": plan["cfe_type"], "export": plan["export"], "lines": shown(plan["lines"]),
 	        "buyer": plan["buyer"], "needs": plan["needs"]}
 
 
@@ -667,9 +1124,13 @@ def preview(name: str, buyer=None):
 @caja_roles(*RES, scope={"name": DOCTYPE})
 def generate(name: str, buyer=None):
 	"""Emite la factura del movimiento (D-SC-4..7). Toma el movimiento con `SELECT … FOR UPDATE` antes de crear la fila
-	UY CFE: con una factura viva, 409; el doble clic reusa la `Idempotency-Key` y core devuelve el mismo CFE (D-SC-5)."""
+	UY CFE: con una factura viva, 409; el doble clic reusa la `Idempotency-Key` y core devuelve el mismo CFE (D-SC-5). La
+	estancia que cruza el cambio de IVA sale en dos facturas (HR-500); si una salió y la otra no, solo se pide la que
+	falta."""
 	doc = _locked(name)
-	_check_invoiceable(doc)
+	missing = _check_invoiceable(doc)
+	if missing:
+		return _reissue(doc, missing, _parse(buyer))
 	_retire_dead(name)
 	snap = _snapshot(doc, _parse(buyer))
 	n = frappe.db.count(CFE, {"movement": name, "kind": "Original"}) + 1
@@ -679,6 +1140,7 @@ def generate(name: str, buyer=None):
 	values = {"kind": "Original", "purpose": PURPOSE, "status": "Pending", "property": doc.property, "movement": name,
 	          "reference_number": reference_number, "currency": doc.currency,
 	          "request_json": json.dumps({"caja": snap})}
+	_remember_address(snap)
 	try:
 		core_property, client = connector.client_for(doc.property, timeout=connector.INLINE_TIMEOUT)
 		plan = _plan(doc.property, snap, client, core_property)
@@ -700,7 +1162,10 @@ def generate(name: str, buyer=None):
 		else:
 			row = _insert({**values, "request_json": json.dumps(body), "lines_json": json.dumps(plan["lines"]),
 			               "document_copy": plan["copy_url"]})
-			_inline(row, client, core_property)
+			# lo que se ve si se corta: en curso, sin «Generar factura»
+			refresh_movement(name, resident=doc.resident, asking=True)
+			if _keep(frappe.get_doc(CFE, row)):
+				_inline(row, client)
 	refresh_movement(name, resident=doc.resident)
 	connector.commit()
 	return _movement(frappe.get_doc(DOCTYPE, name))
@@ -723,39 +1188,71 @@ def _note_lines(original, amount: Decimal) -> list[dict]:
 	return [{"line_id": line_id, "amount": piece} for line_id, piece in connector.spread(amount, left)]
 
 
+def _by_invoice(invoice: list, notes: list, amount: Decimal) -> list[tuple]:
+	"""Cuánto de `amount` acredita cada factura de la venta, [(fila, importe)]. De dos (HR-500), a cada una según lo que
+	pagaron sus noches, contando lo ya acreditado: si de una devolución salió una nota y la otra no, pedir lo que falta
+	completa la que faltó."""
+	if len(invoice) == 1:
+		return [(invoice[0], amount)]
+	rows = {str(i): r for i, r in enumerate(invoice)}
+	done = {i: _credited(r, notes) for i, r in rows.items()}
+	target = dict(connector.spread(sum(done.values(), amount), {i: _row_total(r) for i, r in rows.items()}))
+	due = {i: max(Decimal(0), model.dec(target.get(i) or 0) - done[i]) for i in rows}
+	return [(rows[i], model.dec(piece)) for i, piece in connector.spread(amount, due)]
+
+
 @frappe.whitelist(methods=["POST"])
 @caja_roles(*ADMIN, scope={"name": DOCTYPE})
 def credit_note(name: str, amount, reason: str):
 	"""La nota de crédito de la factura viva del movimiento (D-SC-8, D-HR-153 punto 5), por `amount` ≤ lo facturado vivo
-	(`invoice.total − invoice.credited`, nunca el monto del movimiento). La total devuelve «Generar factura»."""
+	(`invoice.total − invoice.credited`, nunca el monto del movimiento). La total devuelve «Generar factura». De una
+	venta en dos facturas, una nota por factura (HR-500)."""
 	_locked(name)
 	refresh_movement(name)
 	doc = frappe.get_doc(DOCTYPE, name)
-	current = _computed(doc)[2]
-	if current is not None and _dead(current):
+	invoice = _computed(doc)[2]
+	issuable = [r for r in invoice if not _dead(r)]
+	if invoice and not issuable:
 		frappe.throw(NEVER_ISSUED, Unprocessable)
 	if not rules.live_invoice(doc):
 		frappe.throw(NO_LIVE_INVOICE, rules.CajaConflict)
+	if any(not r.core_cfe_id and not r.task for r in issuable):
+		# core aún puede partirla en dos (_split): la nota quedaría apuntando a la fila retirada y, delante en la cola, no
+		# dejaría salir ninguna (L45, H1)
+		frappe.throw(NOTE_NOT_YET, rules.CajaConflict)
 	reason = cstr(reason).strip()
 	if not reason:
 		frappe.throw(NEEDS_REASON, Unprocessable)
-	live = model.dec(model.money(flt(doc.invoice_amount, 2) - flt(doc.invoice_credited, 2)))
+	notes = [r for r in _rows(name) if r.kind == "Credit note"]
+	live = model.dec(model.money(sum((_row_total(r) - _credited(r, notes) for r in issuable), Decimal(0))))
 	text = cstr(amount).strip().replace(",", ".")
 	want = model.dec(text) if re.fullmatch(r"\d+(\.\d{1,2})?", text) else Decimal(0)
 	if want <= 0 or want > live + FULL_TOLERANCE:
 		frappe.throw(BAD_NOTE_AMOUNT.format(live=_money(live), currency=doc.invoice_currency or ""), Unprocessable)
-	original = frappe.get_doc(CFE, doc.invoice_cfe)
-	lines = _note_lines(original, min(want, live))
-	k = frappe.db.count(CFE, {"movement": name, "kind": "Credit note"}) + 1
-	row = _insert({"kind": "Credit note", "purpose": PURPOSE, "status": "Pending", "property": doc.property,
-	               "movement": name, "references_cfe": original.name, "reference_number": f"{name}-NC{k}",
-	               "reason": reason[:500], "currency": original.currency, "lines_json": json.dumps(lines)})
+	pieces = [(original, _note_lines(original, piece))
+	          for original, piece in _by_invoice(issuable, notes, min(want, live))]
+	if len(invoice) > 1:  # la nota de una de las dos facturas que core no aceptó: la sustituye esta
+		for note in notes:
+			if note.status == "Needs attention" and not note.core_cfe_id:
+				frappe.db.set_value(CFE, note.name, {"status": "Not needed", "error": texts.REDONE})
+	k = frappe.db.count(CFE, {"movement": name, "kind": "Credit note"})
+	names = [_insert({"kind": "Credit note", "purpose": PURPOSE, "status": "Pending", "property": doc.property,
+	                  "movement": name, "references_cfe": original.name, "reference_number": f"{name}-NC{k + i}",
+	                  "reason": reason[:500], "currency": original.currency, "lines_json": json.dumps(lines)})
+	         for i, (original, lines) in enumerate(pieces, 1)]
 	try:
 		_, client = connector.client_for(doc.property, timeout=connector.INLINE_TIMEOUT)
 	except CoreError as e:
-		connector._fail(frappe.get_doc(CFE, row), e, "Pending")
+		for row in names:
+			connector._fail(frappe.get_doc(CFE, row), e, "Pending")
 	else:
-		_inline(row, client, None)
+		refresh_movement(name)  # lo que se ve si se corta: la nota en curso, y no se pide otra vez
+		for row in names:
+			if not _keep(frappe.get_doc(CFE, row)):
+				continue  # la mandó el barrido entretanto
+			_inline(row, client, [other for other in names if other != row])
+			if frappe.db.get_value(CFE, row, "status") == "Pending":
+				break  # core no contesta: las manda el barrido
 	refresh_movement(name)
 	connector.commit()
 	return _movement(frappe.get_doc(DOCTYPE, name))

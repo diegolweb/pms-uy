@@ -13,7 +13,8 @@ de plataforma) y la cuenta se puede calcular ahora: con la cuenta bloqueada por 
 
 Las cifras son SOLO las de `kamra.api._stay_balance` y `kamra.channel_payments.collection` de la reserva en ese momento,
 las mismas que enseñan el cajón de la reserva, «Hoy» y la salida (el alojado, con las noches por cargar). Aquí se eligen
-campos (`importes`); no se suma, no se resta ni se recalcula nada. Solo totales: ni noches ni consumos uno a uno. A un
+campos (`importes`); no se recalcula nada. El total es el del huésped, como en su página de pago: sin lo que paga una
+empresa a crédito (`pure.link_page.guest_total`). Solo totales: ni noches ni consumos uno a uno. A un
 huésped de plataforma, nunca el precio que ya cobró la plataforma: solo lo que deba en el hotel.
 
 El correo, como los demás al huésped (HR-374, HR-413, HR-419): en el idioma de la reserva, con el marco de la marca, el
@@ -35,6 +36,7 @@ from kamra.authz import require_perm
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import confirmation, formato, texts
 from kamra_uy.notifications.texts import TEXTOS
+from kamra_uy.pure.link_page import guest_total
 
 LOG_TITLE = "kamra_uy: correo de la información de la reserva sin enviar"
 ANTIDOBLE = 60  # segundos: un segundo envío de la misma reserva devuelve el primero sin encolar otro
@@ -87,7 +89,7 @@ def paga_el_grupo(res, money: dict) -> bool:
 def importes(res, money: dict, col: dict | None, de_grupo: bool | None = None) -> dict:
 	"""{"filas": [(clave, valor)], "nota": str | None} del resumen de `res`, con `money` = _stay_balance y `col` =
 	collection de esa reserva (D-S473-M); clave en CLAVES, la nota en el idioma de nadie: una clave de texts.RESUMEN
-	(«nota_grupo» o «nota_plataforma»). Solo elige campos. Pura con `de_grupo` dado (sin él, `paga_el_grupo`)."""
+	(«nota_grupo» o «nota_plataforma»). Pura con `de_grupo` dado (sin él, `paga_el_grupo`)."""
 	if money.get("unknown"):
 		frappe.throw("The bill of this booking is being updated: try again in a minute.")
 	if paga_el_grupo(res, money) if de_grupo is None else de_grupo:
@@ -102,7 +104,7 @@ def importes(res, money: dict, col: dict | None, de_grupo: bool | None = None) -
 			filas.append(("pendiente_hotel", flt(col.get("due"))))  # la tarjeta ya se cobró: lo que queda es suyo
 	else:
 		nota = None
-		filas += [("total", flt(money.get("total"))), ("pagado", flt(money.get("paid"))),
+		filas += [("total", guest_total(money)), ("pagado", flt(money.get("paid"))),
 		          ("pendiente", flt(money.get("due")))]
 	if col and col.get("state") == "refund_due":
 		filas.append(("a_favor", flt(col.get("refund"))))

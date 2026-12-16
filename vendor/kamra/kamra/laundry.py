@@ -276,7 +276,7 @@ def laundry_status(order: str, status: str):
 	doc = frappe.get_doc("Laundry Order", order)
 	if flow.get(doc.status) != status:
 		frappe.throw(_("A {0} bag can't move to {1}.").format(
-			doc.status, status))
+			_(doc.status, context="laundry status"), _(status, context="laundry status")))
 	doc.status = status
 	doc.save(ignore_permissions=True)
 	return {"ok": True, "status": doc.status}

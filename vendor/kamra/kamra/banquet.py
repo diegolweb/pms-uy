@@ -484,8 +484,9 @@ def set_status(function: str, status: str, reason: str | None = None,
 	allowed = TRANSITIONS.get(doc.status, ())
 	if status not in allowed:
 		frappe.throw(_("A {0} function can't go straight to {1}. From here: "
-		              "{2}.").format(doc.status, status,
-		                             ", ".join(allowed) or _("nowhere")))
+		              "{2}.").format(
+			_(doc.status, context="function status").lower(), _(status, context="function status"),
+			", ".join(_(s, context="function status") for s in allowed) or _("nowhere")))
 	was = doc.status
 	if status in DEAD:
 		if not (reason or "").strip():
@@ -1513,7 +1514,8 @@ def generate_beo(function: str):
 	doc = _fn(function)
 	if doc.status not in ("Confirmed", "Completed"):
 		frappe.throw(_("Only a confirmed function gets an event order - this "
-		              "one is {0}.").format(doc.status))
+		              "one is {0}.").format(
+			_(doc.status, context="function status").lower()))
 	if not doc.beo_number:
 		doc.beo_number = f"BEO-{str(doc.event_date)[:4]}-{doc.name.split('-')[-1]}"
 	doc.beo_generated_on = now_datetime()
@@ -1537,7 +1539,7 @@ def generate_invoice(function: str):
 	doc = _fn(function)
 	if doc.status not in ("Confirmed", "Completed"):
 		frappe.throw(_("Invoice a confirmed function, not a {0} one.")
-		             .format(doc.status))
+		             .format(_(doc.status, context="function status").lower()))
 	if not doc.items:
 		frappe.throw(_("There's nothing to invoice."))
 	if not doc.invoice_number:
@@ -1582,7 +1584,7 @@ def post_to_folio(function: str, folio: str | None = None):
 		             .format(doc.folio))
 	if doc.status not in ("Confirmed", "Completed"):
 		frappe.throw(_("Bill a confirmed function, not a {0} one.")
-		             .format(doc.status))
+		             .format(_(doc.status, context="function status").lower()))
 	target = folio or doc.folio
 	if not target and doc.group_booking:
 		target = frappe.db.get_value(
@@ -1658,7 +1660,8 @@ def close_out(function: str, damage_amount: float = 0,
 	doc = _fn(function)
 	if doc.status not in ("Confirmed", "Completed"):
 		frappe.throw(_("Only a confirmed function can be closed out - this "
-		              "one is {0}.").format(doc.status))
+		              "one is {0}.").format(
+			_(doc.status, context="function status").lower()))
 	if doc.closed_out_on and doc.status == "Completed":
 		frappe.throw(_("This function was already closed out on {0}.")
 		             .format(doc.closed_out_on))
@@ -1685,8 +1688,9 @@ def close_out(function: str, damage_amount: float = 0,
 	if int(refund_deposit or 0) and held:
 		refund = round(held - damage, 2)
 		if refund > 0:
+			from kamra.business_date import get_business_date
 			doc.append("receipts", {
-				"receipt_date": nowdate(), "kind": "Refund",
+				"receipt_date": get_business_date(doc.property), "kind": "Refund",
 				"mode": refund_mode, "amount": refund,
 				"reference": _("Deposit returned")
 				             + (f" (less {damage:,.0f} damages)" if damage else ""),
@@ -1762,7 +1766,8 @@ def reopen_function(function: str, reason: str):
 	doc = _fn(function)
 	if doc.status != "Completed":
 		frappe.throw(_("Only a closed (Completed) function can be reopened - "
-		              "this one is {0}.").format(doc.status))
+		              "this one is {0}.").format(
+			_(doc.status, context="function status").lower()))
 	if not (reason or "").strip():
 		frappe.throw(_("Say why - reopening a closed function needs a reason."))
 	if doc.posted_to_folio:
@@ -2496,7 +2501,7 @@ def issue_indent(function: str, outlet: str, rows=None):
 	doc = _fn(function)
 	if doc.status not in ("Confirmed", "Completed"):
 		frappe.throw(_("Issue against a confirmed function, not a {0} one.")
-		             .format(doc.status))
+		             .format(_(doc.status, context="function status").lower()))
 	check_outlet(doc.property, outlet)
 	if rows:
 		wanted = [(r["ingredient"], float(r.get("required") or r.get("qty") or 0))

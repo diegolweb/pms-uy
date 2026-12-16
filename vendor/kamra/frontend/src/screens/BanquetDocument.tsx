@@ -22,6 +22,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { taxLabel } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate, shownStamp } from "../lib/shownDates"
 import { Empty, ErrorNote, inrExact } from "./banquet/shared"
 
 
@@ -133,7 +134,7 @@ export default function BanquetDocument() {
               <tbody>
                 {doc.receipts.map((r, i) => (
                   <tr key={i} className="border-b border-zinc-100">
-                    <td className="py-1.5 text-zinc-500">{r.date}</td>
+                    <td className="py-1.5 text-zinc-500">{shownDate(r.date)}</td>
                     <td className="py-1.5">{translate(r.kind)}</td>
                     <td className="py-1.5 text-zinc-500">{translate(r.mode)}</td>
                     <td className="py-1.5 text-zinc-400">{r.reference}</td>
@@ -162,7 +163,7 @@ export default function BanquetDocument() {
                 {doc.terms.map((t, i) => (
                   <tr key={i} className="border-b border-zinc-100">
                     <td className="py-1.5">{t.milestone}</td>
-                    <td className="py-1.5 text-zinc-500">{t.due_date ?? "-"}</td>
+                    <td className="py-1.5 text-zinc-500">{shownDate(t.due_date) || "-"}</td>
                     <td className="py-1.5 text-right tabular-nums">
                       {inrExact(t.amount)}
                       {t.percent ? (
@@ -247,7 +248,7 @@ export default function BanquetDocument() {
           </div>
         )}
         {doc.signed_on && (
-          <p className="mt-4 text-xs text-zinc-400">{translate("Signed on ")}{doc.signed_on}.
+          <p className="mt-4 text-xs text-zinc-400">{translate("Signed on ")}{shownStamp(doc.signed_on)}.
           </p>
         )}
 
@@ -356,15 +357,15 @@ function Letterhead({ doc }: { doc: Doc }) {
           <table className="ml-auto mt-2 text-xs">
             <tbody>
               <Meta label={translate("No.")} value={h.number} mono />
-              {h.issued_on && <Meta label={translate("Dated")} value={h.issued_on} />}
+              {h.issued_on && <Meta label={translate("Dated")} value={shownDate(h.issued_on)} />}
               {!h.issued_on && (
-                <Meta label={translate("Printed")} value={h.printed_on.slice(0, 10)} />
+                <Meta label={translate("Printed")} value={shownDate(h.printed_on)} />
               )}
               {h.version > 0 && h.kind !== "beo" && (
                 <Meta label={translate("Revision")} value={String(h.version)} />
               )}
               {h.valid_till && h.kind === "quote" && (
-                <Meta label={translate("Valid till")} value={h.valid_till} />
+                <Meta label={translate("Valid till")} value={shownDate(h.valid_till)} />
               )}
               {h.place_of_supply && h.kind === "invoice" && (
                 <Meta label={translate("Place of supply")} value={h.place_of_supply} />
@@ -436,9 +437,9 @@ function Parties({ doc }: { doc: Doc }) {
           <Line
             k="Date"
             v={
-              String(e.event_date) +
+              shownDate(e.event_date) +
               (e.end_date && e.end_date !== e.event_date
-                ? ` → ${e.end_date}`
+                ? ` → ${shownDate(e.end_date)}`
                 : "")
             }
           />
@@ -502,7 +503,7 @@ function RunSheet({ doc }: { doc: Doc }) {
               {translate(k)}
             </p>
             <p className="mt-0.5 font-medium tabular-nums">
-              {String(v).replace("T", " ").slice(0, 16)}
+              {shownStamp(v)}
             </p>
           </div>
         ))}
@@ -647,12 +648,12 @@ function PackList({ doc }: { doc: Doc }) {
       <Section title={translate("Delivery")}>
         <p className="text-zinc-600">{translate("To ")}<span className="font-medium">{p.venue}</span>{translate(" by")}{" "}
           <span className="font-medium tabular-nums">
-            {p.deliver_by.replace("T", " ").slice(0, 16)}
+            {shownStamp(p.deliver_by)}
           </span>
           {p.collect_after && (
             <>{translate(", collected after")}{" "}
               <span className="font-medium tabular-nums">
-                {p.collect_after.replace("T", " ").slice(0, 16)}
+                {shownStamp(p.collect_after)}
               </span>
             </>
           )}
@@ -845,7 +846,7 @@ function MenuCardSheet({ name, card }: { name: string; card: MenuCard }) {
             [
               ["Function", String(e.event_name || e.event_type || "")],
               ["Customer", String(e.customer ?? "")],
-              ["Date", String(e.event_date ?? "")],
+              ["Date", shownDate(e.event_date)],
               ["Hall / session", `${e.venue ?? ""} · ${e.session ?? ""}`],
               ["Covers", String(e.pax ?? "")],
               ["Setup", String(e.setup_style ?? "")],

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react"
+import { Fragment, useCallback, useEffect, useState } from "react"
 import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom"
 import { ChevronLeft, ChevronRight, LogIn, LogOut, Receipt, Users } from "lucide-react"
 
 import { getSnapshot, reservationDetail, type ReservationRow, type Snapshot } from "../lib/api"
+import { GroupOwes, OnCredit } from "../components/GroupMoney"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Avatar } from "../components/ui/avatar"
@@ -36,13 +37,20 @@ const short = (d: string) =>
     month: "short",
   })
 
+const onCredit = (row: ReservationRow) => Number(row.covered ?? 0) > 0 && !!row.covered_by?.company
+
 function Balance({ row }: { row: ReservationRow }) {
   const { t } = useT()
   const due = Number(row.balance_due ?? 0)
   const paid = Number(row.paid_total ?? 0)
-  if (due <= 0 && paid > 0) return <Badge tone="green">{t("Paid")}</Badge>
-  if (due > 0) return <span className="font-medium tabular-nums text-amber-700">{money(due)}</span>
-  return <span className="text-zinc-400">-</span>
+  // `covered`: the main room of its group, or a company on credit, still pays part of it; `group_owes`: its group's bill is not paid yet
+  if (due <= 0 && paid > 0 && !(Number(row.covered ?? 0) > 0) && !(Number(row.group_owes ?? 0) > 0)) return <Badge tone="green">{t("Paid")}</Badge>
+  const group = <GroupOwes amount={row.group_owes} className="block whitespace-nowrap text-xs font-medium tabular-nums text-amber-700" />
+  // on a phone the credit line has its own row under the guest (below): in this column it would be cut
+  const credit = <OnCredit m={row} className="hidden text-xs tabular-nums text-zinc-500 sm:block" />
+  if (due > 0) return <><span className="font-medium tabular-nums text-amber-700">{money(due)}</span>{group}{credit}</>
+  if (onCredit(row)) return <>{group}{!(Number(row.group_owes ?? 0) > 0) && <span className="text-zinc-400 sm:hidden">-</span>}{credit}</>
+  return Number(row.group_owes ?? 0) > 0 ? group : <span className="text-zinc-400">-</span>
 }
 
 export default function InHouse() {
@@ -215,9 +223,9 @@ export default function InHouse() {
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {shown.map((row) => (
+                  <Fragment key={row.name}>
                   <tr
-                    key={row.name}
-                    className="cursor-pointer hover:bg-zinc-50"
+                    className={cn("cursor-pointer hover:bg-zinc-50", onCredit(row) && "max-sm:border-b-0")}
                     onClick={() => navigate(`/grc/${encodeURIComponent(row.name)}`)}
                   >
                     <td className="px-4 py-2.5">
@@ -296,6 +304,14 @@ export default function InHouse() {
                       </div>
                     </td>
                   </tr>
+                  {onCredit(row) && (
+                    <tr className="cursor-pointer sm:hidden" onClick={() => navigate(`/grc/${encodeURIComponent(row.name)}`)}>
+                      <td colSpan={6} className="px-4 pb-2.5">
+                        <OnCredit m={row} className="block max-w-[calc(100vw-4rem)] text-xs tabular-nums text-zinc-500" />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

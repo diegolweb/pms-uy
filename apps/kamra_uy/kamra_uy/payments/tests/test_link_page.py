@@ -293,6 +293,39 @@ class TestLinkPage(CobrosCase):
 		token = kamra_api.folio_payment_link(folio, amount=left)["url"].partition("#t=")[2]
 		self.assertEqual(self.totals(token), (None, round(float(res.amount_after_tax), 2), half, left))
 
+	def test_with_a_company_on_credit_the_page_and_the_summary_show_only_the_guest_s(self):
+		# la empresa paga la habitación a crédito; el huésped, las comidas (lote 45, 45n): total − pagado = pendiente, siempre
+		from kamra_uy.notifications import resumen
+
+		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": "UT Empresa 45n", "credit_allowed": 1,
+		                          "billing_rules": [{"charge_type": "Room", "pay_by": "Company"}]}).insert(
+			ignore_permissions=True).name
+		group = frappe.get_doc({"doctype": "Group Booking", "group_name": "UT Grupo 45n", "property": PROP,
+		                        "check_in_date": d(0), "check_out_date": d(2)}).insert(ignore_permissions=True).name
+		room = make_room(PROP, self.rt, "UYC45N")
+		for status in ("Confirmed", "Checked In"):
+			for group_booking in (None, group):
+				for paid in (0, 5):
+					with self.subTest(status=status, group=bool(group_booking), paid=paid):
+						frappe.db.savepoint("ut_45n")
+						res = make_reservation(PROP, self.rt, d(0), d(2), status=status, company=company, guest=make_guest(
+							"UT Empresa Cobros", residence_country="Argentina", uy_document_country="Argentina"),
+							room=room if status == "Checked In" else None, group_booking=group_booking,
+							pays_own_charges=1 if group_booking else 0)
+						folio = open_folio(res)
+						kamra_api.add_folio_charge(folio, "Food & Beverage", "UT cena", 13.57)
+						if paid:
+							kamra_payments.settle_payment_link(folio, "l-45n", paid, reference="pay-45n")
+						money = kamra_api._stay_balance(res.name)
+						self.assertGreater(money["covered"], 0)
+						left = money["due"]
+						self.assertGreater(left, 0)
+						token = kamra_api.folio_payment_link(folio, amount=left)["url"].partition("#t=")[2]
+						self.assertEqual(self.totals(token), (None, round(paid + left, 2), float(paid), round(left, 2)))
+						rows = dict(resumen.importes(res, money, None, False)["filas"])
+						self.assertEqual((rows["total"], rows.get("pagado", 0)), (round(paid + left, 2), paid))
+						frappe.db.rollback(save_point="ut_45n")
+
 	def test_hr468_it_says_when_cancelling_already_costs_the_whole_stay(self):
 		frappe.db.set_value("Property", PROP, {"free_cancel_days": 7, "cancellation_fee": "Full Stay"})
 		res, _, _, token = self.desk_link()  # llega d(5)

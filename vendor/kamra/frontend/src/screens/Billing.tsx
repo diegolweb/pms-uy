@@ -10,6 +10,7 @@ import { Button } from "../components/ui/button"
 import { cur, fmtMoney, moneyLocale, fmtAmount } from "../lib/money"
 import { DataTable } from "../components/ui/data-table"
 import { useT, uiDateLocale } from "../lib/i18n"
+import { stayDates } from "../lib/localDates"
 import {
   Card,
   CardContent,
@@ -42,7 +43,7 @@ type GuestOwing = {
 }
 
 export default function Billing() {
-  const { t, tn } = useT()
+  const { t, tn, lang } = useT()
   const [folios, setFolios] = useState<Row[]>([])
   const [auditRuns, setAuditRuns] = useState<RunRow[]>([])
   const [owing, setOwing] = useState<GuestOwing[]>([])
@@ -162,7 +163,7 @@ export default function Billing() {
               columns={[
                 { key: "guest_name", label: t("Guest"), render: (g) => <span className="font-medium">{g.guest_name}</span> },
                 { key: "reservation", label: t("Booking"), render: (g) => <span className="font-mono text-xs">{g.reservation}</span> },
-                { key: "check_in_date", label: t("Stay"), render: (g) => <span className="text-xs text-zinc-500">{g.check_in_date} → {g.check_out_date}</span> },
+                { key: "check_in_date", label: t("Stay"), render: (g) => <span className="text-xs text-zinc-500">{stayDates(g.check_in_date, g.check_out_date, lang)}</span> },
                 { key: "status", label: t("Status"), render: (g) => <span className="text-xs">{t(g.status)}</span> },
                 { key: "balance", label: t("Owed"), align: "right", render: (g) => <span className="font-medium">{fmtMoney(g.balance)}</span> },
               ]}

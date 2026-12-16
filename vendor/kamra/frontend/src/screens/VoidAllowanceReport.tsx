@@ -11,6 +11,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { useT, t as translate } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
+import { shownStamp } from "../lib/shownDates"
 
 
 interface Row {
@@ -171,7 +172,7 @@ export default function VoidAllowanceReport() {
             ) : (
               shown.map((r, i) => (
                 <tr key={`${r.when}-${i}`} className="align-top">
-                  <td className="whitespace-nowrap px-3 py-2 tabular-nums text-zinc-500">{r.when.slice(0, 16)}</td>
+                  <td className="whitespace-nowrap px-3 py-2 tabular-nums text-zinc-500">{shownStamp(r.when)}</td>
                   <td className="whitespace-nowrap px-3 py-2">
                     <span
                       className={`rounded-full px-2 py-0.5 text-xs ${

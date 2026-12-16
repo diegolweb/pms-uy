@@ -9,6 +9,7 @@ import { fmtMoney, taxLabel, taxRates, useLocale } from "../lib/money"
 import { useAuth } from "../lib/auth"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
+import { shownDate } from "../lib/shownDates"
 
 // Accounts payable: suppliers and the bills the hotel owes them. Every
 // figure (tax, total, still owed, aging) comes from kamra.payables.
@@ -201,11 +202,11 @@ export default function Payables() {
                     <td className="py-2 pr-3 font-medium">{b.vendor_name}</td>
                     <td className="py-2 pr-3">
                       <span className="font-mono text-xs">{b.bill_number || b.name}</span>
-                      <span className="block text-xs text-zinc-400">{b.bill_date}</span>
+                      <span className="block text-xs text-zinc-400">{shownDate(b.bill_date)}</span>
                     </td>
                     <td className="py-2 pr-3 text-zinc-600">{translate(b.expense_category)}</td>
                     <td className={`py-2 pr-3 ${b.days_overdue ? "text-rose-700" : ""}`}>
-                      {b.due_date}
+                      {shownDate(b.due_date)}
                       {b.days_overdue ? <span className="ml-1 text-xs">({translate("{n}d late", { n: b.days_overdue })})</span> : null}
                     </td>
                     <td className="py-2 pr-3 text-right tabular-nums">

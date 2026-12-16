@@ -22,6 +22,7 @@ import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { fmtDay } from "./AuditPack"
 import { downloadCsv } from "../lib/csv"
+import { shownStamp } from "../lib/shownDates"
 
 
 const amount = (n: unknown) =>
@@ -134,7 +135,7 @@ export default function EndOfDay() {
                   })}
                   {" · "}
                   {r.next_auto_run
-                    ? t("next automatic audit {at}", { at: r.next_auto_run.slice(0, 16) })
+                    ? t("next automatic audit {at}", { at: shownStamp(r.next_auto_run) })
                     : t("automatic audit off")}
                 </p>
               </div>

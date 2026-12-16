@@ -53,9 +53,12 @@ def in_desk_language(property: str, say) -> str:
 
 def record(property: str | None, module: str, subject, *,
            doctype: str | None = None, name: str | None = None,
-           route: str | None = None) -> None:
+           route: str | None = None, to_author: bool = False) -> None:
 	"""Add one line to the bell of everyone working in `module`. `subject` is the
-	line, or a function that returns it (called in the desk's language)."""
+	line, or a function that returns it (called in the desk's language).
+	`to_author`: also in the bell of whoever did what it tells, which leaves out
+	one's own actions: money to give back, that a person alone on the shift would
+	otherwise never hear of."""
 	if not property or module not in MODULE_ROLES:
 		return
 	try:
@@ -63,12 +66,16 @@ def record(property: str | None, module: str, subject, *,
 			subject = in_desk_language(property, subject)
 		# the reference is plain text, not a link: a notification must never
 		# stop its booking or task from being deleted
-		frappe.get_doc({
+		line = frappe.get_doc({
 			"doctype": "Kamra Notification", "property": property,
 			"module": module, "subject": subject[:240],
 			"reference_doctype": doctype, "reference_name": name,
 			"route": route,
 		}).insert(ignore_permissions=True)
+		if to_author:
+			# the bell tells one's own lines by their owner: this one is nobody's
+			# (modified_by keeps who it was)
+			line.db_set("owner", "Administrator", update_modified=False)
 	except Exception:
 		# the subject names the guest ("Checked in - <guest>"): the title says
 		# which bell, the trace leaves the guest out (HR-139)
@@ -83,6 +90,11 @@ def room_no(room: str | None) -> str:
 	if not room:
 		return ""
 	return frappe.db.get_value("Room", room, "room_number") or room
+
+
+def room_type_name(room_type: str | None) -> str:
+	"""The name staff know (Triple), not the record id (HR-TRIPLE)."""
+	return frappe.db.get_value("Room Type", room_type, "room_type_name") or room_type or ""
 
 
 def _at(doc) -> str:
@@ -496,7 +508,7 @@ def bell(property: str, limit: int = 40, module: str | None = None,
 		return {"modules": [], "unread": 0, "counts": {}, "items": []}
 	filters = [["property", "=", property], ["module", "in", modules]]
 	if user != "Administrator":
-		filters.append(["owner", "!=", user])  # not your own actions
+		filters.append(["owner", "!=", user])  # not your own actions (but record's to_author)
 	seen = frappe.defaults.get_user_default(_seen_key(property))
 	if seen:
 		filters.append(["creation", ">", get_datetime(seen)])

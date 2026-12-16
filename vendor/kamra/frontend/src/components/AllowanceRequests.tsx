@@ -12,6 +12,7 @@ import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { shownStamp } from "../lib/shownDates"
 import { Button } from "./ui/button"
 
 interface Req {
@@ -133,7 +134,7 @@ export default function AllowanceRequests({ property, folio, cityLedgerAccount, 
             )}
           </div>
           <p className="mt-0.5 text-xs text-zinc-500">
-            {t("Asked by {who} on {when}", { who: r.requested_by, when: String(r.requested_on).slice(0, 16) })}
+            {t("Asked by {who} on {when}", { who: r.requested_by, when: shownStamp(r.requested_on) })}
             {r.channel && r.channel !== "Desk" ? ` · ${r.channel}` : ""}
           </p>
           {r.status !== "Pending" && (

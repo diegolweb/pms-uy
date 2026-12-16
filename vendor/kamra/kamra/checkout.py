@@ -37,14 +37,16 @@ def settlement_position(reservation: str) -> dict:
 	company's. The group's bill counts for the last of the rooms it pays to
 	leave (_bills_of). Only the stay's Company folio, or the
 	group master when the group's company has credit, goes to the city
-	ledger; anything else with money on it is the guest's to settle. Closed folios count too: a bill
-	closed with money on it is still owed.
+	ledger; anything else with money on it is the guest's to settle. Of the bill of
+	a group whose rooms that company does not pay, the guest settles all but what its
+	rules say (`company_part`), which goes to the city ledger after. Closed folios
+	count too: a bill closed with money on it is still owed.
 
 	owed            what the guest still has to pay
 	refund_due      what the guest is owed back
 	to_city_ledger  [(folio, company, balance)] check-out will move
 	"""
-	from kamra.ledger import company_payer_of
+	from kamra.ledger import company_part_of
 
 	owed = refund = 0.0
 	to_city_ledger: list[tuple[str, str, float]] = []
@@ -53,18 +55,20 @@ def settlement_position(reservation: str) -> dict:
 	for f in _bills_of(res, ["name", "balance", "folio_type", "group_booking", "reservation", "status",
 	                         "invoice_number", "grand_total", "payments_total"]):
 		balance = round(flt(f.balance), 2)
-		payer = company_payer_of(f) if balance > EPS else None
+		payer, part = company_part_of(f) if balance > EPS else (None, 0.0)
 		if balance > EPS and f.reservation != reservation and f.folio_type == "Guest":
 			# the fee of a room of the group that did not come: whoever takes the
 			# group's bill takes it (_bills_of)
-			payer = company_payer_of({"folio_type": "Group", "group_booking": res.group_booking})
+			payer, part = company_part_of({"folio_type": "Group", "group_booking": res.group_booking, "balance": balance})
+		if part < balance - EPS:
+			payer = None  # the guest's part first
 		if payer:
 			to_city_ledger.append((f.name, payer, balance))
 		elif balance > EPS:
-			owed += balance
+			owed += balance - part
 		elif balance < -EPS:
 			refund -= balance
-		folios.append({**f, "balance": balance, "city_ledger_company": payer})
+		folios.append({**f, "balance": balance, "city_ledger_company": payer, "company_part": 0.0 if payer else part})
 	return {"owed": round(owed, 2), "refund_due": round(refund, 2),
 	        "to_city_ledger": to_city_ledger, "folios": folios}
 
@@ -72,12 +76,12 @@ def settlement_position(reservation: str) -> dict:
 def _bills_of(res, fields: list) -> list:
 	"""The folios settled when this stay leaves. The bill of its group, and the fees
 	of its rooms that did not come that nobody paid, are for the last of the rooms
-	it pays (kamra.group_money), never for the one it hangs from;
+	with something on it (Position.last), never for the one it hangs from;
 	but what a company with credit owes on it so far goes to the city ledger with
 	that one too."""
 	from kamra.group_money import settled_with
-	from kamra.ledger import company_payer_of
-	fields = list({*fields, "folio_type", "group_booking", "reservation", "balance"})
+	from kamra.ledger import company_part_of
+	fields = list({*fields, "name", "folio_type", "group_booking", "reservation", "balance"})
 	rows = frappe.get_all("Folio", filters={"reservation": res.name}, fields=fields, order_by="creation asc")
 	if not res.get("group_booking"):
 		return rows
@@ -85,9 +89,9 @@ def _bills_of(res, fields: list) -> list:
 		from kamra.group_money import fees_left
 		return [f for f in rows if f.folio_type != "Group"] + frappe.get_all(
 			"Folio", filters={"group_booking": res.group_booking, "folio_type": "Group"},
-			fields=fields, order_by="creation asc") + fees_left(res.group_booking, fields)
+			fields=fields, order_by="creation asc") + fees_left(res, fields)
 	return [f for f in rows if f.folio_type != "Group" or not f.group_booking or (
-		flt(f.balance) > EPS and company_payer_of(f) and not frappe.db.get_value(
+		flt(f.balance) > EPS and company_part_of(f)[1] >= flt(f.balance) - EPS and not frappe.db.get_value(
 			"Group Booking", f.group_booking, "master_reservation"))]
 
 
@@ -317,7 +321,8 @@ def _pending_bills(res, modes: list[str]) -> list[dict]:
 			else:
 				hint = _("Still at the laundry ({0}). It can be billed once it is "
 				         "back: when the bag is at the desk, mark it ready, then "
-				         "post it to the room.").format(_(o.status))
+				         "post it to the room.").format(
+					_(o.status, context="laundry status"))
 			out.append({
 				"kind": "laundry", "name": o.name, "label": _("Laundry"),
 				"status": o.status, "amount": round(flt(o.total), 2),
@@ -431,7 +436,7 @@ def _checkout_context(reservation: str) -> dict:
 	from kamra.folio import paid_by_group
 	from kamra.group_money import settled_with
 	group_pays = paid_by_group(res)
-	last_of_group = group_pays and settled_with(res)
+	last_of_group = settled_with(res)
 	for f0 in _bills_of(res, ["name", "grand_total"]):
 		posted_charges += flt(f0.grand_total)
 		for n in frappe.get_all(
@@ -513,6 +518,7 @@ def _checkout_context(reservation: str) -> dict:
 				"status": doc.status or "Open",
 				"invoice_number": doc.invoice_number,
 				"balance": f["balance"],
+				"company_part": flt(f.get("company_part")),
 				"grand_total": round(flt(doc.grand_total), 2),
 				"paid_total": round(flt(doc.payments_total), 2),
 				"refundable": round(max(received - refunded, 0.0), 2),
@@ -552,7 +558,7 @@ def _checkout_context(reservation: str) -> dict:
 		blockers.append({
 			"code": "not_in_house", "step": "review",
 			"message": _("This stay is {0}, so there is nothing to check out.")
-			.format(_(res.status))})
+			.format(_(res.status, context="reservation status").lower())})
 	if nights_error:
 		closed = [f for f in own if f["status"] == "Closed" and f["side"] == "guest"]
 		msg = _("Check-out posts the remaining nights first, and that failed: {0}"
@@ -595,7 +601,7 @@ def _checkout_context(reservation: str) -> dict:
 				"mode": f["card_mode"] or f["main_mode"] or _fallback_mode(modes)})
 		elif f["balance"] > EPS:
 			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
-			                "amount": f["balance"],
+			                "amount": round(f["balance"] - f["company_part"], 2),
 			                "invoiced": f["status"] == "Closed"})
 		elif f["balance"] < -EPS:
 			due = -f["balance"]
@@ -656,7 +662,7 @@ def _checkout_context(reservation: str) -> dict:
 			"message": _("Part of a group. This checks out this room only; {0} "
 			             "other room(s) of the group are still in house.")
 			.format(len(companions))})
-	if group_pays:
+	if group_pays or (last_of_group and any(f["folio_type"] == "Group" for f in own)):
 		notices.append({
 			"code": "group_bill",
 			"message": _("The last room of the group: the group's bill is settled here.") if last_of_group

@@ -32,6 +32,7 @@ from kamra.kamra.doctype.channel_manager_connection.channel_manager_connection i
 	missing_property_id,
 	no_property_id_message,
 )
+from kamra.over_paid import bell_if_over
 from kamra.privacy import _scrub_guest  # HR-76's scrubber, shared with every Error Log
 
 
@@ -1130,14 +1131,14 @@ def _in_desk_language(property: str, say) -> str:
 		frappe.local.lang = before
 
 
-def _tell_desk(doc, say) -> None:
+def _tell_desk(doc, say, to_author: bool = False) -> None:
 	"""A comment on the booking and the front desk's bell, with what `say`
-	returns."""
+	returns. `to_author`: notifications.record's."""
 	from kamra.notifications import record
 	text = _in_desk_language(doc.property, say)
 	doc.add_comment("Comment", text)
 	record(doc.property, "front-desk", f"{doc.name}: {text}", doctype="Reservation",
-	       name=doc.name, route=f"/reservations?open={doc.name}")
+	       name=doc.name, route=f"/reservations?open={doc.name}", to_author=to_author)
 
 
 def _type_name(room_type: str | None) -> str:
@@ -1295,6 +1296,7 @@ def _tell_guest_kept_room(doc, channel: str, others: list, oversold: bool) -> No
 		frappe.get_doc("Reservation", other).add_comment("Comment", _in_desk_language(doc.property, say))
 
 
+@bell_if_over("name", "Reservation")
 def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str | None = None, *,
                  no_room: bool = False, sold_type: bool = False, oversell: bool = False,
                  over_block: bool = False) -> dict:
@@ -1375,8 +1377,11 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 			if e.get("total"):
 				doc.keep_own_nights(e["sold_in"], e["sold_out"], had_nights)
 	# who collects and from when (HR-380): recomputed, money kept
+	from kamra.channel_payments import PAID_TO_PLATFORM, PLATFORM, over_paid_here
 	from kamra.channel_payments import apply_to as apply_collection
+	was_collector = doc.get("ota_collect")
 	apply_collection(doc, e)
+	platform_now = doc.ota_collect == PLATFORM and was_collector != PLATFORM
 	doc.flags.kamra_oversell, doc.flags.kamra_over_block = oversell, over_block
 	problems = _let_in(doc, party, arrival)
 	old_transition = frappe.flags.kamra_status_transition
@@ -1411,6 +1416,17 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	elif had_room and not doc.room and not no_room and doc.status == "Confirmed":
 		_tell_desk(doc, lambda: _("{0} changed this booking to {1}: it has no room number now. Assign it one.").format(
 			channel, _type_name(room_type)))
+	if doc.status == "Checked In" and doc.ota_collect in PAID_TO_PLATFORM and was_collector not in PAID_TO_PLATFORM:
+		from kamra.folio import back_from_company
+		back_from_company(doc)
+	if platform_now and (taken := over_paid_here(doc)) > 0.01:
+		# only a person knows whether it is the guest's money or a wrong entry (HR-496)
+		from kamra.localization import money_text
+		_tell_desk(doc, lambda: " ".join((
+			_("{0} now collects this booking and the hotel had already taken {1}.").format(
+				channel, money_text(doc.property, taken)),
+			*([] if arrived else [_("If it is the guest's money, give it back from the bill before check-in.")]))),
+			to_author=True)
 	if doc.status == "Checked In":
 		# the platform's payment on the bill follows the new total (HR-380)
 		from kamra.channel_payments import adjust_platform_payment
@@ -1419,7 +1435,7 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	# total it had, whoever set it); last, once the platform's payment on the bill
 	# follows the new total, or a right link for extras would look out of date
 	from kamra.payments import annul_outdated_links
-	annul_outdated_links(doc, hand_total)
+	annul_outdated_links(doc, hand_total, platform_collects=platform_now)
 	return {"ota_ref": e["ota_ref"], "result": "modified", "reservation": name}
 
 

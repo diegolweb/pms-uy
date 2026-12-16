@@ -9,6 +9,7 @@ import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { useLocale, fmtAmount, sellsAlcohol, locale, type Locale } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
+import { listDate, stayDates } from "../lib/localDates"
 import { cn } from "../lib/utils"
 import { Button } from "./ui/button"
 import { Sheet } from "./ui/sheet"
@@ -18,6 +19,7 @@ import ChangeCompany from "./ChangeCompany"
 import FolioDiscount from "./FolioDiscount"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+import { shownDate } from "../lib/shownDates"
 // the key of the collect line for the virtual card: marks its payment as the card's (channel_payments.VIRTUAL_CARD_KEY)
 import { VIRTUAL_CARD_KEY } from "./VirtualCardCheck"
 
@@ -300,7 +302,7 @@ export default function CheckOutDialog(props: {
   /** Open another stay's check-out (group companions). */
   onOpenReservation?: (reservation: string) => void
 }) {
-  const { t } = useT()
+  const { t, lang } = useT()
   const loc = useLocale()
   const { ensureUnlocked } = useCashierAuth()
   const [ctx, setCtx] = useState<CheckoutContext | null>(null)
@@ -492,14 +494,18 @@ export default function CheckOutDialog(props: {
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [current, guestSteps])
-  // a step the desk has moved past counts as done unless it says otherwise
+  // a step the desk has moved past counts as done, unless it says otherwise or
+  // what it asks for is still missing: the money, or the company's confirmation
   const headerSteps = useMemo(() => {
     const order = flow.visible.map((s) => s.key)
     const at = order.indexOf(current)
-    return steps.map((s) =>
-      !s.status && order.indexOf(s.key) > -1 && order.indexOf(s.key) < at
-        ? { ...s, status: "done" as const } : s)
-  }, [steps, flow.visible, current])
+    return steps.map((s) => {
+      if (s.status || order.indexOf(s.key) < 0 || order.indexOf(s.key) >= at) return s
+      if (s.key === "settle" && !settleDone) return { ...s, status: "blocked" as const }
+      if (s.key === "company" && !companyOk) return s
+      return { ...s, status: "done" as const }
+    })
+  }, [steps, flow.visible, current, settleDone, companyOk])
   // a stay leaving early opens on that step: it changes the bill
   const earlyShown = useRef(false)
   useEffect(() => {
@@ -729,6 +735,10 @@ export default function CheckOutDialog(props: {
   })
   const r = ctx?.reservation
 
+  // nothing left to collect, give back or clear up: the same that enables the button
+  const canCheckOut = Boolean(ctx?.actions.can_checkout ||
+    (creditBlocked && credit?.can_override && override.trim() && ctx?.settled))
+
   // ---- footer: what Continue means on each step ----------------------
   let continueLabel: string | undefined
   let continueDisabled = false
@@ -753,8 +763,7 @@ export default function CheckOutDialog(props: {
   }
   if (current === "confirm") {
     continueLabel = busy ? t("Checking out…") : t("Check out")
-    continueDisabled = checkedOut || !ctx?.actions.can_checkout &&
-      !(creditBlocked && credit?.can_override && override.trim() && ctx?.settled)
+    continueDisabled = checkedOut || !canCheckOut
     onContinue = () => void doCheckOut()
     if (ctx && !ctx.actions.can_check_out_role) {
       continueDisabled = true
@@ -793,7 +802,7 @@ export default function CheckOutDialog(props: {
       description={(r ? [
         r.room_number ? t("Room {n}", { n: r.room_number }) : null,
         r.room_type_name,
-        `${r.check_in_date} → ${r.check_out_date}`,
+        stayDates(r.check_in_date, r.check_out_date, lang),
       ].filter(Boolean).join(" · ") : undefined)}
       onClose={close}
       footer={footer}
@@ -948,7 +957,7 @@ export default function CheckOutDialog(props: {
                           <span>
                             {t(l.charge_type)}
                             {l.description ? `: ${l.description}` : ""}
-                            {l.posting_date ? ` · ${l.posting_date}` : ""}
+                            {l.posting_date ? ` · ${listDate(l.posting_date, lang)}` : ""}
                           </span>
                           <span className="shrink-0 tabular-nums">
                             {fmt(l.amount + l.gst_amount)}
@@ -1115,7 +1124,7 @@ export default function CheckOutDialog(props: {
               {early.applied ? (
                 <p className="text-sm text-zinc-700">
                   {t("The stay now ends {date} (booked to {booked}).", {
-                    date: early.new_check_out, booked: early.booked_check_out })}
+                    date: shownDate(early.new_check_out), booked: shownDate(early.booked_check_out) })}
                   {early.reason ? ` ${early.reason}` : ""}
                 </p>
               ) : (
@@ -1126,12 +1135,12 @@ export default function CheckOutDialog(props: {
                   {early.platform && (
                     <p>
                       {t("{platform} collected the nights up to {date}: they stay on the bill and the platform makes any refund, not the hotel.", {
-                        platform: early.platform, date: early.platform_until ?? "" })}
+                        platform: early.platform, date: shownDate(early.platform_until) })}
                     </p>
                   )}
                   {!early.only_platform && <><p>
                     {t("Booked to {booked}. Shortening ends the stay {date}: only the nights stayed are billed, and the room goes back on sale.", {
-                      booked: early.booked_check_out, date: early.new_check_out })}
+                      booked: shownDate(early.booked_check_out), date: shownDate(early.new_check_out) })}
                   </p>
                   <label className="block text-xs">
                     <span className="mb-1 block text-zinc-500">
@@ -1513,7 +1522,8 @@ export default function CheckOutDialog(props: {
             <div className="space-y-4">
               <Problems items={ctx.blockers.filter((b) => !["owed", "refund", "credit_blocked"].includes(b.code))}
                 folioLink={folioLink} />
-              <Section title={t("Ready to check out")}>
+              <Section title={canCheckOut ? t("Ready to check out")
+                : !ctx.settled && ctx.totals.owed > EPS ? t("Left to pay at check-out") : t("Check out")}>
                 <ul className="space-y-1 text-sm text-zinc-700">
                   <li>
                     {r.guest_name}

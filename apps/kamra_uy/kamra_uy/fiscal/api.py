@@ -182,11 +182,15 @@ def retry(name: str):
 	row = _row(name)
 	if row.status != "Needs attention":
 		frappe.throw("Solo se reintenta un CFE que quedó para revisar.")
-	frappe.db.set_value(connector.DOCTYPE, name, {"status": "Pending", "error": ""})
-	if row.movement and not row.reservation:
-		# una factura o nota de crédito de Caja Mayor (HR-485): sale por su movimiento, no por una reserva (HR-486)
+	caja = row.movement and not row.reservation  # una factura o nota de crédito de Caja Mayor (HR-485)
+	if caja:
 		from kamra_uy.caja import factura
 
+		if row.kind == "Original":
+			factura.check_retry(row.movement)
+	frappe.db.set_value(connector.DOCTYPE, name, {"status": "Pending", "error": ""})
+	if caja:
+		# sale por su movimiento, no por una reserva (HR-486)
 		result = factura.process_movement(row.movement)
 		connector.commit()
 		return {**result, "cfe": None, "movement": row.movement}

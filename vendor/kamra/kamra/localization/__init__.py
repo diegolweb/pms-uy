@@ -129,20 +129,53 @@ def likely_nationality(pack) -> str:
 
 def money_text(property: str | None, amount) -> str:
 	"""An amount in the property's currency for server-written text (the
-	activity log, alerts) - never a hardcoded rupee sign."""
-	symbol, currency = "", ""
+	activity log, alerts) - never a hardcoded rupee sign. For reading only: its
+	separators are the reader's (_reader_locale), so never parse or compare it."""
+	symbol, currency, locale = "", "", None
 	try:
 		if property:
 			prop = frappe.get_cached_doc("Property", property)
 			loc = pack_for(property).locale(prop)
 			symbol, currency = loc.get("currency_symbol") or "", loc.get("currency") or ""
+			locale = loc.get("locale")
 	except Exception:
 		symbol = ""
 	try:
 		value = float(amount or 0)
 	except (TypeError, ValueError):
 		return f"{symbol}{amount}"
-	return f"{'-' if value < 0 else ''}{symbol}{group_digits(abs(value), currency == 'INR')}"
+	digits = _with_separators(group_digits(abs(value), currency == "INR"), _reader_locale(locale))
+	return f"{'-' if value < 0 else ''}{symbol}{digits}"
+
+
+def _reader_locale(property_locale: str | None, lang: str | None = None) -> str | None:
+	"""The locale of who reads what is being written: the language in use (the
+	user's, or the desk's inside notifications.in_desk_language), in the
+	property's own variant when it is the same language ("es-UY" for "es").
+	`lang`: of a document written in a language of its own."""
+	if not lang and getattr(frappe.local, "job", None):
+		frappe._("Total")  # a background job sets its user's language on its first translation
+	lang = (lang or getattr(frappe.local, "lang", None) or "").replace("_", "-")
+	if not lang or lang.split("-")[0] == (property_locale or "").split("-")[0]:
+		return property_locale
+	return lang
+
+
+def _with_separators(text: str, locale: str | None) -> str:
+	"""group_digits' 1,234.56 with the separators of `locale`: 1.234,56 in "es-UY"."""
+	try:
+		from babel.numbers import get_decimal_symbol, get_group_symbol
+
+		where = (locale or "en").replace("-", "_")
+		return text.translate({ord(","): get_group_symbol(where), ord("."): get_decimal_symbol(where)})
+	except Exception:
+		return text
+
+
+def percent_text(value) -> str:
+	"""A percentage for a server-written sentence, with the reader's decimal
+	mark and no empty decimals: 0, 10, 2,5 in Spanish."""
+	return _with_separators(f"{float(value or 0):g}", _reader_locale(None))
 
 
 def money_locale(property: str | None) -> str | None:
@@ -1085,7 +1118,7 @@ def desk_panel(pack) -> dict | None:
 #
 #   company_fields(property) -> list[dict]
 #
-# each with `field`, `type` ("file" or "date") and, by language code, `labels`
+# each with `field`, `type` ("file", "date" or "data") and, by language code, `labels`
 # and optionally `hints`. The company form shows them after the tax ID.
 
 
@@ -1095,7 +1128,7 @@ def company_fields(pack, property: str) -> list[dict]:
 		return []
 	meta = frappe.get_meta("Corporate Account")
 	return [{"field": f["field"], "type": f["type"], "labels": f["labels"], "hints": f.get("hints") or {}}
-	        for f in fn(property) or [] if f["type"] in ("file", "date") and meta.has_field(f["field"])]
+	        for f in fn(property) or [] if f["type"] in ("file", "date", "data") and meta.has_field(f["field"])]
 
 
 # ── the currency a stay is invoiced in ───────────────────────────────────

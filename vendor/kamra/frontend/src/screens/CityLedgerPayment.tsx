@@ -5,6 +5,7 @@ import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
 import { fmtMoney, locale } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 // Record a company's payment against its city ledger (AR) balance. The
 // server (kamra.ledger.city_ledger_settle) decides what it clears; this
@@ -305,7 +306,7 @@ export default function CityLedgerPayment(props: {
         <div className="space-y-5">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Stat label={translate("Balance")} value={acc.balance} />
-            <Stat label={translate("Open bills")} value={acc.open_balance} />
+            <Stat label={translate("Open invoices")} value={acc.open_balance} />
             <Stat label={translate("Unapplied credit")} value={acc.unapplied_credit} />
             <Stat label={translate("Overdue")} value={acc.overdue} />
           </div>
@@ -446,9 +447,9 @@ export default function CityLedgerPayment(props: {
                       ) : null}
                       <td className="py-2 pr-3 font-mono text-xs">{it.invoice_number || it.folio}</td>
                       <td className="py-2 pr-3">{it.guest_name || "-"}</td>
-                      <td className="py-2 pr-3">{it.invoice_date}</td>
+                      <td className="py-2 pr-3">{shownDate(it.invoice_date)}</td>
                       <td className={`py-2 pr-3 ${it.days_overdue ? "text-rose-700" : ""}`}>
-                        {it.due_date || "-"}
+                        {shownDate(it.due_date) || "-"}
                         {it.days_overdue ? (
                           <span className="ml-1 text-xs">({it.days_overdue}{translate("d late)")}</span>
                         ) : null}
@@ -499,7 +500,7 @@ export default function CityLedgerPayment(props: {
               <ul className="space-y-0.5 text-sm text-zinc-600">
                 {acc.payments.map((p) => (
                   <li key={p.name} className="flex justify-between">
-                    <span>{p.posting_date} · {p.reference || "-"}</span>
+                    <span>{shownDate(p.posting_date)} · {p.reference || "-"}</span>
                     <span className={`tabular-nums ${p.reverses ? "text-rose-700" : ""}`}>{fmtMoney(p.reverses ? -(p.debit ?? 0) : p.credit)}</span>
                   </li>
                 ))}

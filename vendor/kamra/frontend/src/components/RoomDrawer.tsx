@@ -19,6 +19,7 @@ import {
   Wrench,
 } from "lucide-react"
 import { call, setHousekeepingStatus } from "../lib/api"
+import StayShareLines from "./GroupMoney"
 import {
   getRoomAvailability,
   getRoomDetail,
@@ -532,6 +533,7 @@ function NowTab({
                 <Money label={t("Balance")} value={s.balance_due} strong={(s.balance_due ?? 0) > 0} />
               </div>
             )}
+            <StayShareLines m={s} />
             {d.can.desk && (
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button className="min-h-11 px-4 text-base" onClick={() => onCheckOut(s.name)}>

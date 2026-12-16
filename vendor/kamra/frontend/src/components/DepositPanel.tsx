@@ -24,6 +24,8 @@ export interface DepositState {
   expected: number
   paid: number
   due: number
+  /** In a group: what its main room, or a company on credit, still has to pay of this room: not asked here, nor secured yet. */
+  covered?: number
   link_url: string | null
   link_amount: number | null
   can_take: boolean
@@ -45,6 +47,8 @@ export default function DepositPanel(props: {
   guestPhone?: string | null
   /** the channel, when its virtual card pays the stay (HR-461g): a card payment here is the card's unless unticked */
   virtualCard?: string | null
+  /** the stay is over and its guest owes nothing: paid, whatever a company took on credit */
+  settled?: boolean
   /** the booking's drawer: "Resend payment confirmation" next to "Send payment link" (HR-476) */
   paymentReceipt?: boolean
   /** the booking's drawer: its cash buttons, after this card's own (Caja Mayor, HR-487) */
@@ -194,7 +198,7 @@ export default function DepositPanel(props: {
   }
 
   const waPhone = (props.guestPhone || "").replace(/[^\d]/g, "")
-  const secured = deposit.expected > 0 && deposit.due <= 0
+  const secured = deposit.expected > 0 && deposit.due <= 0 && !(Number(deposit.covered ?? 0) > 0)
 
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4">
@@ -203,14 +207,16 @@ export default function DepositPanel(props: {
         <span
           className={
             "rounded-full px-2 py-0.5 text-xs font-medium " +
-            (secured
+            (secured || props.settled
               ? "bg-emerald-50 text-emerald-700"
               : deposit.paid > 0
                 ? "bg-amber-50 text-amber-700"
                 : "bg-zinc-100 text-zinc-600")
           }
         >
-          {secured
+          {props.settled
+            ? t("Paid")
+            : secured
             ? t("Secured")
             : deposit.paid > 0
               ? t("Part paid")

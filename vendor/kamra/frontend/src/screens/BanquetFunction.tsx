@@ -66,6 +66,9 @@ import { Steps, stepsFor, type StepId } from "./banquet/Steps"
 import Economics from "./banquet/Economics"
 import MenuComposer from "./banquet/MenuComposer"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
+import { getLang } from "../lib/dir"
+import { stayDates } from "../lib/localDates"
+import { shownDate, shownStamp } from "../lib/shownDates"
 
 export default function BanquetFunction() {
   useUILanguage()
@@ -148,9 +151,9 @@ export default function BanquetFunction() {
           <p className="mt-0.5 text-sm text-zinc-500">
             {translate(fn.event_type)}
             {fn.event_name ? ` · ${fn.event_name}` : ""} · {fn.venue} ·{" "}
-            {fn.event_date}
+            {shownDate(fn.event_date)}
             {fn.end_date && fn.end_date !== fn.event_date
-              ? ` → ${fn.end_date}`
+              ? ` → ${shownDate(fn.end_date)}`
               : ""}
             {fn.start_time
               ? ` · ${fn.start_time.slice(0, 5)}-${(fn.end_time ?? "").slice(0, 5)}`
@@ -323,7 +326,7 @@ function StatusActions({
           onClick={() => setGuest(true)}
           title={
             (fn.customer_confirm_outcome
-              ? translate("Guest {v0} via {v1} on {v2}", { v0: String(fn.customer_confirm_outcome), v1: String(fn.customer_confirm_channel), v2: String(fn.customer_confirmed_on) })
+              ? translate("Guest {v0} via {v1} on {v2}", { v0: String(fn.customer_confirm_outcome), v1: String(fn.customer_confirm_channel), v2: shownStamp(fn.customer_confirmed_on) })
               : translate("Record how the guest replied"))
           }
         >
@@ -537,7 +540,7 @@ function GroupLinkField({
       label={translate("Group booking")}
       hint={
         (fn.group_detail
-          ? `${fn.group_detail.check_in_date} → ${fn.group_detail.check_out_date} · ${fn.group_detail.status}`
+          ? `${shownDate(fn.group_detail.check_in_date)} → ${shownDate(fn.group_detail.check_out_date)} · ${fn.group_detail.status}`
           : translate("Tie it to the group staying for the event to bill both on one master folio"))
       }
     >
@@ -558,7 +561,7 @@ function GroupLinkField({
           </option>
           {(groups ?? []).map((g) => (
             <option key={g.name} value={g.name} disabled={g.taken}>
-              {g.group_name} · {g.check_in_date} → {g.check_out_date}
+              {g.group_name} · {stayDates(g.check_in_date, g.check_out_date, getLang())}
               {g.taken ? translate(" (tied to another function)") : ""}
             </option>
           ))}
@@ -1670,7 +1673,7 @@ function RevisionsCard({ fn }: { fn: FunctionSheet }) {
               <div className="min-w-0 flex-1">
                 <p className="text-zinc-700">{r.change_note}</p>
                 <p className="text-xs text-zinc-400">
-                  {String(r.revised_on).slice(0, 16)} · {r.revised_by} ·{" "}
+                  {shownStamp(r.revised_on)} · {r.revised_by} ·{" "}
                   {r.pax}{translate(" pax")}</p>
               </div>
               <span className="shrink-0 tabular-nums">{inr(r.grand_total)}</span>
@@ -1800,7 +1803,7 @@ function MoneyTab({
                     <Button
                       variant="outline"
                       disabled={busy}
-                      title={t.guest_reminded_on ? translate("Guest last reminded {v0}", { v0: t.guest_reminded_on }) : undefined}
+                      title={t.guest_reminded_on ? translate("Guest last reminded {v0}", { v0: shownStamp(t.guest_reminded_on) }) : undefined}
                       onClick={() => act(() => banquet.sendPaymentLink(fn.name, t.name as string, ["email", "whatsapp"]))}
                     >{t.payment_link_url ? translate("Resend pay link") : translate("Send pay link")}</Button>
                   ) : <span />}
@@ -1883,7 +1886,7 @@ function MoneyTab({
                 {fn.receipts.map((r) => (
                   <tr key={r.name} className="group border-b border-zinc-100">
                     <td className="py-2 tabular-nums text-zinc-500">
-                      {r.receipt_date}
+                      {shownDate(r.receipt_date)}
                     </td>
                     <td className="py-2">
                       {translate(r.kind)}
@@ -2130,9 +2133,9 @@ function CloseOutCard({
         </div>
         {reopened ? (
           <p className="text-sm text-amber-700">{translate("Reopened after its close-out on")}{" "}
-            {String(fn.closed_out_on).slice(0, 16).replace("T", " ")}{translate(". Correct the sheet, then close it again.")}</p>
+            {shownStamp(fn.closed_out_on)}{translate(". Correct the sheet, then close it again.")}</p>
         ) : done ? (
-          <p className="text-sm text-emerald-700">{translate("Closed out ")}{String(fn.closed_out_on).slice(0, 16).replace("T", " ")}
+          <p className="text-sm text-emerald-700">{translate("Closed out ")}{shownStamp(fn.closed_out_on)}
             {fn.closed_out_by ? translate(" by {v0}", { v0: String(fn.closed_out_by) }) : ""}.
           </p>
         ) : (
@@ -2388,15 +2391,15 @@ function PaperTab({
           </Button>
           <div className="basis-full text-xs text-zinc-400">
             {fn.quote_sent_on
-              ? translate("Quote v{v0} issued {v1}{v2}.", { v0: String(fn.quote_version), v1: String(fn.quote_sent_on), v2: String(fn.quote_valid_till ? `, valid till ${fn.quote_valid_till}` : "") })
+              ? translate("Quote v{v0} issued {v1}{v2}.", { v0: String(fn.quote_version), v1: shownStamp(fn.quote_sent_on), v2: String(fn.quote_valid_till ? `, valid till ${shownDate(fn.quote_valid_till)}` : "") })
               : translate("No quote issued yet.")}
             {fn.quote_emailed_on
-              ? translate(" Sent to guest {v0}.", { v0: String(String(fn.quote_emailed_on).slice(0, 16)) })
+              ? translate(" Sent to guest {v0}.", { v0: shownStamp(fn.quote_emailed_on) })
               : fn.quote_version > 0
                 ? translate(" Not emailed yet.")
                 : ""}
             {fn.customer_confirm_outcome
-              ? translate(" Guest {v0} via {v1} on {v2}.", { v0: String(fn.customer_confirm_outcome.toLowerCase()), v1: String(fn.customer_confirm_channel), v2: String(fn.customer_confirmed_on) })
+              ? translate(" Guest {v0} via {v1} on {v2}.", { v0: String(fn.customer_confirm_outcome.toLowerCase()), v1: String(fn.customer_confirm_channel), v2: shownStamp(fn.customer_confirmed_on) })
               : ""}
             {fn.beo_number && translate(" Event order {v0}.", { v0: String(fn.beo_number) })}
           </div>
@@ -2521,7 +2524,7 @@ function ChecklistPanel({
                     {translate(t.title)}
                   </span>
                   {t.due_date && (
-                    <span className="text-xs text-zinc-400">{translate("due ")}{t.due_date}
+                    <span className="text-xs text-zinc-400">{translate("due ")}{shownDate(t.due_date)}
                     </span>
                   )}
                 </li>
@@ -2597,7 +2600,7 @@ function ReceiptPrint({
             {(
               [
                 ["Receipt no", doc.header.receipt_no.slice(-10)],
-                ["Date", doc.header.date],
+                ["Date", shownDate(doc.header.date)],
                 ["Function", String(doc.event.function ?? "")],
                 ["Customer", String(doc.customer.name ?? "")],
                 ["Event", String(doc.event.event_name || doc.event.event_type || "")],
@@ -2605,7 +2608,7 @@ function ReceiptPrint({
                   "Hall / session",
                   `${doc.event.venue ?? ""} · ${doc.event.session ?? ""}`,
                 ],
-                ["Function date", String(doc.event.event_date ?? "")],
+                ["Function date", shownDate(doc.event.event_date)],
                 ["Received by", doc.receipt.received_by ?? ""],
               ] as [string, string][]
             )
@@ -2710,7 +2713,7 @@ function TastingCard({ fn, busy, act }: { fn: FunctionSheet; busy: boolean; act:
       <CardHeader>
         <CardTitle>{translate("Food tasting")}</CardTitle>
         {status ? <span className="text-xs text-zinc-500">{translate(status)}
-          {fn.tasting_invited_on ? ` · ${translate("guest invited {v0}", { v0: fn.tasting_invited_on.slice(0, 16) })}` : ""}</span> : null}
+          {fn.tasting_invited_on ? ` · ${translate("guest invited {v0}", { v0: shownStamp(fn.tasting_invited_on) })}` : ""}</span> : null}
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-3">

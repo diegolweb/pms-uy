@@ -54,9 +54,11 @@ def till_cash(property: str) -> float:
 
 # ── next days of cash ───────────────────────────────────────────────────────
 
-def _company_credit(company: str | None) -> bool:
-	return bool(company and frappe.db.get_value(
-		"Corporate Account", company, "credit_allowed"))
+def _company_credit(company: str | None, property: str) -> bool:
+	"""Does the company pay the room on credit? One whose rules leave it out does not."""
+	from kamra.folio import _company_pays
+	return bool(company and frappe.db.get_value("Corporate Account", company, "credit_allowed")
+	            and _company_pays(company, "Room", property))
 
 
 @frappe.whitelist()
@@ -72,7 +74,11 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 	Anything already overdue is counted today. `opening` is
 	the cash and bank to start from; without it, the cash in open tills.
 	Read-only."""
-	from kamra.api import _DEPOSIT_STATUSES, _deposit_state, _stay_balances
+	from kamra.api import _DEPOSIT_STATUSES, _guest_folio_sums, _stay_balances
+	from kamra.channel_payments import PAID_TO_PLATFORM
+	from kamra.folio import company_takes, paid_by_group
+	from kamra.group_deposit import deposit_state
+	from kamra.group_money import LIVE, in_the_end
 	from kamra.ledger import _account_position, _netted
 
 	days = int(days or 5)
@@ -101,44 +107,74 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 
 	# advance deposits due from guests arriving in the window
 	deposits: dict[str, float] = {}
-	for res in frappe.get_all(
-			"Reservation",
-			filters={"property": property, "status": ("in", _DEPOSIT_STATUSES),
-			         "check_in_date": ("between", [today, end])},
-			fields=["name", "property", "status", "guest_name", "check_in_date",
-			        "amount_after_tax", "advance_paid"]):
-		due = flt(_deposit_state(res)["due"])
+	arriving = frappe.get_all(
+		"Reservation",
+		filters={"property": property, "status": ("in", _DEPOSIT_STATUSES),
+		         "check_in_date": ("between", [today, end])},
+		fields=["name", "property", "status", "guest_name", "check_in_date",
+		        "amount_after_tax", "advance_paid", "group_booking", "pays_own_charges", "company", "ota_collect"])
+	# the main room of a group is asked for all the rooms the group pays: theirs are in it
+	masters = set(frappe.get_all("Group Booking", filters={
+		"name": ("in", [r.group_booking for r in arriving if r.group_booking] or [""])}, pluck="master_reservation"))
+	asked_for_all = {r.group_booking for r in arriving if r.name in masters and paid_by_group(r)}
+	for res in arriving:
+		if res.group_booking in asked_for_all and res.name not in masters and paid_by_group(res):
+			continue
+		# as the booking's page asks for it: nothing when its group's money secures it
+		due = flt(deposit_state(res)["due"])
 		deposits[res.name] = due
 		add("deposits", res.check_in_date, f"{res.guest_name} {res.name}", due, res.name)
 
-	# what departing guests still owe. A stay a company pays on credit is
-	# left out: its bill reaches the city ledger and falls due later.
+	# what departing guests still owe. Of a stay a company pays on credit, only
+	# the guest's own extras: its bill reaches the city ledger and falls due later.
 	deps = frappe.get_all(
 		"Reservation",
 		filters={"property": property,
 		         "status": ("in", ("Checked In",) + tuple(_DEPOSIT_STATUSES)),
 		         "check_out_date": ("<=", end)},
-		fields=["name", "status", "guest_name", "check_out_date", "company",
-		        "group_booking", "pays_own_charges", "amount_after_tax"])
+		fields=["name", "property", "status", "guest_name", "check_out_date", "company",
+		        "group_booking", "pays_own_charges", "amount_after_tax", "ota_collect"])
 	group_co = dict(frappe.get_all(
 		"Group Booking", filters={"name": ("in", [r.group_booking for r in deps
 		                                           if r.group_booking] or [""])},
 		fields=["name", "company"], as_list=True))
-	deps = [r for r in deps
-	        if (r.status == "Checked In" or getdate(r.check_out_date) >= today)
-	        and (r.pays_own_charges or not _company_credit(
-	            r.company or group_co.get(r.group_booking)))]
+	deps = [r for r in deps if r.status == "Checked In" or getdate(r.check_out_date) >= today]
+	# nor is a room a platform was paid for on any company's credit (folio.own_company_pays)
+	on_credit = {r.name for r in deps if not r.pays_own_charges and r.ota_collect not in PAID_TO_PLATFORM
+	             and _company_credit(r.company or group_co.get(r.group_booking), property)}
 	money = _stay_balances([r.name for r in deps])
+	own_bill = _guest_folio_sums(list(on_credit))
+	# a room its group's bill pays owes its extras; the bill is settled once, when
+	# the last of them leaves (group_money)
+	by_group = {r.name for r in deps if paid_by_group(r)}
 	for r in deps:
 		m = money.get(r.name) or {}
 		due = flt(m.get("due"))
-		if r.status == "Checked In" and getdate(r.check_out_date) > today:
+		if r.name in on_credit:
+			if r.status != "Checked In" and r.name not in by_group and not m.get("covered"):
+				# to come, the booking's total is the company's: `due` leaves its part out when
+				# it is the stay's own (`covered`); if not, only the extras are the guest's
+				due = flt((own_bill.get(r.name) or {}).get("due"))
+		elif r.status == "Checked In" and getdate(r.check_out_date) > today and r.name not in by_group:
 			# ponytail: nights not yet posted are taken from the booking
-			# total; extras still to come are not forecast
-			due = max(due, flt(r.amount_after_tax) - flt(m.get("paid")))
+			# total, less what a company on credit takes of them; extras still to come are not forecast
+			due = max(due, flt(r.amount_after_tax) - company_takes(r.name) - flt(m.get("paid")))
 		# a deposit forecast above is part of the same bill
 		add("departures", r.check_out_date, f"{r.guest_name} {r.name}",
 		    due - deposits.get(r.name, 0), r.name)
+	for group in dict.fromkeys(r.group_booking for r in deps if r.name in by_group):
+		position = in_the_end(group)
+		left = position.with_the_last() if position else 0.0
+		if left <= 0:
+			continue
+		rooms = frappe.get_all("Reservation", filters={"name": ("in", [*position.covered, *position.partly])},
+		                       fields=["name", "status", "guest_name", "check_out_date"],
+		                       order_by="check_out_date asc, creation asc")
+		last = [r for r in rooms if r.status in LIVE][-1]
+		# the deposits forecast above that no departure took off are part of it too
+		asked = sum(max(0.0, deposits.get(r.name, 0) - flt((money.get(r.name) or {}).get("due"))) for r in rooms)
+		if getdate(last.check_out_date) <= getdate(end):
+			add("departures", last.check_out_date, f"{last.guest_name} {last.name}", left - asked, last.name)
 
 	for b in frappe.get_all(
 			"Vendor Bill",

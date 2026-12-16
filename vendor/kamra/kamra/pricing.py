@@ -1136,8 +1136,9 @@ def normalize_night_prices(night_prices, check_in_date, check_out_date) -> dict:
 		if not price.is_finite() or price <= 0:
 			frappe.throw(_("The price for {0} must be above zero.").format(day))
 		if price > MAX_NIGHT_PRICE:
+			from kamra.localization import money_text
 			frappe.throw(_("The price for {0} is above the highest price Kamra accepts ({1}).").format(
-				day, f"{MAX_NIGHT_PRICE:,.0f}"))
+				day, money_text(None, MAX_NIGHT_PRICE)))
 		if price.as_tuple().exponent < -2:
 			frappe.throw(_("The price for {0} can have at most 2 decimals.").format(day))
 		out[str(day)] = price

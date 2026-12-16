@@ -125,12 +125,12 @@ def _route(reservation: str | None) -> str | None:
 	return f"/reservations?open={reservation}" if reservation else None
 
 
-def _bell(property: str, subject, request: str, module: str = "front-desk") -> None:
+def _bell(property: str, subject, request: str, module: str = "front-desk", to_author: bool = False) -> None:
 	"""`subject`: the line, or a function that returns it in the desk's language
 	(the holder's page runs in the guest's)."""
 	from kamra.notifications import record
 	reservation = frappe.db.get_value(DT, request, "reservation") if request else None
-	record(property, module, subject, doctype=DT, name=request, route=_route(reservation))
+	record(property, module, subject, doctype=DT, name=request, route=_route(reservation), to_author=to_author)
 
 
 def _quiet(fn, *args):
@@ -759,7 +759,7 @@ def _refund_task(doc, amount: float, why: str) -> None:
 	                         "reservation": doc.reservation, "source": "AI Agent"})
 	ticket.flags.kamra_told = True  # the bell below says the same
 	ticket.insert(ignore_permissions=True)
-	_bell(doc.property, subject, doc.name, module="finance")
+	_bell(doc.property, subject, doc.name, module="finance", to_author=True)
 	_event(doc, f"refund task: {amount:.2f} ({why})", "system")
 
 

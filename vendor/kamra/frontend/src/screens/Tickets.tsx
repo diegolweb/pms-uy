@@ -15,6 +15,7 @@ import {
 } from "../components/ui/card"
 import { cn } from "../lib/utils"
 import { useT, t as translate } from "../lib/i18n"
+import { shownStamp } from "../lib/shownDates"
 
 
 type View = "open" | "mine" | "unassigned" | "overdue" | "resolved" | "all"
@@ -267,14 +268,14 @@ function TicketSheet({
             </div>
             {d.assigned_to_user && d.assigned_at && (
               <p className="mt-1.5 text-xs text-zinc-500">
-                {t("Assigned by {who} on {when}", { who: d.assigned_by_name || "-", when: String(d.assigned_at).slice(0, 16) })}
+                {t("Assigned by {who} on {when}", { who: d.assigned_by_name || "-", when: shownStamp(d.assigned_at) })}
               </p>
             )}
             {!isOpen && (
               <p className="mt-2 text-sm text-zinc-700">
                 {t("Solved by")}{" "}
                 <span className="font-medium">{d.resolved_by_name || t("not recorded (before tracking)")}</span>
-                {d.resolved_on ? ` · ${String(d.resolved_on).slice(0, 16)}` : ""}
+                {d.resolved_on ? ` · ${shownStamp(d.resolved_on)}` : ""}
                 {d.resolution_note ? ` · ${d.resolution_note}` : ""}
               </p>
             )}
@@ -325,7 +326,7 @@ function TicketSheet({
                   <span className="absolute -start-[21px] top-1.5 size-2 rounded-full bg-zinc-300" aria-hidden />
                   <p className="text-zinc-800">{eventText(e)}</p>
                   {e.note && e.kind !== "Created" && <p className="text-zinc-600">{e.note}</p>}
-                  <p className="text-xs text-zinc-400">{String(e.at).slice(0, 16)}</p>
+                  <p className="text-xs text-zinc-400">{shownStamp(e.at)}</p>
                 </li>
               ))}
             </ol>

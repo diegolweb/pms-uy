@@ -49,7 +49,7 @@ class RoomBlock(Document):
 			frappe.throw(_(
 				"Room is booked ({0}, {1}, arriving {2}) during this window. "
 				"Move or cancel that stay before holding the room."
-			).format(c.name, c.guest_name or "guest", c.check_in_date))
+			).format(c.name, c.guest_name or "guest", formatdate(c.check_in_date, "dd/MM/yyyy")))
 
 	def validate_type_not_sold_out(self):
 		"""A stay with no room number (a platform's, mostly) needs one of the

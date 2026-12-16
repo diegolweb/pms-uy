@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { cn } from "../lib/utils"
 import { cur } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
+import { shownStamp } from "../lib/shownDates"
 import {
   ExpressToggle,
   inr,
@@ -229,7 +230,7 @@ export default function Laundry() {
           )}
         >
           <Clock className="size-3" aria-hidden />
-          {t("Ready by")} {o.ready_by.slice(0, 16).replace("T", " ")}
+          {t("Ready by")} {shownStamp(o.ready_by)}
         </p>
       )}
       {o.notes && <p className="mt-2 text-sm text-zinc-500">{o.notes}</p>}

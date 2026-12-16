@@ -7,6 +7,7 @@ import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { fmtMoney, taxLabel, useLocale } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 // Management P&L (/profit-and-loss) and balance sheet (/balance-sheet),
 // from kamra.books. Not statutory accounts: the screen says so.
@@ -208,8 +209,8 @@ function BalanceSheet() {
           <Card className="lg:col-span-2">
             <CardContent className="pt-4 text-sm">
               <Row label={translate("Owed to the hotel, less owed by it")} amount={data.net} strong />
-              <Row label={translate("{v0} collected since {v1}", { v0: taxLabel(), v1: data.tax_month_from })} amount={data.tax_collected_month} muted />
-              <Row label={translate("{v0} paid on supplier bills since {v1}", { v0: taxLabel(), v1: data.tax_month_from })} amount={data.tax_on_bills_month} muted />
+              <Row label={translate("{v0} collected since {v1}", { v0: taxLabel(), v1: shownDate(data.tax_month_from) })} amount={data.tax_collected_month} muted />
+              <Row label={translate("{v0} paid on supplier bills since {v1}", { v0: taxLabel(), v1: shownDate(data.tax_month_from) })} amount={data.tax_on_bills_month} muted />
             </CardContent>
           </Card>
         </div>

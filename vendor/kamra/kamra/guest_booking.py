@@ -121,7 +121,7 @@ def payment_link(reservation: str):
 	res = _own_booking(reservation)
 	state = _status(res)
 	if res.status not in ("Pending Payment", "Held", "Confirmed"):
-		frappe.throw(_("This booking is {0}.").format(_(res.status).lower()))
+		frappe.throw(_("This booking is {0}.").format(_(res.status, context="reservation status").lower()))
 	if state["still_due_now"] <= 0:
 		frappe.throw(_("Nothing is due now - the rest is paid at the hotel."))
 	from kamra.folio import open_folio
@@ -144,7 +144,7 @@ def confirm(reservation: str):
 	if res.status == "Confirmed":
 		return _status(res)
 	if res.status not in ("Pending Payment", "Held"):
-		frappe.throw(_("This booking is {0}.").format(_(res.status).lower()))
+		frappe.throw(_("This booking is {0}.").format(_(res.status, context="reservation status").lower()))
 	if _status(res)["still_due_now"] > 0:
 		frappe.throw(_("The advance isn't paid yet - send the payment link."))
 	from kamra.api import _confirm_status

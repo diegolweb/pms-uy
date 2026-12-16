@@ -35,6 +35,7 @@ import { FEATURES } from "../lib/searchIndex"
 import { cn } from "../lib/utils"
 import { cur, moneyLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { listDate } from "../lib/localDates"
 
 
 interface Result {
@@ -86,13 +87,13 @@ function navItemsForRoles(roles: string[], can: Can): {
 }
 
 export function CommandPalette() {
-  const { t } = useT()
+  const { t, lang } = useT()
   const { roles, can } = useAuth()
   const pathShown = usePathShown()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState("")
   const [guests, setGuests] = useState<{ name: string; full_name: string; phone?: string }[]>([])
-  const [reservations, setReservations] = useState<{ name: string; guest?: string; guest_name: string; check_in_date: string; status: string; room?: string | null }[]>([])
+  const [reservations, setReservations] = useState<{ name: string; guest?: string; guest_name: string; check_in_date: string; status: string; room?: string | null; room_number?: string | null }[]>([])
   const [invoices, setInvoices] = useState<{ name: string; invoice_number: string; reservation?: string; guest?: string; guest_name?: string; grand_total: number; status: string }[]>([])
   const [searching, setSearching] = useState(false)
   const [settingsIdx, setSettingsIdx] = useState<
@@ -197,6 +198,7 @@ export function CommandPalette() {
             check_in_date: string
             status: string
             room?: string | null
+            room_number?: string | null
           }[]>("kamra.api.find_reservations", {
             property: getCurrentProperty(),
             query: searchQ,
@@ -339,14 +341,14 @@ export function CommandPalette() {
       reservations.map((r) => ({
         id: `res:${r.name}`,
         label: `${r.name} · ${r.guest_name || ""}`.trim(),
-        hint: `${t(r.status)} · ${t("check-in")} ${r.check_in_date}${r.room ? ` · ${r.room}` : ""}`,
+        hint: `${t(r.status)} · ${t("check-in")} ${listDate(r.check_in_date, lang)}${r.room ? ` · ${r.room_number || r.room}` : ""}`,
         icon: Bed,
         onSelect: () => {
           setOpen(false)
           navigate(reservationPath(r.name))
         },
       })),
-    [reservations, navigate, t],
+    [reservations, navigate, t, lang],
   )
 
   // check-out shortcut: "check out" (or a room / guest) finds the in-house
@@ -357,7 +359,7 @@ export function CommandPalette() {
     const out: Result[] = stays.map((r) => ({
       id: `checkout:${r.name}`,
       label: t("Check out {guest}", { guest: r.guest_name || r.name }),
-      hint: `${r.name}${r.room ? ` · ${r.room}` : ""}`,
+      hint: `${r.name}${r.room ? ` · ${r.room_number || r.room}` : ""}`,
       icon: LogOut,
       onSelect: () => {
         setOpen(false)

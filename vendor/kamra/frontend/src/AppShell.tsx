@@ -124,7 +124,7 @@ function SearchShortcut() {
     >
       <Search className="size-4 shrink-0" aria-hidden />
       <span className="truncate whitespace-nowrap">{t("Search guests, bookings, screens, settings…")}</span>
-      <kbd className="ml-auto hidden rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-zinc-500 md:inline">
+      <kbd className="ml-auto hidden rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-zinc-500 @min-[14rem]:inline">
         {combo}
       </kbd>
     </button>
@@ -185,7 +185,7 @@ function AccountMenu({
         className="inline-flex max-w-[11rem] items-center gap-1.5 rounded-lg px-1.5 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
       >
         <Avatar name={user} className="size-7 text-[10px]" />
-        <span className="hidden min-w-0 truncate text-xs font-medium sm:inline">
+        <span className="hidden min-w-0 truncate text-xs font-medium @3xl:inline">
           {user}
         </span>
         <ChevronDown className="size-3.5 shrink-0 text-zinc-400" aria-hidden />
@@ -293,13 +293,13 @@ function LanguageToggle() {
       title={t("Language")}
       className="relative flex items-center gap-1 rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
     >
-      {/* on a phone, just the globe: the select lies over it, unseen */}
+      {/* in a narrow bar, just the globe: the select lies over it, unseen */}
       <Globe className="size-4 shrink-0" aria-hidden />
       <select
         aria-label={t("Language")}
         value={lang}
         onChange={(e) => setLang(e.target.value)}
-        className="max-w-[6rem] cursor-pointer bg-transparent text-xs outline-none max-sm:absolute max-sm:inset-0 max-sm:w-full max-sm:opacity-0"
+        className="max-w-[6rem] cursor-pointer bg-transparent text-xs outline-none @max-md:absolute @max-md:inset-0 @max-md:w-full @max-md:p-0! @max-md:opacity-0"
       >
         {langs.map((l) => (
           <option key={l.code} value={l.code}>
@@ -754,7 +754,7 @@ export default function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {!kiosk && (
-        <header className="sticky top-0 z-40 flex min-w-0 items-center gap-2 border-b border-zinc-200 bg-white/90 px-4 py-2.5 backdrop-blur">
+        <header className="@container sticky top-0 z-40 flex min-w-0 items-center gap-2 border-b border-zinc-200 bg-white/90 px-4 py-2.5 backdrop-blur">
           <button
             type="button"
             className="grid size-8 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 sm:hidden"
@@ -786,8 +786,9 @@ export default function AppShell() {
               {properties[0]?.property_name ?? ""}
             </span>
           )}
-          <div className="flex min-w-0 flex-1 justify-center px-2">
-            <div className="hidden w-full max-w-md lg:block">
+          {/* what does not fit hides by the room in the bar, not the window's width: here the box, then only its icon */}
+          <div className="@container flex min-w-9 flex-1 justify-center">
+            <div className="hidden w-full max-w-md px-2 @min-[9rem]:block">
               <SearchShortcut />
             </div>
             <button
@@ -795,25 +796,25 @@ export default function AppShell() {
               onClick={() => window.dispatchEvent(new Event("kamra:open-palette"))}
               aria-label={t("Open search")}
               title={t("Open search")}
-              className="ms-auto grid size-9 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 lg:hidden"
+              className="ms-auto grid size-9 place-items-center rounded-lg text-zinc-500 hover:bg-zinc-100 @min-[9rem]:hidden"
             >
               <Search className="size-4" aria-hidden />
             </button>
           </div>
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1 @md:gap-2 @3xl:gap-3">
             <NotificationBell property={property} />
             <LanguageToggle />
             {user ? <AccountMenu user={user} onSignOut={signOut} /> : null}
             {canLink && (
               <Button variant="outline" onClick={() => setLinking(true)} aria-label={t("Booking link")}>
                 <Link2 className="size-4" aria-hidden />
-                <span className="hidden sm:inline">{t("Booking link")}</span>
+                <span className="hidden @4xl:inline">{t("Booking link")}</span>
               </Button>
             )}
             {canBook && (
               <Button onClick={() => setBooking({})} aria-label={t("New booking")}>
                 <Plus className="size-4" aria-hidden />
-                <span className="hidden sm:inline">{t("New booking")}</span>
+                <span className={cn("hidden", canLink ? "@xl:inline" : "@lg:inline")}>{t("New booking")}</span>
               </Button>
             )}
           </div>

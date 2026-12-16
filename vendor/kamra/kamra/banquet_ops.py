@@ -568,7 +568,8 @@ def schedule_tasting(function: str, tasting_on: str, pax: int | None = None,
 		frappe.throw(_("Food tastings are switched off for this property "
 		               "(Settings -> Banquets & Groups)."))
 	if doc.status not in ("Enquiry", "Tentative", "Confirmed"):
-		frappe.throw(_("A {0} function doesn't get a tasting.").format(doc.status))
+		frappe.throw(_("A {0} function doesn't get a tasting.").format(
+			_(doc.status, context="function status").lower()))
 	if not tasting_on:
 		frappe.throw(_("Pick when the tasting is."))
 	doc.tasting_status = "Scheduled"
@@ -629,7 +630,7 @@ def record_tasting(function: str, outcome: str = "Done", notes: str | None = Non
 		doc.tasting_notes = notes.strip()[:1000]
 	doc.save(ignore_permissions=True)
 	body = _("Tasting {0} for {1}: {2}").format(
-		_(outcome).lower(), doc.customer_name, doc.tasting_notes or "-")
+		_(outcome, context="tasting status").lower(), doc.customer_name, doc.tasting_notes or "-")
 	_staff_alert(doc.property, [doc.sales_owner], body)
 	log_action("banquet_tasting_done", "Venue Booking", doc.name, doc.property,
 	           rationale=body)

@@ -20,6 +20,7 @@ import ChangeGuestDialog from "./ChangeGuestDialog"
 import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
 import { normalizeNationality } from "../lib/nationalities"
+import { shownDate } from "../lib/shownDates"
 
 export interface GuestOccupant {
   row: string
@@ -240,7 +241,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
           <p className="mt-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
             {t("Read from the ID: {name}{dob}. Check it is the guest at the desk.", {
               name: mainRead.full_name || mainRead.id_number,
-              dob: mainRead.date_of_birth ? ` · ${mainRead.date_of_birth}` : "",
+              dob: mainRead.date_of_birth ? ` · ${shownDate(mainRead.date_of_birth)}` : "",
             })}
           </p>
         )}

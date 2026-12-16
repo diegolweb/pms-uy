@@ -98,8 +98,14 @@ def _factura(name: str) -> str | None:
 
 	if not frappe.get_meta("UY CFE").has_field("movement"):
 		return None
-	cfe = frappe.get_all("UY CFE", filters={"movement": name, "kind": "Original"}, fields=["serie", "number"],
+	cfe = frappe.get_all("UY CFE", filters={"movement": name, "kind": "Original"}, fields=["serie", "number", "task"],
 	                     order_by="creation desc", limit=1)
+	if cfe and cfe[0].task:  # la estancia que cruza el cambio de IVA (HR-500): sus dos facturas, cuando tienen número
+		from kamra_uy.caja import factura
+
+		numbers = [factura._number(r) if r.serie and r.number else "" for r in factura._invoice(
+			[r for r in factura._rows(name) if r.kind == "Original"])]
+		return factura.AND.join(numbers) if numbers and all(numbers) else None
 	if cfe and (cfe[0].serie or "").strip() and (cfe[0].number or "").strip():
 		return f"{cfe[0].serie.strip()}-{cfe[0].number.strip()}"
 	return None

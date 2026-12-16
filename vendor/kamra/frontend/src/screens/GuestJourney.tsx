@@ -37,7 +37,10 @@ import {
 import { cn } from "../lib/utils"
 import { cur, fmtAmount } from "../lib/money"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
+import { getLang } from "../lib/dir"
+import { stayDates } from "../lib/localDates"
 import { todayPlus } from "../lib/stay"
+import { shownDate, shownStamp } from "../lib/shownDates"
 
 /** Guest profile hub - the person is the center, stays hang off them.
  * Everything the desk needs when a returning guest calls: history at a
@@ -113,7 +116,7 @@ function eventText(e: Journey["timeline"][number], stays: ResRow[]): { title: st
         tn(r.nights || 0, "{n} night", "{n} nights"),
       ].join(" · "),
       detail: [
-        `${r.check_in_date} → ${r.check_out_date}`,
+        stayDates(r.check_in_date, r.check_out_date, getLang()),
         translate("via {name}", { name: r.channel || translate(r.source) }),
         r.company,
       ].filter(Boolean).join(" · "),
@@ -162,7 +165,7 @@ function StayStrip({ rows }: { rows: ResRow[] }) {
         {ordered.map((r) => (
           <span
             key={r.name}
-            title={`${r.check_in_date} → ${r.check_out_date} · ${translate(r.status)} · ${cur()}${inr(r.amount_after_tax)}`}
+            title={`${stayDates(r.check_in_date, r.check_out_date, getLang())} · ${translate(r.status)} · ${cur()}${inr(r.amount_after_tax)}`}
             className={cn(
               "rounded-sm",
               stripTone[r.status] ?? "bg-zinc-300",
@@ -418,7 +421,7 @@ export default function GuestJourney() {
   const avgNight = stats.nights ? stats.lifetime_value / stats.nights : 0
   // when and how marketing consent last changed (source names are translated)
   const consentWhen = guest.marketing_consent_date
-    ? { v0: guest.marketing_consent_date.slice(0, 10), v1: translate(guest.marketing_consent_source ?? "Desk") }
+    ? { v0: shownDate(guest.marketing_consent_date), v1: translate(guest.marketing_consent_source ?? "Desk") }
     : null
 
   async function saveField(patch: Record<string, unknown>) {
@@ -548,7 +551,7 @@ export default function GuestJourney() {
                   className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm"
                 >
                   <span className="font-medium">
-                    {r.check_in_date} → {r.check_out_date}
+                    {stayDates(r.check_in_date, r.check_out_date, getLang())}
                   </span>
                   <span className="text-zinc-500">
                     {r.room_type?.split("-").pop()}
@@ -614,7 +617,7 @@ export default function GuestJourney() {
                         ) : null}
                         {e.channel && <Badge tone="indigo">{e.channel}</Badge>}
                         <span className="ml-auto text-xs text-zinc-400">
-                          {e.ts.slice(0, 16)}
+                          {shownStamp(e.ts)}
                         </span>
                       </div>
                       {said.detail && (

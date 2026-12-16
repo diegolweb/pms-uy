@@ -14,6 +14,7 @@ import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 import { Button } from "./ui/button"
 
 
@@ -219,7 +220,7 @@ export default function SecurityDepositPanel(props: {
           {d.history.map((h, i) => (
             <li key={i} className="flex justify-between gap-3">
               <span className="min-w-0 truncate">
-                {h.date} · {t(h.kind)}
+                {shownDate(h.date)} · {t(h.kind)}
                 {h.mode ? ` · ${t(h.mode)}` : ""}
                 {h.note ? ` · ${h.note}` : ""}
               </span>

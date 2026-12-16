@@ -62,7 +62,14 @@ def _money(v) -> str:
 	return f"{flt(v):,.2f}"
 
 
-def _bills_paid(p: dict, lang: str) -> str:
+def _money_in(property: str, lang: str):
+	"""_money with the separators of the language the company reads it in."""
+	from kamra.localization import _reader_locale, format_amount, money_locale
+	locale = _reader_locale(money_locale(property), lang)
+	return lambda v: format_amount(flt(v), locale)
+
+
+def _bills_paid(p: dict, lang: str, _money=_money) -> str:
 	"""Each bill a payment cleared, plus anything kept as unapplied credit."""
 	from kamra.custom_reports import _tr
 	parts = [f"{a.get('invoice_number') or a['folio']}"
@@ -76,6 +83,7 @@ def _bills_paid(p: dict, lang: str) -> str:
 def statement_html(st: dict, lang: str = "en") -> str:
 	from kamra.custom_reports import _kpi_html, _page_html, _table_html, _tr
 	sym = st.get("currency_symbol") or ""
+	_money = _money_in(st["property"], lang)
 	kpis = [{"label": label, "value": f"{sym}{_money(st[f])}"} for f, label in (
 		("balance", "Balance due"), ("overdue", "Overdue"),
 		("not_due", "Not due"), ("unapplied_credit", "Unapplied credit"))]
@@ -108,7 +116,7 @@ def statement_html(st: dict, lang: str = "en") -> str:
 			("posting_date", "Date"), ("reference", "Reference"),
 			("bills", "Bills paid"), ("amount", "Amount"))],
 		"rows": [{"posting_date": str(p.posting_date), "reference": p.reference or "",
-		          "bills": _bills_paid(p, lang),
+		          "bills": _bills_paid(p, lang, _money),
 		          "amount": _money(p.credit)} for p in st["payments"]],
 	}
 	esc = frappe.utils.escape_html
@@ -177,7 +185,7 @@ def email_company_statement(account: str, recipients: str | None = None,
 	lang = lang or "en"
 	_send(st, emails, _tr("Statement of account from {0}", lang).format(
 		st["property_name"]), [_tr("Balance due: {0}", lang).format(
-			f"{st['currency_symbol']}{_money(st['balance'])}")], lang)
+			f"{st['currency_symbol']}{_money_in(st['property'], lang)(st['balance'])}")], lang)
 	from kamra.savings import log_action
 	log_action("company_statement_emailed", "City Ledger Account", account,
 	           st["property"], rationale=f"{st['company']}: statement to {', '.join(emails)}")
@@ -327,6 +335,7 @@ def monthly_bill(account: str, month: str) -> dict:
 def monthly_bill_html(mb: dict, lang: str = "en") -> str:
 	from kamra.custom_reports import _kpi_html, _page_html, _table_html, _tr
 	sym = mb.get("currency_symbol") or ""
+	_money = _money_in(mb["property"], lang)
 	kpis = [{"label": label, "value": f"{sym}{_money(mb[f])}"} for f, label in (
 		("opening", "Brought forward"), ("billed", "Billed this month"),
 		("paid", "Paid this month"), ("closing", "Balance due"))]
@@ -396,6 +405,7 @@ def email_monthly_bill(account: str, month: str, recipients: str | None = None,
 	lang = lang or "en"
 	esc = frappe.utils.escape_html
 	sym = mb["currency_symbol"]
+	_money = _money_in(mb["property"], lang)
 	paras = "".join(f"<p>{esc(x)}</p>" for x in [
 		_tr("Dear {0},", lang).format(mb["company"]),
 		_tr("Your bill for {0} is attached: {1} billed, {2} due.", lang).format(
@@ -422,8 +432,9 @@ def _reminded(folio: str, stage: str, company: str) -> bool:
 		"reference_name": folio, "rationale": ["like", f"{company}:%"]}))
 
 
-def _line(r: dict, amount: float, stage: str, late: int, sym: str) -> str:
-	inv, amt = r.get("invoice_number") or r["folio"], f"{sym}{_money(amount)}"
+def _line(r: dict, amount: float, stage: str, late: int, property: str) -> str:
+	from kamra.localization import money_text
+	inv, amt = r.get("invoice_number") or r["folio"], money_text(property, amount)
 	if stage == "pre":
 		return _("Invoice {0} for {1} is due on {2}.").format(inv, amt, r["due_date"])
 	if stage == "due":
@@ -458,7 +469,7 @@ def send_property_reminders(property: str) -> dict:
 			continue
 		_send(st, [st["contact_email"]],
 		      _("Payment reminder from {0}").format(st["property_name"]),
-		      [_line(r, a, s, late, st["currency_symbol"]) for r, a, s, late in due])
+		      [_line(r, a, s, late, property) for r, a, s, late in due])
 		for r, amount, stage, _late in due:
 			log_action(LOG_PREFIX + stage, "Folio", r["folio"], property,
 			           rationale=f"{st['company']}: {stage} reminder to "

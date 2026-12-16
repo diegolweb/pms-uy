@@ -17,7 +17,7 @@ import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { fmtMoney, sellsAlcohol } from "../lib/money"
 import { useT, t as translateUI, useUILanguage } from "../lib/i18n"
-import { momentParts } from "../lib/localDates"
+import { momentParts, stayDates } from "../lib/localDates"
 import { cn } from "../lib/utils"
 import { Button } from "./ui/button"
 import { Badge } from "./ui/badge"
@@ -29,11 +29,13 @@ import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
 import { findCountry, useCountries } from "../lib/countries"
 import { nationalityOf, nationalityOfCode, normalizeNationality } from "../lib/nationalities"
+import { shownDate, shownStamp } from "../lib/shownDates"
 import type { IdRead } from "./IdScan"
 import { SignaturePad } from "./SignaturePad"
 import DepositPanel, { type DepositState } from "./DepositPanel"
 import SecurityDepositPanel, { type SecurityDepositState } from "./SecurityDepositPanel"
 import RoomChangeDialog from "./RoomChangeDialog"
+import StayShareLines, { type StayShares } from "./GroupMoney"
 import TillCard, { type TillState } from "./TillCard"
 import {
   StepFlowFooter,
@@ -145,8 +147,10 @@ interface Flow {
     precheckin_on: string | null
     occupants: GuestOccupant[]
   }
-  billing: {
+  billing: StayShares & {
     payer: string
+    /** who pays, in words; with a virtual card still to charge, how much of it goes to that card */
+    payer_label: string
     source: string
     channel: string | null
     ota_ref: string | null
@@ -159,6 +163,8 @@ interface Flow {
     stay_total: number
     advance_paid: number
     balance_due: number
+    /** the part of balance_due charged to the platform's virtual card, not to the guest */
+    card_due?: number
     options: string[]
     /** who collects a channel booking (HR-380): the hotel, the platform's virtual card, or the platform */
     collector?: "Hotel" | "Virtual card" | "OTA" | null
@@ -297,7 +303,7 @@ const inputCls =
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
 
 const who = (u?: string | null) => (u ?? "").split("@")[0]
-const when = (d?: string | null) => (d ? d.replace("T", " ").slice(0, 16) : "")
+const when = (d?: string | null) => shownStamp(d)
 
 function Choice(props: {
   selected: boolean
@@ -516,16 +522,8 @@ export default function CheckInDialog(props: {
   }, [flow, t])
 
   const nav = useStepFlow(flowSteps)
-  // confirm goes red only when the room is still missing
-  const headerSteps = useMemo(
-    () => flowSteps.map((s) =>
-      s.key === "confirm" && nav.current === "confirm" && flow?.missing_required.length
-        ? { ...s, status: "blocked" as const } : s),
-    [flowSteps, nav, flow],
-  )
   const step = flow?.steps.find((s) => s.step_key === nav.current) ?? null
   const roomReady = !!flow && !flow.missing_required.some((k) => k !== "residence")
-  const residenceMissing = !!flow?.missing_required.includes("residence")
   // a room not cleaned yet or out of order: check-in still goes on (HR-479, D-479-1),
   // but the summary says the guest cannot go up yet instead of "ready"
   const roomNotReady = ["Dirty", "Out of Order"].includes(flow?.room.housekeeping_status ?? "")
@@ -536,6 +534,25 @@ export default function CheckInDialog(props: {
 
   // the country list for "lives abroad", once, where the country asks it
   const countries = useCountries(!!flow?.residence)
+  const abroad = residence.country.trim()
+  const country = findCountry(countries, abroad, lang)
+  // "foreign" without its country is half an answer: asked for on the way
+  // forward; "Back" and "Skip" leave it marked and not saved
+  const halfAnswer = residence.where === "abroad" && (!abroad || (countries.length > 0 && !country))
+  const unanswered = !!flow?.missing_required.includes("residence")
+  // marked by the desk over what the server has, it is as good as missing
+  const residenceMissing = unanswered || (!!flow?.residence && residenceDirty && halfAnswer)
+  // what was said when booking shows marked too, and the server does not have
+  // it yet: leaving the step saves what is marked, touched or not
+  const answerToSave = (forward: boolean) =>
+    !!flow?.residence && (residenceDirty || (unanswered && !!residence.where)) && (forward || !halfAnswer)
+  // confirm goes red while something it cannot go on without is missing
+  const headerSteps = useMemo(
+    () => flowSteps.map((s) =>
+      s.key === "confirm" && nav.current === "confirm" && (!roomReady || residenceMissing)
+        ? { ...s, status: "blocked" as const } : s),
+    [flowSteps, nav, roomReady, residenceMissing],
+  )
   const whichCountry = byDocument
     ? t("Pick the country that issued the guest's document.")
     : t("Pick the country where the guest lives.")
@@ -577,9 +594,10 @@ export default function CheckInDialog(props: {
   useEffect(() => {
     if (!flow || started.current) return
     started.current = true
-    const first = flow.steps.find(
-      (s) => s.relevant && s.state !== "done" && !EXPRESS_HIDE.has(s.step_key),
-    )
+    // an ID on file leaves the guest step done, and its country may still be missing
+    const todo = (s: Step) => s.state !== "done"
+      || (s.step_key === "guest_ids" && flow.missing_required.includes("residence"))
+    const first = flow.steps.find((s) => s.relevant && todo(s) && !EXPRESS_HIDE.has(s.step_key))
     goTo(first ? first.step_key : "confirm")
   }, [flow, goTo])
 
@@ -613,20 +631,21 @@ export default function CheckInDialog(props: {
     setDetails((d) => (!nationalityTyped.current && replaceable.includes(d.nationality) ? { ...d, nationality: says } : d))
   }
 
-  async function saveDetails() {
-    if (!detailsDirty) return true
+  async function saveDetails(forward: boolean) {
+    const answered = answerToSave(forward)
+    if (!detailsDirty && !answered) return true
     // "foreign" may be there from the booking: a new kind of ID needs its country too
-    const idChanged = residenceDirty || (details.id_type || "") !== (flow?.guest.id_type ?? "")
-    const abroad = residence.country.trim()
-    const country = findCountry(countries, abroad, lang)
-    if (flow?.residence && idChanged && residence.where === "abroad" && (!abroad || (countries.length > 0 && !country))) {
+    const idChanged = answered || (details.id_type || "") !== (flow?.guest.id_type ?? "")
+    if (forward && flow?.residence && idChanged && halfAnswer) {
       setError(whichCountry)
       return false
     }
     const f = await run("kamra.checkin.save_guest_details", {
       phone: details.phone,
       email: details.email,
-      nationality: normalizeNationality(details.nationality),
+      // the one that only follows from half an answer waits for the country
+      nationality: residenceDirty && !answered && !nationalityTyped.current
+        ? undefined : normalizeNationality(details.nationality),
       id_type: details.id_type || undefined,
       id_number: details.id_number || undefined,
       date_of_birth: scanned?.date_of_birth ?? undefined,
@@ -635,9 +654,9 @@ export default function CheckInDialog(props: {
       address_line: scanned?.address || undefined,
       city: scanned?.city || undefined,
       residence_country:
-        residenceDirty && flow?.residence
+        answered
           ? residence.where === "home"
-            ? flow.residence.home_country
+            ? flow?.residence?.home_country
             : country?.name ?? (abroad || undefined)
           : undefined,
       visa_type: details.visa_type,
@@ -646,7 +665,7 @@ export default function CheckInDialog(props: {
     })
     if (f) {
       setDetailsDirty(false)
-      setResidenceDirty(false)
+      if (answered) setResidenceDirty(false)
       setScanned(null)
       // leave the masked numbers off the form so a re-save does not send bullets
       // and take the nationality the server read off the document
@@ -665,12 +684,12 @@ export default function CheckInDialog(props: {
   }
 
   /** The desk put something in this step that the server does not have. */
-  function unsaved(key: string): boolean {
+  function unsaved(key: string, forward = true): boolean {
     if (!flow) return false
     const kept = serverDrafts(flow)
     switch (key) {
       case "guest_ids":
-        return detailsDirty || !!guests.current?.dirty
+        return detailsDirty || answerToSave(forward) || !!guests.current?.dirty
       case "billing_check":
         return payer !== kept.payer
       case "assign_room":
@@ -685,12 +704,12 @@ export default function CheckInDialog(props: {
   }
 
   /** Saves a step; false when it could not, with the reason on the screen. */
-  async function saveStep(key: string): Promise<boolean> {
+  async function saveStep(key: string, forward = true): Promise<boolean> {
     if (!flow) return false
     const later = () => run("kamra.checkin.skip_checkin_step", { step: key, reason: "Backfill after check-in" })
     switch (key) {
       case "guest_ids":
-        if (!(await saveDetails()) || !(await saveGuests())) return false
+        if (!(await saveDetails(forward)) || !(await saveGuests())) return false
         // complete when IDs are on file; otherwise soft-skip to finish later
         return !!(await run("kamra.checkin.complete_checkin_step", { step: key })) || !!(await later())
       case "billing_check":
@@ -749,13 +768,13 @@ export default function CheckInDialog(props: {
 
   /** To another step by any other way: what the desk put in this one is saved
    *  as "Done, continue" does, and what cannot be saved stays in sight. */
-  async function leave(go: () => void) {
+  async function leave(go: () => void, forward = true) {
     if (busy) return
-    if (!unsaved(nav.current) || (await saveStep(nav.current))) go()
+    if (!unsaved(nav.current, forward) || (await saveStep(nav.current, forward))) go()
   }
 
   async function onSkip() {
-    if (unsaved(nav.current)) return onContinue()
+    if (unsaved(nav.current, false)) return leave(nav.next, false)
     if (await run("kamra.checkin.skip_checkin_step", { step: nav.current, reason: "Backfill after check-in" })) nav.next()
   }
 
@@ -784,7 +803,7 @@ export default function CheckInDialog(props: {
   const r = flow?.reservation
   const title = r ? t("Check in {name}", { name: r.guest_name }) : t("Check in")
   const description = r
-    ? `${flow?.room.room_type_name ?? ""} · ${r.check_in_date} → ${r.check_out_date} · ${tn(r.adults, "{n} adult", "{n} adults")}${r.children ? ` + ${r.children}` : ""}`
+    ? `${flow?.room.room_type_name ?? ""} · ${stayDates(r.check_in_date, r.check_out_date, lang)} · ${tn(r.adults, "{n} adult", "{n} adults")}${r.children ? ` + ${r.children}` : ""}`
     : undefined
 
   const securityDue = (flow?.deposit.security_due ?? 0) > 0
@@ -796,8 +815,9 @@ export default function CheckInDialog(props: {
       {t("{amount} still to collect", { amount: fmtMoney(amount) })}
     </p>
   )
-  // what a company or a group pays is not collected at the desk
-  const guestOwes = flow && payer !== "Company" && payer !== "Group" ? flow.billing.balance_due : 0
+  // what a company on credit or the group's main room pays is already out of it; the virtual card's part is not the guest's
+  const cardDue = flow?.billing.card_due ?? 0
+  const guestOwes = flow ? Math.max(0, flow.billing.balance_due - cardDue) : 0
   const leftAfter = guestOwes + (flow?.residence?.photo_missing_tax ?? 0)
   if (finished && flow) {
     return (
@@ -852,6 +872,13 @@ export default function CheckInDialog(props: {
   }
 
   const isConfirm = nav.current === "confirm"
+  // everything that keeps the button off, not only the room
+  const missingReason = [
+    flow && !roomReady && t("Assign a room before check-in."),
+    residenceMissing && (byDocument
+      ? t("Enter the country of the guest's ID document (guest details) before check-in.")
+      : t("Ask where the guest lives (guest details) before check-in.")),
+  ].filter(Boolean).join(" ")
   const hardStep = step?.step_key === HARD_STEP
   const optional = !isConfirm && step && !hardStep && step.state !== "done"
   const softPending = flow?.pending_backfill?.length ?? 0
@@ -884,13 +911,11 @@ export default function CheckInDialog(props: {
           }
           error={error}
           busy={busy || !flow}
-          onBack={nav.isFirst ? undefined : () => leave(nav.back)}
+          onBack={nav.isFirst ? undefined : () => leave(nav.back, false)}
           onSkip={optional ? onSkip : undefined}
           onContinue={onContinue}
-          continueDisabled={isConfirm && (!!flow?.missing_required.length || (!!earlyTo && !early))}
-          disabledReason={flow?.missing_required.length
-            ? t("Assign a room before check-in.")
-            : t("Check-in needs the new price first.")}
+          continueDisabled={isConfirm && (!!missingReason || (!!earlyTo && !early))}
+          disabledReason={missingReason || t("Check-in needs the new price first.")}
           continueLabel={
             busy
               ? t("Saving…")
@@ -984,10 +1009,10 @@ export default function CheckInDialog(props: {
                           ? t("Photo on file")
                           : <span className="text-rose-700">{t("Missing")}</span>}
                       {flow.guest.id_status === "expired" && (
-                        <Badge tone="rose">{t("Expired {date}", { date: flow.guest.id_expiry_date ?? "" })}</Badge>
+                        <Badge tone="rose">{t("Expired {date}", { date: shownDate(flow.guest.id_expiry_date) })}</Badge>
                       )}
                       {flow.guest.id_status === "expiring" && (
-                        <Badge tone="amber">{t("Expires {date}", { date: flow.guest.id_expiry_date ?? "" })}</Badge>
+                        <Badge tone="amber">{t("Expires {date}", { date: shownDate(flow.guest.id_expiry_date) })}</Badge>
                       )}
                       {flow.guest.id_used_count > 0 && (
                         <Badge tone="brand">
@@ -1142,16 +1167,16 @@ export default function CheckInDialog(props: {
                     </div>
                     <span className="flex flex-wrap items-center gap-1.5">
                       {flow.guest.visa_status === "expired" && (
-                        <Badge tone="rose">{t("Expired {date}", { date: flow.guest.visa_expiry_date ?? "" })}</Badge>
+                        <Badge tone="rose">{t("Expired {date}", { date: shownDate(flow.guest.visa_expiry_date) })}</Badge>
                       )}
                       {flow.guest.visa_status === "expiring" && (
-                        <Badge tone="amber">{t("Expires {date}", { date: flow.guest.visa_expiry_date ?? "" })}</Badge>
+                        <Badge tone="amber">{t("Expires {date}", { date: shownDate(flow.guest.visa_expiry_date) })}</Badge>
                       )}
                       {details.visa_expiry_date && flow.reservation.check_out_date
                         && details.visa_expiry_date < flow.reservation.check_out_date
                         && flow.guest.visa_status !== "expired" && (
                         <Badge tone="amber">
-                          {t("Ends before check-out ({date})", { date: details.visa_expiry_date })}
+                          {t("Ends before check-out ({date})", { date: shownDate(details.visa_expiry_date) })}
                         </Badge>
                       )}
                     </span>
@@ -1289,6 +1314,8 @@ export default function CheckInDialog(props: {
                 )}
                 <Row label={t("Left to pay")} value={fmtMoney(flow.billing.balance_due)} strong />
               </dl>
+              {cardDue > 0.009 && <p className="text-sm font-medium text-amber-900">{flow.billing.payer_label}</p>}
+              <StayShareLines m={flow.billing} />
               {payer === "Company" && flow.billing.billing_rules.length > 0 && (
                 <div className="rounded-xl border border-zinc-200 bg-white p-4 text-sm">
                   <p className="mb-1 font-semibold text-zinc-800">{t("What the company pays")}</p>
@@ -1596,8 +1623,8 @@ export default function CheckInDialog(props: {
               {earlyTo && early && (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                   {t("Booked to arrive {date}. Checking in now moves the arrival to {target}: {n} extra night(s), total {old} → {new}.", {
-                    date: r.check_in_date,
-                    target: earlyTo,
+                    date: shownDate(r.check_in_date),
+                    target: shownDate(earlyTo),
                     n: Math.round((Date.parse(r.check_in_date) - Date.parse(earlyTo)) / 86400000),
                     old: fmtMoney(early.current_amount),
                     new: fmtMoney(early.new_amount),
@@ -1611,7 +1638,9 @@ export default function CheckInDialog(props: {
                     const hardMissing = flow.missing_required.includes(s.step_key)
                     const soft = (flow.pending_backfill ?? []).some((p) => p.step === s.step_key)
                     const roomWarn = s.step_key === "assign_room" && s.state === "done" && roomNotReady
-                    const ok = s.state === "done" && !soft && !roomWarn
+                    // the country of the document cannot wait until after check-in
+                    const neededFirst = s.step_key === "guest_ids" && residenceMissing
+                    const ok = s.state === "done" && !soft && !roomWarn && !neededFirst
                     const label = BUILT_IN[s.step_key] && s.title === BUILT_IN[s.step_key].title
                       ? t(BUILT_IN[s.step_key].title)
                       : s.title
@@ -1623,7 +1652,7 @@ export default function CheckInDialog(props: {
                             "flex size-5 items-center justify-center rounded-full text-white",
                             ok
                               ? "bg-emerald-500"
-                              : hardMissing
+                              : hardMissing || neededFirst
                                 ? "bg-rose-500"
                                 : soft || roomWarn
                                   ? "bg-amber-500"
@@ -1640,6 +1669,8 @@ export default function CheckInDialog(props: {
                               : ""
                             : hardMissing
                               ? t("need a room")
+                              : neededFirst
+                                ? t("needed before check-in")
                               : roomWarn
                                 ? roomOutOfOrder ? t("out of order") : t("not clean")
                               : soft
@@ -1664,15 +1695,8 @@ export default function CheckInDialog(props: {
               )}
               {photoMissing}
               {guestOwes > 0.009 && stillToCollect(guestOwes)}
-              {flow.missing_required.length > 0 ? (
-                <p className="text-sm font-medium text-rose-700">
-                  {roomReady
-                    ? byDocument
-                      ? t("Enter the country of the guest's ID document (guest details) before check-in.")
-                      : t("Ask where the guest lives (guest details) before check-in.")
-                    : t("Assign a room before check-in.")}
-                </p>
-              ) : roomNotReady ? (
+              {/* what is still missing is said once, next to the button */}
+              {missingReason ? null : roomNotReady ? (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                   {roomOutOfOrder
                     ? t("Room {n} is out of order: the guest cannot go up. Pick another room.", { n: flow.room.room_number ?? "" })

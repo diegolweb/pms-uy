@@ -17,6 +17,7 @@ from openpyxl import load_workbook
 from kamra.tests.audit_fixtures import AuditTestCase, d, ensure_user, make_guest, make_reservation, make_room_type
 from kamra_uy.caja import api, rules
 from kamra_uy.payments.tests.fixtures import make_uy_property
+from kamra_uy.pure import uy_tax
 
 PROP = "UT UY Caja"
 PROP_2 = "UT UY Caja Dos"
@@ -103,6 +104,32 @@ class TestMovimientos(AuditTestCase):
 			self.as_user(ADMIN_USER, api.delete_movement, billed["name"])
 		with self.assertRaises(rules.CajaConflict):  # on_trash, por cualquier camino
 			frappe.delete_doc(rules.DOCTYPE, billed["name"], ignore_permissions=True)
+
+	# --- «Residente uruguayo» de salida: el documento, lo declarado al reservar, «Sí» ------------------------------
+
+	def test_resident_default_is_the_document_then_what_was_declared_then_yes(self):
+		# L45F-B1: a quien reservó con documento extranjero y aún no lo trajo se le proponía una factura con IVA
+		home, abroad = uy_tax.RESIDENT, uy_tax.NON_RESIDENT
+		cases = (  # (país del documento, tipo, lo declarado) → propuesta
+			("Uruguay", "National ID", None, "Sí"),
+			("Argentina", "DNI", None, "No"),
+			("Uruguay", "National ID", abroad, "Sí"),  # el documento manda sobre lo declarado
+			("Argentina", "DNI", home, "No"),
+			(None, None, home, "Sí"),
+			(None, None, abroad, "No"),
+			(None, "Passport", abroad, "No"),  # un pasaporte sin su país no dice de dónde es
+			(None, "National ID", abroad, "No"),  # «cédula» sin país, de quien declaró documento extranjero
+			(None, None, None, "Sí"),
+		)
+		res = self.booking()
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		for country, id_type, declared, expected in cases:
+			with self.subTest(country=country, id_type=id_type, declared=declared):
+				frappe.db.set_value("Guest", guest, {"uy_document_country": country, "id_type": id_type,
+				                                     "nationality": None})
+				frappe.db.set_value("Reservation", res, "uy_declared_residence", declared)
+				out = self.as_user(DESK_USER, api.movement_for_reservation, res)
+				self.assertEqual(out["defaults"]["resident"], expected)
 
 	def test_a_deleted_manual_number_is_never_given_again(self):
 		# L39-2: Frappe hace retroceder la serie al borrar el último; el recibo impreso del borrado no puede acabar con

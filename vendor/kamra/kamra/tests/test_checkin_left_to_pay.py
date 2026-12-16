@@ -149,13 +149,13 @@ class TestCheckinLeftToPay(IntegrationTestCase):
 		post_room_night(frappe.get_doc("Reservation", res), nowdate())
 		self.assertMoney(self.who_pays(res), 1000, self.folio_balance(res))
 
-	def test_a_company_stay_reads_as_before(self):
+	def test_a_company_with_no_credit_takes_nothing_off_the_guest(self):
 		company = frappe.get_doc({"doctype": "Corporate Account",
 			"company_name": "Left To Pay Co " + frappe.generate_hash(length=6)}
 		).insert(ignore_permissions=True).name
 		res = self.book(company=company)
 		open_folio(frappe.get_doc("Reservation", res))
-		self.assertMoney(self.who_pays(res), 0, self.folio_balance(res))
+		self.assertMoney(self.who_pays(res), 0, self.total(res))
 
 	def test_a_cancelled_stay_is_not_asked_for_its_nights(self):
 		res = self.book()

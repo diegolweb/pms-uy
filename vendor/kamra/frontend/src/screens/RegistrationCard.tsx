@@ -12,6 +12,7 @@ import { serverError } from "../lib/resource"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { otaPlatform } from "../lib/otaPlatform"
+import { shownDate, shownStamp } from "../lib/shownDates"
 import RoomChangeDialog from "../components/RoomChangeDialog"
 
 
@@ -376,7 +377,7 @@ function ActualTimeRow(props: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const shown = props.value
-    ? props.value.replace("T", " ").slice(0, 16)
+    ? shownStamp(props.value)
     : "-"
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 py-1.5 text-sm">
@@ -710,8 +711,8 @@ export default function RegistrationCard() {
                   </button>
                 )}
               </div>
-              <Row label={t("Check-in")} value={`${r.check_in_date} (${(r.planned_check_in_time || d.property.checkin_time).slice(0, 5)})`} />
-              <Row label={t("Check-out")} value={`${r.check_out_date} (${(r.planned_check_out_time || d.property.checkout_time).slice(0, 5)})`} />
+              <Row label={t("Check-in")} value={`${shownDate(r.check_in_date)} (${(r.planned_check_in_time || d.property.checkin_time).slice(0, 5)})`} />
+              <Row label={t("Check-out")} value={`${shownDate(r.check_out_date)} (${(r.planned_check_out_time || d.property.checkout_time).slice(0, 5)})`} />
               <ActualTimeRow label={t("Actual check-in")} reservation={r.name}
                 field="actual_check_in" value={r.actual_check_in} onSaved={load} />
               <ActualTimeRow label={t("Actual check-out")} reservation={r.name}
@@ -784,8 +785,8 @@ export default function RegistrationCard() {
                     <td className="py-1.5 pe-3">{nationalityName(o.nationality, lang) || "-"}</td>
                     <td className="py-1.5 pe-3">{o.id_type ? `${t(o.id_type)} · ${o.id_number ?? ""}` : "-"}</td>
                     <td className="py-1.5 tabular-nums">
-                      {o.arrived_at ? o.arrived_at.slice(0, 16) : "-"}
-                      {o.left_at && <span className="block text-xs text-zinc-500">{t("Left {time}", { time: o.left_at.slice(0, 16) })}</span>}
+                      {o.arrived_at ? shownStamp(o.arrived_at) : "-"}
+                      {o.left_at && <span className="block text-xs text-zinc-500">{t("Left {time}", { time: shownStamp(o.left_at) })}</span>}
                     </td>
                   </tr>
                 ))}

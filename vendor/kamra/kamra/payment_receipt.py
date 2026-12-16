@@ -94,7 +94,12 @@ def _check(reservation: str) -> tuple[dict | None, str | None]:
 	money = _stay_balance(res.name)
 	if money.get("unknown"):
 		return None, "The bill of this booking is being updated: try again in a minute."
-	if not (flt(money.get("paid")) > _CENT and flt(money.get("due")) <= _CENT):
+	# `covered`: what the main room of its group, or a company on credit, still pays for it (in
+	# house or gone, the guest's own bill is apart from the company's: theirs is paid);
+	# `group_owes`: in house, what its group's bill, where its nights are, still lacks
+	if not (flt(money.get("paid")) > _CENT and flt(money.get("due")) <= _CENT and (
+			flt(money.get("covered")) <= _CENT or res.status in ("Checked In", "Checked Out"))
+	        and flt(money.get("group_owes")) <= _CENT):
 		return None, "Available once the booking is paid in full."
 	row = _last_guest_payment(res)
 	if not row:

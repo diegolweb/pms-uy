@@ -146,13 +146,36 @@ def _move_nights(res, bill: str) -> None:
 def deposit_state(res) -> dict:
 	"""The booking's advance (api._deposit_state), with nothing left to take when
 	its group's money (its bill, the main room's) holds what the group's rooms were
-	asked for. The main room still to come is asked for what the group lacks of it."""
-	from kamra.api import _deposit_state
+	asked for. The main room still to come is asked for what the group lacks of it.
+	Never more than what is still to pay for the room (api._stay_balances), by its
+	guest or the main room: a group's money pays some rooms in full, and a company on
+	credit, others (`covered`: not paid yet, so not secured, but not asked here).
+	What it received is what the booking's bill says is paid (`paid`), not only what
+	is on the room's own folio; `own_due`, the part of `due` that is not the main
+	room's to pay, is what is asked of this guest at the desk (checkin._deposit)."""
+	from kamra.api import _deposit_state, _stay_balances
 	from kamra.folio import paid_by_group
 	from kamra.pricing import advance_amount
 	state = _deposit_state(res)
 	if not res.get("group_booking") or not paid_by_group(res):
 		return state
+	state = _of_the_group(res, state)
+	to_come = res.status in (*WAITING, "Confirmed")
+	owes = _stay_balances([res.name]).get(res.name) if to_come or state["due"] > 0 else None
+	if owes and owes.get("source") == "group":
+		state = {**state, "paid": advance_amount(res.property, flt(owes["paid"]))}
+	if owes and state["due"] > 0:
+		covered, by = flt(owes.get("covered")), owes.get("covered_by") or {}
+		left = flt(owes["due"]) + (0.0 if by.get("company") else covered)
+		due = min(state["due"], max(0.0, advance_amount(res.property, left)))
+		state = {**state, "due": due, "covered": covered,
+		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due}
+	return state
+
+
+def _of_the_group(res, state: dict) -> dict:
+	"""`deposit_state` of a room its group's bill pays, by what the group holds."""
+	from kamra.pricing import advance_amount
 	main, has = main_room_has(res.group_booking)
 	if state["due"] <= 0 and res.name != main:
 		return state
@@ -278,11 +301,12 @@ def _annul_links(rooms: list) -> None:
 	from kamra.payments import LinkAlreadyPaid, annul_link
 	for res in rooms:
 		for link in _open_stay_links(res.name):
-			amount = money_text(res.property, link["amount"])
+			amount, give_back = money_text(res.property, link["amount"]), False
 			try:
 				annul_link(link["link_id"], keep_hold=True)
 				continue
 			except LinkAlreadyPaid:
+				give_back = True
 				text = frappe._("The guest also paid the link of {0}, and the group's bill already covers this "
 				                "room: give one of the two back.").format(amount)
 			except Exception:
@@ -291,4 +315,4 @@ def _annul_links(rooms: list) -> None:
 			frappe.clear_last_message()
 			res.add_comment("Comment", text)
 			record(res.property, "front-desk", f"{res.name}: {text}", doctype="Reservation", name=res.name,
-			       route=f"/reservations?open={res.name}")
+			       route=f"/reservations?open={res.name}", to_author=give_back)

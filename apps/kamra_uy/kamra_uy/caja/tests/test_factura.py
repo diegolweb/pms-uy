@@ -6,20 +6,29 @@ tasas las pone el core simulado, como haría core. Una prueba por comportamiento
 from __future__ import annotations
 
 import json
+import uuid
+from contextlib import contextmanager
+from decimal import Decimal
 from unittest.mock import patch
 
 import frappe
-from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservation
+from frappe.utils import add_days
+from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservation, make_room
 
+from kamra_uy.booking import residence
 from kamra_uy.caja import api, factura, rules
-from kamra_uy.fiscal import connector, model, sync
+from kamra_uy.core.client import CoreError
+from kamra_uy.fiscal import agency, connector, model, sync
 from kamra_uy.fiscal.tests.test_connector import FiscalCase, _Resp
 from kamra_uy.fiscal.tests.test_forfeit_flow import ForfeitCore
 from kamra_uy.payments.tests.fixtures import PROP
+from kamra_uy.pure import uy_tax
 
 ADMIN_USER = "caja-factura-admin-ut@example.com"
 DESK_USER = "caja-factura-recepcion-ut@example.com"
 BUYER = {"name": "UT Cliente", "doc_type": "ci", "doc": "12345672", "country": "UY"}
+HOME = {"address": "Av. Corrientes 1234", "city": "Rosario", "state": "Santa Fe", "address_country": "AR"}
+GOOD_RUT = "219999990016"
 
 
 class KeyedCore(ForfeitCore):
@@ -64,9 +73,9 @@ class TestFactura(FiscalCase):
 		finally:
 			frappe.set_user("Administrator")
 
-	def booking(self, nights: int = 2, **guest) -> str:
+	def booking(self, nights: int = 2, start: int = 0, **guest) -> str:
 		guest = make_guest("UT Caja Factura", **guest)
-		return make_reservation(PROP, self.rt, d(0), d(nights), status="Confirmed", guest=guest).name
+		return make_reservation(PROP, self.rt, d(start), d(start + nights), status="Confirmed", guest=guest).name
 
 	def movement(self, res: str, amount: str = "350.00", resident: str = "Sí", user: str = DESK_USER) -> dict:
 		data = {"reservation": res, "amount": amount, "currency": "USD", "payment_method": "Tarjeta",
@@ -90,6 +99,108 @@ class TestFactura(FiscalCase):
 
 	def rows(self, name: str) -> list:
 		return frappe.get_all("UY CFE", filters={"movement": name}, fields=["*"], order_by="creation asc, name asc")
+
+	# --- (0) «Residente uruguayo» de salida: aquello con lo que se cobró (lote 45, 45n) ---------------------------------
+
+	PHOTO = "/private/files/ut-pasaporte.png"
+
+	def proposed(self, res: str) -> str:
+		return self.as_user(DESK_USER, api.movement_for_reservation, res)["defaults"]["resident"]
+
+	def stay_of(self, status: str, declared: str | None, country: str | None, photo: bool) -> str:
+		"""Una reserva en `status`: la que se aloja pasa por el check-in de verdad, que le pone el IVA de su documento."""
+		guest = make_guest("UT Propuesta", uy_document_country=country, id_type="Passport" if country else None,
+		                   id_file=self.PHOTO if photo else None)
+		at_home = status in residence.AT_HOME
+		res = make_reservation(PROP, self.rt, d(0), d(2), status="Checked In" if at_home else "Confirmed", guest=guest,
+		                       room=self.room if at_home else None, uy_declared_residence=declared).name
+		if status not in ("Confirmed", "Checked In"):
+			frappe.db.set_value("Reservation", res, "status", status)
+		return res
+
+	def test_the_invoice_proposes_what_was_charged_in_every_state_of_the_booking(self):
+		home, abroad = uy_tax.RESIDENT, uy_tax.NON_RESIDENT
+		wrong = []
+		for status in ("Confirmed", "Checked In", "Checked Out", "Cancelled", "No Show"):
+			at_home = status in residence.AT_HOME
+			for declared in (home, abroad, None):
+				for country in (None, "Uruguay", "Argentina"):
+					for photo in (False, True):
+						if at_home and country is None:
+							continue  # sin el país del documento no hay check-in (HR-346)
+						if country == "Argentina":
+							expected = "No" if photo or not at_home else "Sí"
+						else:
+							expected = "No" if country is None and declared == abroad and status == "Confirmed" else "Sí"
+						frappe.db.savepoint("ut_propuesta")
+						res = self.stay_of(status, declared, country, photo)
+						if at_home:  # en temporada: lo propuesto es con lo que se le cobró
+							rates = {float(r.gst_rate) for r in frappe.get_doc("Reservation", res).night_rates}
+							self.assertEqual(rates, {0.0} if expected == "No" else {10.0})
+						got = self.proposed(res)
+						if got != expected:
+							wrong.append((status, declared, country, photo, got))
+						frappe.db.rollback(save_point="ut_propuesta")
+		self.assertEqual(wrong, [])
+
+	def test_a_photo_that_comes_or_goes_after_the_departure_does_not_change_what_was_charged(self):
+		def photo(res, url):
+			frappe.db.set_value("Guest", frappe.db.get_value("Reservation", res, "guest"), "id_file", url)
+
+		for had, then in ((False, self.PHOTO), (True, None)):
+			with self.subTest(had=had):
+				frappe.db.savepoint("ut_foto")
+				res = self.stay_of("Checked Out", uy_tax.NON_RESIDENT, "Argentina", had)
+				photo(res, then)
+				self.assertEqual(self.proposed(res), "No" if had else "Sí")
+				frappe.db.rollback(save_point="ut_foto")
+		# en el hotel sí: la foto que llega quita el IVA de las noches, y la factura va detrás
+		res = self.stay_of("Checked In", uy_tax.NON_RESIDENT, "Argentina", False)
+		self.assertEqual(self.proposed(res), "Sí")
+		guest = frappe.get_doc("Guest", frappe.db.get_value("Reservation", res, "guest"))
+		guest.id_file = self.PHOTO
+		guest.save(ignore_permissions=True)
+		self.assertEqual({float(r.gst_rate) for r in frappe.get_doc("Reservation", res).night_rates}, {0.0})
+		self.assertEqual(self.proposed(res), "No")
+
+	def test_a_movement_saved_before_arrival_keeps_its_answer_and_says_what_was_charged(self):
+		for photo, saved, charged in ((False, "No", "Sí"), (True, "Sí", "No")):
+			with self.subTest(photo=photo):
+				res = self.stay_of("Confirmed", uy_tax.NON_RESIDENT, "Argentina", photo)
+				mov = self.movement(res, "200.00", saved)
+				self.assertIsNone(mov["resident_charged"])
+				doc = frappe.get_doc("Reservation", res)
+				doc.update({"status": "Checked In", "room": make_room(PROP, self.rt, f"UYF-46{int(photo)}")})
+				doc.save(ignore_permissions=True)
+				now = self.as_user(DESK_USER, api.movement_for_reservation, res)["movement"]
+				self.assertEqual((now["resident"], now["resident_charged"]), (saved, charged))
+				self.assertEqual(self.as_user(DESK_USER, factura.preview, mov["name"])["resident_charged"], charged)
+				frappe.db.set_value("Reservation", res, "status", "Cancelled")
+				self.assertIsNone(api._movement(frappe.get_doc(rules.DOCTYPE, mov["name"]))["resident_charged"])
+
+	def test_what_is_proposed_at_the_desk_is_the_invoice_of_what_was_charged(self):
+		for photo, charged, resident, cfe_type, rate in ((False, "220.00", "Sí", "e-ticket", "10"),
+		                                                 (True, "200.00", "No", factura.EXPORT_CONSUMER_TYPE, "0")):
+			with self.subTest(photo=photo):
+				self.room = make_room(PROP, self.rt, f"UYF-45{rate}")
+				res = self.stay_of("Checked In", uy_tax.NON_RESIDENT, "Argentina", photo)
+				frappe.db.set_value("Guest", frappe.db.get_value("Reservation", res, "guest"), "id_number", "AB123456")
+				defaults = self.as_user(DESK_USER, api.movement_for_reservation, res)["defaults"]
+				self.assertEqual((defaults["reference_amounts"]["total"], defaults["resident"]), (charged, resident))
+				mov = self.movement(res, charged, defaults["resident"])
+				inv = self.generate(mov["name"], buyer=HOME if photo else None)["invoice"]
+				self.assertEqual((inv["state"], inv["cfe_type"], inv["total"]), ("issued", cfe_type, charged))
+				body = self.sent()[-1][0]
+				self.assertEqual([(ln["rate"], ln["unit_amount"]) for ln in body["lines"]], [(rate, charged)])
+
+	def test_off_season_a_photo_discarded_after_the_departure_still_counts(self):
+		# fuera de temporada las noches de los dos van sin IVA: lo dice la marca de la foto descartada
+		self.core.season = set()
+		self._stack.enter_context(patch.object(uy_tax.turismo, "en_alta_temporada", return_value=False))
+		res = self.stay_of("Checked Out", None, "Argentina", False)
+		self.assertEqual(self.proposed(res), "Sí")
+		frappe.db.set_value("Reservation", res, "id_document_discarded", 1)
+		self.assertEqual(self.proposed(res), "No")
 
 	# --- (1) residente en temporada -----------------------------------------------------------------------------------
 
@@ -126,7 +237,7 @@ class TestFactura(FiscalCase):
 		                   id_number="AB123456", id_file="/private/files/ut-pasaporte.png")
 		mov = self.movement(res, resident="No")
 		mark = len(self.core.calls)
-		out = self.generate(mov["name"])
+		out = self.generate(mov["name"], buyer=HOME)
 		[asked] = self.asked_since(mark)
 		self.assertEqual(asked["guest"], {"document": {"country": "AR", "copy_on_file": True}})
 		[(body, _h)] = self.sent()
@@ -155,15 +266,89 @@ class TestFactura(FiscalCase):
 	def test_a_stay_across_the_start_of_the_season_splits_the_amount_into_exempt_and_10(self):
 		# como del 14 al 17 de noviembre: dos noches fuera de la alta temporada y la tercera dentro
 		self.core.season = {d(2)}
-		mov = self.movement(self.booking(nights=3), amount="300.00")
+		mov = self.movement(self.booking(nights=3), amount="310.00")
 		mark = len(self.core.calls)
 		self.generate(mov["name"])
 		[asked] = self.asked_since(mark)
 		self.assertEqual([ln["date"] for ln in asked["lines"]], [d(0), d(1), d(2)])
 		[(body, _h)] = self.sent()
 		self.assertEqual(sorted((ln["rate"], ln["unit_amount"]) for ln in body["lines"]),
-		                 [("0", "200.00"), ("10", "100.00")])
-		self.assertEqual(sum(float(ln["unit_amount"]) for ln in body["lines"]), 300)
+		                 [("0", "200.00"), ("10", "110.00")])
+		self.assertEqual(sum(float(ln["unit_amount"]) for ln in body["lines"]), 310)
+
+	def stay(self, check_in: str, rates: tuple, **fields) -> "frappe.model.document.Document":
+		"""Una estancia de residente con esas noches, y el IVA de cada una como lo lleva la reserva al guardarse."""
+		residence.ensure_fields()
+		rows = [{"stay_date": add_days(check_in, i), "rate": rate, "gst_rate": 0} for i, rate in enumerate(rates)]
+		extra = fields.get("over_capacity_charge", 0) * len(rates)
+		return make_reservation(
+			PROP, self.rt, check_in, str(add_days(check_in, len(rates))), guest=make_guest("UT Caja Reparto"),
+			auto_price=0, night_rates=rows, uy_declared_residence="Reside en Uruguay",
+			amount_after_tax=round(sum(rates) + extra - fields.get("discount_amount", 0), 2), **fields)
+
+	def by_rate(self, name: str) -> dict[str, str]:
+		self.generate(name, buyer=BUYER)
+		return {ln["rate"]: ln["unit_amount"] for ln in self.sent()[-1][0]["lines"]}
+
+	def test_the_iva_of_the_invoice_is_the_one_of_the_account_to_the_cent(self):
+		"""L45-2: partía lo cobrado según lo que vale cada noche SIN su IVA (231 = 115,50 y 115,50)."""
+		self.core.seasons = True  # el calendario de verdad: del 16-nov al domingo de Pascua
+		for n in range(2, 6):
+			make_room(PROP, self.rt, f"UYF-10{n}")
+		for case, check_in, rates, fields, want in (
+				("empieza la temporada", "2027-11-15", (110, 110), {}, {"0": "110.00", "10": "121.00"}),
+				("acaba en Pascua", "2027-03-28", (110, 110), {}, {"10": "121.00", "0": "110.00"}),
+				("noches con céntimos", "2027-03-26", (33.33, 66.67, 41.11, 58.89), {}, {"10": "155.22", "0": "58.89"}),
+				("con descuento", "2027-11-14", (100, 100, 200), {"discount_amount": 60}, {"0": "170.00", "10": "187.00"}),
+				("con huéspedes adicionales", "2027-11-15", (110, 110),
+				 {"over_capacity_charge": 20, "over_capacity_reason": "UT"}, {"0": "130.00", "10": "143.00"})):
+			with self.subTest(case):
+				res = self.stay(check_in, rates, **fields)
+				got = self.by_rate(self.movement(res.name, amount=f"{res.amount_after_tax:.2f}")["name"])
+				self.assertEqual(got, want)
+				taxed = Decimal(got["10"])
+				self.assertEqual(taxed - (taxed / Decimal("1.1")).quantize(Decimal("0.01")), Decimal(str(res.tax_amount)))
+
+	def test_an_extra_is_of_the_first_night_not_of_every_one(self):
+		"""L45-21: 260 con un extra de 50 cobrado con la tasa de la primera noche salían 123,81 exentos y 136,19 gravados."""
+		self.core.seasons = True
+		extra = {"description": "UT Bici", "qty": 1, "rate": 50, "amount": 50, "gst_rate": 22}
+		extra["experience"] = frappe.get_doc({"doctype": "Experience", "property": PROP, "experience_name": "UT Bici",
+		                                      "price": 50, "gst_rate": 22}).insert(ignore_permissions=True).name
+		for n in range(2, 5):
+			make_room(PROP, self.rt, f"UYF-10{n}")
+		for case, check_in, amount, want in (
+				("empieza la temporada", "2027-11-15", "260.00", {"0": "150.00", "10": "110.00"}),
+				("acaba en Pascua", "2027-03-28", "265.00", {"10": "165.00", "0": "100.00"})):
+			with self.subTest(case):
+				res = self.stay(check_in, (100, 100), addons=[dict(extra)])
+				self.assertEqual(self.by_rate(self.movement(res.name, amount=amount)["name"]), want)
+		# ya en la cuenta y anulado: no cuenta
+		from kamra.folio import open_folio, void_charge
+		folio = frappe.get_doc("Folio", open_folio(res))
+		void_charge(folio.name, next(c.name for c in folio.charges if c.description == "UT Bici"), "UT")
+		self.assertEqual([ln["amount"] for ln in factura._night_lines({"movement_date": check_in}, res, "room")],
+		                 ["100.00", "100.00"])
+
+	def test_a_part_payment_and_its_credit_note_split_like_the_whole(self):
+		self.core.seasons = True
+		res = self.stay("2027-11-15", (110, 110))
+		name = self.movement(res.name, amount="115.50")["name"]
+		self.assertEqual(self.by_rate(name), {"0": "55.00", "10": "60.50"})
+		self.as_user(ADMIN_USER, factura.credit_note, name, amount="23.10", reason="UT")
+		[note] = [r for r in self.rows(name) if r.kind == "Credit note"]
+		self.assertEqual(sorted(ln["amount"] for ln in json.loads(note.lines_json)), ["11.00", "12.10"])
+
+	def test_meals_count_with_the_iva_the_account_charges_for_them(self):
+		self.core.seasons = True
+		residence.ensure_fields()
+		plan = frappe.get_doc({"doctype": "Meal Plan", "property": PROP, "plan_name": "UT Media", "meal_plan_name": "UT Media",
+		                       "code": "MAP", "price_per_adult": 20, "price_per_child": 10}).insert(ignore_permissions=True)
+		res = make_reservation(PROP, self.rt, "2027-11-15", "2027-11-17", guest=make_guest("UT Caja Pensión"), auto_price=1,
+		                       meal_plan=plan.name, uy_declared_residence="Reside en Uruguay")
+		self.assertEqual(float(res.amount_after_tax), 307.6)  # 100 + 48,80 y 110 + 48,80
+		name = self.movement(res.name, amount="307.60")["name"]
+		self.assertEqual(self.by_rate(name), {"0": "148.80", "10": "158.80"})
 
 	# --- (5) el comprador que pide la ley --------------------------------------------------------------------------
 
@@ -181,6 +366,67 @@ class TestFactura(FiscalCase):
 		[(body, _h)] = self.sent()
 		self.assertEqual((body["buyer"]["doc_number"], body["buyer"]["name"]), ("12345672", "UT Cliente"))
 		self.assertEqual(out["invoice"]["state"], "issued")
+
+	# --- (5 bis) el domicilio del comprador (HR-495) ------------------------------------------------------------------
+
+	def test_a_company_is_asked_for_its_tax_address_once_and_it_goes_in_every_invoice(self):
+		agency.ensure_fields()
+		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": f"UT Empresa {uuid.uuid4().hex[:6]}",
+		                          "gstin": GOOD_RUT}).insert(ignore_permissions=True)
+		stays = [self.booking(), self.booking(start=5)]
+		frappe.db.set_value("Reservation", {"name": ["in", stays]}, "company", company.name)
+		movs = [self.movement(res)["name"] for res in stays]
+		seen = self.as_user(DESK_USER, factura.preview, movs[0])
+		self.assertEqual((seen["cfe_type"], seen["needs"], seen["export"]), ("e-factura", ["address", "city"], False))
+		with self.assertRaises(factura.NeedsBuyer):
+			self.generate(movs[0])
+		self.assertEqual(self.sent(), [])
+		# lo que manda el modal: el comprador entero, con lo que se acaba de escribir
+		self.generate(movs[0], buyer={**seen["buyer"], "address": " Av. Roosevelt  123 ", "city": "Punta del Este"})
+		address = {"street": "Av. Roosevelt 123", "city": "Punta del Este"}
+		self.assertEqual(self.sent()[-1][0]["buyer"]["address"], address)
+		self.assertEqual(agency.fiscal_address(company.name), {"address": address["street"], "city": address["city"]})
+		# la segunda factura ya no lo pide
+		self.assertEqual(self.as_user(DESK_USER, factura.preview, movs[1])["needs"], [])
+		self.generate(movs[1])
+		self.assertEqual(self.sent()[-1][0]["buyer"]["address"], address)
+
+	def foreigner(self) -> str:
+		return self.movement(self.booking(uy_document_country="Argentina", id_type="Passport", id_number="AB123456"),
+		                     resident="No")["name"]
+
+	def test_a_foreign_guest_on_an_e_ticket_is_asked_for_nothing_new_and_the_copy_is_still_kept(self):
+		with patch.object(factura, "EXPORT_CONSUMER_TYPE", "e-ticket"):
+			mov = self.foreigner()
+			seen = self.as_user(DESK_USER, factura.preview, mov)
+			self.assertEqual((seen["cfe_type"], seen["needs"], seen["export"]), ("e-ticket", [], True))
+			self.generate(mov)
+		self.assertNotIn("address", self.sent()[-1][0]["buyer"])
+
+	def test_a_foreign_guest_on_an_export_invoice_is_asked_where_they_live(self):
+		with patch.object(factura, "EXPORT_CONSUMER_TYPE", factura.EXPORT_INVOICE):
+			mov = self.foreigner()
+			seen = self.as_user(DESK_USER, factura.preview, mov)
+			self.assertEqual((seen["cfe_type"], seen["needs"], seen["export"]),
+			                 (factura.EXPORT_INVOICE, ["address", "city", "state", "address_country"], True))
+			self.assertEqual(seen["buyer"]["address_country"], "AR")  # el del documento, propuesto: se confirma
+			self.generate(mov, buyer={**seen["buyer"], **HOME})
+		self.assertEqual(self.sent()[-1][0]["buyer"]["address"],
+		                 {"street": HOME["address"], "city": HOME["city"], "state": HOME["state"], "country": "AR"})
+
+	def test_a_company_invoice_never_carries_where_a_person_lives(self):
+		# el modal de un manual: se eligió el país de la persona y después se marcó «Empresa con RUT»
+		mov = self.manual("1000.00", resident="No")
+		person = {"doc_type": "passport", "doc": "AB123456", "country": "BR", "state": "Brasil", "address_country": "BR"}
+		self.generate(mov["name"], user=ADMIN_USER, buyer={
+			**person, "name": "UT Empresa", "rut": GOOD_RUT, "address": "Rambla 1", "city": "Maldonado"})
+		self.assertEqual(self.sent()[-1][0]["buyer"], {
+			"type": "rut", "name": "UT Empresa", "rut": GOOD_RUT, "address": {"street": "Rambla 1", "city": "Maldonado"}})
+
+	def test_what_core_refuses_of_the_address_comes_back_as_what_is_missing(self):
+		paths = ("/body/buyer/address", "/body/buyer/address/state", "/body/buyer/address/country")
+		error = CoreError(422, "validation_failed", errors=[{"path": p, "message": "x"} for p in paths])
+		self.assertEqual(factura._core_needs(error), ["address", "city", "state", "address_country"])
 
 	# --- (6) el doble clic ------------------------------------------------------------------------------------------
 
@@ -346,6 +592,70 @@ class TestFactura(FiscalCase):
 		self.assertEqual((seen, rollback.call_count), ([True, True], 1))
 		self.assertEqual(len(self.sent()), 1)
 
+	@contextmanager
+	def cut_after_core_accepts(self, path: str):
+		"""Core acepta lo siguiente que se le pida en `path` y el proceso se corta antes de que Kamra guarde la respuesta:
+		queda lo que ya estaba guardado (aquí, un savepoint puesto en cada `commit`)."""
+		real, saved = self.core.request, []
+
+		def commit():
+			saved.append(f"ut_{uuid.uuid4().hex[:8]}")
+			frappe.db.savepoint(saved[-1])
+
+		def request(method, url, data=None, headers=None, timeout=None):
+			resp = real(method, url, data=data, headers=headers, timeout=timeout)
+			if url.endswith(path):
+				raise KeyboardInterrupt
+			return resp
+
+		commit()
+		with patch.object(self.core, "request", request), patch.object(connector, "commit", commit):
+			with self.assertRaises(KeyboardInterrupt):
+				yield
+		frappe.db.rollback(save_point=saved[-1])
+		frappe.clear_document_cache(rules.DOCTYPE)
+
+	def test_a_cut_after_core_accepts_never_bills_twice_even_if_the_buyer_changes(self):
+		"""L45-19: 484 en core y 242 en Kamra. La petición no estaba guardada: con otro comprador, otro cuerpo con la misma
+		clave (409) y, al volver a pulsar, otra factura."""
+		name = self.movement(self.booking(), amount="242.00")["name"]
+		with self.cut_after_core_accepts("/v1/fiscal/cfe"):
+			self.generate(name, buyer=BUYER)
+		seen = self.seen(name, DESK_USER)
+		self.assertEqual((seen["invoice"]["state"], seen["can_invoice"]), ("pending", False))
+		with self.assertRaises(rules.CajaConflict):  # otro comprador: no sale otra
+			self.generate(name, buyer={**BUYER, "name": "UT Otro"})
+		self.assertEqual(factura.process_movement(name)["sent"], 1)
+		(first, key), (again, same_key) = self.sent()
+		self.assertEqual((again, same_key["Idempotency-Key"]), (first, key["Idempotency-Key"]))
+		self.assertEqual((len(self.core.cfes), self.seen(name)["invoice"]["state"]), (1, "issued"))
+		# la nota de crédito, igual: pedir otra cantidad tras el corte no acredita de más
+		with self.cut_after_core_accepts("/credit-note"):
+			self.as_user(ADMIN_USER, factura.credit_note, name, "242.00", "UT")
+		self.assertEqual(self.seen(name)["invoice"]["credited"], "242.00")
+		with self.assertRaises(rules.CajaConflict):
+			self.as_user(ADMIN_USER, factura.credit_note, name, "24.20", "UT otra")
+		self.assertEqual(factura.process_movement(name)["sent"], 1)
+		self.assertEqual((len(self.core.cfes), self.seen(name)["can_invoice"]), (2, True))
+
+	def test_an_invoice_the_sweep_sends_is_kept_before_core_gets_it(self):
+		"""L45-19: pedida con core caído, el cuerpo lo hace el barrido. Si se corta al mandarlo y cambia la reserva, el
+		siguiente manda el mismo."""
+		res = self.booking()
+		name = self.movement(res, amount="242.00")["name"]
+		self.core.down = True
+		self.generate(name)
+		self.core.down = False
+		with self.cut_after_core_accepts("/v1/fiscal/cfe"):
+			factura.process_movement(name)
+		frappe.db.set_value("Guest", frappe.db.get_value("Reservation", res, "guest"),
+		                    {"full_name": "UT Otro", "guest_name": "UT Otro"}
+		                    if frappe.get_meta("Guest").has_field("guest_name") else {"full_name": "UT Otro"})
+		mark = len(self.sent())
+		self.assertEqual(factura.process_movement(name)["sent"], 1)
+		self.assertEqual(self.sent()[mark:][0][0], self.sent()[mark - 1][0])
+		self.assertEqual((self.originals(name), len(self.core.cfes)), ([("F1", "Sent")], 1))
+
 	def test_a_manual_with_an_invoice_attempt_core_refused_cannot_be_deleted_and_says_so(self):
 		self.core.cap = 5000
 		mov = self.manual("10000.00")
@@ -357,3 +667,247 @@ class TestFactura(FiscalCase):
 			self.as_user(ADMIN_USER, api.delete_movement, mov["name"])
 		self.assertEqual(str(caught.exception), api.NO_DELETE_FISCAL)
 		self.assertTrue(frappe.db.exists(rules.DOCTYPE, mov["name"]))
+
+	# --- la estancia que cruza el cambio de IVA: dos facturas (D-HR-57, HR-500) -----------------------------------------
+
+	def crossing(self, amount: str = "231.00") -> str:
+		"""El movimiento de un residente del 15 al 17-nov-2027 (110 exentas y 110 al 10 %), con el core que no las junta."""
+		self.core.seasons = self.core.split = True
+		return self.movement(self.stay("2027-11-15", (110, 110)).name, amount=amount)["name"]
+
+	def refusing(self, key: str, status: int = 422):
+		"""Core rechaza esa `Idempotency-Key` (o, con 503, no contesta) y acepta lo demás."""
+		real = self.core.request
+
+		def request(method, url, data=None, headers=None, timeout=None):
+			if (headers or {}).get("Idempotency-Key") != key:
+				return real(method, url, data=data, headers=headers, timeout=timeout)
+			self.core.calls.append((method, url[len("http://core.test"):], json.loads(data), headers))
+			return _Resp(status, {"code": "validation_failed" if status == 422 else "upstream_unavailable",
+			                      "status": status, "title": "UT no", "type": "about:blank", "request_id": "r",
+			                      "errors": [{"path": "/body/lines", "message": "UT no"}]})
+		return patch.object(self.core, "request", request)
+
+	def originals(self, name: str) -> list[tuple]:
+		return [(r.reference_number.rsplit("-", 1)[1], r.status) for r in self.rows(name) if r.kind == "Original"]
+
+	def seen(self, name: str, user: str = ADMIN_USER) -> dict:
+		return self.as_user(user, api._movement, frappe.get_doc(rules.DOCTYPE, name))
+
+	def test_a_stay_across_the_change_of_iva_goes_out_in_two_invoices_that_add_up_to_what_was_paid(self):
+		name = self.crossing()
+		shown = self.as_user(DESK_USER, factura.preview, name)
+		self.assertEqual([(p["cfe_type"], p["amount"]) for p in shown["parts"]],
+		                 [("e-ticket", "110.00"), ("e-ticket", "121.00")])
+		self.assertEqual(self.sent(), [])  # enseñarlo no pide nada
+		out = self.generate(name)
+		self.assertEqual(self.originals(name), [("F1", "Not needed"), ("F2", "Sent"), ("F3", "Sent")])
+		bodies = [b for b, _h in self.sent()[1:]]
+		self.assertEqual([[(ln["rate"], ln["unit_amount"]) for ln in b["lines"]] for b in bodies],
+		                 [[("0", "110.00")], [("10", "121.00")]])
+		self.assertEqual([b["payments"][0]["amount"] for b in bodies], ["110.00", "121.00"])
+		inv = out["invoice"]
+		self.assertEqual((inv["state"], inv["total"], inv["credited"]), ("issued", "231.00", "0.00"))
+		self.assertEqual([(p["state"], p["total"], p["rates"]) for p in inv["parts"]],
+		                 [("issued", "110.00", ["0"]), ("issued", "121.00", ["10"])])
+		self.assertEqual((out["can_invoice"], out["invoice_mismatch"]), (False, False))
+		with self.assertRaises(rules.CajaConflict):
+			self.generate(name)
+		self.assertEqual(len(self.core.cfes), 2)
+
+	def test_the_two_invoices_count_as_one_sale_in_the_list_the_export_and_the_receipt(self):
+		from kamra_uy.www import recibo_caja
+
+		name = self.crossing()
+		parts = self.generate(name)["invoice"]["parts"]
+		numbers = [f"{p['serie']}-{p['number']}" for p in parts]
+		for number in numbers:  # se encuentra por cualquiera de los dos números
+			found = self.as_user(ADMIN_USER, api.list_movements, date_from="2020-01-01", date_to="2030-12-31", q=number)
+			self.assertEqual([(r["name"], r["amount"]) for r in found["rows"] if r["name"] == name], [(name, "231.00")])
+		self.assertEqual(recibo_caja._factura(name), " y ".join(numbers))
+		self.as_user(ADMIN_USER, api.export_movements, fmt="csv", date_from="2020-01-01", date_to="2030-12-31", q=name)
+		[row] = [ln.split(";") for ln in bytes(frappe.local.response["filecontent"]).decode("utf-8-sig").splitlines()
+		         if ln.startswith(name)]
+		self.assertIn("231,00", row)
+		self.assertIn(" y ".join(p["number"] for p in parts), row)
+
+	def test_if_one_invoice_goes_out_and_the_other_does_not_only_the_missing_one_is_asked_again(self):
+		name = self.crossing()
+		with self.refusing(f"caja:{name}:F3"):
+			out = self.generate(name)
+		self.assertEqual([(p["state"], p["missing"]) for p in out["invoice"]["parts"]],
+		                 [("issued", False), ("needs_attention", True)])
+		self.assertEqual((out["invoice"]["state"], out["can_invoice"]), ("needs_attention", True))
+		with self.assertRaises(frappe.PermissionError):  # una ya salió: recepción no cambia el movimiento
+			self.as_user(DESK_USER, api.save_movement, json.dumps({"name": name, "amount": "300.00"}))
+		shown = self.as_user(DESK_USER, factura.preview, name)
+		self.assertEqual((shown["missing"], [p["amount"] for p in shown["parts"]]), (True, ["121.00"]))
+		mark = len(self.sent())
+		out = self.generate(name)
+		[(body, headers)] = self.sent()[mark:]
+		self.assertEqual((headers["Idempotency-Key"], [ln["unit_amount"] for ln in body["lines"]]),
+		                 (f"caja:{name}:F4", ["121.00"]))
+		self.assertEqual(body["fx_rate"], connector.fx_rate(PROP, "USD"))
+		self.assertEqual(self.originals(name),
+		                 [("F1", "Not needed"), ("F2", "Sent"), ("F3", "Not needed"), ("F4", "Sent")])
+		self.assertEqual([p["total"] for p in out["invoice"]["parts"]], ["110.00", "121.00"])
+		self.assertEqual((out["invoice"]["state"], out["can_invoice"], len(self.core.cfes)), ("issued", False, 2))
+
+	def test_if_core_does_not_answer_for_the_second_the_sweep_sends_it_with_its_own_key(self):
+		name = self.crossing()
+		with self.refusing(f"caja:{name}:F3", status=503):
+			out = self.generate(name)
+		self.assertEqual((out["invoice"]["state"], out["can_invoice"]), ("pending", False))
+		sync.sweep()
+		self.assertEqual(self.originals(name), [("F1", "Not needed"), ("F2", "Sent"), ("F3", "Sent")])
+		keys = [h["Idempotency-Key"].rsplit(":", 1)[1] for _b, h in self.sent()]
+		self.assertEqual((keys[:2], set(keys[2:]), len(self.core.cfes)), (["F1", "F2"], {"F3"}, 2))
+		self.assertEqual(self.seen(name)["invoice"]["state"], "issued")
+
+	def test_asked_with_core_down_the_sweep_splits_it_too(self):
+		name = self.crossing()
+		self.core.down = True
+		self.generate(name)
+		self.core.down = False
+		sync.sweep()
+		self.assertEqual(self.originals(name), [("F1", "Not needed"), ("F2", "Sent"), ("F3", "Sent")])
+		self.assertEqual(self.seen(name)["invoice"]["total"], "231.00")
+
+	def test_a_note_asked_before_core_splits_the_invoice_waits_until_both_are_out(self):
+		"""L45, H1: «Generar factura» se corta con la fila guardada y se pide la nota antes del barrido. Quedaba apuntando a la
+		fila que core parte en dos, delante en la cola: las dos facturas no salían nunca."""
+		for amount in ("100.00", "231.00"):
+			with self.subTest(amount):
+				name = self.crossing()
+				before = len(self.core.cfes)
+				with self.cut_after_core_accepts("/v1/fiscal/cfe"):  # aquí core dice que van dos: no emite ninguna
+					self.generate(name)
+				self.assertEqual((self.originals(name), len(self.core.cfes)), ([("F1", "Pending")], before))
+				said = None
+				try:
+					self.as_user(ADMIN_USER, factura.credit_note, name, amount, "UT devolución")
+				except rules.CajaConflict as e:
+					said = str(e)
+				factura.process_movement(name)
+				self.assertEqual(self.originals(name), [("F1", "Not needed"), ("F2", "Sent"), ("F3", "Sent")])
+				self.assertEqual((said, len(self.core.cfes)), (factura.NOTE_NOT_YET, before + 2))
+				# ya salieron: la misma nota se acepta, y sale
+				out = self.as_user(ADMIN_USER, factura.credit_note, name, amount, "UT devolución")
+				self.assertEqual(({n["state"] for n in out["credit_notes"]}, self.seen(name)["invoice"]["credited"]),
+				                 ({"issued"}, amount))
+				frappe.db.set_value("Reservation", frappe.db.get_value(rules.DOCTYPE, name, "reservation"), "status",
+				                    "Cancelled")  # deja libre la habitación para la otra vuelta
+
+	def test_if_core_refuses_the_first_neither_goes_out_and_the_sale_is_asked_whole_again(self):
+		name = self.crossing()
+		with self.refusing(f"caja:{name}:F2"), self.assertRaises(factura.Unprocessable):
+			self.generate(name)
+		self.assertEqual({status for _n, status in self.originals(name)}, {"Not needed"})
+		sync.sweep()
+		self.assertEqual(len(self.core.cfes), 0)
+		out = self.generate(name)
+		self.assertEqual((out["invoice"]["state"], out["invoice"]["total"], len(self.core.cfes)), ("issued", "231.00", 2))
+
+	def test_without_the_provider_each_invoice_and_each_note_gets_its_own_number_by_hand(self):
+		self.core.contingency = True
+		name = self.crossing()
+		first, second = self.generate(name)["invoice"]["parts"]
+		out = self.as_user(DESK_USER, factura.record_manual, first["uy_cfe"], "A", "501", "2027-11-17")
+		self.assertEqual((out["invoice"]["state"], [p["state"] for p in out["invoice"]["parts"]], out["can_invoice"]),
+		                 ("pending", ["issued", "pending"], False))
+		out = self.as_user(DESK_USER, factura.record_manual, second["uy_cfe"], "A", "502", "2027-11-17")
+		self.assertEqual((out["invoice"]["state"], [p["number"] for p in out["invoice"]["parts"]]),
+		                 ("issued", ["501", "502"]))
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT anulada")
+		self.assertEqual([n["state"] for n in out["credit_notes"]], ["pending", "pending"])
+		for i, note in enumerate(out["credit_notes"]):
+			out = self.as_user(ADMIN_USER, factura.record_manual, note["uy_cfe"], "A", str(601 + i), "2027-11-18")
+		self.assertEqual([n["state"] for n in out["credit_notes"]], ["issued", "issued"])
+		self.assertTrue(out["can_invoice"])
+
+	def test_a_refund_is_shared_by_what_each_night_paid_and_the_rest_cancels_both(self):
+		name = self.crossing()
+		self.generate(name)
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "23.10", "UT parcial")
+		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["11.00", "12.10"])
+		self.assertEqual((out["invoice"]["credited"], out["can_invoice"]), ("23.10", False))
+		with self.assertRaises(factura.Unprocessable):
+			self.as_user(ADMIN_USER, factura.credit_note, name, "208.00", "UT de más")
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "207.90", "UT el resto")
+		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["110.00", "121.00"])
+		self.assertTrue(out["can_invoice"])
+		out = self.generate(name)  # y se puede facturar de nuevo: otras dos
+		self.assertEqual(([p["credited"] for p in out["invoice"]["parts"]], out["invoice"]["total"]),
+		                 (["0.00", "0.00"], "231.00"))
+
+	def test_a_refund_whose_second_note_core_refuses_is_completed_by_asking_for_the_rest(self):
+		name = self.crossing()
+		self.generate(name)
+		with self.refusing(f"caja:{name}:NC2"):
+			out = self.as_user(ADMIN_USER, factura.credit_note, name, "23.10", "UT parcial")
+		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["11.00", "0.00"])
+		self.assertEqual([n["state"] for n in out["credit_notes"]], ["issued", "needs_attention"])
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "12.10", "UT lo que faltó")
+		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["11.00", "12.10"])
+		self.assertEqual([n["state"] for n in out["credit_notes"]], ["issued", "issued"])
+
+	def test_with_one_invoice_missing_the_one_that_went_out_can_be_cancelled_and_the_sale_starts_again(self):
+		name = self.crossing()
+		with self.refusing(f"caja:{name}:F3"):
+			self.generate(name)
+		with self.assertRaises(factura.Unprocessable):  # solo se acredita lo que salió
+			self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT")
+		self.as_user(ADMIN_USER, factura.credit_note, name, "110.00", "UT")
+		out = self.generate(name)
+		self.assertEqual(([p["total"] for p in out["invoice"]["parts"]], out["invoice"]["credited"]),
+		                 (["110.00", "121.00"], "0.00"))
+
+	def test_a_missing_invoice_does_not_go_out_if_the_movement_no_longer_says_that_amount(self):
+		"""L45-20: salió la de 110, falta la de 121 y el administrador baja el monto a 110: se facturaban 231."""
+		from kamra_uy.fiscal import api as fiscal_api
+
+		name = self.crossing()
+		with self.refusing(f"caja:{name}:F3"):
+			self.generate(name)
+		missing = self.seen(name)["invoice"]["parts"][1]["uy_cfe"]
+		self.as_user(ADMIN_USER, api.save_movement, json.dumps({"name": name, "amount": "110.00"}), confirm_mismatch=True)
+		for again in (lambda: self.as_user(DESK_USER, factura.preview, name), lambda: self.generate(name),
+		              lambda: fiscal_api.retry(missing)):
+			with self.assertRaises(rules.CajaConflict) as caught:
+				again()
+			self.assertEqual(str(caught.exception), f"{rules.INVOICE_MISMATCH}. {factura.ALREADY_INVOICED}")
+		self.assertEqual(len(self.core.cfes), 1)
+		# lo que dice el aviso: la nota de crédito de la que salió, y la venta entera con el monto de ahora
+		self.as_user(ADMIN_USER, factura.credit_note, name, "110.00", "UT")
+		self.assertEqual(self.generate(name)["invoice"]["total"], "110.00")
+
+	def test_a_sale_with_a_partial_note_a_cent_short_is_cancelled_whole(self):
+		"""L45-24: de 121, una nota de 60,55 que core emite por 60,54 (ningún neto al 10 % llega a 60,55). Kamra pedía los
+		60,46 que veía y a la factura le quedaban 60,45: core la rechazaba y la venta no se podía volver a facturar."""
+		name = self.movement(self.booking(), amount="121.00")["name"]
+		self.generate(name)
+		real, left = self.core.request, [Decimal("121.00")]
+
+		def request(method, url, data=None, headers=None, timeout=None):
+			if not url.endswith("/credit-note"):
+				return real(method, url, data=data, headers=headers, timeout=timeout)
+			asked = sum(Decimal(ln["amount"]) for ln in json.loads(data)["lines"])
+			if asked > left[0]:
+				return _Resp(422, {"code": "validation_failed", "status": 422, "title": "x", "type": "about:blank",
+				                   "request_id": "r", "errors": [{"path": "/body/lines/0", "message": "UT de más"}]})
+			left[0] -= asked
+			resp = real(method, url, data=data, headers=headers, timeout=timeout)
+			short = 0 if factura._payable(str(asked), "10") else model.CENT
+			return _Resp(resp.status_code, {**json.loads(resp.content), "total": str(asked - short)})
+
+		with patch.object(self.core, "request", request):
+			out = self.as_user(ADMIN_USER, factura.credit_note, name, "60.55", "UT")
+			self.assertEqual((out["credit_notes"][0]["amount"], out["invoice"]["credited"]), ("60.54", "60.55"))
+			out = self.as_user(ADMIN_USER, factura.credit_note, name, "60.45", "UT")
+		self.assertEqual((left[0], out["can_invoice"]), (Decimal("0.00"), True))
+
+	def test_a_cent_no_invoice_with_the_iva_inside_can_carry_goes_to_the_exempt_one(self):
+		# 115,60 = 55,05 y 60,55: ningún neto al 10 % llega a 60,55 (55,05 + 5,51 = 60,56; 55,04 + 5,50 = 60,54)
+		name = self.crossing(amount="115.60")
+		self.assertEqual([p["amount"] for p in self.as_user(DESK_USER, factura.preview, name)["parts"]], ["55.06", "60.54"])
+		self.assertEqual([p["total"] for p in self.generate(name)["invoice"]["parts"]], ["55.06", "60.54"])

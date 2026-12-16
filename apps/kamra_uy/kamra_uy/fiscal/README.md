@@ -25,6 +25,11 @@ es ponerlo a `True`, y entonces vale la columna de la derecha (D-HR-32: la factu
 | Cada 5 minutos | `sync.sweep` (scheduler_events) | Reintenta lo pendiente de Caja Mayor (filas con `movement`) y pregunta a core (`getCfe`) por los CFE en cola o en contingencia sin aviso en 10 minutos. | Y lo pendiente de las reservas. |
 | Core avisa `cfe.updated` | `webhook.core_event` | Serie, número, CAE, QR, estado en la DGI o contingencia en UY CFE. | Igual. |
 
+**El domicilio del comprador** (HR-495): la e-Factura lleva el domicilio fiscal de la empresa, que «Generar factura» pide
+la primera vez y guarda en su ficha (`agency.fiscal_address`); la e-Factura de Exportación, dónde vive el huésped. El
+comprobante del extranjero sin RUT es `EXPORT_CONSUMER_TYPE` (`caja/factura.py`): con `e-ticket` no se le pide nada más.
+Es copia de `export_consumer` (`services/core/config/cfe.uy.yaml`): los dos cambian en el mismo commit.
+
 **Lo que el camino viejo dejó preparado y nunca emitió** (C1 de D-HR-153: se retira): `retiro.listar()` lo enseña
 (filas de reserva «Pending», o «Sent» con core en `queued`/`contingency`) y `retiro.retirar(names, reason)` lo retira en
 core (`discard`, HR-488) y lo deja «Not needed» con el motivo. Nunca una emitida ni una registrada a mano. Lo corre el

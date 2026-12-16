@@ -209,7 +209,9 @@ const inHouse = (s: Snapshot) =>
   s.in_house.map((r) =>
     guestChoice(r, [roomOf(r, s), ...(r.balance_due == null ? [] : [Number(r.balance_due) > 0
       ? translate("{amount} due", { amount: money(Number(r.balance_due)) })
-      : translate("Nothing due")])].join(" · ")))
+      : Number(r.group_owes ?? 0) > 0
+        ? translate("The group owes {amount}", { amount: money(Number(r.group_owes)) })
+        : translate("Nothing due")])].join(" · ")))
 
 const arriving = (s: Snapshot) =>
   s.arrivals.map((r) =>

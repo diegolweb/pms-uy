@@ -24,7 +24,8 @@ class AllowanceRequest(Document):
 		if not old:
 			return
 		if old.status != "Pending":
-			frappe.throw(_("This allowance was already {0}.").format(_(old.status).lower()))
+			frappe.throw(_("This allowance was already {0}.").format(
+				_(old.status, context="allowance status").lower()))
 		if any(str(self.get(f) or "") != str(old.get(f) or "") for f in _ASKED):
 			frappe.throw(_("What was asked for can't change. Reject it and ask again."))
 		if self.status != old.status and not self.flags.kamra_decision:

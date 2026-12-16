@@ -22,6 +22,7 @@ import {
 import { useLocale, fmtAmount } from "../lib/money"
 import { usePathShown } from "../lib/apps"
 import { useT, t as translate } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 
 const inr = (n: unknown) =>
@@ -208,7 +209,7 @@ export default function CashierTill() {
           <p className="mt-1 text-sm text-zinc-500">
             {t("Business date")}{" "}
             <span className="font-medium text-zinc-700">
-              {session?.business_date ?? "-"}
+              {shownDate(session?.business_date) || "-"}
             </span>
             {session?.terminal ? (
               <>

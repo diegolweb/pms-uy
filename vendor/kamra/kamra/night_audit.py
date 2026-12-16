@@ -45,7 +45,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, getdate, now_datetime
+from frappe.utils import cint, flt, formatdate, getdate, now_datetime
 
 from kamra.authz import require_perm, require_roles
 from kamra.reservation_state import UNSECURED_STATUSES
@@ -535,7 +535,7 @@ def check_high_balance(property: str) -> dict:
 
 
 def check_credit_limit(property: str) -> dict:
-	from kamra.ledger import company_payer_of
+	from kamra.ledger import company_part_of
 	accounts = frappe.get_all(
 		"City Ledger Account",
 		filters={"property": property, "disabled": 0, "credit_limit": (">", 0)},
@@ -554,7 +554,7 @@ def check_credit_limit(property: str) -> dict:
 			""", {"p": property}, as_dict=True)
 		by_company: dict[str, list] = {}
 		for f in folios:
-			company = company_payer_of(f)
+			company, f.balance = company_part_of(f)
 			if company:
 				by_company.setdefault(company, []).append(f)
 		for a in accounts:
@@ -824,6 +824,8 @@ def _void_and_allowance_spikes(property: str, bd: str) -> list[dict]:
 
 def _cash_variance_outliers(property: str, bd: str) -> list[dict]:
 	from frappe.utils import add_days
+
+	from kamra.localization import money_text
 	rows = frappe.get_all(
 		"Cashier Session",
 		filters={"property": property, "status": "Closed",
@@ -844,8 +846,8 @@ def _cash_variance_outliers(property: str, bd: str) -> list[dict]:
 			if hit:
 				items.append({
 					"kind": "cash_variance", "who": r.user, "value": flt(r.variance),
-					"reason": f"Till over/short by {flt(r.variance):,.2f}; {whose} usual "
-					          f"is {hit[0]:,.2f} (sd {hit[1]:,.2f}).",
+					"reason": f"Till over/short by {money_text(property, r.variance)}; {whose} usual "
+					          f"is {money_text(property, hit[0])} (sd {money_text(property, hit[1])}).",
 					"sources": [{"doctype": "Cashier Session", "name": r.name}]})
 				break
 	return items
@@ -859,6 +861,7 @@ def _rate_outliers(property: str, bd: str) -> list[dict]:
 	from frappe.utils import add_days
 
 	from kamra.folio import STANDS_ON_ITS_DATE
+	from kamra.localization import money_text
 	rows = frappe.db.sql(
 		"""SELECT fc.name, fc.parent AS folio, fc.posting_date, fc.amount,
 		          r.room_type, r.name AS reservation
@@ -887,9 +890,9 @@ def _rate_outliers(property: str, bd: str) -> list[dict]:
 			continue
 		items.append({
 			"kind": "rate", "who": r.reservation, "value": flt(r.amount),
-			"reason": f"Room night posted at {flt(r.amount):,.2f}; "
+			"reason": f"Room night posted at {money_text(property, r.amount)}; "
 			          f"{(r.room_type or '').split('-')[-1]} usually posts "
-			          f"{mean:,.2f} (sd {sd:,.2f}).",
+			          f"{money_text(property, mean)} (sd {money_text(property, sd)}).",
 			"sources": [{"doctype": "Folio", "name": r.folio},
 			            {"doctype": "Reservation", "name": r.reservation}]})
 	return items
@@ -1988,10 +1991,11 @@ def _no_show_target(reservation: str):
 	bd = get_business_date(res.property)
 	if res.status != "Confirmed":
 		frappe.throw(_("Only a Confirmed arrival can be marked no-show "
-		               "(this one is {0}).").format(res.status))
+		               "(this one is {0}).").format(
+			_(res.status, context="reservation status").lower()))
 	if getdate(res.check_in_date) > getdate(bd):
 		frappe.throw(_("This arrival is due on {0}, after the business date "
-		             "{1}.").format(res.check_in_date, bd))
+		             "{1}.").format(formatdate(res.check_in_date, "dd/MM/yyyy"), formatdate(bd, "dd/MM/yyyy")))
 	return res, bd
 
 

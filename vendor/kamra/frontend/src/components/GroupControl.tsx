@@ -10,6 +10,8 @@ import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { cur, useLocale, fmtAmount } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { getLang } from "../lib/dir"
+import { listDate, stayDates } from "../lib/localDates"
 import { photoMissingNotice } from "../lib/groupCheckIn"
 import { useCashierAuth } from "../lib/cashierAuth"
 import CheckInDialog from "./CheckInDialog"
@@ -18,6 +20,7 @@ import GroupDocumentCountries, { type GroupCheckInOut, type NeedsCountry } from 
 import CheckOutDialog from "./CheckOutDialog"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+import { shownDate, shownDay } from "../lib/shownDates"
 
 /** One group, in the order the desk works it. A "What to do next" box
  *  follows the group's stage (quotation, before arrival, arrival day, in
@@ -68,6 +71,10 @@ interface Detail {
     master_pays: string | null
     /** money was taken on the bill of a group with no company and no main room */
     bill_pays_rooms?: boolean
+    /** what its company pays: the rooms (sent to its account if it has credit), and any extras */
+    company_pays_rooms?: boolean
+    company_on_credit?: boolean
+    company_pays_extras?: boolean
     in_house: number
     /** rooms the group has: the block, or its bookings where there is none */
     rooms_total: number
@@ -75,7 +82,7 @@ interface Detail {
     deposit_due: number
   }
   pickup: PickupRow[]
-  money: { block_value: number; booked: number; deposits: number; paid: number; deposit_due: number; due: number }
+  money: { block_value: number; booked: number; deposits: number; paid: number; on_credit?: { company: string; amount: number }[]; deposit_due: number; due: number }
   attrition: {
     blocked_room_nights: number
     picked_room_nights: number
@@ -102,6 +109,8 @@ interface Detail {
   master_folio: string | null
   master_folio_status: string | null
   master_folio_balance: number
+  /** what its company takes of that balance on credit; the rest is collected first */
+  master_folio_company_part?: number
 }
 
 interface BlockDraft {
@@ -311,6 +320,10 @@ export default function GroupControl({
   const guestsOwe = list.filter((r) => r.own_balance > 0.5)
   const today = d.business_date ?? todayLocal()
   const groupBillDue = d.master_folio_status === "Open" ? d.master_folio_balance : 0
+  const companyPart = Math.min(groupBillDue, Number(d.master_folio_company_part ?? 0))
+  const guestsPart = Math.round((groupBillDue - companyPart) * 100) / 100
+  // the bill goes to the company only when all that is left on it is the company's
+  const allCompany = companyPart > 0 && guestsPart < 0.01
 
   const stage: Stage =
     g.status === "Cancelled" ? "cancelled"
@@ -353,7 +366,7 @@ export default function GroupControl({
     )
   const openSettle = () => {
     setTab("bill")
-    setSettle({ mode: loc.payment_modes[0] ?? "Cash", amount: groupBillDue > 0 ? String(groupBillDue) : "", cityLedger: !!g.company })
+    setSettle({ mode: loc.payment_modes[0] ?? "Cash", amount: groupBillDue > 0 ? String(allCompany ? groupBillDue : guestsPart) : "", cityLedger: allCompany })
   }
   const openDeposit = () => {
     setTab("bill")
@@ -434,7 +447,7 @@ export default function GroupControl({
             days > 0 ? translate("Arrives in {v0} day(s).", { v0: String(days) }) : days === 0 ? translate("Arrives today.") : "",
             translate("{v0} of {v1} rooms have a guest name.", { v0: String(namedCount), v1: String(kept) }),
             stillFree > 0 && g.cutoff_date
-              ? translate("{v0} room(s) are kept free for the group until {v1}.", { v0: String(stillFree), v1: g.cutoff_date })
+              ? translate("{v0} room(s) are kept free for the group until {v1}.", { v0: String(stillFree), v1: shownDate(g.cutoff_date) })
               : "",
           ].filter(Boolean).join(" "),
           actions: (
@@ -503,7 +516,7 @@ export default function GroupControl({
         <div className="min-w-0 flex-1">
           <div className="text-lg font-semibold">{g.group_name}</div>
           <div className="text-sm text-zinc-500">
-            {g.check_in_date} → {g.check_out_date}
+            {stayDates(g.check_in_date, g.check_out_date, getLang())}
             {" · "}{translate("{v0} night(s)", { v0: String(daysBetween(g.check_in_date, g.check_out_date)) })}
             {g.company && <> · {g.company}</>}
           </div>
@@ -532,6 +545,11 @@ export default function GroupControl({
         <div className="rounded-lg border border-zinc-200 px-3 py-2">
           <div className="text-xs text-zinc-500">{translate("Paid so far")}</div>
           <div className="font-semibold">{inr(d.money.paid)}</div>
+          {d.money.on_credit?.map((c) => (
+            <div key={c.company} className="mt-0.5 text-xs text-zinc-600">
+              {translate("On credit to {company}: {amount}", { company: c.company, amount: inr(c.amount) })}
+            </div>
+          ))}
         </div>
         <div className="rounded-lg border border-zinc-200 px-3 py-2">
           <div className="text-xs text-zinc-500">{translate("Still to pay")}</div>
@@ -634,7 +652,7 @@ export default function GroupControl({
                   groupAction(
                     "kamra.api.group_amend_dates", { group_booking: name, ...newDates, confirm_price: 1 },
                     translate("Move {v0} room(s) to {v1} → {v2}? Each room's price is worked out again for the new dates.", {
-                      v0: String(amendCount), v1: newDates.check_in_date, v2: newDates.check_out_date,
+                      v0: String(amendCount), v1: listDate(newDates.check_in_date, getLang()), v2: listDate(newDates.check_out_date, getLang()),
                     }),
                     translate("moved"),
                   )
@@ -745,7 +763,7 @@ export default function GroupControl({
                         {r.room ? translate("Room {v0}", { v0: String(r.room_number ?? short(r.room)) }) : translate("No room number yet")}
                       </div>
                       {(r.check_in_date !== g.check_in_date || r.check_out_date !== g.check_out_date) && (
-                        <div className="text-xs text-zinc-500">{r.check_in_date.slice(5)} → {r.check_out_date.slice(5)}</div>
+                        <div className="text-xs text-zinc-500">{stayDates(r.check_in_date, r.check_out_date, getLang())}</div>
                       )}
                     </td>
                     <td className="py-2 pr-3">
@@ -851,7 +869,7 @@ export default function GroupControl({
                           {translate("{v0} with guests · {v1} free", { v0: String(p.picked_up), v1: String(p.remaining) })}
                           {Object.keys(p.nightly_counts ?? {}).length > 0 && (
                             <span className="block" title={translate("Rooms per night")}>
-                              {Object.entries(p.nightly_counts).map(([date, n]) => `${date.slice(5)}: ${n}`).join(" · ")}
+                              {Object.entries(p.nightly_counts).map(([date, n]) => `${shownDay(date)}: ${n}`).join(" · ")}
                             </span>
                           )}
                         </span>
@@ -899,7 +917,7 @@ export default function GroupControl({
             <div className="rounded-lg bg-zinc-50 px-4 py-2.5 text-sm">
               <span className="font-medium">{translate(d.event.event_type)}</span>
               <span className="text-zinc-500">
-                {" "}{translate("at ")}{short(d.event.venue)} · {d.event.event_date} · {d.event.attendees}{translate(" pax")}
+                {" "}{translate("at ")}{short(d.event.venue)} · {shownDate(d.event.event_date)} · {d.event.attendees}{translate(" pax")}
                 {d.event.quoted_amount ? ` · ${inr(d.event.quoted_amount)}` : ""}{" "}
               </span>
               <Badge tone={d.event.status === "Confirmed" ? "green" : "amber"}>{translate(d.event.status)}</Badge>
@@ -915,9 +933,12 @@ export default function GroupControl({
           <div>
             <h3 className={sectionTitle}>{translate("Who pays")}</h3>
             <div className="space-y-2 rounded-lg border border-zinc-200 p-3 text-sm">
-              {g.company ? (
+              {g.company && (g.company_pays_rooms && g.company_on_credit ? (
                 <p>{translate("Room charges go to {v0}; at the end they are sent to the company account.", { v0: g.company })}</p>
               ) : (
+                <p>{translate("The company's billing rules decide what it pays, on one group bill.")}</p>
+              ))}
+              {!g.company_pays_rooms && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span>{translate("Main guest who pays for the rooms:")}</span>
                   {list.some(active) ? (
@@ -936,9 +957,11 @@ export default function GroupControl({
                   {g.master_reservation && g.master_pays && <span className="text-zinc-500">{translate("pays: {v0}", { v0: translate(masterPaysLabel(g.master_pays)) })}</span>}
                 </div>
               )}
-              <p className="text-xs text-zinc-500">
-                {translate("Each guest pays their own extras (restaurant, laundry, liquor) on their own bill at check-out.")}
-              </p>
+              {!g.company_pays_extras && (
+                <p className="text-xs text-zinc-500">
+                  {translate("Each guest pays their own extras (restaurant, laundry, liquor) on their own bill at check-out.")}
+                </p>
+              )}
             </div>
           </div>
 
@@ -1014,7 +1037,7 @@ export default function GroupControl({
                 </Link>
               </div>
 
-              {!g.company && !g.master_reservation && (
+              {!g.company_pays_rooms && !g.master_reservation && (
                 <p className="text-zinc-600">
                   {translate("What is paid on the group's bill pays the nights of every room. Each guest pays their own extras.")}
                 </p>
@@ -1076,7 +1099,12 @@ export default function GroupControl({
                       {translate("{v0} room(s) have not checked out yet. Settling now closes this bill, and their room charges start a new group bill.", { v0: String(toArrive + inHouse) })}
                     </p>
                   )}
-                  {g.company && (
+                  {companyPart > 0 && !allCompany && (
+                    <p className="text-xs text-zinc-600">
+                      {translate("The company pays {v0} of this bill. Collect the other {v1} first.", { v0: inr(companyPart), v1: inr(guestsPart) })}
+                    </p>
+                  )}
+                  {allCompany && (
                     <label className="flex items-center gap-2">
                       <input type="checkbox" checked={settle.cityLedger} onChange={(e) => setSettle({ ...settle, cityLedger: e.target.checked })} />
                       {translate("Send to the company account (they pay later)")}
@@ -1126,7 +1154,7 @@ export default function GroupControl({
             </div>
           </div>
 
-          <LinkedRecords doctype="Group Booking" name={name} exclude={["group"]} />
+          <LinkedRecords doctype="Group Booking" name={name} exclude={["group"]} refresh={d} />
         </div>
       )}
 

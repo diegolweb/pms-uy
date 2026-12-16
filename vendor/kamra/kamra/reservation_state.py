@@ -79,7 +79,9 @@ def assert_transition(old_status: str | None, new_status: str | None):
 		return
 	if new not in allowed:
 		frappe.throw(
-			_("Cannot move reservation from {0} to {1}.").format(old, new),
+			_("Cannot move reservation from {0} to {1}.").format(
+				_(old, context="reservation status").lower(),
+				_(new, context="reservation status").lower()),
 			title=_("Invalid status change"),
 		)
 

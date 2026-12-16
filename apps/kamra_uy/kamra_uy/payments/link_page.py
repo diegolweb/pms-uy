@@ -321,11 +321,12 @@ def _reservation(link: _Link) -> dict:
 
 def _totals(link: _Link) -> dict:
 	"""El total, lo pagado y lo pendiente que enseña la página: los de la cuenta que decide si deja pagar (`_Link.account`).
-	Si esa cuenta no se puede saber, la del panel de recepción. De una reserva cancelada sin cargos, su total."""
+	Si esa cuenta no se puede saber, la del panel de recepción. Solo lo del huésped: lo que paga una empresa a crédito no
+	entra, y total − pagado = pendiente (`rules.guest_total`). De una reserva cancelada sin cargos, su total."""
 	from kamra.api import _stay_balance
 
 	account = link.account or _stay_balance(link.res.name)
-	total, pending = account["total"], account["due"]
+	total, pending = rules.guest_total(account), account["due"]
 	if link.res.status in rules.CANCELLED_STATUSES and not total:
 		total = float(link.res.amount_after_tax or 0)
 	return {"total": round(total, 2), "paid": round(account["paid"], 2), "pending": round(pending, 2)}

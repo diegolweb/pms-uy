@@ -1,6 +1,7 @@
 import { ExternalLink, FileText } from "lucide-react"
 import { Badge } from "./ui/badge"
 import { useT } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 /** The folio's tax receipt where someone else issues it (Uruguay's CFE):
  *  kamra.localization.folio_fiscal_documents. The pack words its own text;
@@ -75,7 +76,7 @@ export default function FiscalDocuments({ data }: { data: FiscalDocumentsData })
               <span className="font-medium text-zinc-700">{doc.label}</span>
               {doc.number && <span className="font-mono text-zinc-800">{doc.number}</span>}
               <StateBadge state={doc.state} />
-              {doc.date && <span className="text-xs text-zinc-500">{doc.date}</span>}
+              {doc.date && <span className="text-xs text-zinc-500">{shownDate(doc.date)}</span>}
               {doc.text && <span className="basis-full text-xs text-zinc-500">{doc.text}</span>}
               {doc.url && (
                 <a href={doc.url} target="_blank" rel="noreferrer"

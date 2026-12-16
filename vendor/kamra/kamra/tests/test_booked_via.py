@@ -52,6 +52,8 @@ class BookedViaTestCase(IntegrationTestCase):
 		self.assertRaisesRegex(frappe.ValidationError, f"{ref}-2", self.book,
 		                       booked_via="Booking.com", ota_ref=ref + "-1")
 		self.assertIn("Booking.com", booking_options(self.property)["ota_channels"])
+		# who takes the guest's money itself: the walk-in proposes only the rest (HR-500)
+		self.assertEqual(booking_options(self.property)["platform_collects"], ["Airbnb"])
 
 	def test_other_site_without_price_uses_rate_card(self):
 		r = frappe.get_doc("Reservation", self.book(booked_via="Cleartrip")["reservation"])
@@ -107,6 +109,13 @@ class BookedViaTestCase(IntegrationTestCase):
 		self.assertAlmostEqual(float(r.amount_after_tax), 1100, places=0)
 		pre = sum(float(n.rate) for n in r.night_rates)
 		self.assertAlmostEqual(float(r.commission_amount), round(pre * 0.10, 2), places=2)
+
+	def test_a_walk_in_never_takes_again_what_the_platform_collected(self):  # L45-22
+		from kamra.api import walk_in
+		room = frappe.get_all("Room", filters={"property": self.property}, pluck="name")[0]
+		with self.assertRaisesRegex(frappe.ValidationError, "already collects this booking"):
+			walk_in(self.property, self.room_type, room, str(add_days(nowdate(), 1)), "Walk Paid", booked_via="Airbnb",
+			        ota_ref="W-PAID", ota_total=1100, payment_mode="Cash", payment_amount=1100)
 
 	def test_default_commission_prefill_and_override(self):
 		site = self.ota(pct=18)

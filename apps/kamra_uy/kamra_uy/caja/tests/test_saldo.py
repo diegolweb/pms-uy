@@ -124,6 +124,32 @@ class TestSaldo(AuditTestCase):
 		settled = api.movement_for_reservation(res.name)["movement"]["settled"]
 		self.assertEqual([(s["folio"], s["amount"], s["currency"]) for s in settled], [(folio, "120.00", "USD")])
 
+	# --- (1b) la cuenta de un grupo: no salda la parte de la empresa a crédito --------------------------------------
+
+	def test_leaves_the_company_s_part_of_the_group_s_bill(self):
+		from kamra.checkout import settlement_position
+		from kamra.tests.test_bill_settlement import _corp
+
+		res, _folio = self.stay(owed=0, paid_mp=0)
+		corp = _corp("UT Saldo Lavandería", 1, rules=("Laundry",))  # a crédito, y sus reglas no pagan la habitación
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT Saldo", "company": corp,
+		                        "check_in_date": d(0), "check_out_date": d(2), "master_reservation": res.name,
+		                        "master_pays": "Room only"}).insert(ignore_permissions=True).name
+		frappe.db.set_value("Reservation", res.name, "group_booking", group)
+		bill = self.folio(res, "Group")
+		doc = frappe.get_doc("Folio", bill)
+		doc.group_booking = group
+		for kind, amount in (("Room", 120), ("Laundry", 30)):
+			doc.append("charges", {"charge_type": kind, "description": "UT", "amount": amount, "gst_rate": 0,
+			                       "posting_date": nowdate(), "reservation": res.name})
+		doc.save(ignore_permissions=True)
+		self.post(bill)
+		self.assertEqual(self.balance(bill), 150)
+		self.movement(res)
+		saldo.settle(res.name)
+		self.assertEqual([r.amount for r in self.caja_lines(bill)], [120])
+		self.assertEqual(settlement_position(res.name)["to_city_ledger"], [(bill, corp, 30.0)])
+
 	# --- (2) dos llamadas: una sola línea --------------------------------------------------------------------------
 
 	def test_settling_twice_leaves_one_line(self):

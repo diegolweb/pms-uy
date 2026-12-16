@@ -26,6 +26,17 @@ def _flat(value) -> list[str]:
     return value if isinstance(value, list) else [value]
 
 
+def test_the_cash_invoice_expects_the_two_documents_core_asks_for() -> None:
+    """El modal de «Generar factura» dice cuántas facturas salen con una copia de las reglas de core (HR-500)."""
+    rules = (PACKAGE.parents[2] / "services/core/config/cfe.uy.yaml").read_text().splitlines()
+    module = ast.parse((PACKAGE / "caja/factura.py").read_text())
+    copies = {t.id: n.value.value for n in module.body if isinstance(n, ast.Assign)
+              and isinstance(n.value, ast.Constant) for t in n.targets if isinstance(t, ast.Name)}
+    assert f"exempt_mix: {copies['EXEMPT_MIX']}" in rules
+    assert f"export_consumer: {copies['EXPORT_CONSUMER_TYPE']}" in rules
+    assert "export_mix: single" in rules
+
+
 def test_check_in_closing_voiding_and_guest_changes_are_hooked() -> None:
     events = _hooks()["doc_events"]
     assert "kamra_uy.fiscal.events.on_reservation_validate" in _flat(events["Reservation"]["validate"])

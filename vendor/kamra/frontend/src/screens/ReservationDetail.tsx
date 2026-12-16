@@ -51,6 +51,7 @@ import ReinstatePanel from "../components/ReinstatePanel"
 import ReverseCheckInPanel from "../components/ReverseCheckInPanel"
 import LinkedRecords from "../components/LinkedRecords"
 import DepositPanel from "../components/DepositPanel"
+import StayShareLines from "../components/GroupMoney"
 import SecurityDepositPanel from "../components/SecurityDepositPanel"
 import RoomChangeDialog from "../components/RoomChangeDialog"
 import CheckOutDialog from "../components/CheckOutDialog"
@@ -68,6 +69,7 @@ import { countryName, findCountry, useCountries } from "../lib/countries"
 import { listDate, momentParts } from "../lib/localDates"
 import { isoDate } from "../lib/stay"
 import type { PlatformCollection } from "../lib/api"
+import { shownDate, shownStamp } from "../lib/shownDates"
 
 const inr = (n: number) =>
   `${cur()}` + fmtAmount(n || 0)
@@ -629,6 +631,9 @@ export default function ReservationDetail({
     </Button>
   ) : null
   const money = d.money
+  // the money that keeps an unpaid hold from lapsing, as the job that releases it counts it: on
+  // any of its bills, and with the group's bill's (Waiting for payment)
+  const heldBy = Number(d.paid_on_bills ?? 0)
   const lang = uiLang
   // the booking's payment card («Pago de la reserva»): not on a stay the
   // platform collected, nor on one that takes no advance and has none
@@ -640,7 +645,7 @@ export default function ReservationDetail({
 
   return (
     <div className="space-y-4">
-            <LinkedRecords doctype="Reservation" name={String(row.name)} />
+            <LinkedRecords doctype="Reservation" name={String(row.name)} refresh={d} />
       {/* status + provenance */}
       <div className="flex flex-wrap items-center gap-2">
         <span
@@ -709,10 +714,13 @@ export default function ReservationDetail({
             </div>
           </div>
         </div>
+        <StayShareLines m={money} />
         {d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"} />}
         {Number(money.refund_due ?? 0) > 0 && (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{translate("Refund due: ")}<span className="font-semibold">{inr(money.refund_due ?? 0)}</span>{" "}{translate("- the advance taken at booking, with no folio or fee against it.")}</div>
         )}
+        {/* a room someone else pays: the line above says who, not "no payment yet" */}
+        {(d.status === "Waitlist" || !(Number(money.covered ?? 0) > 0)) && (
         <p className="mt-2 text-xs text-zinc-400">
           {d.collection?.state === "ota_paid"
             ? translate("The room is not charged to the guest; extras are. At check-in, Kamra records {channel}'s payment on the folio.", {
@@ -732,6 +740,7 @@ export default function ReservationDetail({
                   ? translate("Advance taken at booking; the rest is due at check-in.")
                   : translate("No payment yet - take a deposit below to secure the booking.")}
         </p>
+        )}
       </Card>
 
       {payDeposit && (
@@ -741,6 +750,8 @@ export default function ReservationDetail({
           deposit={payDeposit}
           guestPhone={d.guest?.phone}
           virtualCard={d.collection?.collector === "Virtual card" ? d.collection.channel || translate("The OTA") : null}
+          settled={d.status === "Checked Out" && payDeposit.paid > 0 && Number(money.due ?? 0) <= 0
+            && !(Number(money.group_owes ?? 0) > 0) && !money.covered_by?.reservation}
           paymentReceipt
           actions={cashDesk ? <CashMovementButtons reservation={name} onChanged={() => { refresh(); reload() }} /> : undefined}
           onChanged={() => {
@@ -861,7 +872,7 @@ export default function ReservationDetail({
           />
           {d.booked_check_out_date && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              {translate("Left early: booked to {date}.", { date: d.booked_check_out_date })}
+              {translate("Left early: booked to {date}.", { date: shownDate(d.booked_check_out_date) })}
               {d.early_departure_reason ? ` ${d.early_departure_reason}` : ""}
             </p>
           )}
@@ -873,8 +884,8 @@ export default function ReservationDetail({
                   <li key={i} className="flex flex-wrap justify-between gap-x-2">
                     <span className={o.left_at ? "text-zinc-400 line-through" : ""}>{o.full_name}</span>
                     <span className="text-xs tabular-nums text-zinc-500">
-                      {o.arrived_at ? translate("Arrived {time}", { time: o.arrived_at.slice(0, 16) }) : ""}
-                      {o.left_at ? ` · ${translate("Left {time}", { time: o.left_at.slice(0, 16) })}` : ""}
+                      {o.arrived_at ? translate("Arrived {time}", { time: shownStamp(o.arrived_at) }) : ""}
+                      {o.left_at ? ` · ${translate("Left {time}", { time: shownStamp(o.left_at) })}` : ""}
                     </span>
                   </li>
                 ))}
@@ -1121,10 +1132,11 @@ export default function ReservationDetail({
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <p className="font-semibold">{translate("Waiting for payment")}</p>
           <p className="mt-0.5 text-xs">
-            {d.money.paid + (d.group_paid ?? 0) > 0
-              ? translate("{amount} is already paid, so it is not cancelled on its own. Collect the rest or confirm it.", { amount: inr(d.money.paid || (d.group_paid ?? 0)) })
+            {/* what keeps it (reservation_state._keep_paid_hold): in a group, the money on its own bills, not what its main room holds */}
+            {heldBy + (d.group_paid ?? 0) > 0
+              ? translate("{amount} is already paid, so it is not cancelled on its own. Collect the rest or confirm it.", { amount: inr(heldBy || (d.group_paid ?? 0)) })
               : d.hold_expires_on
-              ? translate("If it is not paid or confirmed by {time}, it is cancelled on its own and the room goes back on sale.", { time: d.hold_expires_on.slice(0, 16) })
+              ? translate("If it is not paid or confirmed by {time}, it is cancelled on its own and the room goes back on sale.", { time: shownStamp(d.hold_expires_on) })
               : translate("The guest has not been sent a payment link. Their time to pay starts when you send it; until then the booking is not cancelled on its own.")}
           </p>
           <div className="mt-2">

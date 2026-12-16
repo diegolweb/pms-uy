@@ -8,6 +8,7 @@ import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 
 const inr = (n: unknown) =>
@@ -258,7 +259,7 @@ export default function PettyCash() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.name} className="border-t border-zinc-50">
-                <td className="px-3 py-2">{String(r.voucher_date ?? "")}</td>
+                <td className="px-3 py-2">{shownDate(String(r.voucher_date ?? ""))}</td>
                 <td className="px-3 py-2">{String(r.payee ?? "")}</td>
                 <td className="px-3 py-2">{String(r.category ?? "")}</td>
                 <td className="px-3 py-2 tabular-nums">{inr(r.amount)}</td>

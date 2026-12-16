@@ -302,6 +302,8 @@ class TestPagoAMano(CasoDeCorreos):
 		# S17: la tarjeta virtual de la plataforma y lo que cobra la plataforma (Airbnb)
 		for collect, channel in (("Virtual card", "Booking.com"), ("OTA", "Airbnb")):
 			ota = self.plataforma(collect, channel)
+			if collect == "OTA":  # ahí el hotel solo cobra lo suyo (HR-496): un extra
+				api.add_folio_charge(open_folio(ota), "Misc", "Traslado", 200)
 			pago.record_advance(ota.name, 200, mode="Cash")
 			self.assertEqual(self.correos(ota.name), [], collect)
 

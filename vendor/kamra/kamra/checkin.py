@@ -195,45 +195,9 @@ def _mask(value: str | None) -> str | None:
 	return v if len(v) <= 4 else "•" * (len(v) - 4) + v[-4:]
 
 
-def _unbilled_stay_money(res) -> tuple[float, float] | None:
-	"""(paid, left to pay) for a guest's stay with no night on the bill yet,
-	where the bill's own balance is short of the stay (a down payment alone
-	reads as a negative figure). Counted on the bill as check-out will find it -
-	every night, fee, voucher and booked extra - posted and thrown away again,
-	the way the departures list does it. A security deposit is held to be given
-	back, so it pays nothing. None once a night is billed (the bill speaks for
-	itself), for a booking that is not arriving or in house, or if the bill
-	cannot be worked out."""
-	from kamra.api import _checkout_projection
-	from kamra.deposit import deposit_state
-	from kamra.folio import charged_nights
-	# a cancelled or no-show booking has no nights left to bill
-	if res.status not in ("Confirmed", "Checked In") or charged_nights(res.name):
-		return None
-	after = _checkout_projection([res.name]).get(res.name)
-	if not after:
-		return None
-	held = flt(deposit_state(res).get("held"))
-	return flt(after.paid) - held, max(0.0, flt(flt(after.due) + held, 6))
-
-
-def _left_by_the_platform(res) -> tuple[float, float] | None:
-	"""(paid, left to pay) for a stay the platform collected: the tax of the
-	guest's document and the extras are the guest's own. Its payment goes on the
-	bill at check-in; before, it is counted here."""
-	from kamra.channel_payments import PLATFORM, _platform_line
-	money = _unbilled_stay_money(res) if res.get("ota_collect") == PLATFORM else None
-	if not money:
-		return None
-	paid, left = money
-	if res.status == "Confirmed":
-		took = max(0.0, _platform_line(res))
-		paid, left = paid + took, max(0.0, round(left - took, 2))
-	return paid, left
-
-
 def _billing(res) -> dict:
 	"""Who pays, as the booking says it - the desk confirms or corrects."""
+	from kamra.channel_payments import ENDED, PAID_TO_PLATFORM, card_pending
 	from kamra.folio import paid_by_group
 	company_name = rules = None
 	if res.get("company"):
@@ -255,33 +219,23 @@ def _billing(res) -> dict:
 		if not (group.company or group.master_reservation or by_group):
 			master = None  # its bill pays no room: the guest does
 	is_ota = res.source == "OTA" or bool(res.get("ota_ref"))
-	if master:
+	# the platform was paid for this room: nobody else of its group pays it (folio.target_folio)
+	platform = res.get("group_booking") and res.get("ota_collect") in PAID_TO_PLATFORM
+	if (master or by_group) and not platform:  # its bill may not be open yet: the first charge or payment on it opens it
 		payer = "Group"
-	elif res.get("company"):
+	elif res.get("company") and not platform:
 		payer = "Company"
 	elif is_ota:
 		payer = "OTA, guest pays here" if res.get("is_pay_at_hotel") else "OTA prepaid"
 	else:
 		payer = "Guest"
-	total = flt(res.amount_after_tax)
-	paid = flt(res.advance_paid)
-	folio = frappe.db.get_value(
-		"Folio", {"reservation": res.name, "folio_type": "Guest"},
-		["name", "balance"], as_dict=True)
-	if folio:
-		balance = flt(folio.balance)
-	elif payer == "OTA prepaid" or (payer == "Group" and by_group and not group.company):
-		balance = 0.0
-	else:
-		balance = max(0.0, round(total - paid, 2))
-	if by_group and res.status in ("Confirmed", "Checked In"):  # as Today says it
-		from kamra.api import _stay_balance
-		money = _stay_balance(res.name)
-		paid, balance = flt(money["paid"]), max(0.0, flt(money["due"]))
-	elif payer in ("Guest", "OTA, guest pays here"):
-		paid, balance = _unbilled_stay_money(res) or (paid, balance)
-	elif payer == "OTA prepaid":
-		paid, balance = _left_by_the_platform(res) or (paid, balance)
+	# the figures of the booking's page and Today, never worked out here: only the
+	# security deposit is apart, for this screen shows it on its own line
+	from kamra.api import _stay_balance
+	money = _stay_balance(res.name, deposit_apart=True)
+	balance = flt(money["due"]) if res.status in ENDED else max(0.0, flt(money["due"]))
+	# the part of it that is charged to the platform's virtual card, never to the guest
+	card = card_pending(res.name, res.status, res.get("ota_collect"), money)
 	labels = {
 		"OTA prepaid": _("{0} has collected the room. Extras are paid by the guest.").format(
 			res.get("channel") or _("The OTA")),
@@ -292,6 +246,10 @@ def _billing(res) -> dict:
 			company_name or _("The company")),
 		"Group": _("The group account {0} pays as agreed.").format(group_name or ""),
 	}
+	if card > 0.009:
+		from kamra.localization import Amount, money_locale
+		labels[payer] = _("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.").format(
+			res.get("channel") or _("The OTA"), _symbol(res.property), Amount(card, money_locale(res.property)))
 	return {
 		"payer": payer,
 		"payer_label": labels[payer],
@@ -302,7 +260,11 @@ def _billing(res) -> dict:
 		"billing_rules": rules or [],
 		"group_booking": res.get("group_booking"), "group_name": group_name,
 		"group_master_folio": master,
-		"stay_total": total, "advance_paid": paid, "balance_due": balance,
+		"stay_total": flt(money["total"]), "advance_paid": flt(money["paid"]), "balance_due": balance,
+		"card_due": card,
+		# who else pays part of it, and what of it is for the rest of its group
+		"covered": flt(money.get("covered")), "covered_by": money.get("covered_by"),
+		"for_others": flt(money.get("for_others")), "group_owes": flt(money.get("group_owes")),
 		"options": list(PAYERS),
 		# who collects a channel booking (HR-380, kamra.channel_payments):
 		# is_pay_at_hotel follows it, so the payer above already does
@@ -357,7 +319,8 @@ def _deposit(res) -> dict:
 	sec = deposit_state(res)
 	adv = advance_state(res)
 	sec_applies = flt(sec.get("required")) > 0 and sec.get("status") != "None"
-	adv_due = flt(adv.get("due")) if adv.get("can_take") else 0.0
+	# not what the main room of its group still pays for it: that is asked of the main room
+	adv_due = flt(adv.get("own_due", adv.get("due"))) if adv.get("can_take") else 0.0
 	return {
 		"applies": bool(sec_applies or adv_due > 0.009),
 		# done when nothing is left to take: an advance still owed is money too
@@ -539,7 +502,7 @@ def _res(reservation: str):
 def _open(res):
 	if res.status not in ("Confirmed", "Checked In"):
 		frappe.throw(_("Only a confirmed or in-house stay has check-in steps (this one is {0}).")
-		             .format(_(res.status)))
+		             .format(_(res.status, context="reservation status").lower()))
 
 
 def _step(res, key: str) -> dict:

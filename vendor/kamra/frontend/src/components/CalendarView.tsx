@@ -7,6 +7,7 @@ import { cn } from "../lib/utils"
 import { dayOf, shiftDate, todayPlus } from "../lib/stay"
 import { cur, moneyLocale, fmtAmount } from "../lib/money"
 import { t as translate, useUILanguage, uiDateLocale } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 const inr = (n: number) =>
   fmtAmount(n)
@@ -138,7 +139,7 @@ export function CalendarView(props: {
                       <button
                         onClick={() => props.onPick?.(rt.room_type, c.date)}
                         disabled={c.available === 0 || !props.onPick}
-                        title={translate("{v0} · {v1} · {v2} left · {v3}{v4}", { v0: String(rt.room_type_name), v1: String(c.date), v2: String(c.available), v3: String(cur()), v4: String(inr(c.rate)) })}
+                        title={translate("{v0} · {v1} · {v2} left · {v3}{v4}", { v0: String(rt.room_type_name), v1: shownDate(c.date), v2: String(c.available), v3: String(cur()), v4: String(inr(c.rate)) })}
                         className={cn(
                           "w-full rounded-md border border-zinc-200 px-1 py-1.5 text-center transition-colors",
                           props.onPick && "hover:border-brand-600",

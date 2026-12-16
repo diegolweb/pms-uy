@@ -258,16 +258,23 @@ def _finance_users() -> list[str]:
 	return sorted(u for u in users if u not in ("Administrator", "Guest"))
 
 
+def _amount_text(doc, event: dict) -> str:
+	"""El importe, escrito como el texto que lo lleva: en el idioma de recepción, no en el de la petición de core."""
+	from kamra.localization import money_text
+	from kamra.notifications import in_desk_language
+
+	return in_desk_language(doc.property, lambda: money_text(doc.property, amount_to_float(event["amount"])))
+
+
 def _ring_the_desk(doc, event: dict, action: str) -> None:
 	"""HR-444: la campana de recepción, además del correo a Finanzas (que puede no tener a nadie): un cobro para revisar
 	no se queda callado. `record` nunca lanza."""
-	from kamra.localization import money_text
 	from kamra.notifications import record
 
 	reservation = frappe.db.get_value("Folio", doc.folio, "reservation") if doc.folio else None
 	record(doc.property, "front-desk", texts.BELL.format(
 		reservation=reservation or event["folio"], kind=_KIND[event["type"]],
-		amount=money_text(doc.property, amount_to_float(event["amount"])), action=action),
+		amount=_amount_text(doc, event), action=action),
 		doctype="Folio" if doc.folio else None, name=doc.folio, route=f"/billing/{doc.folio}" if doc.folio else None)
 
 
@@ -277,13 +284,11 @@ def _mail_finance(doc, event: dict, action: str) -> None:
 		return
 	from frappe.utils import escape_html
 
-	from kamra.localization import money_text
-
 	prop_name = frappe.get_cached_value("Property", doc.property, "property_name") or doc.property
 	subject = texts.REVIEW_SUBJECT.format(property=prop_name)
 	message = f"<p>{escape_html(subject)}</p>" + texts.REVIEW_BODY.format(
 		kind=_KIND[event["type"]], folio=escape_html(event["folio"]),
-		amount=escape_html(money_text(doc.property, amount_to_float(event["amount"]))),
+		amount=escape_html(_amount_text(doc, event)),
 		action=escape_html(action))
 	# El aviso vale más que su correo: si no se puede encolar (sin cuenta saliente, sendmail LANZA OutgoingEmailError,
 	# HTTP 501), se deshace solo el correo, el aviso se guarda y queda en «Needs attention», y el porqué va al Error Log

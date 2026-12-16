@@ -7,6 +7,7 @@ import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { fmtAmount, locale, moneyLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 
 const inr = (n: unknown) =>
@@ -289,7 +290,7 @@ export default function CurrencyDesk() {
                 <td className="px-3 py-2 whitespace-nowrap tabular-nums">{quote(r.currency, r.buy_rate)}</td>
                 <td className="px-3 py-2 whitespace-nowrap tabular-nums">{quote(r.currency, r.sell_rate)}</td>
                 <td className="px-3 py-2">{r.service_tax_pct}</td>
-                <td className="px-3 py-2 tabular-nums">{r.rate_date}</td>
+                <td className="px-3 py-2 tabular-nums">{shownDate(r.rate_date)}</td>
                 <td className="px-3 py-2 text-xs text-zinc-500">
                   {r.source === "Online"
                     ? t("Online, market {v0}", { v0: r.market_rate ? quote(r.currency, r.market_rate) : "" })

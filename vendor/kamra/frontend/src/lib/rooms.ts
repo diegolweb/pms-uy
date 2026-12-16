@@ -112,6 +112,11 @@ export interface RoomDetail {
     total?: number
     paid?: number
     balance_due?: number
+    /** what its group still owes, when this room's own bill does not ask for it */
+    group_owes?: number
+    /** what a company takes on credit of it, which is not its guest's to pay */
+    covered?: number
+    covered_by?: { reservation?: string; company?: string } | null
   } | null
   next_arrival: {
     name: string

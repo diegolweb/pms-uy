@@ -11,9 +11,11 @@ import { Sheet } from "../components/ui/sheet"
 import { useLocale } from "../lib/money"
 import { amt, deskFirst, mixedCurrency, moneyOf, tripMoney } from "../lib/tripMoney"
 import { useT, t as translate } from "../lib/i18n"
+import { listDate, stayDates } from "../lib/localDates"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { isEmailComplete } from "../lib/email"
 import { shiftDate, todayPlus } from "../lib/stay"
+import { shownDate } from "../lib/shownDates"
 
 
 const inputCls =
@@ -134,7 +136,7 @@ function openLeg(property: string, reservation: string) {
 }
 
 export default function CRS() {
-  const { t, tn } = useT()
+  const { t, tn, lang } = useT()
   const [checkIn, setCheckIn] = useState(todayPlus(0))
   const [nights, setNights] = useState(1)
   const [adults, setAdults] = useState(2)
@@ -318,7 +320,7 @@ export default function CRS() {
                   <li key={i} className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-sm">
                     <span className="flex size-5 items-center justify-center rounded-full bg-brand-600 text-[11px] font-semibold text-white">{i + 1}</span>
                     <span className="font-medium">{leg.property_name}</span>
-                    <span className="text-zinc-500">{leg.room_type_name} · {leg.check_in_date} → {leg.check_out_date}</span>
+                    <span className="text-zinc-500">{leg.room_type_name} · {stayDates(leg.check_in_date, leg.check_out_date, lang)}</span>
                     {q && q.available < 1 && <Badge tone="rose">{t("No room free")}</Badge>}
                     <span className="ml-auto font-medium">{q ? amt(q.amount_after_tax, moneyOf(q), newTripMixed) : "…"}</span>
                     <Button variant="ghost" aria-label={t("Remove stay")}
@@ -445,7 +447,7 @@ export default function CRS() {
                 <span className="font-medium text-zinc-800">{r.guest_name}</span>
                 <span className="text-xs text-zinc-500">
                   {r.legs.map((l) => l.property).join(" → ")}
-                  {r.legs.length > 0 && ` · ${r.legs[0].check_in_date} → ${r.legs[r.legs.length - 1].check_out_date}`}
+                  {r.legs.length > 0 && ` · ${shownDate(r.legs[0].check_in_date)} → ${shownDate(r.legs[r.legs.length - 1].check_out_date)}`}
                 </span>
                 <Badge className="ml-auto" tone={STATUS_TONE[r.status] ?? "zinc"}>{statusLabel(r.status)}</Badge>
               </button>
@@ -461,7 +463,7 @@ export default function CRS() {
       {booking && (
         <Sheet
           title={t("Book {type}", { type: booking.rt.room_type_name })}
-          description={(`${booking.property_name} · ${checkIn} → ${checkOut} · ${amt(booking.rt.total, booking.money)} ${t("total")}`)}
+          description={(`${booking.property_name} · ${shownDate(checkIn)} → ${shownDate(checkOut)} · ${amt(booking.rt.total, booking.money)} ${t("total")}`)}
           onClose={() => setBooking(null)}
           footer={
             <div className="flex justify-end gap-2">
@@ -509,7 +511,7 @@ const REASONS = ["Guest request", "Change of plans", "Duplicate booking",
  * confirmation to print, and cancelling the whole trip. A single stay is
  * changed, paid or cancelled from its own reservation. */
 function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => void; onChanged: () => void }) {
-  const { t } = useT()
+  const { t, lang } = useT()
   const [d, setD] = useState<Itinerary | null>(null)
   const [preview, setPreview] = useState<CancelPreview | null>(null)
   const [reason, setReason] = useState(REASONS[0])
@@ -573,7 +575,7 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
   const cancellable = d?.legs.some((l) => l.status === "Confirmed")
   return (
     <Sheet wide title={t("Trip {ref}", { ref: name })}
-      description={d ? `${d.guest_name}${d.check_in_date ? ` · ${d.check_in_date} → ${d.check_out_date}` : ""}` : undefined}
+      description={d ? `${d.guest_name}${d.check_in_date ? ` · ${stayDates(d.check_in_date, d.check_out_date, lang)}` : ""}` : undefined}
       onClose={onClose}
       footer={
         <div className="flex flex-wrap justify-end gap-2">
@@ -624,8 +626,8 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
                   <Badge className="ml-auto" tone={STATUS_TONE[l.status] ?? "zinc"}>{statusLabel(l.status)}</Badge>
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-zinc-600">
-                  <span>{l.check_in_date} → {l.check_out_date}</span>
-                  <span>{l.room_type_name}{l.room ? ` · ${l.room}` : ""}</span>
+                  <span>{stayDates(l.check_in_date, l.check_out_date, lang)}</span>
+                  <span>{l.room_type_name}{l.room ? ` · ${l.room.split("-").pop()}` : ""}</span>
                   <span>{amt(l.amount_after_tax, moneyOf(l), mixed)}</span>
                   {l.advance_paid > 0 && <span>{t("Paid {amount}", { amount: amt(l.advance_paid, moneyOf(l), mixed) })}</span>}
                   {l.deposit_due > 0 && <span className="text-amber-700">{t("Advance due {amount} ({pct}%)", { amount: amt(l.deposit_due, moneyOf(l), mixed), pct: String(l.advance_percent) })}</span>}
@@ -658,7 +660,7 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
                   </p>
                   {adv.plan.legs.map((l) => (
                     <div key={l.reservation} className="flex justify-between gap-2">
-                      <span>{l.property_name} · {l.check_in_date} · {t("due {amount} ({pct}%)", {
+                      <span>{l.property_name} · {listDate(l.check_in_date, lang)} · {t("due {amount} ({pct}%)", {
                         amount: amt(l.advance_due, moneyOf(adv.plan!), mixed), pct: String(l.advance_percent) })}</span>
                       <span className="font-medium">{amt(l.share, moneyOf(adv.plan!), mixed)}</span>
                     </div>

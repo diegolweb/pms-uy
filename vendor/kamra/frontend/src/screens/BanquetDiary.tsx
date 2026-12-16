@@ -34,6 +34,7 @@ import {
   today,
 } from "./banquet/shared"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 const SPAN = 14
 
@@ -362,7 +363,7 @@ function AvailabilitySheet({ onClose }: { onClose: () => void }) {
                         .filter((c) => c.kind === "confirmed")
                         .map(
                           (c) =>
-                            translate("{customer} on {date}", { customer: String(c.customer_name), date: String(c.event_date) }) +
+                            translate("{customer} on {date}", { customer: String(c.customer_name), date: shownDate(c.event_date) }) +
                             (c.start_time
                               ? ` ${String(c.start_time).slice(0, 5)}-${String(
                                   c.end_time ?? "",

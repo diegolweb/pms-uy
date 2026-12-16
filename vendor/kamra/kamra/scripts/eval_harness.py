@@ -7925,6 +7925,7 @@ def t304():
 @check("a departure's balance counts the nights night audit has not posted, as check-out does, and keeps nothing")
 def t305():
 	from kamra import api
+	from kamra.localization import money_text
 	rt, (room, _r2) = _t300_rooms("T3D")
 	res = _t300_in_house(rt, room, "Eval Owes", "+91 70000 30051")
 	folio = frappe.db.get_value("Folio", {"reservation": res.name,
@@ -7945,7 +7946,7 @@ def t305():
 		api.check_out(res.name)
 		raise AssertionError("check-out let an unpaid guest leave")
 	except frappe.ValidationError as e:
-		assert f"{due:,.2f}" in str(e), (due, str(e))
+		assert money_text(P, due) in str(e), (due, str(e))
 
 
 # --- billing / cashier / end-of-day / reports fixes (t320-t328) ---------------

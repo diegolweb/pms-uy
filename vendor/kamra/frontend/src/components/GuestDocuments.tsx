@@ -13,6 +13,7 @@ import { findCountry, useCountries } from "../lib/countries"
 import { useT, t as translate } from "../lib/i18n"
 import { useLocale } from "../lib/money"
 import { cn } from "../lib/utils"
+import { shownDate } from "../lib/shownDates"
 import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
@@ -109,8 +110,8 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
   const status = {
     none: { tone: "zinc", text: t("No ID on file") },
     valid: { tone: "green", text: t("ID on file") },
-    expiring: { tone: "amber", text: t("Expires {date}", { date: id.expiry_date ?? "" }) },
-    expired: { tone: "rose", text: t("Expired {date}", { date: id.expiry_date ?? "" }) },
+    expiring: { tone: "amber", text: t("Expires {date}", { date: shownDate(id.expiry_date) }) },
+    expired: { tone: "rose", text: t("Expired {date}", { date: shownDate(id.expiry_date) }) },
   }[id.status] as { tone: "zinc" | "green" | "amber" | "rose"; text: string }
 
   return (
@@ -124,7 +125,7 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
               {docs.used.count === 1
                 ? t("Used on 1 earlier stay")
                 : t("Used on {n} earlier stays", { n: docs.used.count })}
-              {docs.used.last_on ? ` · ${t("last {date}", { date: docs.used.last_on.slice(0, 10) })}` : ""}
+              {docs.used.last_on ? ` · ${t("last {date}", { date: shownDate(docs.used.last_on) })}` : ""}
             </Badge>
           )}
           <Badge tone={docs.address_proof.on_file ? "green" : "zinc"}>
@@ -184,7 +185,7 @@ export default function GuestDocuments({ guestId, docs, onSaved }: {
                 className="flex h-28 w-44 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-brand-400 bg-brand-50/40 text-xs font-medium text-brand-700 hover:bg-brand-50">
                 <ShieldCheck className="size-6" aria-hidden />
                 {scanBusy ? t("Opening…") : t("View ID scan")}
-                {id.scan_on ? <span className="font-normal text-zinc-500">{id.scan_on.slice(0, 10)}</span> : null}
+                {id.scan_on ? <span className="font-normal text-zinc-500">{shownDate(id.scan_on)}</span> : null}
               </button>
             )
           ) : (

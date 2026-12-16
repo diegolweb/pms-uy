@@ -42,6 +42,7 @@ import { Card } from "../components/ui/card"
 import { cur, fmtAmount, locale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
+import { shownStamp } from "../lib/shownDates"
 import { AuditPackView, sessionCols, DataTable, fmtDay } from "./AuditPack"
 
 
@@ -399,7 +400,7 @@ function CheckBlock({
         <p className="text-xs text-zinc-500">
           {t("Acknowledged by {who} at {when}: {why}", {
             who: ack.by_name || ack.by,
-            when: String(ack.at).slice(0, 16),
+            when: shownStamp(ack.at),
             why: ack.note,
           })}
         </p>
@@ -744,7 +745,7 @@ export default function EndOfDayWizard() {
             cols={[
               { key: "cashier_id", label: "Cashier", render: (r) => String(r.cashier_id || r.user_name || r.user) },
               { key: "business_date", label: "Business date", kind: "date" },
-              { key: "opened_at", label: "Opened", render: (r) => String(r.opened_at ?? "").slice(0, 16) },
+              { key: "opened_at", label: "Opened", render: (r) => shownStamp(String(r.opened_at ?? "")) },
               { key: "opening_float", label: "Float", kind: "money" },
               { key: "transactions", label: "Transactions", kind: "num" },
               ...(blind ? [] : [{ key: "cash_taken", label: "Cash taken", kind: "money" as const }]),
@@ -1001,7 +1002,7 @@ export default function EndOfDayWizard() {
                     { key: "title", label: "Overridden check", render: (a) => t(a.title) },
                     { key: "count", label: "Items", kind: "num" },
                     { key: "by_name", label: "By", render: (a) => a.by_name || a.by },
-                    { key: "at", label: "When", render: (a) => String(a.at).slice(0, 16) },
+                    { key: "at", label: "When", render: (a) => shownStamp(String(a.at)) },
                     { key: "note", label: "Reason" },
                   ]}
                   rows={state.acknowledgements}

@@ -12,6 +12,7 @@ import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 
 const inr = (n: unknown) =>
@@ -172,7 +173,7 @@ export default function CashierBoard() {
           <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">{t("All tills")}</h1>
           <p className="mt-1 text-sm text-zinc-500">
             {t("Business date")}{" "}
-            <span className="font-medium text-zinc-700">{board?.business_date ?? "-"}</span>
+            <span className="font-medium text-zinc-700">{shownDate(board?.business_date) || "-"}</span>
           </p>
         </div>
         <Link
@@ -302,7 +303,7 @@ export default function CashierBoard() {
             {board.variance_review.map((v) => (
               <div key={v.name} className="flex items-center justify-between gap-3 text-sm">
                 <span className="text-zinc-600">
-                  {v.user} · {v.business_date}
+                  {v.user} · {shownDate(v.business_date)}
                 </span>
                 <span className="flex items-center gap-3">
                   <span className="font-semibold tabular-nums text-rose-700">{inr(v.variance)}</span>

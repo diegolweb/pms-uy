@@ -17,7 +17,8 @@ Caja Mayor, solo ADMIN. La cuenta del conserje de IA (`Kamra Agent`) nunca, aunq
 `Movement.invoice` y `credit_notes` los lee en vivo de sus filas UY CFE kamra_uy.caja.factura (HR-485); `null` y `[]`
 sin factura. Su forma (los campos `invoice_*` de la fila guardan lo mismo, puesto al día por factura.refresh_movement): `{state "pending"|"issued"|"needs_attention", uy_cfe,
 cfe_type, serie|null, number|null, invoice_date|null, pdf_url|null, qr_url|null, total "0.00", currency, credited
-"0.00", cae|null, dgi_status|null, by_hand bool}`. Las reglas que dependen de la factura (D-SC-8: 403 a recepción,
+"0.00", cae|null, dgi_status|null, by_hand bool}`. Si la venta salió en dos facturas (la estancia que cruza el cambio de
+IVA, HR-500), además `parts`: cada una con esos mismos campos, `rates`, `missing` (no salió) y `error`. Las reglas que dependen de la factura (D-SC-8: 403 a recepción,
 409 `invoice_mismatch`, borrado) ya leen esos campos aquí. `settled` lee las líneas que HR-490 apunta en el folio
 (clave `caja:<movimiento>:<folio>:<n>`): vacía hasta que HR-490 salde algo.
 """
@@ -168,13 +169,16 @@ def _reference_amounts(reservation: str, property: str) -> dict | None:
 
 
 def _movement(doc, *, heavy: bool = True) -> dict:
-	"""Un movimiento con la forma del contrato. `heavy=False` (las filas del listado): sin `reference_amounts` ni
-	`settled` (añadido del 13-12: `null` y `[]`)."""
+	"""Un movimiento con la forma del contrato. `heavy=False` (las filas del listado): sin `reference_amounts`,
+	`resident_charged` ni `settled` (`null` y `[]`); la vista previa de la factura trae el suyo."""
 	from kamra_uy.caja import factura  # factura importa este módulo
 
 	admin = is_admin()
 	live = rules.live_invoice(doc)
 	manual = not doc.reservation
+	invoice = factura.invoice_block(doc)  # en vivo desde su UY CFE (HR-485)
+	# de una venta en dos facturas (HR-500), una no salió: «Generar factura» pide solo esa
+	missing = any(part["missing"] for part in (invoice or {}).get("parts") or [])
 	return {
 		"name": doc.name,
 		"property": doc.property,
@@ -188,15 +192,16 @@ def _movement(doc, *, heavy: bool = True) -> dict:
 		"reference": doc.reference or None,
 		"collection_date": _date(doc.collection_date),
 		"resident": doc.resident or None,
-		"invoice": factura.invoice_block(doc),  # en vivo desde su UY CFE (HR-485)
+		"resident_charged": _resident_charged_of(doc) if heavy else None,
+		"invoice": invoice,
 		"invoice_mismatch": bool(cint(doc.invoice_mismatch)),
 		"credit_notes": factura.credit_notes_block(doc),
 		"had_invoice": bool(cint(doc.had_invoice)),
 		# recepción cambia el de su reserva hasta que tiene factura (ni pendiente); ADMIN, todo y siempre (D-SC-8)
 		"can_edit_fiscal": admin or (not manual and not live),
 		"can_delete": admin and _delete_problem(doc) is None,
-		# «Generar factura»: sin factura viva, con monto positivo; los manuales, solo ADMIN (D-SC-4)
-		"can_invoice": (admin or not manual) and not live and flt(doc.amount, 2) > 0,
+		# «Generar factura»: sin factura viva (o falta una de las dos), con monto positivo; los manuales, solo ADMIN (D-SC-4)
+		"can_invoice": (admin or not manual) and (not live or missing) and flt(doc.amount, 2) > 0,
 		"reference_amounts": _reference_amounts(doc.reservation, doc.property) if heavy and doc.reservation else None,
 		"settled": _settled(doc.name, doc.reservation, doc.currency) if heavy else [],
 		"created_by": get_fullname(doc.owner),
@@ -206,14 +211,49 @@ def _movement(doc, *, heavy: bool = True) -> dict:
 	}
 
 
-def _resident_from_document(res) -> str:
-	"""D-SC-6: el país del documento del huésped UY, o ninguno → «Sí»; extranjero → «No». Editable hasta facturar."""
-	from kamra_uy.fiscal import connector, model
+def _resident(res) -> str:
+	"""D-SC-6: lo que se propone en «Residente uruguayo», editable hasta facturar: aquello con lo que se COBRÓ.
 
-	g = frappe.db.get_value("Guest", res.guest, ["id_type", "uy_document_country", "nationality"],
-	                        as_dict=True) if res.get("guest") else None
-	country = connector.guest_document_country(g or frappe._dict(), res)
-	return rules.RESIDENT[0] if not country or country == model.HOME_COUNTRY else rules.RESIDENT[1]
+	- En el hotel o ya salió: como se le cobraron las noches (`residence.charged_as`); el extranjero sin la foto de su
+	  documento paga el IVA del residente, «Sí».
+	- Antes del check-in: el país del documento; sin él, lo que declaró al reservar, que es con lo que se le cobró el IVA.
+	- Cancelada o no presentada: el país del documento. Lo declarado no cuenta: su e-Ticket no necesita el documento.
+	Sin nada de eso, «Sí»."""
+	from kamra_uy.booking import residence
+	from kamra_uy.caja import saldo
+	from kamra_uy.fiscal import model
+	from kamra_uy.pure import uy_tax
+
+	taxed_as = residence.charged_as(res) if res.status in residence.AT_HOME else None
+	if not taxed_as:
+		country = residence.document_country(res)
+		if country:
+			taxed_as = uy_tax.RESIDENT if country == model.HOME_COUNTRY else uy_tax.NON_RESIDENT
+		elif res.status not in saldo.ENDED:
+			taxed_as = res.get(residence.FIELD)
+	return rules.RESIDENT[1] if taxed_as == uy_tax.NON_RESIDENT else rules.RESIDENT[0]
+
+
+def _resident_charged(res) -> str | None:
+	"""Con qué «Residente uruguayo» se COBRÓ la estancia de quien está en el hotel o ya salió, para avisar si el movimiento
+	dice otra cosa (se guardó antes del check-in, o lo cambió una persona): nunca lo cambia. None en las demás, y si sus
+	noches no lo dicen (fuera de temporada no hay IVA que avisar)."""
+	from kamra_uy.booking import residence
+	from kamra_uy.pure import uy_tax
+
+	if res.status not in residence.AT_HOME:
+		return None
+	taxed_as, charged = residence.charged_as(res), residence.iva_charged(res)
+	if charged is None or charged != (taxed_as == uy_tax.RESIDENT):
+		return None
+	return rules.RESIDENT[0] if charged else rules.RESIDENT[1]
+
+
+def _resident_charged_of(doc) -> str | None:
+	"""Lo mismo de un movimiento: None el manual y el que ya tiene factura viva."""
+	if not doc.reservation or rules.live_invoice(doc):
+		return None
+	return _resident_charged(frappe.get_doc("Reservation", doc.reservation))
 
 
 def _defaults(res) -> dict:
@@ -221,7 +261,7 @@ def _defaults(res) -> dict:
 
 	return {"property": res.property, "reservation": res.name, "guest_name": rules.guest_name(res) or None,
 	        "movement_date": hotel_today(res.property), "description": rules.default_description(res.name),
-	        "resident": _resident_from_document(res),
+	        "resident": _resident(res), "resident_charged": _resident_charged(res),
 	        "reference_amounts": _reference_amounts(res.name, res.property)}
 
 
@@ -494,6 +534,17 @@ def list_movements(date_from=None, date_to=None, q=None, payment_method=None, cu
 	        "date_from": date_from, "date_to": date_to}
 
 
+def _export_invoices(parts: list[dict]) -> dict:
+	"""Las dos facturas de una venta (HR-500) en la fila de su movimiento: una sola fila, así el monto no se repite."""
+	from kamra_uy.caja.factura import AND, NO_NUMBER_YET
+
+	def distinct(key: str) -> str | None:
+		return AND.join(sorted({p[key] for p in parts if p[key]})) or None
+
+	number = AND.join(p["number"] or NO_NUMBER_YET for p in parts) if any(p["number"] for p in parts) else None
+	return {"invoice_date": distinct("invoice_date"), "invoice_serie": distinct("serie"), "invoice_number": number}
+
+
 def _export_value(row: dict, field: str):
 	if field == "invoice_mismatch":
 		return YES if row[field] else NO
@@ -524,6 +575,8 @@ def export_movements(fmt="xlsx", date_from=None, date_to=None, q=None, payment_m
 		doc = frappe.get_doc(DOCTYPE, n)
 		row = {**_movement(doc, heavy=False), "invoice_date": _date(doc.invoice_date),
 		       "invoice_serie": doc.invoice_serie or None, "invoice_number": doc.invoice_number or None}
+		if (row["invoice"] or {}).get("parts"):
+			row.update(_export_invoices(row["invoice"]["parts"]))
 		body.append([_export_value(row, field) for field, _label in EXPORT_COLUMNS])
 	filename = EXPORT_NAME.format(date_from=date_from, date_to=date_to)
 	from frappe.desk.utils import provide_binary_file

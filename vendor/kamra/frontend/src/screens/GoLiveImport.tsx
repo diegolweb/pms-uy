@@ -9,6 +9,7 @@ import { Card, CardContent } from "../components/ui/card"
 import { cn } from "../lib/utils"
 import { fmtMoney } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 
 /** Go-live import: move a hotel off its old system on one night, from
@@ -212,7 +213,7 @@ export default function GoLiveImport({
     return t(
       "Posted on {date}: {i} in-house ({it}), {d} deposit(s) ({dt}), {r} city ledger ({rt}); {a} already posted",
       {
-        date: String(res.business_date ?? ""),
+        date: shownDate(String(res.business_date ?? "")),
         i: posted.in_house ?? 0,
         it: fmtMoney(totals.in_house ?? 0),
         d: posted.deposit ?? 0,
@@ -445,7 +446,7 @@ function PreviewPanel({ kind, preview }: { kind: FileKind; preview: Preview }) {
         )}
         {kind === "opening" && (
           <span className="text-zinc-400">
-            {t("posts on business date {date}", { date: (preview as OpeningPreview).business_date })}
+            {t("posts on business date {date}", { date: shownDate((preview as OpeningPreview).business_date) })}
           </span>
         )}
       </p>
@@ -512,7 +513,7 @@ function ReconView({ recon }: { recon: Reconciliation }) {
           <p>
             {recon.ready
               ? t("Every file ties to Kamra as of business date {date}. Switch the desk over.", {
-                  date: recon.business_date,
+                  date: shownDate(recon.business_date),
                 })
               : t("Fix what is listed below, import again (already-posted rows are skipped), then reconcile again.")}
           </p>

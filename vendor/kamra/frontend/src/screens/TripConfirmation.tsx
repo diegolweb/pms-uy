@@ -7,6 +7,7 @@ import { Button } from "../components/ui/button"
 import { useLocale } from "../lib/money"
 import { amt, mixedCurrency, moneyOf, tripMoney } from "../lib/tripMoney"
 import { useT } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 import type { Itinerary } from "./CRS"
 
 /** Printable confirmation for a whole trip: one reference, every stay in
@@ -65,7 +66,7 @@ export default function TripConfirmation() {
                   </span>
                 </div>
                 <p className="text-zinc-600">
-                  {l.check_in_date} → {l.check_out_date} · {l.room_type_name} · {t("Booking {ref}", { ref: l.reservation })}
+                  {shownDate(l.check_in_date)} → {shownDate(l.check_out_date)} · {l.room_type_name} · {t("Booking {ref}", { ref: l.reservation })}
                 </p>
                 {l.status === "Cancelled" && (
                   <p className="text-xs text-rose-700">{t("Cancelled {ref}", { ref: l.cancellation_number ?? "" })}</p>

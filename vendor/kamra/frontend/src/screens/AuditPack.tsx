@@ -15,6 +15,7 @@ import { cur, fmtAmount, instantLabel, moneyLocale } from "../lib/money"
 import { useT, t as translate, useUILanguage, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { downloadCsv } from "../lib/csv"
+import { shownStamp } from "../lib/shownDates"
 
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -602,7 +603,7 @@ function Exceptions({ p }: { p: Pack }) {
             label: "Acknowledged",
             render: (r) =>
               r.acknowledgement
-                ? `${r.acknowledgement.by_name || r.acknowledgement.by} · ${String(r.acknowledgement.at).slice(0, 16)} · ${r.acknowledgement.note}`
+                ? `${r.acknowledgement.by_name || r.acknowledgement.by} · ${shownStamp(r.acknowledgement.at)} · ${r.acknowledgement.note}`
                 : r.exception
                   ? t("Not acknowledged")
                   : "-",
@@ -706,7 +707,7 @@ function ReportSheet({ p, report, first }: { p: Pack; report: (typeof REPORTS)[n
         </div>
         <div className="text-end text-xs text-zinc-500">
           <div>{t("Business date {d}", { d: fmtDay(p.business_date) })}</div>
-          <div>{t("Printed from the audit pack of {when}", { when: String(p.generated_at || "").slice(0, 16) })}</div>
+          <div>{t("Printed from the audit pack of {when}", { when: shownStamp(String(p.generated_at || "")) })}</div>
         </div>
       </div>
       <PackExport.Provider value={`${report.key}-${String(p.business_date || "").slice(0, 10)}`}>

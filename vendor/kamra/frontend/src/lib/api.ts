@@ -473,6 +473,11 @@ export interface ReservationRow {
   // null: the bill could not be worked out now (another writer held it): no figure
   paid_total: number | null
   balance_due: number | null
+  /** In a group: what its main room, or a company on credit, still pays for it; above 0 the stay is not paid yet. */
+  covered?: number
+  covered_by?: { reservation?: string; company?: string } | null
+  /** In house, in a group whose bill pays it: what the group still owes there; above 0 it is not paid yet either. */
+  group_owes?: number
 }
 
 export interface RoomRow {
@@ -549,6 +554,8 @@ export interface BookingOptions {
   }[]
   travel_agents: { name: string; agent_name: string; commission_pct: number }[]
   ota_channels?: string[]
+  /** the sites that always collect the stay themselves (Airbnb) */
+  platform_collects?: string[]
   /** each OTA's default commission % (its Travel Agent record of type OTA) */
   ota_commission?: Record<string, number>
   /** may type a night's price (Revenue Manager / Hotel Admin) */
@@ -585,7 +592,7 @@ export interface Quote {
   nights: number
   /** same-day stay: nights is 0 and one date is billed */
   day_use?: boolean
-  nightly: { date: string; rate: number; hand_set?: boolean }[]
+  nightly: { date: string; rate: number; gst_rate?: number; hand_set?: boolean }[]
   room_total: number
   meal_total: number
   /** the rate plan the price is on - picked, or the company's negotiated one */
@@ -593,6 +600,8 @@ export interface Quote {
   /** guests above the room's capacity, at the price agreed on the booking */
   over_capacity_total?: number
   pet_charge?: number
+  /** one-time fee of the stay, before its tax */
+  cleaning_fee?: number
   discount: number
   /** long-stay discount already taken off room_total */
   long_stay?: { rule: string; min_nights: number; percent: number; amount: number } | null
@@ -609,6 +618,9 @@ export interface Quote {
    * stay (Uruguay), the rate the bill will charge an add-on at; else each
    * add-on's own */
   account_tax_rate?: number | null
+  /** what saying the guest lives here adds to the total; on a platform's sale
+   * it is paid at the hotel */
+  residence_tax?: number
 }
 
 export interface CancellationOutlook {
@@ -2134,9 +2146,16 @@ export interface ReservationDetail {
     // "folio" once the stay has started or ended with a folio; "none" when
     // a no-show / cancellation never opened one (nothing owed); "ota" when
     // the platform collected the room and the guest is not in yet (HR-380)
-    source?: "folio" | "booking" | "none" | "ota"
+    source?: "folio" | "booking" | "none" | "ota" | "group"
     /** No-show / cancelled with no folio: the advance to hand back. */
     refund_due?: number
+    /** What its group's main room, or a company on credit (its group's or its own), still pays for it (paid is money that came in). */
+    covered?: number
+    covered_by?: { reservation?: string; company?: string }
+    /** The group's main room: what its due holds of the other rooms'. */
+    for_others?: number
+    /** In house or gone, in a group whose bill pays it: what the group still owes, which this room's check-out does not ask for. */
+    group_owes?: number
   }
   /** Who collects a channel booking and what is left to take or give back (HR-380); null otherwise. */
   collection?: PlatformCollection | null
@@ -2191,6 +2210,8 @@ export interface ReservationDetail {
   hold_expires_on?: string | null
   /** money on its group's bill: while there is any, it does not lapse */
   group_paid?: number
+  /** money on its own bills (Pending Payment / Held only): with group_paid, what keeps it from lapsing */
+  paid_on_bills?: number
   /** Things the desk should see but which must never gate an arrival. Kept
    *  apart from `actions` on purpose: a missing ID is a warning, not a
    *  capability, and conflating the two is how check-in quietly gets blocked. */

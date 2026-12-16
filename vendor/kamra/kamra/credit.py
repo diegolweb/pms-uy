@@ -117,7 +117,7 @@ def in_house_exposure(company: str, property: str,
                       exclude_folios=None, *, for_update: bool = False) -> float:
 	"""What the company's stays in house owe on their company / group master
 	folios right now (not yet on the city ledger)."""
-	from kamra.ledger import company_payer_of
+	from kamra.ledger import company_part_of
 	skip = set(exclude_folios or ())
 	in_house_sql = """
 		SELECT f.name, f.folio_type, f.reservation, f.group_booking, f.balance
@@ -136,8 +136,9 @@ def in_house_exposure(company: str, property: str,
 	for f in rows:
 		if f.name in skip or flt(f.balance) <= 0:
 			continue
-		if company_payer_of(f) == company:
-			total += flt(f.balance)
+		payer, part = company_part_of(f)
+		if payer == company:
+			total += part
 	return round(total, 2)
 
 
@@ -190,13 +191,13 @@ def check_company_credit(account_or_company: str, property: str,
 	exposure = round(ar + in_house + amount, 2)
 	out.update(credit_limit=limit, ar_balance=ar, in_house=in_house,
 	           exposure=exposure)
-	sym = _symbol(property)
+	from kamra.localization import money_text
 	if limit > 0 and exposure > limit + 0.005:
 		out["over_limit_by"] = round(exposure - limit, 2)
 		out["reasons"].append(_(
-			"Over the credit limit by {0}{1:,.2f} (limit {0}{2:,.2f}, owed and "
-			"billed with this {0}{3:,.2f}).").format(
-				sym, out["over_limit_by"], limit, exposure))
+			"Over the credit limit by {0} (limit {1}, owed and "
+			"billed with this {2}).").format(
+				*(money_text(property, v) for v in (out["over_limit_by"], limit, exposure))))
 	restricted = account and frappe.db.get_value(
 		"City Ledger Account", account, ["restricted", "restricted_reason"],
 		as_dict=True)
@@ -208,13 +209,13 @@ def check_company_credit(account_or_company: str, property: str,
 	if out["overdue_amount"] > 0.005:
 		if out["grace_days"]:
 			out["reasons"].append(_(
-				"{0}{1:,.2f} overdue by more than {2} days (oldest due {3}).").format(
-					sym, out["overdue_amount"], out["grace_days"],
+				"{0} overdue by more than {1} days (oldest due {2}).").format(
+					money_text(property, out["overdue_amount"]), out["grace_days"],
 					out["oldest_due_date"]))
 		else:
 			out["reasons"].append(_(
-				"{0}{1:,.2f} overdue (oldest due {2}).").format(
-					sym, out["overdue_amount"], out["oldest_due_date"]))
+				"{0} overdue (oldest due {1}).").format(
+					money_text(property, out["overdue_amount"]), out["oldest_due_date"]))
 	out["ok"] = not out["reasons"]
 	out["blocked"] = not out["ok"] and policy == "block"
 	return out
@@ -307,15 +308,15 @@ def company_credit_status(company: str, property: str, amount: float = 0):
 def _city_ledger_moves(reservation: str) -> list[tuple[str, str, float]]:
 	"""(folio, company, balance) for every folio of the stay the company
 	pays - what check-out would move to the city ledger."""
-	from kamra.ledger import company_payer_of
+	from kamra.ledger import company_part_of
 	out = []
 	for f in frappe.get_all("Folio", filters={"reservation": reservation},
 	                        fields=["name", "balance", "folio_type",
 	                                "group_booking", "reservation"]):
 		if flt(f.balance) > 0.009:
-			payer = company_payer_of(f)
+			payer, part = company_part_of(f)
 			if payer:
-				out.append((f.name, payer, round(flt(f.balance), 2)))
+				out.append((f.name, payer, round(part, 2)))
 	return out
 
 

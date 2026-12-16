@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 import { serverError } from "../lib/resource"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
+import { stayDates } from "../lib/localDates"
 import { useAuth } from "../lib/auth"
 
 
@@ -52,7 +53,7 @@ export default function BookingRequests({
   refreshKey?: unknown
   onChanged?: () => void
 }) {
-  const { t, tn } = useT()
+  const { t, tn, lang } = useT()
   const { allowed } = useAuth()
   // a role without the inbox does not ask for it (the server says 403)
   const canSee = allowed("Reservation", "handle_stays", INBOX_ROLES)
@@ -149,7 +150,7 @@ export default function BookingRequests({
                     )}
                   </div>
                   <div className="mt-0.5 text-xs text-zinc-500">
-                    {r.room_type_name} · {r.check_in_date} → {r.check_out_date} ·{" "}
+                    {r.room_type_name} · {stayDates(r.check_in_date, r.check_out_date, lang)} ·{" "}
                     {tn(r.nights, "{n} night", "{n} nights")} ·{" "}
                     {t("{n} ad", { n: r.adults })}
                     {r.children ? translate(" + {v0} ch", { v0: String(r.children) }) : ""}

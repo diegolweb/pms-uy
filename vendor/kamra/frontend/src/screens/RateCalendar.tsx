@@ -12,6 +12,7 @@ import { InfoTip } from "../components/InfoTip"
 import { cur, fmtAmount } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
+import { shownDate } from "../lib/shownDates"
 import type { NightRate, Restriction } from "../components/RateOptions"
 import { seasonChange } from "../components/RateOptions"
 
@@ -95,7 +96,7 @@ export default function RateCalendar() {
           <Button variant="outline" aria-label={t("Earlier")} onClick={() => setFrom(shift(data?.from ?? "", -days))} disabled={!data}>
             <ChevronLeft className="size-4" aria-hidden />
           </Button>
-          <span className="text-sm tabular-nums text-zinc-600">{data?.from}</span>
+          <span className="text-sm tabular-nums text-zinc-600">{shownDate(data?.from)}</span>
           <Button variant="outline" aria-label={t("Later")} onClick={() => setFrom(shift(data?.from ?? "", days))} disabled={!data}>
             <ChevronRight className="size-4" aria-hidden />
           </Button>
@@ -206,7 +207,7 @@ export default function RateCalendar() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              {pickedType.name} · {picked.date}
+              {pickedType.name} · {shownDate(picked.date)}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5 text-sm">

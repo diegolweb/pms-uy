@@ -13,7 +13,8 @@ folio y libro cuadran.
   Show (`api.save_movement`: no hay check-out; salda la penalidad). Nunca antes de la llegada: no se toca el anticipo,
   que confirma la reserva y manda recibo y correo.
 - Qué: por cada folio del lado del huésped con saldo (los que `kamra.checkout.settlement_position` cuenta en `owed`;
-  nunca lo que va al city ledger de una empresa), una línea por su saldo, `mode "Other"` (modo de núcleo), en la moneda
+  nunca lo que va al city ledger de una empresa, ni su parte de la cuenta del grupo: `company_part`), una línea por su
+  saldo, `mode "Other"` (modo de núcleo), en la moneda
   de la Property, `reference "Caja Mayor CM-… · <medio>"`, `idempotency_key "caja:<movimiento>:<folio>:<n>"` y la
   fecha de negocio. Nada si lo pendiente es ≤ 0,01 o si se le debe algo al huésped (`refund_due`: un cobro doble real,
   lo resuelve recepción como hoy). Un cargo posterior (una noche más) lo salda la siguiente llamada con `:<n+1>`.
@@ -67,21 +68,22 @@ def settle(reservation) -> list[str]:
 	for folio in position["folios"]:
 		if folio.get("city_ledger_company") or flt(folio.get("balance")) <= CENT:
 			continue
-		line = _settle_folio(folio["name"], movement)
+		line = _settle_folio(folio["name"], movement, flt(folio.get("company_part")))
 		if line:
 			lines.append(line)
 	return lines
 
 
-def _settle_folio(folio: str, movement) -> str | None:
-	"""Una línea por el saldo de este folio, escrita como la de `post_platform_payment`."""
+def _settle_folio(folio: str, movement, company_part: float = 0.0) -> str | None:
+	"""Una línea por el saldo de este folio, menos lo que paga de él una empresa a crédito, escrita como la de
+	`post_platform_payment`."""
 	from kamra.api import _paid_with_key
 	from kamra.folio import _recalculate
 
 	# en fila: un segundo clic (o el check-out en otra pestaña) ve la línea del primero
 	frappe.db.get_value("Folio", folio, "name", for_update=True)
 	doc = frappe.get_doc("Folio", folio)
-	amount = round(flt(doc.balance), 2)
+	amount = round(flt(doc.balance) - company_part, 2)
 	if amount <= CENT:
 		return None
 	prefix = key_prefix(movement.name, folio)

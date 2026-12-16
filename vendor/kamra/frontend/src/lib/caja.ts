@@ -32,6 +32,17 @@ export interface CashInvoice {
   currency: CashCurrency
   cae: string | null
   dgi_status: string | null
+  /** only when the sale went out in several invoices (a stay across the VAT
+   *  change, HR-500): each one; the fields above are the whole sale's */
+  parts?: CashInvoicePart[]
+}
+
+export interface CashInvoicePart extends Omit<CashInvoice, "parts"> {
+  /** the VAT rates it carries */
+  rates: string[]
+  /** it never went out: "Generate invoice" asks for this one alone */
+  missing: boolean
+  error: string | null
 }
 
 export interface CashCreditNote {
@@ -41,6 +52,8 @@ export interface CashCreditNote {
   number: string | null
   amount: string
   date: string | null
+  /** the invoice it corrects, when the sale has several */
+  references_cfe?: string | null
 }
 
 export interface ReferenceAmounts {
@@ -62,6 +75,8 @@ export interface Movement {
   reference: string | null
   collection_date: string | null
   resident: Resident | null
+  /** the one its stay was charged as; null: nothing to warn about, or a row of the list */
+  resident_charged?: Resident | null
   invoice: CashInvoice | null
   invoice_mismatch: boolean
   credit_notes: CashCreditNote[]
@@ -85,6 +100,7 @@ export interface MovementDefaults {
   movement_date: string
   description: string
   resident: Resident | null
+  resident_charged?: Resident | null
   reference_amounts: ReferenceAmounts | null
 }
 
@@ -132,21 +148,32 @@ export interface HistoryEntry {
   changes: { field: string; from: unknown; to: unknown }[]
 }
 
-export type BuyerField = "name" | "doc_type" | "doc" | "country" | "rut"
+/** `address`, `city`, `state` and `address_country` are where the buyer is: a
+ *  company's tax address, or where a foreign guest lives (export invoice). */
+export type BuyerField =
+  | "name" | "doc_type" | "doc" | "country" | "rut"
+  | "address" | "city" | "state" | "address_country"
 
-export interface Buyer {
-  name: string | null
-  doc_type: string | null
-  doc: string | null
-  country: string | null
-  rut: string | null
+export type Buyer = Record<BuyerField, string | null>
+
+export const EMPTY_BUYER: Buyer = {
+  name: null, doc_type: null, doc: null, country: null, rut: null,
+  address: null, city: null, state: null, address_country: null,
 }
 
 export interface InvoicePreview {
   cfe_type: string
+  /** some line is an export one (a foreign guest): the copy of the document is
+   *  kept with the invoice, whatever its type */
+  export: boolean
   lines: { rate: number | string; reason_code: string | null; amount: string }[]
   buyer: Buyer
   needs: BuyerField[]
+  /** only when several invoices go out, or one of them is missing (`missing`) */
+  parts?: { cfe_type: string; amount: string; lines: InvoicePreview["lines"] }[]
+  missing?: boolean
+  /** as Movement.resident_charged */
+  resident_charged?: Resident | null
 }
 
 /** The papers the desk can pick for core's buyer (CfeBuyer.doc_type); a RUT goes on its own. */
@@ -251,9 +278,16 @@ const cents = (s: string | null | undefined) => Math.round(Number(s ?? 0) * 100)
 /** What a credit note can still take: the invoice's total less what earlier
  *  notes credited (never the movement's amount, which a mismatch changes). */
 export function liveAmount(inv: CashInvoice | null): string {
-  if (!inv) return "0.00"
-  return (Math.max(0, cents(inv.total) - cents(inv.credited)) / 100).toFixed(2)
+  // of several invoices, only those that went out
+  const out = inv?.parts ? inv.parts.filter((p) => !p.missing) : inv ? [inv] : []
+  return (out.reduce((s, i) => s + Math.max(0, cents(i.total) - cents(i.credited)), 0) / 100).toFixed(2)
 }
+
+/** The invoices of a sale: one, or one per VAT period. */
+export const invoiceParts = (inv: CashInvoice | null): (CashInvoice | CashInvoicePart)[] => inv?.parts ?? (inv ? [inv] : [])
+
+/** One of the sale's invoices went out and another did not. */
+export const invoiceMissing = (inv: CashInvoice | null) => !!inv?.parts?.some((p) => p.missing)
 
 /** An invoice not yet credited in full: it stands, so it is never issued again. */
 export const invoiceLive = (inv: CashInvoice | null) => !!inv && cents(liveAmount(inv)) > 0

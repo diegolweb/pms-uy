@@ -8,6 +8,7 @@ import { call } from "../../lib/api"
 import { useT, t as translate } from "../../lib/i18n"
 import { serverError } from "../../lib/resource"
 import { cn } from "../../lib/utils"
+import { shownStamp } from "../../lib/shownDates"
 import { Switch } from "./ModulePage"
 
 
@@ -390,7 +391,7 @@ export function WebhooksPage({ property }: { property: string }) {
                     <code className="font-mono text-xs text-zinc-800">{d.event}</code>
                     <span className="text-xs text-zinc-500">{hookLabel(d.webhook)}</span>
                     <span className="ms-auto text-xs text-zinc-400">
-                      {d.creation.slice(0, 16)}
+                      {shownStamp(d.creation)}
                       {d.response_code ? ` · HTTP ${d.response_code}` : ""}
                       {` · ${t("{n} attempts", { n: String(d.attempts) })}`}
                     </span>
@@ -400,7 +401,7 @@ export function WebhooksPage({ property }: { property: string }) {
                   )}
                   {d.status === "Retrying" && d.next_retry_at && (
                     <p className="mt-1 text-xs text-amber-700">
-                      {t("Next try {at}", { at: d.next_retry_at.slice(0, 16) })}
+                      {t("Next try {at}", { at: shownStamp(d.next_retry_at) })}
                     </p>
                   )}
                   <div className="mt-1 flex gap-3">

@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 
 import frappe
-from frappe.utils import flt, fmt_money, getdate
+from frappe.utils import flt, getdate
 
 from kamra_uy.booking import bloqueo
 from kamra_uy.fiscal import agency, connector, model
@@ -47,7 +47,7 @@ FIELD = "uy_declared_residence"
 PARAM = "uy_resident"
 FLAG = "kamra_uy_declared_residence"
 SOURCE = "Website"
-AT_HOME = ("Checked In", "Checked Out")
+AT_HOME = connector.AT_HOME
 
 FIELDS = {
 	"Reservation": [
@@ -262,19 +262,35 @@ def on_reservation_update(doc, method=None) -> None:
 		return
 	if not doc.get(FIELD) or not applies(doc.property):
 		return
-	_note_difference(doc, doc.get(FIELD), flt(before.tax_amount))
+	_note_difference(doc, doc.get(FIELD), before)
 
 
-def _note_difference(doc, declared: str, was_tax: float) -> None:
-	"""La nota en la cuenta (o en la reserva, si aún no tiene) con la diferencia de IVA frente a lo declarado."""
-	diff = Decimal(str(flt(doc.tax_amount))) - Decimal(str(was_tax))
-	if abs(diff) < uy_tax.CENT:
-		return
+def _tax_with_extras(res) -> Decimal:
+	"""El IVA que paga el huésped con las noches como las lleva la reserva en memoria: el de las noches y los huéspedes de
+	más (`tax_amount`) y el de los extras, elegidos al reservar o ya en la cuenta, que van a la tasa de su noche. Cada uno
+	por la función que lo cobra (45j)."""
+	from kamra.folio import waiting_extras
+
+	on_account = [{"line_id": c.name, "date": str(getdate(c.posting_date)), "amount": c.amount}
+	              for _folio, c in connector.extras_on_account(res)]
+	rates = connector.booked_rates(res, on_account) or {}
+	waiting = waiting_extras(res) - sum(flt(a.amount) for a in res.get("addons") or [] if not a.posted)
+	return sum((Decimal(str(flt(flt(ln["amount"]) * float(rates.get(ln["line_id"], 0)) / 100, 2))) for ln in on_account),
+	           Decimal(str(flt(res.tax_amount))) + Decimal(str(flt(waiting, 2))))
+
+
+def _note_difference(doc, declared: str, before) -> None:
+	"""La nota en la cuenta (o en la reserva, si aún no tiene) con la diferencia de IVA frente a lo declarado, también el
+	de los extras (_tax_with_extras). `before`: la reserva antes de guardarla."""
 	sp = "kamra_uy_residence"
 	frappe.db.savepoint(sp)
 	try:
-		currency = frappe.get_cached_value("Property", doc.property, "currency")
-		amount = fmt_money(float(abs(diff)), currency=currency)
+		diff = _tax_with_extras(doc) - _tax_with_extras(before)
+		if abs(diff) < uy_tax.CENT:
+			return
+		from kamra.localization import money_text
+		from kamra.notifications import in_desk_language
+		amount = in_desk_language(doc.property, lambda: money_text(doc.property, abs(diff)))
 		if diff > 0 and _copy_missing(doc, document_country(doc)):
 			text = NOTE_COPY.format(amount=amount)
 		else:
@@ -377,20 +393,22 @@ def iva_rates_in_house(res) -> dict[str, Decimal] | None:
 def photo_missing_tax(reservation: str, country: str | None, declared: str | None) -> float | None:
 	"""Cuánto IVA lleva la estancia solo porque falta la foto del documento extranjero: lo que se suma en el check-in, o
 	ya sumado con el huésped en casa. None si la foto está, si el documento es uruguayo o si no cambia nada (fuera de
-	temporada). Antes de saber el país, vale lo declarado al reservar. Se calcula sin preguntar a core y sin guardar."""
+	temporada). Antes de saber el país, vale lo declarado al reservar. Con las noches van los huéspedes de más y los
+	extras, elegidos al reservar o ya en la cuenta, que llevan el IVA de su noche (_tax_with_extras).
+	Se calcula sin preguntar a core y sin guardar."""
 	res = frappe.get_doc("Reservation", reservation)
 	if res.status not in ("Confirmed", "Checked In"):
 		return None
 	if not (_copy_missing(res, country) if country else declared == uy_tax.NON_RESIDENT and _copy_missing(res, "XX")):
 		return None
-	totals = []
+	taxes = []
 	for taxed_as in (uy_tax.NON_RESIDENT, uy_tax.RESIDENT):
 		rates = iva_rates(res, taxed_as)
 		if rates is None:
 			return None
 		connector.apply_room_rates(res, rates)
-		totals.append(Decimal(str(res.amount_after_tax or 0)))
-	extra = totals[1] - totals[0]
+		taxes.append(_tax_with_extras(res))
+	extra = taxes[1] - taxes[0]
 	return float(extra) if extra >= uy_tax.CENT else None
 
 
@@ -426,7 +444,7 @@ def by_document(reservation: str) -> None:
 	# a devolver, solo si ya pagó más que el total nuevo
 	if was and not back_to_declared and (flt(doc.tax_amount) > was_tax
 	                                     or flt(doc.advance_paid) > flt(doc.amount_after_tax)):
-		_note_difference(doc, was, was_tax)
+		_note_difference(doc, was, doc.get_doc_before_save())
 
 
 def on_new_booking(doc, resident: bool) -> None:
@@ -441,7 +459,8 @@ def quote_for(quote: dict, resident: bool, inputs: dict) -> dict:
 	Fuera de Uruguay, con precios con IVA incluido o sin noches, la de Kamra tal cual. Lleva `residence` y
 	`account_tax_rate`: el IVA con que la cuenta cobrará lo que se le cargue al llegar, como una experiencia elegida al
 	reservar (el de la noche de ese día, la primera: fiscal.connector.charge_rate), para que lo que enseña el diálogo
-	sea lo que cobra la cuenta."""
+	sea lo que cobra la cuenta. Y `residence_tax`: lo que esa declaración suma al total, que en una reserva vendida por una
+	plataforma se paga en el hotel (L45-1)."""
 	property = inputs.get("property")
 	if not isinstance(quote, dict) or not applies(property):
 		return quote
@@ -451,6 +470,7 @@ def quote_for(quote: dict, resident: bool, inputs: dict) -> dict:
 		rates = iva_rates(frappe._dict(inputs), declared)
 		if rates is not None:
 			out = uy_tax.quote_with_rates(quote, rates)
+			out["residence_tax"] = round(flt(out["amount_after_tax"]) - flt(quote["amount_after_tax"]), 2)
 	out["residence"] = "resident" if resident else "non_resident"
 	if out.get("nightly"):
 		first = min(out["nightly"], key=lambda n: str(n.get("date")))
@@ -466,6 +486,34 @@ def _document_taxed_as(res) -> str | None:
 		return None
 	copy = connector.document_copy(res, frappe.db.get_value("Guest", res.guest, "id_file"))
 	return uy_tax.NON_RESIDENT if country != model.HOME_COUNTRY and copy else uy_tax.RESIDENT
+
+
+def iva_charged(res) -> bool | None:
+	"""Si las noches de la estancia llevan el IVA que paga un residente. None donde ninguno lo paga (fuera de temporada): no
+	dice nada del huésped."""
+	resident = iva_rates(res, uy_tax.RESIDENT) or {}
+	charged = [flt(r.gst_rate) for r in res.held_night_rows() if resident.get(str(getdate(r.stay_date)))]
+	return any(charged) if charged else None
+
+
+def charged_as(res) -> str | None:
+	"""Como qué documento se le COBRARON las noches a quien está en el hotel o ya salió: lo que propone su factura (Caja
+	Mayor). Al extranjero, el IVA que llevan sus noches donde un residente lo paga: la foto que llega después de la salida no
+	lo quita de la cuenta, y la que se borra después (privacidad) no lo pone. Donde ninguno lo paga (fuera de temporada), el
+	documento; una foto descartada tras la salida cuenta como tenida. None sin el país del documento ni IVA en la cuenta."""
+	country = document_country(res)
+	if country == model.HOME_COUNTRY:
+		return uy_tax.RESIDENT
+	charged = iva_charged(res)
+	if charged:
+		return uy_tax.RESIDENT
+	if country is None:
+		return None
+	if charged is False:
+		return uy_tax.NON_RESIDENT
+	if res.status == "Checked Out" and res.get("id_document_discarded"):
+		return uy_tax.NON_RESIDENT
+	return _document_taxed_as(res)
 
 
 def quote_stay(quote: dict, res) -> dict:

@@ -18,6 +18,7 @@ import { Button } from "./ui/button"
 import type { RoomDetail } from "../lib/rooms"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
+import { shownDate } from "../lib/shownDates"
 import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
 
 
@@ -394,7 +395,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
             {lines.map((l) => (
               <li key={l.key} className="flex items-center justify-between gap-3 py-1.5">
                 <span className="min-w-0 truncate text-zinc-700">
-                  <span className="me-2 text-xs tabular-nums text-zinc-400">{l.date}</span>
+                  <span className="me-2 text-xs tabular-nums text-zinc-400">{shownDate(l.date)}</span>
                   {translate(l.label)}
                 </span>
                 <span className={cn("shrink-0 tabular-nums", l.pay ? "text-emerald-700" : "text-zinc-800")}>

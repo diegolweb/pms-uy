@@ -11,6 +11,7 @@ from kamra import api, ledger, link_watch, localization, payments, public_api, r
 from kamra.folio import open_folio, open_group_folio
 from kamra.reservation_state import expire_holds
 from kamra.tests.audit_fixtures import d, make_room
+from kamra.tests.test_bill_settlement import _corp
 from kamra.tests.test_public_booking_payment import PROP, WebDepositCase
 
 
@@ -55,6 +56,24 @@ class LinkCase(WebDepositCase):
 
 	def bells(self):
 		return frappe.db.count("Kamra Notification", {"reference_name": self.name, "subject": ("like", f"{self.name}:%")})
+
+
+class TestACompanyOnCreditTakesTheStay(LinkCase):  # HR-498
+	def company(self, *rules):
+		return api.change_stay_company(self.name, "UT his employer pays", company=_corp("UT Links Corp", 1, rules=rules))
+
+	def test_it_pays_all_of_it_the_link_is_annulled_and_the_booking_confirmed(self):
+		with patch("kamra.kamra.doctype.reservation.reservation.Reservation._notify_confirmed") as told:
+			out = self.company("Room")
+		self.assertEqual((self.field("status"), self.field("hold_expires_on")), ("Confirmed", None))
+		self.assertEqual(told.call_count, 1)
+		self.assertEqual((self.cancelled, self.link_state()), (["lh_1"], "Annulled"))
+		self.assertIn("annulled", out["link_notice"])
+
+	def test_one_that_leaves_the_guest_more_than_the_link_asks_changes_nothing(self):
+		out = self.company("Laundry")
+		self.assertEqual((self.field("status"), self.cancelled, self.link_state()), ("Pending Payment", [], "Open"))
+		self.assertIsNone(out["link_notice"])
 
 
 class TestAHoldWaitsForItsPayment(LinkCase):

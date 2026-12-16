@@ -24,6 +24,7 @@ import {
   today,
 } from "./banquet/shared"
 import { t as translate, useUILanguage } from "../lib/i18n"
+import { shownDate } from "../lib/shownDates"
 
 const REGISTERS = [
   ["functions", "Functions", "Everything booked in the period"],
@@ -147,7 +148,7 @@ export default function BanquetRegisters() {
         <div className="mb-3 hidden print:block">
           <h2 className="text-base font-semibold">{translate(data?.title)}</h2>
           <p className="text-xs text-zinc-500">
-            {from}{translate(" to ")}{to}
+            {shownDate(from)}{translate(" to ")}{shownDate(to)}
           </p>
         </div>
 
@@ -237,7 +238,7 @@ function FunctionList({
                 {r.name}
               </td>
               <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums">
-                {r.event_date}
+                {shownDate(r.event_date)}
               </td>
               <td className="py-1.5 pr-3">
                 <div className="font-medium">{r.customer_name}</div>
@@ -301,7 +302,7 @@ function CashBook({ data }: { data: BanquetRegister }) {
             {data.rows.map((r, i) => (
               <tr key={i} className="border-b border-zinc-100">
                 <td className="py-1.5 pr-3 whitespace-nowrap tabular-nums text-zinc-500">
-                  {r.receipt_date}
+                  {shownDate(r.receipt_date)}
                 </td>
                 <td className="py-1.5 pr-3">{r.customer_name}</td>
                 <td className="py-1.5 pr-3 text-zinc-500">{r.venue}</td>

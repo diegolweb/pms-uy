@@ -8,6 +8,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import { useAuth } from "../lib/auth"
 import { useT, t as translate } from "../lib/i18n"
 import { serverError } from "../lib/resource"
+import { shownStamp } from "../lib/shownDates"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 
@@ -177,7 +178,7 @@ export default function KitchenPrinters() {
         : { tone: "bg-amber-500", text: t("No kitchen screen is printing for it right now") }
     }
     return p.last_printed
-      ? { tone: "bg-emerald-500", text: t("Last printed {at}", { at: p.last_printed.slice(0, 16) }) }
+      ? { tone: "bg-emerald-500", text: t("Last printed {at}", { at: shownStamp(p.last_printed) }) }
       : { tone: "bg-zinc-300", text: t("Not used yet") }
   }
 

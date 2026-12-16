@@ -96,12 +96,16 @@ class PaidAtBookingTestCase(AuditTestCase):
 
 	def test_one_the_hotel_collects_shows_its_advance(self):
 		res = self.book("property", "credit_card", 10)
+		res.db_set("ota_collect", "Hotel", update_modified=False)  # Airbnb always collects its own
 		api.record_advance(res.name, 100, "Cash", reference="UT pagado al reservar")
 		self.assertEqual(self.shown(res.name), 100.0)
 		self.assertEqual(api.registration_card(res.name)["reservation"]["advance_paid"], 100.0)
 		# and one the platform collects but the hotel took money for: what the hotel took
 		ota = self.book("ota", "bank_transfer", 12)
+		# (taken while the hotel collected it: HR-496)
+		ota.db_set("ota_collect", "Hotel", update_modified=False)
 		api.record_advance(ota.name, 300, "Cash", reference="UT pagado al reservar")
+		frappe.db.set_value("Reservation", ota.name, "ota_collect", "OTA", update_modified=False)
 		self.assertEqual(self.shown(ota.name), 300.0)
 
 	def test_a_cancelled_one_shows_its_advance(self):

@@ -24,7 +24,9 @@ import {
   PAYMENT_METHODS,
   exportMovements,
   invoiceLive,
+  invoiceMissing,
   invoiceNumber,
+  invoiceParts,
   isCashAdmin,
   listMovements,
   receiptUrl,
@@ -174,12 +176,12 @@ function RowMenu(props: { row: Movement; onPick: (what: InvoiceMode | "form") =>
             onClick={() => setOpen(false)}>
             {t("Print the receipt")}
           </a>
-          {inv?.pdf_url && (
-            <a role="menuitem" className={item} href={inv.pdf_url} target="_blank" rel="noreferrer"
+          {invoiceParts(inv).map((p) => p.pdf_url && (
+            <a key={p.uy_cfe} role="menuitem" className={item} href={p.pdf_url} target="_blank" rel="noreferrer"
               onClick={() => setOpen(false)}>
-              {t("Print the invoice")}
+              {t("Print the invoice")}{inv?.parts ? ` ${invoiceNumber(p)}` : ""}
             </a>
-          )}
+          ))}
           {invoiceLive(inv) && (
             <button role="menuitem" className={item} onClick={() => { setOpen(false); props.onPick("credit") }}>
               {t("Generate credit note")}
@@ -390,8 +392,10 @@ export default function CajaMayor() {
                   <td className="px-2.5 py-2">
                     {/* the warning under the number, not beside it: the table fits at 1280 */}
                     <div className="flex flex-col items-start gap-1 whitespace-nowrap">
-                      {invoiceNumber(r.invoice) && <span>{invoiceNumber(r.invoice)}</span>}
-                      {r.invoice && !invoiceNumber(r.invoice) && <span className="text-zinc-500">{t("Invoice pending")}</span>}
+                      {invoiceParts(r.invoice).map((p) => invoiceNumber(p)
+                        ? <span key={p.uy_cfe}>{invoiceNumber(p)}</span>
+                        : !("missing" in p && p.missing) && <span key={p.uy_cfe} className="text-zinc-500">{t("Invoice pending")}</span>)}
+                      {invoiceMissing(r.invoice) && <span className="text-xs font-medium text-rose-700">{t("An invoice is missing")}</span>}
                       {r.invoice_mismatch && (
                         <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-800">
                           <TriangleAlert className="size-3" aria-hidden />{t("The invoice does not match")}

@@ -11,6 +11,7 @@ import { Button } from "./ui/button"
 import { cn } from "../lib/utils"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
+import { shownStamp } from "../lib/shownDates"
 
 const DEPARTMENTS = ["Housekeeping", "Front Desk", "F&B", "Concierge", "Transport", "Maintenance", "Security"]
 
@@ -98,7 +99,7 @@ export default function StayInstructions({
                 </p>
                 {r.status === "Done" && r.done_by && (
                   <p className="text-xs text-zinc-400">{translate("Done by ")}{r.done_by}
-                    {r.done_on ? ` · ${String(r.done_on).slice(0, 16)}` : ""}
+                    {r.done_on ? ` · ${shownStamp(r.done_on)}` : ""}
                   </p>
                 )}
               </div>

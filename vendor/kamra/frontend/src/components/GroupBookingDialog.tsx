@@ -12,6 +12,8 @@ import { serverError } from "../lib/resource"
 import { cur, fmtAmount } from "../lib/money"
 import { freeCounts, type RoomSales } from "../lib/roomsToSell"
 import { useT } from "../lib/i18n"
+import { stayDates } from "../lib/localDates"
+import { shownDate, shownDay } from "../lib/shownDates"
 import { Button } from "./ui/button"
 import PhoneInput from "./PhoneInput"
 
@@ -119,7 +121,7 @@ export default function GroupBookingDialog(props: {
   onClose: () => void
   onDone: (group?: string) => void
 }) {
-  const { t } = useT()
+  const { t, lang } = useT()
   const today = ymd(new Date())
   const [options, setOptions] = useState<BookingOptions | null>(null)
   const [step, setStep] = useState(1)
@@ -434,7 +436,7 @@ export default function GroupBookingDialog(props: {
               {result.held > 0 && (
                 <p className="text-zinc-600">
                   {t("{n} room(s) are held for the group until {date}. Name guests into them from the group's rooming list.", {
-                    n: String(result.held), date: result.cutoff_date,
+                    n: String(result.held), date: shownDate(result.cutoff_date),
                   })}
                 </p>
               )}
@@ -558,7 +560,7 @@ export default function GroupBookingDialog(props: {
                       <div className="flex flex-wrap gap-2 sm:col-span-4">
                         {nights.map((d) => (
                           <label key={d} className="block w-20">
-                            <span className="block text-[11px] text-zinc-500">{d.slice(5)}</span>
+                            <span className="block text-[11px] text-zinc-500">{shownDay(d)}</span>
                             <input type="number" min={0} className={`${inputCls} py-1`} value={b.nightly?.[d] ?? 0}
                               onChange={(e) => setBlock(i, { nightly: { ...b.nightly, [d]: Math.max(0, Number(e.target.value) || 0) } })} />
                           </label>
@@ -772,7 +774,7 @@ export default function GroupBookingDialog(props: {
               )}
               <div className="space-y-1 rounded-lg bg-zinc-50 px-4 py-3">
                 <div className="font-medium">{g.group_name} · {t(g.group_type)}</div>
-                <div className="text-zinc-500">{g.check_in_date} → {g.check_out_date}</div>
+                <div className="text-zinc-500">{stayDates(g.check_in_date, g.check_out_date, lang)}</div>
                 {Object.entries(blockedByType).map(([rt, n]) => {
                   const k = named.filter((s) => s.room_type === rt).length
                   return (

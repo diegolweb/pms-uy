@@ -12,6 +12,7 @@ import { call, getCurrentProperty, serverError } from "../lib/api"
 import { listResource } from "../lib/resource"
 import { useAuth } from "../lib/auth"
 import { useT } from "../lib/i18n"
+import { shownDate, shownDay } from "../lib/shownDates"
 
 const ADMIN = ["Hotel Admin", "System Manager", "Administrator"]
 
@@ -534,7 +535,7 @@ function Members({ customers, onError, onReceipt }: {
             <tbody>
               {ledger.entries.map((e) => (
                 <tr key={e.ref} className="border-t border-zinc-100">
-                  <td className="py-1.5">{e.at.slice(0, 10)}</td>
+                  <td className="py-1.5">{shownDate(e.at)}</td>
                   <td>
                     {t(e.kind)} · {e.detail}
                     {e.visits_left != null ? ` · ${t("{n} visits left", { n: e.visits_left })}` : ""}
@@ -616,13 +617,13 @@ function Report({ property, onError }: { property: string; onError: (e: string) 
               <p className="mb-1 text-xs uppercase text-zinc-400">{t("Ending in the next 7 days")}</p>
               <ul>
                 {data.memberships.expiring_soon.map((m) => (
-                  <li key={m.name}>{m.customer_name} · {m.plan_name} · {m.ends_on}</li>
+                  <li key={m.name}>{m.customer_name} · {m.plan_name} · {shownDate(m.ends_on)}</li>
                 ))}
               </ul>
             </div>
           )}
           <p className="text-xs text-zinc-400">
-            {t("Attendance by day")}: {Object.entries(data.attendance.by_day).map(([d, n]) => `${d.slice(5)} ${n}`).join(" · ") || "-"}
+            {t("Attendance by day")}: {Object.entries(data.attendance.by_day).map(([d, n]) => `${shownDay(d)} ${n}`).join(" · ") || "-"}
           </p>
         </>
       )}
@@ -654,7 +655,7 @@ function Receipt({ name, onClose }: { name: string; onClose: () => void }) {
     <div className="rounded-2xl border border-zinc-300 bg-white p-4 text-sm print:border-0">
       <div className="font-semibold">{r.property.property_name}</div>
       <div className="text-xs text-zinc-500">{[r.property.address, r.property.city].filter(Boolean).join(", ")}</div>
-      <div className="mt-2 flex justify-between"><span>{t("Receipt")} {r.number}</span><span>{r.date}</span></div>
+      <div className="mt-2 flex justify-between"><span>{t("Receipt")} {r.number}</span><span>{shownDate(r.date)}</span></div>
       <div className="mt-1">{r.who}</div>
       <div className="mt-1 flex justify-between"><span>{r.item}</span><b className="tabular-nums">{fmtMoney(r.amount)}</b></div>
       <div className="text-zinc-500">{t("Paid by {v0}", { v0: t(r.paid_by) })}</div>

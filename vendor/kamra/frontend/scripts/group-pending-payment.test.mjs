@@ -120,7 +120,7 @@ test("one room paid and two waiting for their payment: cancelling and moving say
   await button("Apply").click()
   assert.equal(asked.length, 2)
   assert.match(asked[0], /^Cancel 3 room\(s\)\?/)
-  assert.match(asked[1], /^Move 3 room\(s\) to 2031-03-12 → 2031-03-15\?/)
+  assert.match(asked[1], /^Move 3 room\(s\) to 12 .+ 2031 → 15 .+ 2031\?/)
   // only the paid one can be checked in
   assert.equal(await button("Check in (1)").isEnabled(), true)
   await close()

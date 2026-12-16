@@ -148,7 +148,7 @@ def collect_deposit(reservation: str, amount: float, *, mode: str = "Cash",
 	res = _reservation(reservation)
 	if res.status not in COLLECT_STATUSES:
 		frappe.throw(_("A security deposit can't be taken on a {0} booking.")
-		             .format(res.status))
+		             .format(_(res.status, context="reservation status").lower()))
 	amt = flt(amount)
 	if amt <= 0:
 		frappe.throw(_("Enter the deposit amount."))
@@ -216,8 +216,9 @@ def withhold_deposit(reservation: str, amount: float, reason: str,
 	if not (reason or "").strip():
 		frappe.throw(_("Withholding a deposit needs a reason."))
 	if amt > flt(dep.balance) + 0.009:
-		frappe.throw(_("Only {0:,.2f} of the deposit is still held.")
-		             .format(flt(dep.balance)))
+		from kamra.localization import money_text
+		frappe.throw(_("Only {0} of the deposit is still held.")
+		             .format(money_text(res.property, dep.balance)))
 	folio = _guest_folio(res)
 	if not folio or frappe.db.get_value("Folio", folio, "status") == "Closed":
 		frappe.throw(_("The guest folio is closed - withhold before closing it."))
@@ -300,8 +301,9 @@ def refund_deposit(reservation: str, amount: float | None = None,
 	if amt <= 0:
 		frappe.throw(_("Nothing is held to refund."))
 	if amt > bal + 0.009:
-		frappe.throw(_("Only {0:,.2f} of the deposit is still held.")
-		             .format(bal))
+		from kamra.localization import money_text
+		frappe.throw(_("Only {0} of the deposit is still held.")
+		             .format(money_text(res.property, bal)))
 	folio = _guest_folio(res)
 	if not folio:
 		frappe.throw(_("No guest folio for this stay."))
@@ -310,10 +312,11 @@ def refund_deposit(reservation: str, amount: float | None = None,
 	# that went back through the folio's own refund form going back twice)
 	credit = -flt(frappe.db.get_value("Folio", folio, "balance"))
 	if amt > credit + 0.009:
+		from kamra.localization import money_text
 		frappe.throw(_(
-			"The guest folio only has {0:,.2f} in credit. Settle the bill "
+			"The guest folio only has {0} in credit. Settle the bill "
 			"or withhold against it before refunding the deposit.")
-			.format(max(credit, 0)))
+			.format(money_text(res.property, max(credit, 0))))
 	mode = mode or _last_mode(folio) or "Cash"
 	from kamra.localization import pack_for, payment_modes
 	modes = payment_modes(pack_for(res.property))

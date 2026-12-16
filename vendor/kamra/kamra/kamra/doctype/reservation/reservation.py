@@ -215,6 +215,19 @@ def rooms_out_of_sale(room_type: str, dates: list[str]) -> dict[str, int]:
 	        for d in dates}
 
 
+_DELETING = "kamra_deleting_reservation"
+
+
+def delete_for_good(name: str) -> None:
+	"""Delete a booking past Reservation.on_trash: for api.delete_reservation once
+	its rules hold, and the night audit's purge of stale waitlist entries."""
+	frappe.flags[_DELETING] = name
+	try:
+		frappe.delete_doc("Reservation", name, ignore_permissions=True, force=True)
+	finally:
+		frappe.flags[_DELETING] = None
+
+
 class Reservation(Document):
 	def autoname(self):
 		# RES-<year>-00001, the year being the property's financial year, so
@@ -362,22 +375,25 @@ class Reservation(Document):
 			rooms = total - out.get(d, 0)
 			limit = int(rooms * (1 + pct / 100))
 			if cnt + hold + 1 > limit:
+				from kamra.localization import percent_text
+				from kamra.notifications import room_type_name
+				name, day = room_type_name(self.room_type), formatdate(d, "dd/MM/yyyy")
 				if hold:
 					frappe.throw(
 						_("{0} is sold out for {1}: {2} of {3} rooms sold and "
 						  "{4} held for group blocks until their cutoff.").format(
-							self.room_type, d, cnt, rooms, hold),
+							name, day, cnt, rooms, hold),
 						title=_("Held for a group"), exc=InventoryRefused)
 				if out.get(d):
 					frappe.throw(
 						_("{0} is sold out for {1}: {2} of {3} sellable rooms sold "
 						  "({4} out of order or blocked).").format(
-							self.room_type, d, cnt, rooms, out[d]),
+							name, day, cnt, rooms, out[d]),
 						title=_("Overbooking limit"), exc=InventoryRefused)
 				frappe.throw(
 					_("{0} is sold out for {1}: {2} of {3} rooms sold and "
 					  "the overbooking allowance ({4}%) is used up.").format(
-						self.room_type, d, cnt, rooms, pct),
+						name, day, cnt, rooms, percent_text(pct)),
 					title=_("Overbooking limit"), exc=InventoryRefused)
 
 	def _nights_held_before(self) -> set[str]:
@@ -404,6 +420,17 @@ class Reservation(Document):
 			return True
 		return (str(old.check_in_date), str(old.check_out_date), old.room_type) \
 			!= (str(self.check_in_date), str(self.check_out_date), self.room_type)
+
+	def on_trash(self):
+		"""A booking goes only by «Delete reservation» (api.delete_reservation), which
+		checks that nothing hangs from it and takes its empty bill and dead links
+		with it (D-HR-159), or by the night audit's purge of stale waitlist entries
+		(delete_for_good): not by the Desk nor Frappe's own API, whatever the role's
+		delete right. Administrator still can."""
+		if frappe.session.user == "Administrator" or frappe.flags.get(_DELETING) == self.name:
+			return
+		frappe.throw(_("A booking is deleted with Delete reservation, on the booking: it checks first that "
+		               "nothing hangs from it."), frappe.PermissionError)
 
 	def validate(self):
 		# Before any other inventory lock, so villa vs room and category
@@ -1604,6 +1631,7 @@ class Reservation(Document):
 			# help the user by naming the rooms they CAN move to: rooms of the
 			# reservation's own type that are free for these dates
 			from kamra.api import _available_rooms_raw
+			from kamra.notifications import room_no, room_type_name
 			free = [
 				r.room_number for r in _available_rooms_raw(
 					self.property, self.room_type,
@@ -1612,13 +1640,13 @@ class Reservation(Document):
 			]
 			if free:
 				hint = " " + _("Free {0} rooms for these dates: {1}.").format(
-					self.room_type, ", ".join(free))
+					room_type_name(self.room_type), ", ".join(free))
 			else:
 				hint = " " + _("No {0} rooms are free for these dates.").format(
-					self.room_type)
+					room_type_name(self.room_type))
 			frappe.throw(
 				_("Room {0} belongs to {1}, not {2}.").format(
-					self.room, room_type, self.room_type
+					room_no(self.room), room_type_name(room_type), room_type_name(self.room_type)
 				) + hint
 			)
 
@@ -1826,6 +1854,8 @@ class Reservation(Document):
 		if previous and flt(previous.amount_after_tax) != flt(self.amount_after_tax):
 			from kamra.folio import restate_stay_folios
 			restate_stay_folios(self.name)
+			from kamra.over_paid import on_reservation_saved
+			on_reservation_saved(self, previous)
 		old_status = previous.status if previous else None
 		if self.status == old_status:
 			return
