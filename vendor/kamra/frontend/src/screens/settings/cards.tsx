@@ -15,7 +15,7 @@ import { probeSocket } from "../../lib/realtime"
 import { Button } from "../../components/ui/button"
 import ImageField from "../../components/ImageField"
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card"
-import { cur, moneyLocale, useLocale } from "../../lib/money"
+import { cur, moneyLocale, useLocale, withCur } from "../../lib/money"
 import { shownDate, shownStamp } from "../../lib/shownDates"
 
 
@@ -1132,8 +1132,8 @@ export function LaundryRatesCard({ property }: { property: string }) {
                 <tr key={r.name} className="border-t border-zinc-100">
                   <td className="py-1.5 font-medium">{r.item_name}</td>
                   <td className="text-zinc-500">{translateUI(r.service_type)}</td>
-                  <td className="text-right tabular-nums">{cur()}{r.rate.toLocaleString(moneyLocale())}</td>
-                  <td className="text-right tabular-nums text-zinc-500">{cur()}{r.express_rate.toLocaleString(moneyLocale())}</td>
+                  <td className="text-right tabular-nums">{withCur(r.rate.toLocaleString(moneyLocale()))}</td>
+                  <td className="text-right tabular-nums text-zinc-500">{withCur(r.express_rate.toLocaleString(moneyLocale()))}</td>
                   <td className="text-right">
                     <button className="text-xs font-medium text-brand-700 hover:underline"
                       onClick={() => setForm({ name: r.name, item: r.item_name, service: r.service_type, rate: String(r.rate), express: "" })}>{translateUI("Edit")}</button>
@@ -1272,7 +1272,7 @@ export function HurdleRatesCard({ property }: { property: string }) {
                   <td className="py-1.5 font-medium">{t.occupancy_from}%</td>
                   <td className="text-zinc-600">{t.room_type ? (t.room_type_name || t.room_type) : <span className="text-zinc-400">{translateUI("All")}</span>}</td>
                   <td className="text-right tabular-nums">{t.premium_pct ? `+${t.premium_pct}%` : "-"}</td>
-                  <td className="text-right tabular-nums">{t.min_rate ? `${cur()}${t.min_rate.toLocaleString(moneyLocale())}` : "-"}</td>
+                  <td className="text-right tabular-nums">{t.min_rate ? withCur(t.min_rate.toLocaleString(moneyLocale())) : "-"}</td>
                   <td className="text-right">
                     <button className="text-xs font-medium text-brand-700 hover:underline"
                       onClick={() => setForm({ name: t.name, from: String(t.occupancy_from), premium: String(t.premium_pct || ""), min: String(t.min_rate || ""), room_type: t.room_type || "" })}>{translateUI("Edit")}</button>

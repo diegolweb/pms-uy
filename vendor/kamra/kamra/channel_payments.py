@@ -56,6 +56,31 @@ _CENT = 0.005
 # channels that always collect the guest's money themselves, whatever the
 # revision says (D-S4-4: Airbnb pays the hotel out; Channex sends "AirBNB")
 PLATFORM_ALWAYS = ("Airbnb",)
+# channels that collect it unless the revision says `property`: one that says
+# nothing was paid there, so the guest is never asked to pay again
+PLATFORM_UNLESS_SAID = ("Despegar",)
+# channels whose virtual card brings the price less their commission: the
+# commission goes on the bill as paid by the platform (_card_fee)
+NET_CARD = ("Despegar",)
+# a card charged within this part of the price of what was expected is charged
+# whole: the commission takes the difference
+NET_CARD_BAND = 0.05
+
+
+def platform_keeps(res) -> bool:
+	"""Whether the guest pays the hotel and the platform had already charged them its
+	commission: what it sent is the price without it (channel_manager._at_sale_price).
+	`res`, a booking or a row with its ota_collect, channel and ota_sent."""
+	if res.get("ota_collect") != HOTEL or not _nets_commission(res):
+		return False
+	from kamra.channel_manager import sent_by_platform
+	return flt(sent_by_platform(res).get("net")) > 0
+
+
+def paid_there(res) -> bool:
+	"""Whether the guest paid the platform the nights, whole or in part
+	(platform_keeps): no company nor group pays them then. `res` as there."""
+	return res.get("ota_collect") in PAID_TO_PLATFORM or platform_keeps(res)
 
 
 def collector_of(payment_collect: str | None, payment_type: str | None,
@@ -63,12 +88,17 @@ def collector_of(payment_collect: str | None, payment_type: str | None,
 	"""R1: `ota` + `bank_transfer` -> the platform collects and pays the hotel;
 	`ota` with a card (or none) -> the hotel charges the platform's virtual
 	card; `property` or nothing -> the hotel collects from the guest. Airbnb
-	always collects itself (D-S4-4)."""
+	always collects itself (D-S4-4). Despegar collects unless the revision says
+	`property`: anything else, or nothing, reads as `ota`."""
+	collect = (payment_collect or "").strip().lower()
 	if channel:
 		from kamra.channel_manager import canonical_channel
-		if canonical_channel(channel) in PLATFORM_ALWAYS:
+		site = canonical_channel(channel)
+		if site in PLATFORM_ALWAYS:
 			return PLATFORM
-	if (payment_collect or "").strip().lower() == "ota":
+		if site in PLATFORM_UNLESS_SAID and collect != "property":
+			collect = "ota"
+	if collect == "ota":
 		if (payment_type or "").strip().lower() == "bank_transfer":
 			return PLATFORM
 		return VIRTUAL_CARD
@@ -282,9 +312,26 @@ def card_due(reservation: str) -> float:
 	paid here is theirs, not the card's: when they paid their own part, or more
 	(a night the hotel added and they did not use), the card is still charged
 	the whole of its part, which may be more than the stay owes, and what the
-	guest paid over then goes back to them."""
+	guest paid over then goes back to them. With a card that comes without the
+	commission (NET_CARD), what went back to it for an allowance is not asked
+	of it again."""
 	res = frappe.get_doc("Reservation", reservation)
-	return max(0.0, round(_card_holds(res) - _card_charged(res), 2))
+	pays = _guest_payments(res)
+	charged = _card_net(res, pays)
+	left = max(0.0, round(_card_holds(res) - charged, 2))
+	if left > _CENT and _nets_commission(res):
+		back = sum(p.card for p in paid_by_the_guest(res, pays)) - charged
+		left = max(0.0, round(left - min(back, _allowances(res)), 2))
+	return left
+
+
+def _allowances(res) -> float:
+	"""What the hotel took off the guest's bills of a stay."""
+	from kamra.folio import NOT_VOIDED
+	return -flt(frappe.db.sql(
+		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+		   WHERE f.reservation = %s AND f.folio_type = 'Guest' AND fc.charge_type = 'Allowance'
+		     AND """ + NOT_VOIDED, res.name)[0][0])
 
 
 def card_pending(name: str, status: str | None, collector: str | None, money: dict) -> float:
@@ -300,11 +347,15 @@ def card_pending(name: str, status: str | None, collector: str | None, money: di
 def _card_charged(res) -> float:
 	"""What was charged to the platform's virtual card for a stay, less what
 	went back to it (_card_net over every guest bill of the stay)."""
+	return _card_net(res, _guest_payments(res))
+
+
+def _guest_payments(res) -> list:
+	"""The payments on every guest bill of a stay, in the order they were taken."""
 	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest"}, pluck="name")
-	pays = frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": ("in", folios or [""])},
+	return frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": ("in", folios or [""])},
 	                      fields=["name", "mode", "amount", "payment_kind", "idempotency_key", "refund_of"],
 	                      order_by="creation asc, idx asc")
-	return _card_net(res, pays)
 
 
 def _card_net(res, payments) -> float:
@@ -341,6 +392,10 @@ def collection(res, money: dict) -> dict | None:
 	if (card := card_pending(res.get("name"), status, collector, money)) > _CENT:
 		due = max(due, card)  # the card first: what the guest paid over goes back after
 	ended = status in ENDED
+	doc = frappe.get_doc("Reservation", res.get("name")) if collector == VIRTUAL_CARD or platform_keeps(res) else None
+	fee = _card_fee(doc) if doc else 0.0
+	if ended and fee and collector == VIRTUAL_CARD and due > _CENT:
+		due = min(due, card_due(res.get("name")) or due)  # the rest is the platform's commission
 	if not collector and not _owes_refund(status, None, due, money):
 		return None
 	if status == "Requested" and due > _CENT:
@@ -357,7 +412,7 @@ def collection(res, money: dict) -> dict | None:
 	else:
 		state = "collected"
 	if state == "to_collect" and collector == VIRTUAL_CARD and not card_due(res.get("name")):
-		collector = HOTEL  # the card was charged: what is left is the guest's own
+		collector, fee = HOTEL, 0.0  # the card was charged: what is left is the guest's own
 	return {
 		"collector": collector or HOTEL,
 		"channel": res.get("channel"),
@@ -366,6 +421,10 @@ def collection(res, money: dict) -> dict | None:
 		"state": state,
 		"due": max(due, 0.0) if refund and not ended else due,
 		"refund": refund,
+		# what the platform kept of the price (_card_fee)
+		"card_fee": fee,
+		# and what the card, or the guest at the hotel, pays without it
+		"card_holds": _card_holds(doc) if fee else 0.0,
 	}
 
 
@@ -438,7 +497,90 @@ def _platform_total_sold(res) -> float | None:
 	return None
 
 
+def _nets_commission(res) -> bool:
+	"""Whether the platform's card for this booking brings the price less the
+	commission (NET_CARD)."""
+	from kamra.channel_manager import canonical_channel
+	return canonical_channel(res.get("channel")) in NET_CARD
+
+
+def _card_fee(res) -> float:
+	"""The commission the platform kept before it sent the card (NET_CARD): the
+	booking's own, in proportion to what the card pays for (_card_pays). When
+	what was charged to the card is that within NET_CARD_BAND of the price, the
+	card is charged whole and the commission is the rest (_card_whole). When the
+	guest pays the hotel and paid the platform its commission (platform_keeps),
+	that one, and its part of the fee once the stay ended. 0 for any other
+	booking, or with no commission on it."""
+	if platform_keeps(res):
+		price = _card_gross(res)
+		if price <= _CENT:
+			return 0.0
+		part = _card_pays(res) / price if res.status in ENDED else 1.0
+		return round(max(0.0, min(flt(res.commission_amount), price)) * part, 2)
+	if res.get("ota_collect") != VIRTUAL_CARD or not _nets_commission(res):
+		return 0.0
+	gross = _card_pays(res)
+	if gross <= _CENT or flt(res.get("commission_amount")) <= _CENT:
+		return 0.0
+	# sold in another currency: the commission is of all the card pays for
+	sold = _platform_total_sold(res) or _card_gross(res)
+	fee = round(min(gross, gross * flt(res.commission_amount) / sold), 2)
+	whole = _card_whole(res, round(gross - fee, 2), round(gross * NET_CARD_BAND, 2) + _CENT)
+	return fee if whole is None else max(0.0, round(gross - whole, 2))
+
+
+def kept_off_the_bill(res) -> float:
+	"""What the guest of a booking paid the platform (platform_keeps) that its bill
+	does not say yet: the line of it comes with the check-in, or with the fee of a
+	stay that ended (adjust_platform_payment). 0 for any other booking."""
+	if not platform_keeps(res) or platform_payment_lines(res.name):
+		return 0.0
+	return _card_fee(res)
+
+
+def _card_whole(res, expected: float, band: float) -> float | None:
+	"""What the card had brought when it was charged whole: the first charge
+	that left it within `band` of `expected`, or the next ones while they leave
+	it nearer. None while it was not. What comes after does not move it: money
+	given back to the card is not more commission, nor is an extra paid with it
+	less. One given back whole and charged again starts over."""
+	pays = _guest_payments(res)
+	cards, left, whole, back = set(), 0.0, None, False
+	for p, part in zip(pays, paid_by_the_guest(res, pays), strict=True):
+		if part.card > 0:
+			if left <= _CENT:
+				whole, back = None, False
+			cards.add(p.name)
+			left = round(left + part.card, 2)
+			off = abs(expected - left)
+			if off <= band and (whole is None or (not back and off < abs(expected - whole))):
+				whole = left
+		elif flt(p.amount) < 0 and p.refund_of in cards:
+			left, back = round(left + flt(p.amount), 2), True
+	return whole
+
+
+def _card_pays(res) -> float:
+	"""_card_gross. Where the card comes without the commission, for a booking
+	that ended: no more than what is charged for not coming."""
+	gross = _card_gross(res)
+	if res.status not in ENDED or not _nets_commission(res):
+		return gross
+	from kamra.folio import NOT_VOIDED
+	return min(gross, round(flt(frappe.db.sql(
+		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+		   WHERE f.reservation = %s AND f.folio_type = 'Guest' AND fc.charge_type != 'Allowance'
+		     AND """ + NOT_VOIDED, res.name)[0][0]), 2))
+
+
 def _card_holds(res) -> float:
+	"""What the platform's virtual card brings: what it pays for (_card_pays)
+	less the commission the platform kept (_card_fee)."""
+	return round(_card_pays(res) - _card_fee(res), 2)
+
+
+def _card_gross(res) -> float:
 	"""What the platform's virtual card pays for: what the platform took
 	(_platform_took) and, for a guest who left before the nights it sold were
 	over, the early departure charge that stands for them
@@ -560,7 +702,7 @@ def paid_by_the_guest(res, payments) -> list:
 	(is_virtual_card_payment): check-out's collect line, or a payment the desk
 	recorded as charged to the virtual card (the bill, the booking's deposit,
 	the room's panel). Any other, by whatever mode, is the guest's."""
-	holds = _card_holds(res) if res.get("ota_collect") == VIRTUAL_CARD else 0.0
+	holds = _card_gross(res) if res.get("ota_collect") == VIRTUAL_CARD else 0.0
 	out = []
 	for p in payments:
 		card = flt(p.amount) if holds and is_virtual_card_payment(p) and flt(p.amount) > 0 else 0.0
@@ -588,7 +730,10 @@ def _platform_line(res) -> float:
 	"""What the OTA Prepaid line holds: what the platform took less the advance
 	the guest paid here for the same money. What they owe the hotel and not the
 	platform (the tax their document added, the extras on the bill) is paid by
-	that advance first."""
+	that advance first. With any other collector, the commission the platform kept
+	(_card_fee), if it did."""
+	if res.get("ota_collect") != PLATFORM:
+		return _card_fee(res)
 	return round(_platform_took(res) - max(0.0, flt(res.advance_paid) - _owed_here(res)), 2)
 
 
@@ -614,8 +759,10 @@ def _paid_here(res) -> float:
 
 
 def over_paid_here(res) -> float:
-	"""What the hotel took for the same nights the platform collects (HR-496)."""
-	return max(0.0, round(_paid_here(res) - _owed_here(res), 2))
+	"""What the hotel took for the same nights the platform collects (HR-496),
+	without what it charged to the platform's virtual card."""
+	card = _card_charged(res) if res.get("ota_collect") == VIRTUAL_CARD else 0.0
+	return max(0.0, round(_paid_here(res) - card - _owed_here(res), 2))
 
 
 def left_to_take_here(res) -> float:
@@ -656,7 +803,8 @@ def refuse_platform_money(reservation: str, amount: float, currency: str | None 
 def post_platform_payment(res) -> str | None:
 	"""R5: at check-in of a booking the platform collected, the room money
 	it took goes on the guest folio as an OTA Prepaid payment (_platform_took
-	less any advance), once - a repeated or redone check-in finds it by its
+	less any advance; when the hotel collects, the commission it kept, _card_fee),
+	once - a repeated or redone check-in finds it by its
 	idempotency key. Returns the payment line, or None when there is
 	nothing to post.
 
@@ -667,7 +815,7 @@ def post_platform_payment(res) -> str | None:
 	the Night Auditor has and add_folio_payment's Folio bill is not). The
 	Guest ledger still gets its credit, so the folio and its ledger agree.
 	Not whitelisted: check_in and the kamra_uy patch call it."""
-	if res.get("ota_collect") != PLATFORM:
+	if not paid_there(res):
 		return None
 	amount = _platform_line(res)
 	if amount <= _CENT:
@@ -838,28 +986,56 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 	the target would pay it twice. An advance alone (one that covered the
 	whole stay at check-in) is already out of the target: it adjusts.
 
-	Not whitelisted: only the channel's modify calls it. No try/except
-	around the ledger: if it fails the revision fails, and the channel
-	retries it (it is not acked)."""
-	if res.get("ota_collect") != PLATFORM or res.status != "Checked In":
+	A card that comes without the commission (NET_CARD) has that commission as
+	its line, with the guest in house or, once the card is charged, on the fee
+	of a stay that ended: never more than the fee leaves to pay. When the guest
+	paid that commission to the platform (platform_keeps) there is no card to wait
+	for, and what they paid the hotel over the rest is theirs to get back.
+
+	Not whitelisted: the channel's modify and what moves the card's money call
+	it (follow_card). No try/except around the ledger: if it fails the
+	revision fails, and the channel retries it (it is not acked)."""
+	net, keeps = _nets_commission(res), platform_keeps(res)
+	ended = res.status in ENDED
+	if ended:
+		if not net or not (keeps or res.get("ota_collect") == VIRTUAL_CARD):
+			return 0.0
+	elif res.status != "Checked In" or not (net or res.get("ota_collect") == PLATFORM):
 		return 0.0
+	lines = platform_payment_lines(res.name)
+	if ended and not keeps and not lines and _card_charged(res) <= _CENT:
+		return 0.0  # the platform paid nothing of it yet
 	target = _platform_line(res)
+	if keeps and not lines and target <= _CENT:
+		return 0.0  # no bill is opened for nothing
 	from kamra.folio import _recalculate, open_folio
 	folio = open_folio(res)
-	_lock_folios([folio, *(r.parent for r in platform_payment_lines(res.name))])
+	if net and frappe.db.get_value("Folio", folio, "status") != "Open":
+		# settled in part: an issued bill is not touched, the one still open is
+		folio = frappe.db.get_value("Folio", {"reservation": res.name, "folio_type": "Guest", "status": "Open"})
+		if not folio:
+			return 0.0
+	_lock_folios([folio, *(r.parent for r in lines)])
 	lines = platform_payment_lines(res.name)  # read again under the lock
-	if not lines and _hand_payments(res) > _CENT:
+	if ended and not keeps:
+		left = flt(frappe.db.get_value("Folio", folio, "balance")) + sum(
+			flt(r.amount) for r in lines if r.parent == folio)
+		target = min(target, max(0.0, round(left, 2))) if _card_charged(res) > _CENT else 0.0
+	if res.ota_collect == PLATFORM and (not lines or (net and _charged_to_a_card(res))) \
+			and _hand_payments(res) > _CENT:
 		# no platform line and money on the bill beyond the advance (the kamra_uy
 		# patch skips a stay whose folio had a payment the desk took by hand):
 		# posting the target would pay it twice, so nothing is adjusted - the
 		# desk reviews it. An advance alone is already out of the target.
 		frappe.log_error(title="platform payment not adjusted",
-		                 message=f"{res.name}: no platform line on its folios")
+		                 message=f"{res.name}: " + ("its virtual card was already charged" if lines
+		                                            else "no platform line on its folios"))
 		return 0.0
 	diff = round(target - sum(flt(r.amount) for r in lines), 2)
 	if abs(diff) <= _CENT:
 		return 0.0
 	channel = res.get("channel") or "OTA"
+	why = "stay changed" if revision or res.ota_collect != VIRTUAL_CARD else "virtual card"
 	if diff > 0:
 		key = f"{platform_payment_key(res.name)}:{revision or frappe.generate_hash(length=10)}"
 		from kamra.api import _paid_with_key
@@ -898,7 +1074,7 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 			_recalculate(doc)
 			doc.save(ignore_permissions=True)
 		for doc, row_name, cut in cuts:
-			_offset_guest_credit(doc, row_name, cut, f"VOID: OTA Prepaid - stay changed by {channel}")
+			_offset_guest_credit(doc, row_name, cut, f"VOID: OTA Prepaid - {why} {'by' if why == 'stay changed' else 'of'} {channel}")
 		if left > _CENT:
 			# what is left sits on a closed folio: an issued bill is not touched
 			from kamra.privacy import guest_traceback
@@ -909,9 +1085,27 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 	log_action("payment_received" if diff > 0 else "payment_reversed", "Folio", folio,
 	           res.property,
 	           rationale=f"{money_text(res.property, abs(diff))} "
-	                     f"{'more' if diff > 0 else 'less'} paid by {channel} (OTA): stay changed",
+	                     f"{'more' if diff > 0 else 'less'} paid by {channel} (OTA): {why}",
 	           agent_name="Channel", channel="API")
 	return diff
+
+
+def follow_card(reservation: str) -> float:
+	"""After money moved on the virtual card of a booking whose platform keeps
+	its commission (NET_CARD), on the fee it pays, or the hotel changed the dates
+	of one, that commission on the bill follows (adjust_platform_payment). Nothing
+	for any other booking."""
+	row = frappe.db.get_value("Reservation", reservation, ["channel", "ota_collect", "ota_sent"], as_dict=True)
+	if not row or not (platform_keeps(row) or (row.ota_collect == VIRTUAL_CARD and _nets_commission(row))):
+		return 0.0
+	return adjust_platform_payment(frappe.get_doc("Reservation", reservation), None)
+
+
+def _charged_to_a_card(res) -> bool:
+	"""Whether a payment on the booking's bills carries the virtual card's mark."""
+	folios = frappe.get_all("Folio", filters={"reservation": res.name}, pluck="name")
+	return any(is_virtual_card_payment(p) for p in frappe.get_all("Folio Payment", filters={
+		"parent": ("in", folios or [""]), "parenttype": "Folio", "amount": (">", 0)}, fields=["idempotency_key"]))
 
 
 def _hand_payments(res) -> float:
@@ -996,7 +1190,8 @@ def to_collect(property: str) -> dict:
 	today = _local_today(property)
 	# The candidates, filtered and ordered in SQL so the cap never drops an
 	# owed one behind settled history: a stay before arrival owing on the
-	# booking total or paid over it (what _stay_balances counts), one in house, or
+	# booking total or paid over it (what _stay_balances counts; one that paid just
+	# that and its platform's commission too is over: platform_keeps), one in house, or
 	# an ended one whose guest folio is not at zero; of those the hotel does not
 	# collect for a platform, only the ones paid over (and not given back as a
 	# voucher, api._do_cancel). _stay_balances then decides.
@@ -1013,7 +1208,8 @@ def to_collect(property: str) -> dict:
 		           AND ((r.status IN %(open)s
 		                 AND (ABS(COALESCE(r.amount_after_tax, 0)
 		                          - COALESCE(f.paid, r.advance_paid, 0)) > %(cent)s
-		                      OR f.charged > %(cent)s))
+		                      OR f.charged > %(cent)s
+		                      OR (r.ota_collect = %(hotel)s AND r.ota_sent LIKE '%%"net"%%')))
 		             OR r.status = 'Checked In'
 		             OR (r.status IN %(ended)s AND f.due IS NOT NULL AND ABS(f.due) > %(cent)s)))
 		       OR (IFNULL(r.ota_collect, '') NOT IN %(platforms)s
@@ -1028,7 +1224,8 @@ def to_collect(property: str) -> dict:
 		            r.check_in_date, r.name
 		   LIMIT %(cap)s""",
 		{"p": property, "who": HOTEL_COLLECTS, "platforms": COLLECTORS, "open": OPEN, "ended": ENDED,
-		 "here": (*OPEN, "Checked In"), "cent": _CENT, "today": today, "cap": LIST_CAP}, as_dict=True)
+		 "here": (*OPEN, "Checked In"), "cent": _CENT, "today": today, "cap": LIST_CAP,
+		 "hotel": HOTEL}, as_dict=True)
 	groups = _in_credit_in_groups(property)
 	rows += frappe.get_all("Reservation", filters={
 		"name": ("in", [n for n in groups if n not in {r.name for r in rows}] or [""])}, fields=[

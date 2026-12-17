@@ -2345,6 +2345,10 @@ export interface PlatformCollection {
   state: "ota_paid" | "to_collect" | "collected" | "refund_due" | "settled"
   due: number
   refund: number
+  /** the commission the platform kept of the price, whoever pays the rest: its virtual card or, at the hotel, the guest (0: none) */
+  card_fee?: number
+  /** what the card brings, or the guest pays the hotel, without it */
+  card_holds?: number
 }
 
 export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming"

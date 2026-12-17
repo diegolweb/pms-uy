@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 import frappe
 from frappe.utils import date_diff, get_datetime, get_system_timezone, get_url, now_datetime, nowdate
 
+from kamra.lost_race import no_way_back
 from kamra_uy.core.client import DEFAULT_TIMEOUT, CoreClient, CoreError, core_base_url
 from kamra_uy.payments import estado, texts
 from kamra_uy.pure.core_signature import verify
@@ -49,6 +50,7 @@ def _client(settings, timeout: float = DEFAULT_TIMEOUT) -> CoreClient:
 	key = settings.get_password("key_secret", raise_exception=False)
 	if not settings.get("key_id") or not key:
 		raise CoreError(None, "not_configured", texts.SETTINGS_INCOMPLETE)
+	no_way_back()  # lo que se le pida a core ya no se deshace: esa petición no se repite sola (HR-502)
 	return CoreClient(core_base_url(), key, timeout=timeout)
 
 

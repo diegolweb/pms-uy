@@ -114,6 +114,8 @@ def send(res) -> bool:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		confirmation.avisa_correo_no_valido(res)
 		return False
+	except frappe.QueryDeadlockError:
+		raise  # la base ya deshizo la transacción entera, y la cancelación con ella
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		frappe.log_error(title=LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
@@ -204,6 +206,8 @@ def send_to_the_hotel(res) -> bool:
 		frappe.logger("kamra_uy").warning(f"copia al hotel de la cancelación sin enviar: la Property no tiene correo "
 		                                  f"({res.name})")
 		return False
+	except frappe.QueryDeadlockError:
+		raise  # la base ya deshizo la transacción entera, y la cancelación con ella
 	except Exception as e:
 		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)

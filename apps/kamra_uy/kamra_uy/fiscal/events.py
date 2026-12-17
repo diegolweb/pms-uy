@@ -25,6 +25,8 @@ def _safe(title: str, fn, *args):
 	frappe.db.savepoint(sp)
 	try:
 		return fn(*args)
+	except frappe.QueryDeadlockError:
+		raise  # la base ya deshizo la transacción entera, y lo que se guardaba con ella
 	except Exception:
 		frappe.db.rollback(save_point=sp)
 		frappe.log_error(title=f"kamra_uy fiscal: {title}")

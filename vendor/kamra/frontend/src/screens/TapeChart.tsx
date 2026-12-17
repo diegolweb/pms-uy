@@ -13,7 +13,7 @@ import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
 import { cn } from "../lib/utils"
 import { dayOf, hotelToday, isUnpaid, noteHotelDay, parseDate, shiftDate } from "../lib/stay"
-import { cur, fmtMoney, moneyLocale } from "../lib/money"
+import { fmtMoney, moneyLocale, withCur } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { listDate, stayDates } from "../lib/localDates"
 import { shownDate } from "../lib/shownDates"
@@ -552,7 +552,7 @@ export default function TapeChart() {
                   t("{sold}/{capacity} sold ({occupancy}%)", { sold: p.sold, capacity: p.capacity, occupancy: p.occupancy }),
                   p.limit > p.capacity ? t("can sell to {limit} (overbooking)", { limit: p.limit }) : null,
                   p.premium_pct ? t("demand premium +{premium}%", { premium: p.premium_pct }) : null,
-                  p.min_rate ? t("hurdle {amount}", { amount: `${cur()}${p.min_rate.toLocaleString(moneyLocale())}` }) : null,
+                  p.min_rate ? t("hurdle {amount}", { amount: withCur(p.min_rate.toLocaleString(moneyLocale())) }) : null,
                 ].filter(Boolean).join(" · ")}
                 className={cn("shrink-0 border-l border-zinc-100 px-1 py-1 text-center tabular-nums",
                   p.overbooked ? "bg-rose-50 font-bold text-rose-600"

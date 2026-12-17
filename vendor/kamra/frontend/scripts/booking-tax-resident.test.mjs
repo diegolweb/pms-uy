@@ -150,7 +150,7 @@ class Server {
       case "kamra.api.guest_search":
         return reply(this.hits.filter((h) => h.full_name.startsWith(sent().q ?? sent().query ?? "")))
       case "kamra.api.get_quote":
-        return reply(quote(sent(), this.priced))
+        return reply(quote(sent(), typeof this.priced === "function" ? this.priced(sent()) : this.priced))
       case "kamra.api.available_rooms":
         return reply([{ name: "R-101", room_number: "101", housekeeping_status: "Clean" }])
       case WALK_IN:
@@ -403,6 +403,63 @@ describe("The guest's document goes from the quote to the booking", () => {
       assert.doesNotMatch(JSON.stringify(sent), /pets|over_capacity/)
     })
   }
+
+  // nor a voucher, the levy exemption and the add-ons: the total is what the rooms are saved at (HR-506)
+  test("a second room: the voucher, the levy exemption and the add-ons leave the total and come back without it", async () => {
+    const page = await opened({
+      asks: false,
+      experiences: [{ name: "EXP-1", experience_name: "Sunset walk", category: null, price: 10, gst_rate: 0,
+        duration: null, description: null, image_url: null }],
+      options: { can_set_rate: true, property: { ...OPTIONS.property, has_levy: 1, room_levy_label: "City tax" } },
+    })
+    // 1,120 a room; 10% less with the voucher and 50 less without the levy
+    page.server.priced = (asked) => {
+      const off = (asked.voucher_code ? 112 : 0) + (asked.levy_exempt ? 50 : 0)
+      return { nights: 7, rate: 160, own: { discount: off, amount_after_tax: 1120 - off } }
+    }
+    const total = (text) => page.waitForFunction((want) =>
+      document.querySelector("aside .text-3xl")?.textContent.includes(want), text)
+    const voucher = page.getByPlaceholder("Optional code")
+    const exempt = page.getByLabel("Exempt this stay from the City tax")
+    await voucher.fill("offer10")
+    await exempt.check()
+    await page.getByRole("button", { name: "Company, add-ons & arrival details" }).click()
+    await page.getByRole("button", { name: /Sunset walk/ }).click()
+    await total("968")
+
+    await page.getByRole("button", { name: "Add another room" }).click()
+    await total("2,240")
+    assert.deepEqual([await voucher.count(), await exempt.count()], [0, 0])
+    assert.doesNotMatch(await page.locator("aside").innerText(), /Voucher|Add-ons/)
+    await page.getByText(/^With several rooms, the voucher is applied later/).waitFor()
+    assert.equal(await page.getByText(/cannot be combined with a rate plan or a voucher/).count(), 0)
+
+    await page.getByRole("button", { name: "Remove room" }).click()
+    await total("968")
+    assert.deepEqual([await voucher.inputValue(), await exempt.isChecked()], ["OFFER10", true])
+
+    await page.getByRole("button", { name: "Add another room" }).click()
+    await total("2,240")
+    const sent = await book(page)
+    assert.equal(sent.method, CREATE_GROUP)
+    assert.doesNotMatch(JSON.stringify(sent), /voucher|levy|addons|EXP-1/)
+  })
+
+  test("one room: the voucher, the levy exemption and the add-ons are sent as typed", async () => {
+    const page = await opened({
+      asks: false,
+      experiences: [{ name: "EXP-1", experience_name: "Sunset walk", category: null, price: 10, gst_rate: 0,
+        duration: null, description: null, image_url: null }],
+      options: { property: { ...OPTIONS.property, has_levy: 1, room_levy_label: "City tax" } },
+    })
+    await page.getByPlaceholder("Optional code").fill("offer10")
+    await page.getByLabel("Exempt this stay from the City tax").check()
+    await page.getByRole("button", { name: "Company, add-ons & arrival details" }).click()
+    await page.getByRole("button", { name: /Sunset walk/ }).click()
+    const sent = await book(page)
+    assert.deepEqual([sent.method, sent.voucher_code, sent.levy_exempt, sent.addons],
+      [CREATE, "OFFER10", 1, [{ experience: "EXP-1", qty: 1 }]])
+  })
 
   test("where nobody asks, nothing is sent", async () => {
     const page = await opened({ asks: false })

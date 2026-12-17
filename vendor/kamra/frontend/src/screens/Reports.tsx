@@ -4,7 +4,7 @@ import { Mail, Plus, Printer, Trash2 } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, withCur } from "../lib/money"
 import { useT, serverLang, t as translate } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
 import { useAuth } from "../lib/auth"
@@ -1067,21 +1067,21 @@ function FlashPanel(props: {
             { occupied: todayData?.rooms_occupied ?? 0, available: todayData?.available_rooms ?? 0 },
           )}
         />
-        <Stat label={t("ADR")} value={`${cur()}${inr(todayData?.adr ?? 0)}`} sub={t("room rate / room sold")} />
-        <Stat label={t("RevPAR")} value={`${cur()}${inr(todayData?.revpar ?? 0)}`} sub={t("room rev / room")} />
+        <Stat label={t("ADR")} value={withCur(inr(todayData?.adr ?? 0))} sub={t("room rate / room sold")} />
+        <Stat label={t("RevPAR")} value={withCur(inr(todayData?.revpar ?? 0))} sub={t("room rev / room")} />
         <Stat
           label={t("RevPAX")}
-          value={`${cur()}${inr(todayData?.revpax ?? 0)}`}
+          value={withCur(inr(todayData?.revpax ?? 0))}
           sub={t("total spend / guest · {pax} pax", { pax: todayData?.pax ?? 0 })}
         />
         <Stat
           label={ranged ? t("Revenue") : t("Revenue (day)")}
-          value={`${cur()}${inr(todayData?.total_revenue ?? 0)}`}
+          value={withCur(inr(todayData?.total_revenue ?? 0))}
           sub={t("room {room} · F&B {fnb} · other {other} · allowances {allowances}", {
-            room: `${cur()}${inr(todayData?.room_revenue ?? 0)}`,
-            fnb: `${cur()}${inr(todayData?.fnb_revenue ?? 0)}`,
-            other: `${cur()}${inr(todayData?.other_revenue ?? 0)}`,
-            allowances: `${cur()}${inr(todayData?.allowances ?? 0)}`,
+            room: withCur(inr(todayData?.room_revenue ?? 0)),
+            fnb: withCur(inr(todayData?.fnb_revenue ?? 0)),
+            other: withCur(inr(todayData?.other_revenue ?? 0)),
+            allowances: withCur(inr(todayData?.allowances ?? 0)),
           })}
         />
       </div>
@@ -1158,16 +1158,14 @@ function FlashPanel(props: {
                     {translate(m.mode)} · {m.txns}
                   </span>
                   <span>
-                    {cur()}
-                    {inr(m.total)}
+                    {withCur(inr(m.total))}
                   </span>
                 </div>
               ))}
               <div className="mt-1 flex justify-between border-t border-zinc-200 pt-1 font-medium">
                 <span>{t("Total")}</span>
                 <span>
-                  {cur()}
-                  {inr(d.collections.grand_total)}
+                  {withCur(inr(d.collections.grand_total))}
                 </span>
               </div>
             </CardContent>

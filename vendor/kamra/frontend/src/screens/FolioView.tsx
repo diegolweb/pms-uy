@@ -13,7 +13,7 @@ import ChangeCompany from "../components/ChangeCompany"
 import FiscalDocuments, { type FiscalDocumentsData } from "../components/FiscalDocuments"
 import { EmailPaymentLink } from "../components/DepositPanel"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "../components/PaymentLinks"
-import { loadLocale, sellsAlcohol, taxRates, fmtAmount } from "../lib/money"
+import { loadLocale, sellsAlcohol, taxRates, fmtAmount, withCur } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { useAuth } from "../lib/auth"
@@ -121,6 +121,8 @@ interface InvoiceData {
     contact_preference: string | null
     /** the channel, when its virtual card pays this stay (HR-461g): a payment here may be charged to it */
     virtual_card?: string | null
+    /** what is left to charge to that card */
+    virtual_card_due?: number
   }
   gst_summary: {
     rate: number
@@ -298,7 +300,7 @@ function VerifyTaxId({ taxId, name }: { taxId: string; name: string }) {
               { property: getCurrentProperty(), tax_id: taxId, business_name: name })
             setRes({
               ok: r.valid && (r.status || "").toLowerCase() === "active",
-              text: `${r.valid ? r.legal_name || t("Valid") : t("Not a valid tax ID")}${r.status ? ` · ${r.status}` : ""} · ${cur()}${r.charged}`,
+              text: `${r.valid ? r.legal_name || t("Valid") : t("Not a valid tax ID")}${r.status ? ` · ${r.status}` : ""} · ${withCur(r.charged)}`,
             })
           } catch (e) {
             setRes({ ok: false, text: serverError(e) })
@@ -368,7 +370,8 @@ export default function FolioView() {
   // a card payment charged to the platform's virtual card carries its mark (HR-461g); «Record payment»
   // of a virtual-card row in Today opens the bill with it ticked
   const [searchParams] = useSearchParams()
-  const [toCard, setToCard] = useState(searchParams.get("virtual_card") === "1")
+  const fromCardRow = searchParams.get("virtual_card") === "1"
+  const [toCard, setToCard] = useState(fromCardRow)
   const cardChannel = payment.kind === "Security Deposit" || fxRate ? null : data?.stay?.virtual_card
   const toVirtualCard = !!cardChannel && toCard && isCardMode(payment.mode, loc)
   const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string; row: string; currency: string } | null>(null)
@@ -422,8 +425,10 @@ export default function FolioView() {
         .then((d) => {
           setData(d)
           // the balance prefill is home money; a foreign amount is typed in. Money in the
-          // guest's favour is not a payment: the amount is left for the desk to type
-          setPayment((p) => ({ ...p, amount: p.currency || !(d.folio.balance > 0) ? "" : String(d.folio.balance) }))
+          // guest's favour is not a payment: the amount is left for the desk to type. Opened for the
+          // virtual card, what is left to charge to it: the rest of the balance is the guest's
+          const due = (fromCardRow && d.stay.virtual_card_due) || d.folio.balance
+          setPayment((p) => ({ ...p, amount: p.currency || !(due > 0) ? "" : String(due) }))
           return d.stay.reservation
             ? call<SiblingFolio[]>("kamra.api.reservation_folios", {
                 reservation: d.stay.reservation,
@@ -432,7 +437,7 @@ export default function FolioView() {
         })
         .then((s) => s && setSiblings(s))
         .catch((e) => setError(serverError(e)))
-  }, [name])
+  }, [name, fromCardRow])
 
   useEffect(load, [load])
   useEffect(() => {
@@ -685,7 +690,7 @@ export default function FolioView() {
                           (s.balance > 0 ? "text-amber-600" : "text-zinc-400")
                         }
                       >
-                        {s.balance < 0 ? `${t("Advance")} ` : ""}{cur()}{inr(Math.abs(s.balance))}
+                        {s.balance < 0 ? `${t("Advance")} ` : ""}{withCur(inr(Math.abs(s.balance)))}
                       </span>
                     </Link>
                     {canDelete && (
@@ -880,7 +885,7 @@ export default function FolioView() {
             disabled={busy || !(Number(linkForm.amount) > 0)}
             onClick={() => {
               const prev = openLink(folioLinks)
-              if (prev && !window.confirm(t("The previous link of {amt} will be annulled.", { amt: `${cur()}${fmtAmount(prev.amount)}` }))) return
+              if (prev && !window.confirm(t("The previous link of {amt} will be annulled.", { amt: withCur(fmtAmount(prev.amount)) }))) return
               act(async () => {
                 const r = await call<{ url: string; link_id: string }>("kamra.api.folio_payment_link", {
                   folio: folio.name,
@@ -895,7 +900,7 @@ export default function FolioView() {
               })
             }}
           >
-            {busy ? t("Creating…") : t("Create link for {amt}", { amt: `${cur()}${fmtAmount(Number(linkForm.amount) || 0)}` })}
+            {busy ? t("Creating…") : t("Create link for {amt}", { amt: withCur(fmtAmount(Number(linkForm.amount) || 0)) })}
           </Button>
           <Button variant="ghost" onClick={() => setLinkForm(null)}>
             {t("Cancel")}
@@ -1557,15 +1562,15 @@ export default function FolioView() {
                         </span>
                       </td>
                       <td className="py-1 text-right text-zinc-500">
-                        {cur()}{inr(h.amount)}
+                        {withCur(inr(h.amount))}
                       </td>
                       {taxed && (
                         <td className="py-1 text-right text-zinc-400">
-                          + {cur()}{inr(h.tax)} {taxLabel().toLowerCase()}
+                          + {withCur(inr(h.tax))} {taxLabel().toLowerCase()}
                         </td>
                       )}
                       <td className="py-1 text-right font-medium">
-                        {cur()}{inr(h.total)}
+                        {withCur(inr(h.total))}
                       </td>
                     </tr>
                   ))}
@@ -1591,11 +1596,11 @@ export default function FolioView() {
                     <tr key={r.rate}>
                       <td className="py-1.5 pr-3">{r.rate}%</td>
                       <td className="py-1.5 pr-3 text-right text-zinc-500">
-                        {t("taxable {cur}{amount}", { cur: cur(), amount: inr(r.taxable) })}
+                        {t("taxable {cur}{amount}", { cur: "", amount: withCur(inr(r.taxable)) })}
                       </td>
                       <td className="py-1.5 text-right">
                         {r.parts
-                          .map((x) => `${x.label} @ ${x.rate}% ${cur()}${inr(x.amount)}`)
+                          .map((x) => `${x.label} @ ${x.rate}% ${withCur(inr(x.amount))}`)
                           .join(" · ")}
                       </td>
                     </tr>
@@ -1605,15 +1610,15 @@ export default function FolioView() {
             </div> : <div />}
             <div className="space-y-1.5 text-sm sm:text-right">
               <p className="text-zinc-500">
-                {t("Charges")}: <span className="text-zinc-900">{cur()}{inr(folio.charges_total)}</span>
+                {t("Charges")}: <span className="text-zinc-900">{withCur(inr(folio.charges_total))}</span>
               </p>
               {taxed && (
                 <p className="text-zinc-500">
-                  {taxLabel()}: <span className="text-zinc-900">{cur()}{inr(folio.tax_total)}</span>
+                  {taxLabel()}: <span className="text-zinc-900">{withCur(inr(folio.tax_total))}</span>
                 </p>
               )}
               <p className="text-lg font-semibold">
-                {t("Grand total")}: {cur()}{inr(folio.grand_total)}
+                {t("Grand total")}: {withCur(inr(folio.grand_total))}
               </p>
               {doc?.amount_in_words && (
                 <p className="text-xs italic text-zinc-500">
@@ -1652,7 +1657,7 @@ export default function FolioView() {
                 </div>
               )}
               <p className="text-zinc-500">
-                {t("Paid")}: {cur()}{inr(folio.payments_total)} ·{" "}
+                {t("Paid")}: {withCur(inr(folio.payments_total))} ·{" "}
                 {/* paid more than charged so far: that money is the guest's advance */}
                 {folio.balance < 0 ? t("Advance") : t("Balance")}:{" "}
                 <span
@@ -1662,12 +1667,12 @@ export default function FolioView() {
                       : "font-medium text-emerald-600"
                   }
                 >
-                  {cur()}{inr(Math.abs(folio.balance))}
+                  {withCur(inr(Math.abs(folio.balance)))}
                 </span>
               </p>
               {data.at_checkout && toPay > 0 && (
                 <p className="text-zinc-500 print:hidden">
-                  {t("Left to pay at check-out")}: <span className="font-medium text-amber-600">{cur()}{inr(toPay)}</span>
+                  {t("Left to pay at check-out")}: <span className="font-medium text-amber-600">{withCur(inr(toPay))}</span>
                 </p>
               )}
             </div>
@@ -1719,7 +1724,7 @@ export default function FolioView() {
                           {t("Refund")}
                         </button>
                       )}
-                      <span className={Number(p.amount) < 0 ? "font-medium text-rose-600" : ""}>{cur()}{inr(p.amount)}</span>
+                      <span className={Number(p.amount) < 0 ? "font-medium text-rose-600" : ""}>{withCur(inr(p.amount))}</span>
                     </span>
                   </li>
                   {gw && asking && (
@@ -1730,7 +1735,7 @@ export default function FolioView() {
                           value={asking.amount}
                           onChange={(e) => setGwRefund({ ...asking, amount: e.target.value, error: null })} />
                         <span className={tooMuch ? "text-xs font-medium text-rose-600" : "text-xs text-zinc-500"}>
-                          {cur()}{inr(gw.left)} {t("left")}
+                          {withCur(inr(gw.left))} {t("left")}
                         </span>
                         <input className={`${inputCls} min-w-40 flex-1`}
                           aria-label={t("Refund reason")} placeholder={t("Refund reason")}
@@ -1739,7 +1744,7 @@ export default function FolioView() {
                         <Button variant="outline" className="text-rose-600"
                           disabled={gwAsking || !(askAmount > 0) || tooMuch || !asking.reason.trim()}
                           onClick={askGatewayRefund}>
-                          {t("Refund {amount}", { amount: `${cur()}${inr(askAmount > 0 ? askAmount : 0)}` })}
+                          {t("Refund {amount}", { amount: withCur(inr(askAmount > 0 ? askAmount : 0)) })}
                         </Button>
                         <Button variant="ghost" aria-label={t("Cancel")} disabled={gwAsking}
                           onClick={() => setGwRefund(null)}>✕</Button>
@@ -1768,7 +1773,7 @@ export default function FolioView() {
                       }}>
                       {toRefund.map((p) => (
                         <option key={p.row} value={p.row}>
-                          {shownDate(p.posting_date)} · {translate(p.mode)} · {cur()}{inr(p.left)}
+                          {shownDate(p.posting_date)} · {translate(p.mode)} · {withCur(inr(p.left))}
                         </option>
                       ))}
                     </select>

@@ -82,15 +82,15 @@ def _enlace(fila):
 
 
 def _ya_no_vale(fila, enlace=None) -> bool:
-	"""El correo de un enlace que venció, el de una reserva que se canceló (o no se presentó) después de encolarlo y el que
-	lleva las fechas de antes cuando ya salió otro con las nuevas."""
+	"""El correo de un enlace que venció, el de una reserva que se canceló (o no se presentó) después de encolarlo, el de una
+	que ya se eliminó y el que lleva las fechas de antes cuando ya salió otro con las nuevas."""
 	if enlace and enlace.expires_at and get_datetime(enlace.expires_at) <= now_datetime():
 		return True
 	if fila.reference_doctype != "Reservation" or not fila.reference_name:
 		return False
 	res = frappe.db.get_value("Reservation", fila.reference_name, ["status", "cancelled_on"], as_dict=True)
 	if not res:
-		return False
+		return True
 	# el aviso de la cancelación se encola al cancelar, en la misma petición: nunca antes de `cancelled_on`
 	if res.status in CANCELADAS and res.cancelled_on and get_datetime(fila.creation) < get_datetime(res.cancelled_on):
 		return True

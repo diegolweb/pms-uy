@@ -43,6 +43,8 @@ from datetime import date
 
 import frappe
 
+from kamra.lost_race import no_way_back
+
 
 def default_country() -> str:
 	"""The install's own country (System Settings, set by the setup wizard),
@@ -127,9 +129,11 @@ def likely_nationality(pack) -> str:
 	return "" if asks_residence(pack) else default_nationality(pack)
 
 
-def money_text(property: str | None, amount) -> str:
+def money_text(property: str | None, amount, *, short: bool = False) -> str:
 	"""An amount in the property's currency for server-written text (the
-	activity log, alerts) - never a hardcoded rupee sign. For reading only: its
+	activity log, alerts) - never a hardcoded rupee sign. With the currency's
+	decimals, always, as the desk's screens write it ("US$61,00"); `short` drops
+	them from a round amount, for a text a guest or a company gets. For reading only: its
 	separators are the reader's (_reader_locale), so never parse or compare it."""
 	symbol, currency, locale = "", "", None
 	try:
@@ -144,7 +148,9 @@ def money_text(property: str | None, amount) -> str:
 		value = float(amount or 0)
 	except (TypeError, ValueError):
 		return f"{symbol}{amount}"
-	digits = _with_separators(group_digits(abs(value), currency == "INR"), _reader_locale(locale))
+	digits = _with_separators(
+		group_digits(abs(value), currency == "INR", None if short else currency_digits(currency)),
+		_reader_locale(locale))
 	return f"{'-' if value < 0 else ''}{symbol}{digits}"
 
 
@@ -218,10 +224,21 @@ class Amount(float):
 		return format_amount(float(self), self.locale)
 
 
-def group_digits(value: float, lakh: bool = False) -> str:
+def currency_digits(currency: str | None) -> int:
+	"""How many decimals a currency is written with: 2, and 0 for one without
+	cents (JPY, UGX), as the desk's screens do (money.ts, moneyDigits)."""
+	try:
+		from babel.numbers import get_currency_precision
+
+		return get_currency_precision(currency) if currency else 2
+	except Exception:
+		return 2
+
+
+def group_digits(value: float, lakh: bool = False, digits: int | None = None) -> str:
 	"""11025 -> 11,025 and 28360.4 -> 28,360.40; with lakh, 120000 -> 1,20,000
-	as the desk shows rupees."""
-	text = f"{value:,.2f}".removesuffix(".00")
+	as the desk shows rupees. `digits`: always that many decimals (11,025.00)."""
+	text = f"{value:,.2f}".removesuffix(".00") if digits is None else f"{value:,.{digits}f}"
 	if not lakh:
 		return text
 	whole, _, frac = text.replace(",", "").partition(".")
@@ -711,6 +728,7 @@ def create_gateway_link(pack, settings, return_url: str | None = None,
 		link["expires_at"] = expires_at
 	if guest_page and _takes(provider.create_link, "guest_page"):
 		link["guest_page"] = True
+	no_way_back()
 	return provider.create_link(settings, **link)
 
 
@@ -731,6 +749,7 @@ def cancel_gateway_link(pack, settings, link_id: str) -> dict:
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "cancel_link", None):
 		frappe.throw(frappe._("This gateway cannot annul payment links."))
+	no_way_back()
 	return provider.cancel_link(settings, link_id)
 
 
@@ -740,6 +759,7 @@ def extend_gateway_link(pack, settings, link_id: str, expires_at) -> bool:
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "extend_link", None):
 		return False
+	no_way_back()
 	provider.extend_link(settings, link_id, expires_at)
 	return True
 
@@ -759,6 +779,7 @@ def gateway_link_status(pack, settings, link_id: str) -> dict | None:
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "link_status", None):
 		return None
+	no_way_back()
 	return provider.link_status(settings, link_id)
 
 

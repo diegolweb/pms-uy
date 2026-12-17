@@ -217,7 +217,7 @@ def _hook_before_hr239(property, room_type_doc, nightly_rate) -> Decimal:
 		self.assertEqual(uruguay.locale(frappe._dict(currency="USD"))["currency_symbol"], "US$")
 		brl = (frappe.db.get_value("Currency", "BRL", "symbol") or "").strip() or "BRL "
 		self.assertEqual(uruguay.locale(frappe._dict(currency="BRL"))["currency_symbol"], brl)
-		self.assertEqual(localization.money_text(PROP_UY, 1250), "$1,250")
+		self.assertEqual(localization.money_text(PROP_UY, 1250), "$1,250.00")
 
 	def test_amount_in_words_follows_the_property_currency(self):
 		prop = frappe.get_doc("Property", PROP_UY)

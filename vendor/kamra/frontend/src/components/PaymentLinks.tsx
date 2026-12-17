@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Check, Copy, Link2 } from "lucide-react"
 import { call } from "../lib/api"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount, moneyLocale } from "../lib/money"
+import { fmtAmount, moneyLocale, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "./ui/button"
 import type { DepositState } from "./DepositPanel"
@@ -30,7 +30,7 @@ export interface PaymentLinkRow {
   expires_at: string | null
 }
 
-const fmt = (n: number) => `${cur()}${fmtAmount(n || 0)}`
+const fmt = (n: number) => withCur(fmtAmount(n || 0))
 
 /** A server date (naive, the hotel's time) or an ISO one, short and local. */
 function when(s: string | null): string {

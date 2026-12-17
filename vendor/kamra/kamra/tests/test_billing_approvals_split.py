@@ -137,7 +137,7 @@ class BillingApprovalsSplitTestCase(AuditTestCase):
 		api.post_allowance(folio, 50, "UT stain")
 		why = frappe.db.get_value("Agent Action Log", {
 			"action_type": "post_allowance", "reference_name": folio}, "rationale")
-		self.assertIn("Allowance SAR 50 - UT stain", why)
+		self.assertIn("Allowance SAR 50.00 - UT stain", why)
 		self.assertNotIn("₹", why)
 
 	def test_requester_cannot_approve_their_own_allowance(self):

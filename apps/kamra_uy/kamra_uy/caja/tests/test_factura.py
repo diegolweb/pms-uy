@@ -174,7 +174,9 @@ class TestFactura(FiscalCase):
 				doc.save(ignore_permissions=True)
 				now = self.as_user(DESK_USER, api.movement_for_reservation, res)["movement"]
 				self.assertEqual((now["resident"], now["resident_charged"]), (saved, charged))
-				self.assertEqual(self.as_user(DESK_USER, factura.preview, mov["name"])["resident_charged"], charged)
+				shown = self.as_user(DESK_USER, factura.preview, mov["name"])
+				self.assertEqual(shown["resident_charged"], charged)
+				self.assertEqual(shown["reference_amounts"], now["reference_amounts"])  # el total que dice el aviso
 				frappe.db.set_value("Reservation", res, "status", "Cancelled")
 				self.assertIsNone(api._movement(frappe.get_doc(rules.DOCTYPE, mov["name"]))["resident_charged"])
 

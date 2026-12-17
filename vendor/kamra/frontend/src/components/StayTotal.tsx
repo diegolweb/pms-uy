@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Button } from "./ui/button"
 import { call } from "../lib/api"
-import { cur, fmtAmount, moneyDigits } from "../lib/money"
+import { cur, fmtAmount, moneyDigits, withCur } from "../lib/money"
 import { maxPriceDigits, parsePrice } from "../lib/nightPrices"
 import { serverError } from "../lib/resource"
 import { t as translate, useT } from "../lib/i18n"
@@ -31,7 +31,7 @@ interface TotalPreview {
   channel: string | null
 }
 
-const money = (n: number) => `${cur()}${fmtAmount(n)}`
+const money = (n: number) => withCur(fmtAmount(n))
 const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${money(Math.abs(n))}`
 
 /** The open "Change the total price" box of a booking that has not checked in:

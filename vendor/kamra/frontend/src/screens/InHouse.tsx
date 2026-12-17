@@ -13,7 +13,7 @@ import type { ShellContext } from "../AppShell"
 import { cn } from "../lib/utils"
 import { reservationPath } from "../lib/routing"
 import { hotelToday, isUnpaid, shiftDate } from "../lib/stay"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 
@@ -30,7 +30,7 @@ const TABS: { id: Tab; label: string; icon: typeof LogIn }[] = [
 // "" for a bad ?date= in the URL rather than an Invalid Date crash
 const shift = shiftDate
 const money = (n: number) =>
-  `${cur()}${fmtAmount(n || 0)}`
+  withCur(fmtAmount(n || 0))
 const short = (d: string) =>
   new Date(d + "T00:00:00").toLocaleDateString(uiDateLocale(undefined), {
     day: "numeric",
@@ -170,7 +170,7 @@ export default function InHouse() {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 sm:max-w-xl" role="tablist">
+      <div className="grid grid-cols-3 gap-2 sm:max-w-2xl" role="tablist">
         {TABS.map((x) => (
           <button
             key={x.id}
@@ -178,7 +178,7 @@ export default function InHouse() {
             aria-selected={tab === x.id}
             onClick={() => setQuery({ tab: x.id })}
             className={cn(
-              "flex flex-col-reverse items-start gap-0.5 rounded-xl border px-3 py-2 text-start transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-2.5",
+              "flex flex-col-reverse items-start justify-end gap-0.5 rounded-xl border px-3 py-2 text-start transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-2.5",
               tab === x.id
                 ? "border-brand-600 bg-brand-50 text-brand-800"
                 : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300",
@@ -186,7 +186,7 @@ export default function InHouse() {
           >
             <span className="flex min-w-0 max-w-full items-center gap-1.5 text-xs font-medium sm:gap-2 sm:text-sm">
               <x.icon className="hidden size-4 shrink-0 sm:block" aria-hidden />
-              <span className="truncate">{t(x.label)}</span>
+              <span className="min-w-0 break-words leading-tight">{t(x.label)}</span>
             </span>
             <span className="text-lg font-semibold tabular-nums">{rows[x.id].length}</span>
           </button>

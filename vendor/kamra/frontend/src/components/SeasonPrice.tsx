@@ -6,7 +6,7 @@ import { useEffect, useState } from "react"
 import { call, getCurrentProperty } from "../lib/api"
 import { listDate } from "../lib/localDates"
 import { getLang } from "../lib/dir"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { listResource, serverError, type Row } from "../lib/resource"
 import { useT, t as translate, tn as translateCount } from "../lib/i18n"
 import type { CustomFieldProps } from "./ResourceScreen"
@@ -46,7 +46,7 @@ const seasonOf = (draft: Record<string, unknown>, name?: string) => ({
   ...(name ? { name } : {}),
 })
 
-const money = (n: number) => `${cur()}${fmtAmount(n)}`
+const money = (n: number) => withCur(fmtAmount(n))
 
 /** "190 → 228", or "2 guests 190 → 228 · 3 guests 230 → 276". */
 const prices = (e: Example) =>

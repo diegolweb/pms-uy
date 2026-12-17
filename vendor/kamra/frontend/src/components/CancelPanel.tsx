@@ -5,7 +5,7 @@ import { bareFeeText } from "../lib/feeText"
 import { serverError } from "../lib/resource"
 import type { Row } from "../lib/resource"
 import { Button } from "./ui/button"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 
 
@@ -79,7 +79,7 @@ export default function CancelPanel({ row, status, reload, beside }: {
         <p className="mt-0.5">
           {done.fee > 0
             ? t("Cancellation fee {amount} posted to the folio.", {
-                amount: `${cur()}${inr(done.fee)}`,
+                amount: withCur(inr(done.fee)),
               })
             : t("No fee applied.")}{" "}
           {t("Give the guest the cancellation number.")}
@@ -111,14 +111,14 @@ export default function CancelPanel({ row, status, reload, beside }: {
                 t("It is not paid yet - cancelling is free.")
               ) : preview.non_refundable ? (
                 t("Sold as non-refundable - the whole stay ({amount}) will be charged.", {
-                  amount: `${cur()}${inr(preview.estimated_fee)}`,
+                  amount: withCur(inr(preview.estimated_fee)),
                 })
               ) : preview.inside_window && preview.fee_basis !== "None" ? (
                 <>
                   {t("Inside the {days}-day window - the {basis} ({amount}) will be charged.", {
                     days: preview.free_cancel_days,
                     basis: bareFeeText(preview.fee_basis),
-                    amount: `${cur()}${inr(preview.estimated_fee)}`,
+                    amount: withCur(inr(preview.estimated_fee)),
                   })}
                 </>
               ) : (

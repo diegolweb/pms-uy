@@ -14,7 +14,7 @@ import {
 } from "lucide-react"
 import { call } from "../../lib/api"
 import { serverError } from "../../lib/resource"
-import { cur, locale, moneyLocale, fmtAmount } from "../../lib/money"
+import { locale, moneyLocale, fmtAmount, withCur } from "../../lib/money"
 import { useT, t as translate, uiDateLocale } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
 import { Button } from "../../components/ui/button"
@@ -472,7 +472,7 @@ function OrdersTab({ outlet, refreshKey, onOpenBill, onHistory }: {
                     </span>
                     <span className={cn("shrink-0 text-sm font-semibold tabular-nums",
                       r.state === "cancelled" && "text-zinc-400 line-through")}>
-                      {cur()}{money(r.amount)}
+                      {withCur(money(r.amount))}
                     </span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500">
@@ -530,7 +530,7 @@ function OrdersTab({ outlet, refreshKey, onOpenBill, onHistory }: {
                     <td className="max-w-[10rem] truncate px-3 py-2.5 text-zinc-600">{r.who || "-"}</td>
                     <td className={cn("px-3 py-2.5 text-end font-semibold tabular-nums",
                       r.state === "cancelled" && "text-zinc-400 line-through")}>
-                      {cur()}{money(r.amount)}
+                      {withCur(money(r.amount))}
                     </td>
                     <td className="px-3 py-2.5 text-end tabular-nums text-zinc-600">
                       {r.items}{r.voided > 0 ? <span className="text-rose-600"> (−{r.voided})</span> : null}
@@ -579,7 +579,7 @@ export function OrderView({ name, onBack, onOpenBill }: {
       const bill = await call<BillData>("kamra.pos.bill_data", { order: name })
       printThermal(`Refund ${name}`, refundSlipHtml({
         title: t("Refund"), outlet: bill.outlet_name, bill: name,
-        when: `${shortDay(dayOf(r.creation))} ${hhmm(r.creation)}`, total: `${cur()}${money(r.amount)}`,
+        when: `${shortDay(dayOf(r.creation))} ${hhmm(r.creation)}`, total: withCur(money(r.amount)),
         lines: r.lines.map((x) => ({ name: x.item_name, qty: x.qty, amount: money(x.amount) })),
         rows: [
           [t("Money back as"), translate(r.mode)],
@@ -632,7 +632,7 @@ export function OrderView({ name, onBack, onOpenBill }: {
               <li key={it.row} className="py-1.5">
                 <div className={cn("flex justify-between gap-2", !!it.voided && "text-zinc-400 line-through")}>
                   <span>{Math.round(it.qty)}× {it.item_name}</span>
-                  <span className="tabular-nums">{cur()}{money(it.voided ? 0 : it.amount)}</span>
+                  <span className="tabular-nums">{withCur(money(it.voided ? 0 : it.amount))}</span>
                 </div>
                 {!it.voided && it.fired_at && (
                   <p className="text-[11px] tabular-nums text-zinc-400">
@@ -655,12 +655,12 @@ export function OrderView({ name, onBack, onOpenBill }: {
           </ul>
           <div className="space-y-0.5 border-t border-zinc-100 pt-2 text-sm">
             {d.discount_amount > 0 && (
-              <div className="flex justify-between text-zinc-500"><span>{t("Discount")}</span><span className="tabular-nums">-{cur()}{money(d.discount_amount)}</span></div>
+              <div className="flex justify-between text-zinc-500"><span>{t("Discount")}</span><span className="tabular-nums">-{withCur(money(d.discount_amount))}</span></div>
             )}
             {Number(d.levy_amount) > 0 && (
-              <div className="flex justify-between text-zinc-500"><span>{d.levy_label || t("Service charge")} {d.levy_percent}%</span><span className="tabular-nums">{cur()}{money(d.levy_amount)}</span></div>
+              <div className="flex justify-between text-zinc-500"><span>{d.levy_label || t("Service charge")} {d.levy_percent}%</span><span className="tabular-nums">{withCur(money(d.levy_amount))}</span></div>
             )}
-            <div className="flex justify-between font-semibold"><span>{t("Total before tax")}</span><span className="tabular-nums">{cur()}{money(d.order_total)}</span></div>
+            <div className="flex justify-between font-semibold"><span>{t("Total before tax")}</span><span className="tabular-nums">{withCur(money(d.order_total))}</span></div>
             {d.state === "paid" && (
               <div className="space-y-1.5">
                 <p className="text-xs text-emerald-700">{t("Paid by {mode}", { mode: d.payment_mode || "" })}</p>
@@ -695,7 +695,7 @@ export function OrderView({ name, onBack, onOpenBill }: {
                 <div key={r.name} className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="font-semibold">
-                      {t("Refunded {amount} by {mode}", { amount: `${cur()}${money(r.amount)}`, mode: translate(r.mode) })}
+                      {t("Refunded {amount} by {mode}", { amount: withCur(money(r.amount)), mode: translate(r.mode) })}
                       {` · ${translate(r.reason)}`}{r.note ? `: ${r.note}` : ""}
                     </p>
                     <p className="text-zinc-500">
@@ -840,7 +840,7 @@ function GuestTab({ outlet, order, draft, refreshKey, onDraftGuest, onChanged }:
               <p className="mt-1 text-sm text-zinc-700">
                 {t("Visits: {visits} · Bills: {bills} · Spent: {amount} · Last: {day}", {
                   visits: data.history.visits, bills: data.history.bills,
-                  amount: `${cur()}${money(data.history.spend)}`,
+                  amount: withCur(money(data.history.spend)),
                   day: shortDay(data.history.last_visit || ""),
                 })}
               </p>
@@ -851,7 +851,7 @@ function GuestTab({ outlet, order, draft, refreshKey, onDraftGuest, onChanged }:
                       <span className="font-medium text-zinc-700">{shortDay(dayOf(o.time))} · {translate(o.label)}</span>
                       <span className="flex items-center gap-1.5">
                         <StateBadge state={o.state} />
-                        <span className="font-semibold tabular-nums">{cur()}{money(o.amount)}</span>
+                        <span className="font-semibold tabular-nums">{withCur(money(o.amount))}</span>
                       </span>
                     </div>
                     {o.items && <p className="mt-0.5 truncate text-zinc-500">{o.items}</p>}

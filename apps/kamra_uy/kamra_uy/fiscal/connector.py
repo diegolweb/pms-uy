@@ -32,6 +32,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import frappe
 from frappe.utils import add_days, getdate
 
+from kamra.lost_race import no_way_back
 from kamra_uy.core.client import CoreClient, CoreError, core_base_url
 from kamra_uy.fiscal import agency, forfeit, model, texts
 from kamra_uy.pure.uy_tax import CENT, discount_factor
@@ -90,12 +91,17 @@ def _session():
 	return None
 
 
-def client_for(property: str, timeout: float = JOB_TIMEOUT) -> tuple[str, CoreClient]:
+def client_for(property: str, timeout: float = JOB_TIMEOUT, *, only_asks: bool = False) -> tuple[str, CoreClient]:
+	"""El cliente de core de la propiedad. `only_asks`: solo para `determineIva`, que en core es puro (calcula y contesta:
+	ni escribe, ni factura, ni cobra), así que la petición de recepción que la base deshaga después puede repetirse.
+	Con cualquier otra llamada ya no hay vuelta atrás."""
 	name = frappe.db.get_value("Payment Gateway Settings", {"property": property, "gateway": GATEWAY})
 	settings = frappe.get_doc("Payment Gateway Settings", name) if name else None
 	key = settings.get_password("key_secret", raise_exception=False) if settings else None
 	if not settings or not settings.key_id or not key:
 		raise CoreError(None, "not_configured", texts.NOT_CONFIGURED)
+	if not only_asks:
+		no_way_back()  # lo que se le pida a core ya no se deshace: esa petición no se repite sola (HR-502)
 	return settings.key_id, CoreClient(core_base_url(), key, timeout=timeout, session=_session())
 
 
@@ -552,7 +558,7 @@ def apply_room_rates(res, rates: dict[str, Decimal]) -> bool:
 
 def adjust_iva(res, timeout: float = INLINE_TIMEOUT) -> dict:
 	"""Pregunta el IVA de cada noche y lo aplica a la reserva en memoria (la guarda quien llamó)."""
-	core_property, client = client_for(res.property, timeout=timeout)
+	core_property, client = client_for(res.property, timeout=timeout, only_asks=True)
 	inputs = guest_inputs(res)
 	lines = stay_lines(res)
 	desired, _ = determine(client, core_property, res, lines, inputs, _currency(res.property), [])
@@ -818,7 +824,7 @@ def account_rates(res, lines: list[dict]) -> dict[str, Decimal] | None:
 		return booked_rates(res, lines)
 	try:
 		inputs = guest_inputs(res)
-		core_property, client = client_for(res.property, INLINE_TIMEOUT)
+		core_property, client = client_for(res.property, INLINE_TIMEOUT, only_asks=True)
 		desired, _version = determine(client, core_property, res, lines, inputs, _currency(res.property), [])
 		return {ln["line_id"]: Decimal(str(ln["rate"])) for ln in desired}
 	except Exception:

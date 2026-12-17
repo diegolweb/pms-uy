@@ -3,7 +3,7 @@ import { Columns3, Download, Search, Star } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 import { call } from "../lib/api"
 import { Badge } from "../components/ui/badge"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, withCur } from "../lib/money"
 import { useT } from "../lib/i18n"
 import { listDate } from "../lib/localDates"
 import { todayPlus } from "../lib/stay"
@@ -207,7 +207,7 @@ export default function Guests() {
                   {on("stays") && <td className="py-2.5 pr-4">{g.stays}</td>}
                   {on("nights") && <td className="py-2.5 pr-4">{g.nights}</td>}
                   {on("lifetime_value") && <td className="py-2.5 pr-4 font-medium">
-                    {cur()}{inr(g.lifetime_value)}
+                    {withCur(inr(g.lifetime_value))}
                   </td>}
                   {on("last_stay") && <td className="py-2.5 pr-4 text-zinc-500">
                     {g.last_stay ? (

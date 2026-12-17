@@ -43,7 +43,7 @@ import NoShowDialog from "../components/NoShowDialog"
 import BookingRequests from "../components/BookingRequests"
 import PlatformCollections from "../components/PlatformCollections"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount, locale } from "../lib/money"
+import { cur, fmtAmount, locale, withCur } from "../lib/money"
 import { useAuth } from "../lib/auth"
 import { APPS, usePathShown, withDeskPages } from "../lib/apps"
 import { panelHome } from "../lib/deskPanel"
@@ -220,15 +220,13 @@ function PaymentChip({ row }: { row: ReservationRow }) {
   if (paid > 0)
     return (
       <Badge tone="amber">
-        {cur()}
-        {inr0(due)} {t("due")}
+        {withCur(inr0(due))} {t("due")}
       </Badge>
     )
   if (due > 0)
     return (
       <Badge tone="zinc">
-        {t("Unpaid")} · {cur()}
-        {inr0(due)}
+        {t("Unpaid")} · {withCur(inr0(due))}
       </Badge>
     )
   return null
@@ -409,7 +407,7 @@ function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "se
       const total = fees.reduce((sum, f) => sum + Number(f.estimated_fee || 0), 0)
       setQuestion(owing.length
         ? t("Cancel these {n} bookings under the cancellation policy? Penalty: {money} in total ({names}).", {
-            n: live.length, money: `${cur()}${fmtAmount(total)}`, names: owing.map((n) => guests[n] ?? n).join(", "),
+            n: live.length, money: withCur(fmtAmount(total)), names: owing.map((n) => guests[n] ?? n).join(", "),
           })
         : t("Cancel these {n} bookings under the cancellation policy? None of them has a penalty.", { n: live.length }))
       setConfirming(action)
@@ -548,6 +546,8 @@ function InHouseTable({
     <ul className="divide-y divide-zinc-100 sm:hidden">
       {rows.map((row) => {
         const due = Number(row.balance_due ?? 0)
+        const groupOwes = Number(row.group_owes ?? 0) > 0
+        const onCredit = Number(row.covered ?? 0) > 0 && !!row.covered_by?.company
         return (
           <li key={row.name}>
             <button
@@ -556,30 +556,33 @@ function InHouseTable({
               className="flex w-full items-center gap-3 py-3 text-start"
             >
               <Avatar name={row.guest_name} />
+              {/* the name has the line to itself; what is owed and who else pays, each on its own under the stay */}
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-zinc-800">{row.guest_name}</span>
-                <span className="block text-xs text-zinc-500">
-                  {row.room ? t("Room {room}", { room: row.room.split("-").pop() ?? "" }) : t("No room yet")}
-                  {" · "}
-                  {today && row.check_out_date < today
-                    ? relDay(row.check_out_date, t, today)
-                    : t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
+                <span className="block break-words font-medium text-zinc-800">{row.guest_name}</span>
+                <span className="flex items-start justify-between gap-3">
+                  <span className="min-w-0 text-xs leading-5 text-zinc-500">
+                    {row.room ? t("Room {room}", { room: row.room.split("-").pop() ?? "" }) : t("No room yet")}
+                    {" · "}
+                    {today && row.check_out_date < today
+                      ? relDay(row.check_out_date, t, today)
+                      : t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
+                  </span>
+                  {row.balance_due == null ? (
+                    <span className="shrink-0 text-sm text-zinc-400">—</span>
+                  ) : due > 0 || groupOwes || onCredit ? null : (
+                    <span className="shrink-0 tabular-nums text-sm text-zinc-400">{cur()}0</span>
+                  )}
                 </span>
+                {due > 0 && (
+                  <span className="block tabular-nums text-sm text-amber-700">{withCur(inr0(due))} {t("Due")}</span>
+                )}
+                {row.balance_due != null && due <= 0 && groupOwes && (
+                  <GroupOwes amount={row.group_owes} className="block tabular-nums text-sm text-amber-700" />
+                )}
+                {row.balance_due != null && onCredit && (due > 0 || !groupOwes) && (
+                  <OnCredit m={row} className="block tabular-nums text-xs text-zinc-500" />
+                )}
               </span>
-              {row.balance_due == null ? (
-                <span className="shrink-0 text-sm text-zinc-400">—</span>
-              ) : due > 0 ? (
-                <span className="flex shrink-0 flex-col items-end text-end tabular-nums text-sm text-amber-700">
-                  <span className="whitespace-nowrap">{cur()}{inr0(due)} {t("Due")}</span>
-                  <OnCredit m={row} className="max-w-40 text-xs text-zinc-500" />
-                </span>
-              ) : Number(row.group_owes ?? 0) > 0 ? (
-                <GroupOwes amount={row.group_owes} className="shrink-0 tabular-nums text-sm text-amber-700" />
-              ) : Number(row.covered ?? 0) > 0 && row.covered_by?.company ? (
-                <OnCredit m={row} className="max-w-[45%] text-end tabular-nums text-xs text-zinc-500" />
-              ) : (
-                <span className="shrink-0 tabular-nums text-sm text-zinc-400">{cur()}0</span>
-              )}
             </button>
           </li>
         )
@@ -626,8 +629,7 @@ function InHouseTable({
                   ) : due > 0 ? (
                     <>
                       <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-700">
-                        {cur()}
-                        {inr0(due)}
+                        {withCur(inr0(due))}
                         <Badge tone="amber">{t("Due")}</Badge>
                       </span>
                       <OnCredit m={row} className="block tabular-nums text-xs text-zinc-500" />
@@ -869,8 +871,7 @@ export default function Today() {
           {/* ponytail: glance balance; drawer still has full money */}
           {stay?.balance_due != null && Number(stay.balance_due) > 0 && (
             <div className="mt-0.5 truncate pe-6 text-[9px] font-semibold tabular-nums">
-              {cur()}
-              {inr0(stay.balance_due)} {t("due")}
+              {withCur(inr0(stay.balance_due))} {t("due")}
             </div>
           )}
         </button>
@@ -986,11 +987,11 @@ export default function Today() {
   // a figure whose screen is off this hotel's menu shows without a link
   const shownTo = (to: string) => (pathShown(to) ? to : undefined)
   const moneyTiles: { label: string; value: string; to?: string; tone?: string }[] = [
-    { label: t("Collected today"), value: `${cur()}${inr0(Number(kpi?.collections_today ?? 0))}`, to: shownTo("/cashier/board") },
-    { label: t("Outstanding"), value: `${cur()}${inr0(outstanding)}`, to: shownTo("/ledgers"), tone: outstanding ? "text-amber-700" : undefined },
+    { label: t("Collected today"), value: withCur(inr0(Number(kpi?.collections_today ?? 0))), to: shownTo("/cashier/board") },
+    { label: t("Outstanding"), value: withCur(inr0(outstanding)), to: shownTo("/ledgers"), tone: outstanding ? "text-amber-700" : undefined },
     { label: t("Open folios"), value: String(kpi?.finance?.open_folios ?? 0), to: shownTo("/billing") },
-    { label: t("ADR, month to date"), value: `${cur()}${inr0(Number(kpi?.statistics?.adr ?? 0))}`, to: shownTo("/dashboard") },
-    { label: t("RevPAR, month to date"), value: `${cur()}${inr0(Number(kpi?.statistics?.revpar ?? 0))}`, to: shownTo("/dashboard") },
+    { label: t("ADR, month to date"), value: withCur(inr0(Number(kpi?.statistics?.adr ?? 0))), to: shownTo("/dashboard") },
+    { label: t("RevPAR, month to date"), value: withCur(inr0(Number(kpi?.statistics?.revpar ?? 0))), to: shownTo("/dashboard") },
     { label: t("Occupancy, month to date"), value: `${kpi?.statistics?.mtd_occupancy_pct ?? 0}%`, to: shownTo("/reports/flash") },
   ]
   const hkRoom = kpi?.housekeeping?.room_status ?? {}
@@ -1054,16 +1055,16 @@ export default function Today() {
         {figures && <StatCard
           icon={<Wallet className="size-4" />}
           label={t("Revenue")}
-          value={`${cur()}${inr0(revenue)}`}
+          value={withCur(inr0(revenue))}
           sub={
             (roomRevenueToday > 0 || revpar > 0
               ? t("RevPAR {amount} · room {room}", {
-                  amount: `${cur()}${inr0(revpar)}`,
-                  room: `${cur()}${inr0(roomRevenueToday)}`,
+                  amount: withCur(inr0(revpar)),
+                  room: withCur(inr0(roomRevenueToday)),
                   // keep "room ₹18,480" together if the line has to wrap
                 }).replace(/ (\S+)$/, "\u00a0$1")
               : t("RevPAR {amount} · no room charges posted today", {
-                  amount: `${cur()}${inr0(revpar)}`,
+                  amount: withCur(inr0(revpar)),
                 }))
           }
           to={shownTo("/dashboard")}

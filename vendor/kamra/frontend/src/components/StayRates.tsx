@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "./ui/button"
 import StayTotal, { type StayTotalState } from "./StayTotal"
 import { call } from "../lib/api"
-import { cur, fmtAmount, moneyDigits, moneyLocale } from "../lib/money"
+import { cur, fmtAmount, moneyDigits, moneyLocale, withCur } from "../lib/money"
 import {
   isOverride,
   maxPriceDigits,
@@ -59,8 +59,8 @@ interface Change {
   price: number
 }
 
-const money = (n: number) => `${cur()}${fmtAmount(n)}`
-const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${cur()}${fmtAmount(Math.abs(n))}`
+const money = (n: number) => withCur(fmtAmount(n))
+const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${withCur(fmtAmount(Math.abs(n)))}`
 
 /** The nightly prices of a saved booking, behind a "Change nightly prices"
  *  button: the same box the desk uses on New booking, for a stay that already

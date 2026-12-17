@@ -8,7 +8,7 @@ import { Check, Copy, Link2, Mail, MessageCircle, X } from "lucide-react"
 import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
-import { cur, useLocale, fmtAmount } from "../lib/money"
+import { cur, useLocale, fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
@@ -32,7 +32,7 @@ export interface DepositState {
 }
 
 const fmt = (n: number) =>
-  `${cur()}${fmtAmount(n || 0)}`
+  withCur(fmtAmount(n || 0))
 
 // foreign money is notes or a wire (kamra.api.FX_PAYMENT_MODES)
 const FX_MODES = ["Cash", "Bank Transfer"]

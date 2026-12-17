@@ -151,6 +151,8 @@ def _post_graph(conn, payload: dict) -> tuple[bool, str]:
 	token = conn.get_password("credentials", raise_exception=False)
 	if not (token and conn.external_account_id):
 		return False, "connection missing token or phone number ID"
+	from kamra.lost_race import no_way_back
+	no_way_back()
 	try:
 		res = requests.post(
 			f"{GRAPH_BASE}/{conn.external_account_id}/messages",
@@ -533,8 +535,8 @@ def send_room_charge_alert(folio: str, reservation: str, amount: float,
 	from kamra.localization import money_text
 	return send_template(
 		f.property, phone, conn.tpl_room_charge,
-		[res.guest_name or "Guest", money_text(f.property, amount),
-		 (description or "")[:120], money_text(f.property, f.balance)],
+		[res.guest_name or "Guest", money_text(f.property, amount, short=True),
+		 (description or "")[:120], money_text(f.property, f.balance, short=True)],
 		guest=guest, reservation=reservation)
 
 
@@ -557,6 +559,9 @@ def send_payment_request(reservation: str, amount, note: str = "") -> dict:
 	phone = frappe.db.get_value("Guest", res.guest, "phone")
 	if not phone:
 		frappe.throw("This guest has no phone number on file.")
+	# the guest is never asked for what the platform's virtual card pays
+	from kamra.api import _guest_link_amount, stay_due
+	_guest_link_amount(res.name, stay_due(res.name), frappe.utils.flt(amount))
 	link = None if note else _payment_link(res, amount)
 	out = send_template(
 		res.property, phone, conn.tpl_payment_request,

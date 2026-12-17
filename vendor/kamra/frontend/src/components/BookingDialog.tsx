@@ -20,7 +20,7 @@ import { pickDefaultRoomType } from "../lib/bookingDefaults"
 import { freeCounts, saleState, sellableRooms, type RoomSales } from "../lib/roomsToSell"
 import { Button } from "./ui/button"
 import { TimeSelect } from "./TimeSelect"
-import { cur, likelyNationality, useLocale, fmtAmount } from "../lib/money"
+import { cur, likelyNationality, useLocale, fmtAmount, withCur } from "../lib/money"
 import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
 import { isEmailComplete } from "../lib/email"
@@ -233,19 +233,23 @@ export function BookingDialog(props: {
   const badSlot = dayUse && (!slot.from || !slot.to || slot.to <= slot.from)
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreRooms, setMoreRooms] = useState<ExtraRoom[]>([])
-  // a booking of several rooms (create_group_booking) keeps no extra guests nor pets: they are not
-  // offered, quoted nor sent while there is a second room. What was typed waits in the form
+  // a booking of several rooms (create_group_booking) keeps no extra guests, pets, voucher, add-ons nor
+  // levy exemption: they are not offered, quoted nor sent while there is a second room. What was typed
+  // waits in the form
   const several = moreRooms.length > 0
   const extraGuests = several ? 0 : form.over_capacity_guests
   const extraReason = several ? "" : form.over_capacity_reason
   // a charge left behind after the count goes back to 0 must not bill
   const extraCharge = extraGuests > 0 ? form.over_capacity_charge : 0
   const pets = several ? 0 : form.pets
+  const voucher = several ? "" : form.voucher_code
+  const levyExempt = !several && form.levy_exempt
   // the added rooms (by position) whose "Set nightly prices" box is open
   const [pricesOpen, setPricesOpen] = useState<number[]>([])
   const [groupName, setGroupName] = useState("")
   const [moreQuotes, setMoreQuotes] = useState<(Quote | null)[]>([])
   const [addonQty, setAddonQty] = useState<Record<string, number>>({})
+  const addons = several ? {} : addonQty
   const [extra, setExtra] = useState({
     special_requests: "",
     arrival_mode: "",
@@ -576,11 +580,11 @@ export function BookingDialog(props: {
         meal_plan: form.meal_plan || undefined,
         rate_plan: form.rate_plan || undefined,
         company: form.company || undefined,
-        voucher_code: form.voucher_code || undefined,
+        voucher_code: voucher || undefined,
         over_capacity_charge: extraCharge || undefined,
         pets: pets || undefined,
         tax_resident: form.tax_resident || undefined,
-        levy_exempt: form.levy_exempt ? 1 : undefined,
+        levy_exempt: levyExempt ? 1 : undefined,
         ...nightPricesParam,
       })
         .then((q) => {
@@ -603,7 +607,7 @@ export function BookingDialog(props: {
     form.meal_plan,
     form.rate_plan,
     form.company,
-    form.voucher_code,
+    voucher,
     // the agreed amount for guests above capacity rides the room night, so a
     // change to it has to re-quote - without this the panel kept showing the
     // rate card total while the desk typed the price they had agreed
@@ -611,7 +615,7 @@ export function BookingDialog(props: {
     extraGuests,
     pets,
     form.tax_resident,
-    form.levy_exempt,
+    levyExempt,
     checkOut,
     // a typed price re-quotes: the totals, tax and advance follow it
     JSON.stringify(nightPricesArg),
@@ -758,10 +762,10 @@ export function BookingDialog(props: {
           children: form.children,
           meal_plan: form.meal_plan || undefined,
           rate_plan: form.rate_plan || undefined,
-          voucher_code: form.voucher_code || undefined,
+          voucher_code: voucher || undefined,
           pets: pets || undefined,
           tax_resident: form.tax_resident || undefined,
-          levy_exempt: form.levy_exempt ? 1 : undefined,
+          levy_exempt: levyExempt ? 1 : undefined,
           company: form.company || undefined,
           waitlist: 1,
           ...nightPricesParam,
@@ -852,10 +856,10 @@ export function BookingDialog(props: {
         children: form.children,
         meal_plan: form.meal_plan || undefined,
         rate_plan: form.rate_plan || undefined,
-        voucher_code: form.voucher_code || undefined,
+        voucher_code: voucher || undefined,
         pets: pets || undefined,
         tax_resident: form.tax_resident || undefined,
-        levy_exempt: form.levy_exempt ? 1 : undefined,
+        levy_exempt: levyExempt ? 1 : undefined,
         company: form.company || undefined,
         travel_agent: form.travel_agent || undefined,
         booking_type: form.company ? "Corporate" : undefined,
@@ -890,7 +894,7 @@ export function BookingDialog(props: {
               },
             ]
           : undefined,
-        addons: Object.entries(addonQty)
+        addons: Object.entries(addons)
           .filter(([, q]) => q > 0)
           .map(([experience, qty]) => ({ experience, qty })),
         ...slotArgs,
@@ -947,11 +951,11 @@ export function BookingDialog(props: {
         over_capacity_guests: extraGuests || undefined,
         over_capacity_charge: extraCharge || undefined,
         pets: pets || undefined,
-        levy_exempt: form.levy_exempt ? 1 : undefined,
+        levy_exempt: levyExempt ? 1 : undefined,
         meal_plan: form.meal_plan || undefined,
         rate_plan: form.rate_plan || undefined,
         company: form.company || undefined,
-        voucher_code: form.voucher_code || undefined,
+        voucher_code: voucher || undefined,
         id_type: walk.id_type || undefined,
         id_number: walk.id_number.trim() || undefined,
         nationality: walk.nationality.trim() || undefined,
@@ -1043,7 +1047,7 @@ export function BookingDialog(props: {
       : quote.nightly.reduce((s, n) => s + ((extra / quote.nightly.length) * (n.gst_rate ?? 0)) / 100, 0)
     const cleaning = [quote, ...moreQuotes].reduce(
       (s, q, i) => s + taxed(q?.cleaning_fee ?? 0) * (i === 0 ? 1 : (moreRooms[i - 1]?.count ?? 1)), 0)
-    const amount = (n: number) => ({ amount: `${cur()}${inr(n)}` })
+    const amount = (n: number) => ({ amount: withCur(inr(n)) })
     return new Intl.ListFormat(lang, { type: "conjunction" }).format([
       ...(extra > 0 ? [t("extra guests {amount}", amount(cents(extra + extraTax)))] : []),
       ...((quote.pet_charge ?? 0) > 0 ? [t("pets {amount}", amount(taxed(quote.pet_charge ?? 0)))] : []),
@@ -1078,7 +1082,7 @@ export function BookingDialog(props: {
 
   const grandTotal = (() => {
     if (!quote) return 0
-    const addonsGross = Object.entries(addonQty).reduce((s, [n, q]) => {
+    const addonsGross = Object.entries(addons).reduce((s, [n, q]) => {
       const x = options?.experiences.find((e) => e.name === n)
       return x && q > 0 ? s + q * x.price * (1 + addonTaxRate(x) / 100) : s
     }, 0)
@@ -1147,7 +1151,7 @@ export function BookingDialog(props: {
     return t("Free cancellation.")
   })()
 
-  const addonsGross = Object.entries(addonQty).reduce((s, [n, q]) => {
+  const addonsGross = Object.entries(addons).reduce((s, [n, q]) => {
     const x = options?.experiences.find((e) => e.name === n)
     return x && q > 0 ? s + q * x.price * (1 + addonTaxRate(x) / 100) : s
   }, 0)
@@ -1234,8 +1238,8 @@ export function BookingDialog(props: {
                   {" · "}
                   {(done.walkIn.paid ?? 0) > 0
                     ? t("{amt} of {total} collected", {
-                        amt: `${cur()}${inr(done.walkIn.paid ?? 0)}`,
-                        total: `${cur()}${inr(done.walkIn.amount_after_tax ?? 0)}`,
+                        amt: withCur(inr(done.walkIn.paid ?? 0)),
+                        total: withCur(inr(done.walkIn.amount_after_tax ?? 0)),
                       })
                     : t("Nothing collected yet - it's all on the bill.")}
                 </p>
@@ -1947,15 +1951,14 @@ export function BookingDialog(props: {
                     </Field>
                     {options.property.pet_charge > 0 && (
                       <p className="col-span-1 self-end pb-2 text-xs text-zinc-500 sm:col-span-3">
-                        {cur()}
-                        {inr(options.property.pet_charge)}{" "}
+                        {withCur(inr(options.property.pet_charge))}{" "}
                         {t(petChargeBasis(options.property.pet_charge_basis))}
                       </p>
                     )}
                   </div>
                 ) : null}
 
-                {options?.property.has_levy ? (
+                {!several && options?.property.has_levy ? (
                   <label className="flex items-center gap-2 text-sm text-zinc-700">
                     <input
                       type="checkbox"
@@ -2037,8 +2040,7 @@ export function BookingDialog(props: {
                       <option value="">{t("Room only")}</option>
                       {options?.meal_plans.map((mp) => (
                         <option key={mp.name} value={mp.name}>
-                          {translate(mp.label)} (+{cur()}
-                          {inr(mp.price_per_adult)}{translate("/adult)")}</option>
+                          {translate(mp.label)} (+{withCur(inr(mp.price_per_adult))}{translate("/adult)")}</option>
                       ))}
                     </select>
                   </Field>
@@ -2063,16 +2065,22 @@ export function BookingDialog(props: {
                       </select>
                     </Field>
                   )}
-                  <Field label={t("Voucher")}>
-                    <input
-                      className={inputCls}
-                      value={form.voucher_code}
-                      onChange={(e) =>
-                        set("voucher_code", e.target.value.toUpperCase())
-                      }
-                      placeholder={t("Optional code")}
-                    />
-                  </Field>
+                  {several ? (
+                    <p className="text-sm text-zinc-500 sm:col-span-2">
+                      {t("With several rooms, the voucher is applied later, on each room's bill, once its nights are on it.")}
+                    </p>
+                  ) : (
+                    <Field label={t("Voucher")}>
+                      <input
+                        className={inputCls}
+                        value={form.voucher_code}
+                        onChange={(e) =>
+                          set("voucher_code", e.target.value.toUpperCase())
+                        }
+                        placeholder={t("Optional code")}
+                      />
+                    </Field>
+                  )}
                 </div>
 
                 {form.room_type && (
@@ -2083,7 +2091,7 @@ export function BookingDialog(props: {
                     adults={form.adults}
                     children={form.children}
                     mealPlan={form.meal_plan || undefined}
-                    voucher={form.voucher_code || undefined}
+                    voucher={voucher || undefined}
                     ratePlan={form.rate_plan}
                     onPickPlan={(p) => set("rate_plan", p)}
                     nightPrices={nightPrices}
@@ -2149,7 +2157,7 @@ export function BookingDialog(props: {
                             ? t("Nothing collected now - the full amount stays on the bill.")
                             : payAmount < dueHere
                               ? t("{amt} left on the bill.", {
-                                  amt: `${cur()}${inr(dueHere - payAmount)}`,
+                                  amt: withCur(inr(dueHere - payAmount)),
                                 })
                               : t("Paid in full.")}
                         </p>
@@ -2333,7 +2341,7 @@ export function BookingDialog(props: {
                                   rs.map((x, j) => (j === i ? { ...x, night_prices: typedNights(typed, stayNights) } : x)),
                                 )
                               }
-                              canSetPrice={!form.rate_plan && !form.voucher_code}
+                              canSetPrice={!form.rate_plan && !voucher}
                             />
                           </div>
                         )}
@@ -2345,7 +2353,7 @@ export function BookingDialog(props: {
 
                 {/* said once for the booking: room 1's own box says it when room 1 has hand-set prices */}
                 {canSetPrice && moreRooms.length > 0 && nightPricesArg.length === 0 &&
-                  (form.rate_plan || form.voucher_code || addedTyped) && (
+                  (form.rate_plan || voucher || addedTyped) && (
                   <p className="text-xs text-zinc-500">
                     {t("Prices set by hand cannot be combined with a rate plan or a voucher.")}
                   </p>
@@ -2537,8 +2545,7 @@ export function BookingDialog(props: {
                                       }))
                                     }
                                   >
-                                    {x.experience_name} · {cur()}
-                                    {inr(x.price)}
+                                    {x.experience_name} · {withCur(inr(x.price))}
                                   </button>
                                 )
                               })}
@@ -2547,7 +2554,7 @@ export function BookingDialog(props: {
                         )}
 
                       {moreRooms.length > 0 && (
-                        <p className="text-xs text-zinc-400">{translate("Multi-room bookings are created as a group - vouchers, add-ons and booker details can be added per stay afterwards.")}</p>
+                        <p className="text-xs text-zinc-400">{translate("Multi-room bookings are created as a group. Add-ons are charged after check-in, on each room's bill.")}</p>
                       )}
 
                       {moreRooms.length === 0 && (
@@ -2783,8 +2790,7 @@ export function BookingDialog(props: {
                           : tn(quote.nights, "{n} night", "{n} nights")}
                       </span>
                       <span className="shrink-0 tabular-nums">
-                        {cur()}
-                        {inr(soldRooms ? soldRooms.first.room : quote.room_total)}
+                        {withCur(inr(soldRooms ? soldRooms.first.room : quote.room_total))}
                       </span>
                     </div>
                     {/* a site's price has the guests, meals, pets and discounts of the stay inside */}
@@ -2792,8 +2798,7 @@ export function BookingDialog(props: {
                       <div className="flex justify-between text-zinc-600">
                         <span>{t("Extra guests")}</span>
                         <span className="tabular-nums">
-                          {cur()}
-                          {inr(quote.over_capacity_total ?? 0)}
+                          {withCur(inr(quote.over_capacity_total ?? 0))}
                         </span>
                       </div>
                     )}
@@ -2801,8 +2806,7 @@ export function BookingDialog(props: {
                       <div className="flex justify-between text-zinc-600">
                         <span>{t("Meals")}</span>
                         <span className="tabular-nums">
-                          {cur()}
-                          {inr(quote.meal_total)}
+                          {withCur(inr(quote.meal_total))}
                         </span>
                       </div>
                     )}
@@ -2812,8 +2816,7 @@ export function BookingDialog(props: {
                           {t("Pets")} × {pets}
                         </span>
                         <span className="tabular-nums">
-                          {cur()}
-                          {inr(quote.pet_charge || 0)}
+                          {withCur(inr(quote.pet_charge || 0))}
                         </span>
                       </div>
                     )}
@@ -2821,8 +2824,7 @@ export function BookingDialog(props: {
                       <div className="flex justify-between font-medium text-emerald-700">
                         <span>{t("Long stay {pct}% off (in the room price)", { pct: String(quote.long_stay.percent) })}</span>
                         <span className="tabular-nums">
-                          −{cur()}
-                          {inr(quote.long_stay.amount)}
+                          −{withCur(inr(quote.long_stay.amount))}
                         </span>
                       </div>
                     )}
@@ -2830,8 +2832,7 @@ export function BookingDialog(props: {
                       <div className="flex justify-between font-medium text-emerald-700">
                         <span>{t("Voucher")}</span>
                         <span className="tabular-nums">
-                          −{cur()}
-                          {inr(quote.discount)}
+                          −{withCur(inr(quote.discount))}
                         </span>
                       </div>
                     )}
@@ -2842,8 +2843,7 @@ export function BookingDialog(props: {
                           {loc.tax_label} {soldRooms ? soldRooms.taxPercent : quote.tax_percent}%
                         </span>
                         <span className="tabular-nums">
-                          {cur()}
-                          {inr(soldRooms ? soldRooms.first.tax : quote.tax_amount)}
+                          {withCur(inr(soldRooms ? soldRooms.first.tax : quote.tax_amount))}
                         </span>
                       </div>
                     )}
@@ -2862,8 +2862,7 @@ export function BookingDialog(props: {
                               : ""}
                           </span>
                           <span className="shrink-0 tabular-nums">
-                            {cur()}
-                            {inr(moreTotals[i])}
+                            {withCur(inr(moreTotals[i]))}
                           </span>
                         </div>
                       ) : null,
@@ -2874,8 +2873,7 @@ export function BookingDialog(props: {
                           {t("Add-ons (incl. {tax})", { tax: loc.tax_label })}
                         </span>
                         <span className="tabular-nums">
-                          {cur()}
-                          {inr(addonsGross)}
+                          {withCur(inr(addonsGross))}
                         </span>
                       </div>
                     )}
@@ -2884,8 +2882,7 @@ export function BookingDialog(props: {
                       <div className="flex items-baseline justify-between gap-2">
                         <span>{t("Total")}{moreRooms.length > 0 ? t(" · all rooms") : ""}</span>
                         <span className="text-3xl font-semibold tabular-nums tracking-tight text-zinc-900">
-                          {cur()}
-                          {inr(grandTotal)}
+                          {withCur(inr(grandTotal))}
                         </span>
                       </div>
                       <p className="mt-1 text-xs text-zinc-400">
@@ -2897,8 +2894,8 @@ export function BookingDialog(props: {
                         <p className="mt-1 text-xs font-medium text-indigo-600">
                           {otaTax > 0
                             ? t("{site} sold it for {amount}. The tax of a guest who lives here, {tax}, is paid at the hotel.", {
-                                site: viaName, tax: `${cur()}${inr(otaTax)}`,
-                                amount: `${cur()}${inr(otaTotal || grandTotal - addonsGross - otaTax)}`,
+                                site: viaName, tax: withCur(inr(otaTax)),
+                                amount: withCur(inr(otaTotal || grandTotal - addonsGross - otaTax)),
                               })
                             : t("Billed at the price {site} sold it for", { site: viaName })}
                         </p>
@@ -2924,7 +2921,7 @@ export function BookingDialog(props: {
                     {options?.property && advanceNow > 0 && advancePercents.size > 1 && (
                       <ul className="text-xs text-zinc-500">
                         {advanceRooms.map((r, i) => (
-                          <li key={i}>{`${r.name} · ${r.percent}% · ${cur()}${inr(r.amount)}`}</li>
+                          <li key={i}>{`${r.name} · ${r.percent}% · ${withCur(inr(r.amount))}`}</li>
                         ))}
                       </ul>
                     )}
@@ -2963,7 +2960,7 @@ export function BookingDialog(props: {
                         ? t("Saving…")
                         : payAmount > 0
                           ? t("Collect {amt} and continue to check-in", {
-                              amt: `${cur()}${inr(payAmount)}`,
+                              amt: withCur(inr(payAmount)),
                             })
                           : t("Continue to check-in")}
                     </Button>

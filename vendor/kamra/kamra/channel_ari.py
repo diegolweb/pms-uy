@@ -542,6 +542,8 @@ def enqueue_ari_change(property: str, date_from=None, date_to=None, kinds: str =
 			if name:
 				names.append(name)
 		return names
+	except frappe.QueryDeadlockError:
+		raise  # the whole transaction is gone, the change that moved it included
 	except Exception as exc:
 		frappe.log_error(title="Channex ARI enqueue",
 		                 message=f"{property} · {reason} · {type(exc).__name__}: {exc}"[:1000])
@@ -1058,6 +1060,8 @@ def on_ari_source_change(doc, method=None) -> None:
 		for spec in _sources(doc, method):
 			if spec[0]:
 				enqueue_ari_change(spec[0], spec[1], spec[2], kinds=spec[3], reason=f"{doc.doctype} {doc.name}")
+	except frappe.QueryDeadlockError:
+		raise  # the whole transaction is gone, the change that moved it included
 	except Exception as exc:
 		frappe.log_error(title="Channex ARI enqueue",
 		                 message=f"{doc.doctype} {doc.name} · {type(exc).__name__}: {exc}"[:1000])

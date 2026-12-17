@@ -14,7 +14,9 @@ import frappe
 from frappe.utils import add_days
 from openpyxl import load_workbook
 
-from kamra.tests.audit_fixtures import AuditTestCase, d, ensure_user, make_guest, make_reservation, make_room_type
+from kamra.tests.audit_fixtures import (
+	AuditTestCase, d, ensure_user, make_guest, make_reservation, make_room, make_room_type,
+)
 from kamra_uy.caja import api, rules
 from kamra_uy.payments.tests.fixtures import make_uy_property
 from kamra_uy.pure import uy_tax
@@ -178,6 +180,37 @@ class TestMovimientos(AuditTestCase):
 		again = self.as_user(DESK_USER, api.movement_for_reservation, res)
 		self.assertEqual(again["movement"]["name"], mov["name"])
 		self.assertIsNone(again["movement"]["invoice"])
+
+	def test_the_last_room_of_a_group_shows_only_its_own_before_and_after_paying_the_group_by_its_link(self):  # HR-501
+		from kamra import api as hotel, payments
+		from kamra.folio import open_folio
+
+		self.at(d(0), "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.api")
+		frappe.db.set_value("Property", PROP, {"cancellation_fee": "None", "business_date": d(0)})
+		group = hotel.create_group_booking(PROP, "UT Caja", d(0), d(2), [{"room_type": self.rt, "count": 2, "adults": 2}],
+		                                   guest_name="UT Caja", phone="+59899000501")
+		first, last = group["created"]
+		bill = hotel.group_master_folio(group["group_booking"])["folio"]
+		hotel.add_folio_payment(bill, "Cash", 50, kind="Advance")  # la cuenta del grupo paga las habitaciones
+		for x in (first, last):
+			frappe.db.set_value("Reservation", x, "status", "Confirmed")
+		frappe.db.set_value("Guest", frappe.db.get_value("Reservation", last, "guest"), {
+			"residence_country": "Uruguay", "uy_document_country": "Uruguay", "id_type": "DNI", "id_number": "30111222"})
+		hotel.check_in(last, room=make_room(PROP, self.rt, "C501"))
+		hotel.post_stay_charge(last, "Laundry", "UT lavanderia", 100)
+
+		def shown():
+			out = self.as_user(DESK_USER, api.movement_for_reservation, last)["defaults"]["reference_amounts"]
+			return out["total"], out["paid"]
+
+		own = shown()[0]
+		self.assertEqual(float(own), hotel.stay_due(last))  # quedan dos: a ninguna se le pide lo del grupo
+		hotel.cancel_reservation(first)
+		due = hotel.stay_due(last)
+		self.assertGreater(due, float(own) + 1000)  # la última: su página y la salida piden también lo del grupo
+		self.assertEqual(shown(), (own, "0.00"))
+		payments.settle_payment_link(open_folio(frappe.get_doc("Reservation", last)), "UT501C", due, reference="ut501c")
+		self.assertEqual((hotel.stay_due(last), shown()), (0, (own, own)))
 
 	# --- (4) el listado -----------------------------------------------------------------------------------------
 

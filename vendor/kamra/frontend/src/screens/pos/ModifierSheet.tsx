@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Check, X } from "lucide-react"
 import { Button } from "../../components/ui/button"
 import { cn } from "../../lib/utils"
-import { cur, fmtAmount } from "../../lib/money"
+import { fmtAmount, withCur } from "../../lib/money"
 import { useT } from "../../lib/i18n"
 
 export interface ModOption { name: string; option_name: string; price: number }
@@ -88,7 +88,7 @@ export default function ModifierSheet({
         <div className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-3">
           <div className="min-w-0">
             <h2 className="truncate text-lg font-bold text-zinc-900">{title}</h2>
-            <p className="text-sm tabular-nums text-zinc-500">{cur()}{fmtAmount(price)}</p>
+            <p className="text-sm tabular-nums text-zinc-500">{withCur(fmtAmount(price))}</p>
           </div>
           <button type="button" onClick={onClose} aria-label={t("Close")}
             className="grid size-9 shrink-0 place-items-center rounded-lg border border-zinc-300 text-zinc-500 hover:bg-zinc-100">
@@ -136,7 +136,7 @@ export default function ModifierSheet({
                         </span>
                         {o.price > 0 && (
                           <span className="shrink-0 text-xs font-bold tabular-nums text-zinc-600">
-                            +{cur()}{fmtAmount(o.price)}
+                            +{withCur(fmtAmount(o.price))}
                           </span>
                         )}
                       </button>
@@ -154,7 +154,7 @@ export default function ModifierSheet({
             {!ready && t("Choose {group} to continue.", { group: missing.map((g) => g.group_name).join(", ") })}
           </p>
           <Button className="h-12 w-full text-base" disabled={!ready} onClick={submit}>
-            {confirmLabel} · {cur()}{fmtAmount(total)}
+            {confirmLabel} · {withCur(fmtAmount(total))}
           </Button>
         </div>
       </div>

@@ -6,7 +6,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import EditableNationality from "../components/EditableNationality"
 import NationalityInput from "../components/NationalityInput"
 import { Button } from "../components/ui/button"
-import { chargesTax, cur, likelyNationality, taxLabel, useLocale, fmtAmount } from "../lib/money"
+import { chargesTax, likelyNationality, taxLabel, useLocale, fmtAmount, withCur } from "../lib/money"
 import { nationalityName } from "../lib/nationalities"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
@@ -514,8 +514,8 @@ function ReadIdButton({ guest, idType, idTypes, onDone }: {
             setMsg({
               ok: true,
               text: n
-                ? tn(n, "Filled {n} field · {amt}", "Filled {n} fields · {amt}", { amt: `${cur()}${r.charged}` })
-                : t("Nothing new on the ID · {amt}", { amt: `${cur()}${r.charged}` }),
+                ? tn(n, "Filled {n} field · {amt}", "Filled {n} fields · {amt}", { amt: withCur(r.charged) })
+                : t("Nothing new on the ID · {amt}", { amt: withCur(r.charged) }),
             })
             onDone()
           } catch (e) {
@@ -727,10 +727,10 @@ export default function RegistrationCard() {
               />
               <Row
                 label={t("Stay total")}
-                value={`${cur()}${inr(r.rate_total)}` +
+                value={withCur(inr(r.rate_total)) +
                   (chargesTax() ? ` (${t("incl. {tax}", { tax: d.tax_label ?? taxLabel() })})` : "")}
               />
-              <Row label={t("Advance paid")} value={`${cur()}${inr(r.advance_paid)}`} />
+              <Row label={t("Advance paid")} value={withCur(inr(r.advance_paid))} />
               <Row label={t("Source")} value={otaPlatform(r.source, r.channel) ?? translate(r.source)} />
             </section>
           </div>
@@ -907,7 +907,7 @@ export default function RegistrationCard() {
                 ).map(([k, v, cls]) => (
                   <div key={k} className="flex justify-between">
                     <dt className="text-zinc-500">{translate(k)}</dt>
-                    <dd className={cn("tabular-nums", cls)}>{cur()}{inr(v)}</dd>
+                    <dd className={cn("tabular-nums", cls)}>{withCur(inr(v))}</dd>
                   </div>
                 ))}
               </dl>

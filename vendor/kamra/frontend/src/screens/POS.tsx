@@ -23,7 +23,7 @@ import { printThermal, kotHtml, billHtml, PRINT_DIALOG_EVENT, type BillData, typ
 import { useFloorFullscreen } from "../lib/kiosk"
 import { Button } from "../components/ui/button"
 import { cn } from "../lib/utils"
-import { cur, fmtAmount, moneyDigits, useLocale } from "../lib/money"
+import { cur, fmtAmount, moneyDigits, useLocale, withCur } from "../lib/money"
 import { addUp } from "../lib/addUp"
 import { stockNotice } from "../lib/stockNotice"
 import { useT, t as translate } from "../lib/i18n"
@@ -1023,7 +1023,7 @@ export default function POS() {
                             </div>
                             <div className="truncate text-[10px] opacity-70">
                               {tile.bills > 0
-                                ? <>{cur()}{fmtAmount(tile.order_total)}{tile.guests ? <> · <Users className="inline size-2.5" />{tile.guests}</> : null}</>
+                                ? <>{withCur(fmtAmount(tile.order_total))}{tile.guests ? <> · <Users className="inline size-2.5" />{tile.guests}</> : null}</>
                                 : tile.state === "reserved" ? `${t("Res")} ${tile.res_time} · ${tile.res_guest || ""}`
                                   : tile.state === "cleaning" ? t("Cleaning")
                                     : tile.seats ? t("{n} seats", { n: tile.seats }) : " "}
@@ -1085,7 +1085,7 @@ export default function POS() {
                         {t.orders.map((b) => (
                           <button key={b.order} onClick={() => openTab(b.order)}
                             className={"flex w-full items-center justify-between rounded-lg border px-2 py-1 text-xs transition " + TILE[b.state]}>
-                            <span>{translate(b.label)}</span><span className="tabular-nums">{cur()}{fmtAmount(b.order_total)}</span>
+                            <span>{translate(b.label)}</span><span className="tabular-nums">{withCur(fmtAmount(b.order_total))}</span>
                           </button>
                         ))}
                         <button onClick={() => newOrder(t.table)}
@@ -1106,7 +1106,7 @@ export default function POS() {
                       <button key={o.name} onClick={() => openTab(o.name)}
                         className={"rounded-lg border px-2 py-1 text-xs transition " +
                           (selected === o.name ? "border-brand-600 bg-brand-50 font-semibold text-brand-700" : "border-zinc-200 bg-white hover:border-brand-400")}>
-                        {translate(o.label)} <span className="tabular-nums text-zinc-400">{cur()}{fmtAmount(o.order_total)}</span>
+                        {translate(o.label)} <span className="tabular-nums text-zinc-400">{withCur(fmtAmount(o.order_total))}</span>
                       </button>
                     ))}
                   </div>
@@ -1134,7 +1134,7 @@ export default function POS() {
                                 title={t("Not sent to the kitchen for {mins} min", { mins: o.age_min ?? 0 })}>
                                 {ago(o.creation)}
                               </span>
-                              <span className="tabular-nums text-amber-800">{cur()}{fmtAmount(o.order_total)}</span>
+                              <span className="tabular-nums text-amber-800">{withCur(fmtAmount(o.order_total))}</span>
                             </span>
                           </button>
                         </li>
@@ -1157,7 +1157,7 @@ export default function POS() {
                             <span className="font-semibold text-sky-900">
                               {translate(o.label)}{o.kot_no ? translate(" · KOT {v0}", { v0: String(o.kot_no) }) : ""}
                             </span>
-                            <span className="tabular-nums text-sky-800">{cur()}{fmtAmount(o.order_total)}</span>
+                            <span className="tabular-nums text-sky-800">{withCur(fmtAmount(o.order_total))}</span>
                           </button>
                         </li>
                       ))}
@@ -1186,7 +1186,7 @@ export default function POS() {
                         <span className="ml-1 text-zinc-400">· {translate(r.order_type)}</span>
                       </span>
                       <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                        <span className="font-semibold">{cur()}{fmtAmount(r.order_total)}</span>
+                        <span className="font-semibold">{withCur(fmtAmount(r.order_total))}</span>
                         {r.nc ? <span className="rounded bg-amber-50 px-1 text-[10px] font-bold text-amber-700">{translate("NC")}</span>
                           : r.paid ? <span className="rounded bg-emerald-50 px-1 text-[10px] font-medium text-emerald-700">{translate(r.payment_mode)}</span>
                             : r.status === "Cancelled" ? <span className="rounded bg-rose-50 px-1 text-[10px] font-medium text-rose-600">✕</span>
@@ -1296,7 +1296,7 @@ export default function POS() {
                           )}>
                           <span className="min-w-0 flex-1 truncate font-medium">{translate(o.label)}</span>
                           <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">{translate(hint)}</span>
-                          <span className="shrink-0 tabular-nums text-xs font-semibold text-zinc-700">{cur()}{fmtAmount(o.order_total)}</span>
+                          <span className="shrink-0 tabular-nums text-xs font-semibold text-zinc-700">{withCur(fmtAmount(o.order_total))}</span>
                         </button>
                       )
                     })
@@ -1550,7 +1550,7 @@ export default function POS() {
                             <button key={b.order} type="button" onClick={() => { setChooser(null); void openTab(b.order) }}
                               className={"flex w-full items-center justify-between rounded-md border px-2 py-1.5 text-xs transition " + TILE[b.state]}>
                               <span className="font-medium">{translate(b.label)}</span>
-                              <span className="tabular-nums">{cur()}{fmtAmount(b.order_total)}</span>
+                              <span className="tabular-nums">{withCur(fmtAmount(b.order_total))}</span>
                             </button>
                           ))}
                           <button type="button" onClick={() => { setChooser(null); newOrder(tile.table) }}
@@ -1668,7 +1668,7 @@ export default function POS() {
                             </button>
                           )}
                           <div className="mt-1 text-sm font-semibold tabular-nums text-brand-700">
-                            {cur()}{fmtAmount(unitOf(l))} × {l.qty} = {cur()}{fmtAmount(l.qty * unitOf(l))}
+                            {withCur(fmtAmount(unitOf(l)))} × {l.qty} = {withCur(fmtAmount(l.qty * unitOf(l)))}
                           </div>
                         </div>
                         <button type="button" onClick={() => setQty(l.key, -l.qty)} aria-label={t("Remove")}
@@ -1751,7 +1751,7 @@ export default function POS() {
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            <span className="text-base font-bold tabular-nums text-zinc-900">{cur()}{fmtAmount(it.amount)}</span>
+                            <span className="text-base font-bold tabular-nums text-zinc-900">{withCur(fmtAmount(it.amount))}</span>
                             {!splitMode && !it.voided && detail.status !== "Delivered" && detail.status !== "Cancelled" && (
                               it.kot_status === "New" ? (
                                 <button type="button" title={t("Remove (not sent to the kitchen)")}
@@ -1801,7 +1801,7 @@ export default function POS() {
           <div className="border-t border-zinc-200 bg-white px-3 py-2">
             <div className="mb-2 flex items-end justify-between gap-2">
               <div className="min-w-0 text-[11px] leading-snug text-zinc-500">
-                <div>{t("Subtotal")} {cur()}{fmtAmount(fig.subtotal - fig.discount)}{levyAmt ? <> · {levyLabel} {cur()}{fmtAmount(fig.levy)}</> : null}{gstAmt ? <> · {loc.tax_label} {cur()}{fmtAmount(fig.taxes[0])}</> : null}{showRounding ? <> · {t("Rounding")} {cur()}{fmtAmount(fig.rounding)}</> : null}</div>
+                <div>{t("Subtotal")} {withCur(fmtAmount(fig.subtotal - fig.discount))}{levyAmt ? <> · {levyLabel} {withCur(fmtAmount(fig.levy))}</> : null}{gstAmt ? <> · {loc.tax_label} {withCur(fmtAmount(fig.taxes[0]))}</> : null}{showRounding ? <> · {t("Rounding")} {withCur(fmtAmount(fig.rounding))}</> : null}</div>
                 {discOpen ? (
                   <span className="mt-1 flex items-center gap-1">
                     <input autoFocus className={inputCls + " !w-24 !py-0.5 text-xs"} placeholder={translate(`${cur()}`)} inputMode="numeric"
@@ -1821,7 +1821,7 @@ export default function POS() {
               </div>
               <div className="text-right">
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">{t("Total")}</div>
-                <div className="text-[1.65rem] font-bold tabular-nums leading-none text-zinc-900">{cur()}{fmtAmount(grand)}</div>
+                <div className="text-[1.65rem] font-bold tabular-nums leading-none text-zinc-900">{withCur(fmtAmount(grand))}</div>
               </div>
             </div>
 
@@ -1941,7 +1941,7 @@ export default function POS() {
       {settling && selected && detail && (
         <SettleSheet
           subtitle={translate(orderLabel(detail))}
-          grandLabel={`${cur()}${fmtAmount(grand)}`}
+          grandLabel={withCur(fmtAmount(grand))}
           zeroLabel={`${cur()}0`}
           modes={posModes}
           busy={busy}
@@ -1974,7 +1974,7 @@ export default function POS() {
                 ? `+ ${cart[0].item_name}${cart[0].qty > 1 ? ` ×${cart[0].qty}` : ""}`
                 : tn(Math.round(billItemCount), "{n} item", "{n} items") + (selected && detail ? ` · ${orderLabel(detail)}` : "")}
             </div>
-            <div className="text-lg font-bold tabular-nums">{cur()}{fmtAmount(grand)}</div>
+            <div className="text-lg font-bold tabular-nums">{withCur(fmtAmount(grand))}</div>
           </button>
           <Button variant="outline" className="h-11" onClick={() => setMobilePane("bill")}>{t("View bill")}</Button>
           <Button className="h-11" disabled={busy || (selected ? !detail : cart.length === 0)} onClick={proceedToPay}>
@@ -2087,7 +2087,7 @@ function RunningStrip({
               (selected === o.name ? " ring-2 ring-brand-600 ring-offset-1" : "")}>
             <span className="min-w-0 truncate text-xs font-bold">{translate(o.label)}</span>
             <span className="shrink-0 text-[10px] font-semibold tabular-nums opacity-80">
-              {cur()}{fmtAmount(o.order_total)}
+              {withCur(fmtAmount(o.order_total))}
             </span>
             <span className="hidden shrink-0 text-[10px] font-bold uppercase tracking-wide opacity-70 sm:inline">{tag}</span>
           </button>
@@ -2126,7 +2126,7 @@ function MenuCard({ it, onAdd }: { it: MenuItem; onAdd: () => void }) {
         </div>
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm font-bold tabular-nums text-zinc-800">
-            {cur()}{fmtAmount(it.price)}
+            {withCur(fmtAmount(it.price))}
             {!!it.group_ids?.length && <SlidersHorizontal className="ms-1.5 inline size-3 text-zinc-400" aria-label="Options" />}
           </span>
           <span className="grid size-8 place-items-center rounded-full bg-brand-50 text-brand-700 transition group-hover:bg-brand-600 group-hover:text-white">

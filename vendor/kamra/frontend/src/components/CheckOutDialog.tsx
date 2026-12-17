@@ -7,7 +7,7 @@ import { checkOutWithCredit } from "./CreditCheckout"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
-import { useLocale, fmtAmount, sellsAlcohol, locale, type Locale } from "../lib/money"
+import { useLocale, fmtAmount, sellsAlcohol, locale, type Locale, withCur } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { listDate, stayDates } from "../lib/localDates"
 import { cn } from "../lib/utils"
@@ -401,7 +401,7 @@ export default function CheckOutDialog(props: {
 
   const sym = ctx?.currency_symbol ?? ""
   const fmt = (n: number) =>
-    `${sym}${fmtAmount(n || 0)}`
+    withCur(fmtAmount(n || 0), sym)
   const folioLink = (f: string) => toFullPath(`/billing/${encodeURIComponent(f)}`)
   const blockersFor = (step: StepKey) => (ctx?.blockers ?? []).filter((b) => b.step === step &&
     !["owed", "refund"].includes(b.code))

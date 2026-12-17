@@ -7,7 +7,7 @@ import { listResource, type Row } from "../lib/resource"
 import { auditHistory, type RunRow } from "../lib/eod"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
-import { cur, fmtMoney, moneyLocale, fmtAmount } from "../lib/money"
+import { cur, fmtMoney, moneyLocale, fmtAmount, withCur } from "../lib/money"
 import { DataTable } from "../components/ui/data-table"
 import { useT, uiDateLocale } from "../lib/i18n"
 import { stayDates } from "../lib/localDates"
@@ -104,7 +104,7 @@ export default function Billing() {
                   </span>
                   <span className="flex-1 text-zinc-500">
                     {tn(Number(r.room_charges_posted) || 0, "{n} night", "{n} nights")}
-                    {` · ${cur()}${inr(r.amount_posted)} · `}
+                    {` · ${withCur(inr(r.amount_posted))} · `}
                     {tn(Number(r.folios_opened) || 0, "{n} folio", "{n} folios")}
                     {" · "}
                     {tn(Number(r.no_shows_flagged) || 0, "{n} no-show", "{n} no-shows")}
@@ -210,14 +210,14 @@ export default function Billing() {
                     <td className="py-2.5 pr-4 text-zinc-500">
                       {String(f.invoice_number ?? "-")}
                     </td>
-                    <td className="py-2.5 pr-4">{cur()}{inr(f.grand_total)}</td>
-                    <td className="py-2.5 pr-4">{cur()}{inr(f.payments_total)}</td>
+                    <td className="py-2.5 pr-4">{withCur(inr(f.grand_total))}</td>
+                    <td className="py-2.5 pr-4">{withCur(inr(f.payments_total))}</td>
                     <td className="py-2.5 pr-4 font-medium">
                       {Number(f.balance) > 0 ? (
-                        <span className="text-amber-600">{cur()}{inr(f.balance)}</span>
+                        <span className="text-amber-600">{withCur(inr(f.balance))}</span>
                       ) : Number(f.balance) <= -0.005 ? (
                         <span className="text-rose-600">
-                          {t("{amt} in credit", { amt: `${cur()}${inr(-Number(f.balance))}` })}
+                          {t("{amt} in credit", { amt: withCur(inr(-Number(f.balance))) })}
                         </span>
                       ) : (
                         <span className="text-emerald-600">{cur()}0</span>

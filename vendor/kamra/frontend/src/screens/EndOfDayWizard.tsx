@@ -39,7 +39,7 @@ import { CHECK_FIXES } from "../lib/eodFixes"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card } from "../components/ui/card"
-import { cur, fmtAmount, locale } from "../lib/money"
+import { cur, fmtAmount, locale, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { shownStamp } from "../lib/shownDates"
@@ -530,7 +530,7 @@ export default function EndOfDayWizard() {
                 render: (r) => (
                   <span className={r.outcome === "no_show" ? "text-rose-700" : "text-amber-700"}>
                     {t(String(r.policy))}
-                    {Number(r.fee_amount) > 0 ? ` · ${cur()}${money(r.fee_amount)}` : ""}
+                    {Number(r.fee_amount) > 0 ? ` · ${withCur(money(r.fee_amount))}` : ""}
                   </span>
                 ),
               },
@@ -915,7 +915,7 @@ export default function EndOfDayWizard() {
             {runOut
               ? t("Posted {n} room nights ({amount}), {ns} no-shows. The business date is now {next}.", {
                   n: Number(runOut.room_charges_posted ?? 0),
-                  amount: `${cur()}${money(runOut.amount_posted)}`,
+                  amount: withCur(money(runOut.amount_posted)),
                   ns: Number(runOut.no_shows_flagged ?? 0),
                   next: fmtDay(runOut.next_business_date),
                 })

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { call, getCurrentProperty } from "../lib/api"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { useT } from "../lib/i18n"
 import TagPills, { type Pill } from "./TagPills"
 
@@ -85,7 +85,7 @@ export default function ChoiceGroupsField({
   const pill = (g: Group): Pill => ({
     key: g.name,
     label: g.group_name,
-    title: `${rule(g, t)}: ${g.options.map((o) => o.option_name + (o.price > 0 ? ` +${cur()}${fmtAmount(o.price)}` : "")).join(" · ")}`,
+    title: `${rule(g, t)}: ${g.options.map((o) => o.option_name + (o.price > 0 ? ` +${withCur(fmtAmount(o.price))}` : "")).join(" · ")}`,
   })
   const byName = new Map(mine.map((g) => [g.name, g]))
   return (

@@ -44,12 +44,22 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 			ignore_permissions=True)
 		frappe.get_doc({"doctype": "Channel Room Mapping", "connection": self.conn.name,
 			"room_type": self.rt, "external_room_id": "h380"}).insert(ignore_permissions=True)
+		self.agent(20, 16)
 		self.today = getdate(nowdate())
 
 	# --- helpers -------------------------------------------------------------
 
-	def book(self, collect, ptype, arrive_in, nights=2, rate=500, penalty_in=None):
-		"""A Booking.com revision through the channel path; the reservation."""
+	def agent(self, pct, at_hotel, first=1):
+		"""Despegar's commission, and the one of a booking its guest pays at the hotel (`first`: to it, when booking)."""
+		if not frappe.db.exists("Travel Agent", "Despegar"):
+			frappe.get_doc({"doctype": "Travel Agent", "agent_name": "Despegar"}).insert(ignore_permissions=True)
+		frappe.db.set_value("Travel Agent", "Despegar", {
+			"agent_type": "OTA", "disabled": 0, "commission_pct": pct, "commission_pct_at_hotel": at_hotel,
+			"commission_taken_first": first})
+
+	def book(self, collect, ptype, arrive_in, nights=2, rate=500, penalty_in=None, channel="Booking.com",
+	         commission=None):
+		"""A revision of the platform's through the channel path; the reservation."""
 		ref = "H380-" + frappe.generate_hash(length=8)
 		ci = add_days(self.today, arrive_in)
 		days = {str(add_days(ci, i)): f"{rate:.2f}" for i in range(nights)}
@@ -57,9 +67,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		if penalty_in is not None:
 			penalties.append({"amount": f"{rate * nights:.2f}",
 			                  "from": f"{add_days(self.today, penalty_in)}T03:00:00"})
-		rev = {"id": "rev-" + ref, "ota_reservation_code": ref, "ota_name": "Booking.com",
+		rev = {"id": "rev-" + ref, "ota_reservation_code": ref, "ota_name": channel,
 			"status": "new", "amount": f"{rate * nights:.2f}", "currency": self.currency,
-			"payment_collect": collect, "payment_type": ptype,
+			"payment_collect": collect, "payment_type": ptype, "ota_commission": commission,
 			"customer": {"name": "UT", "surname": "Cobro"},
 			"rooms": [{"checkin_date": str(ci), "checkout_date": str(add_days(ci, nights)),
 			           "room_type_id": "h380", "rate_plan_id": "rp", "amount": f"{rate * nights:.2f}",
@@ -425,6 +435,42 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				self.assertIsNone(self.listed(res.name))
 				self.assertEqual(self.collection(res.name)["state"], "collected")
 
+	def test_c3k_despegar_collects_unless_it_says_so_and_no_link_asks_the_guest_for_it(self):  # HR-507a
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		res = self.book(None, None, 0, rate=400, channel="Despegar")  # it sends its card's part of 1000
+		self.assertEqual((res.channel, res.ota_collect, res.is_pay_at_hotel), ("Despegar", "Virtual card", 0))
+		row = self.listed(res.name)
+		self.assertEqual((row["collector"], row["amount"]), ("Virtual card", 800.0))
+		self.assertEqual(getdate(res.ota_charge_from), getdate(res.check_in_date))
+		self.modify(res, 2, 400, collect=None, ptype=None, channel="Despegar")
+		res.reload()
+		self.assertEqual((res.ota_collect, res.is_pay_at_hotel), ("Virtual card", 0))
+		# the guest paid Despegar: no link asks them for it, with the amount typed or not
+		folio = open_folio(res)
+		for link, name in ((api.deposit_payment_link, res.name), (api.folio_payment_link, folio)):
+			with self.subTest(link=link.__name__):
+				self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", link, name, 1000)
+				self.assertRaises(frappe.ValidationError, link, name)
+		# an extra is the guest's own
+		api.add_folio_charge(folio, "Misc", "Airport transfer", 30)
+		extra = round(float(frappe.db.get_value("Folio", folio, "grand_total")), 2)
+		self.assertEqual(api.deposit_payment_link(res.name, extra)["amount"], extra)
+		self.assertEqual(api.folio_payment_link(folio)["amount"], extra)
+		self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", api.folio_payment_link, folio, extra + 1)
+		# once the card is charged, what is left is still the guest's
+		api.add_folio_payment(folio, "Card", 800, reference="UT HR507", kind="Advance",
+		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{res.name}")
+		self.assertEqual(api.folio_payment_link(folio, extra)["amount"], extra)
+		# and so is the tax the guest's document added to what Despegar sold
+		res = self.book(None, None, 10, rate=400, channel="Despegar")
+		frappe.db.set_value("Reservation", res.name, {"amount_before_tax": 1000, "tax_amount": 100,
+		                                              "amount_after_tax": 1100})
+		folio = open_folio(res)
+		self.assertEqual(api.folio_payment_link(folio)["amount"], 100.0)
+		self.assertEqual(api.deposit_payment_link(res.name, 100)["amount"], 100.0)
+		self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", api.deposit_payment_link, res.name, 1100)
+
 	def test_c4_a_hotel_collected_check_in_leaves_no_platform_line(self):
 		self.tills_on()
 		res = self.book("property", "credit_card", 0)
@@ -512,15 +558,72 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 
 	# --- m. a channel modification with the guest in house ---------------------
 
-	def modify(self, res, nights, rate, rev_id=None, collect="ota", ptype="bank_transfer"):
+	def test_m18b_a_link_for_what_the_platform_now_collects_is_annulled_with_the_same_total(self):  # HR-507a
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+
+		def bells(name, words):
+			return [x for x in frappe.get_all("Kamra Notification", filters={"reference_name": name}, pluck="subject")
+			        if words in x]
+		for i, (channel, collect, ptype) in enumerate((("Despegar", None, None), ("Booking.com", "ota", "credit_card"),
+		                                               ("Booking.com", "ota", "bank_transfer"))):
+			with self.subTest(channel=channel, ptype=ptype):
+				# 1000 each time: Despegar sends it without its commission, the guest's 16% or the card's 20%
+				whole = 840 if channel == "Despegar" else 1000
+
+				def sold(days):
+					return self.book("property", "credit_card", 10 + 10 * i + days, rate=whole / 2, channel=channel)
+
+				def collects(res):
+					self.modify(res, 2, 400 if channel == "Despegar" else 500, collect=collect, ptype=ptype, channel=channel)
+				# the whole stay was asked of the guest: they paid it there
+				res = sold(0)
+				api.deposit_payment_link(res.name, whole)
+				collects(res)
+				self.assertEqual(api._open_stay_links(res.name), [])
+				(bell,) = bells(res.name, "annulled")
+				self.assertIn("already collects this booking", bell)
+				self.assertNotIn("send a new link", bell)
+				# paid at that very moment: told once, nothing done with the money
+				folio = open_folio(frappe.get_doc("Reservation", res.name))
+				for _ in range(2):
+					payments.settle_payment_link(folio, "ut_late", whole, reference=f"ut_pay{i}")
+				self.assertEqual(len(bells(res.name, f"has taken {money_text(PROP, whole)} too much")), 1)
+				# only an extra was asked: that is still the guest's
+				res = sold(3)
+				folio = open_folio(res)
+				for extra in (30, 20):
+					api.add_folio_charge(folio, "Misc", "Airport transfer", extra)
+				api.folio_payment_link(folio, 30)
+				collects(res)
+				self.assertEqual([x["amount"] for x in api._open_stay_links(res.name)], [30.0])
+				self.assertEqual(bells(res.name, "annulled"), [])
+				# the hotel had already taken it
+				res = sold(6)
+				api.record_advance(res.name, whole, "Cash", reference="UT HR507")
+				collects(res)
+				collects(frappe.get_doc("Reservation", res.name))
+				self.assertEqual(len(bells(res.name, f"had already taken {money_text(PROP, whole)}")), 1)
+				self.assertEqual(bells(res.name, "too much"), [])
+
+	def test_m18c_the_virtual_card_s_own_money_is_never_told_as_too_much(self):  # HR-507a
+		res = self.book("ota", "credit_card", 10)
+		api.add_folio_payment(open_folio(res), "Card", 1000, reference="UT HR507", kind="Advance",
+		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{res.name}")
+		self.modify(res, 2, 500, ptype="credit_card")
+		self.assertFalse([x for x in frappe.get_all("Kamra Notification", filters={"reference_name": res.name},
+		                                            pluck="subject") if "taken" in x])
+
+	def modify(self, res, nights, rate, rev_id=None, collect="ota", ptype="bank_transfer", channel="Booking.com",
+	           commission=None):
 		"""The booking's revision again, modified on the channel: same arrival, new length; the revision id."""
 		ref = res.ota_ref
 		ci = getdate(res.check_in_date)
 		rev_id = rev_id or "rev-" + frappe.generate_hash(length=8)
 		days = {str(add_days(ci, i)): f"{rate:.2f}" for i in range(nights)}
-		rev = {"id": rev_id, "ota_reservation_code": ref, "ota_name": "Booking.com",
+		rev = {"id": rev_id, "ota_reservation_code": ref, "ota_name": channel,
 			"status": "modified", "amount": f"{rate * nights:.2f}", "currency": self.currency,
-			"payment_collect": collect, "payment_type": ptype,
+			"payment_collect": collect, "payment_type": ptype, "ota_commission": commission,
 			"customer": {"name": "UT", "surname": "Cobro"},
 			"rooms": [{"checkin_date": str(ci), "checkout_date": str(add_days(ci, nights)),
 			           "room_type_id": "h380", "rate_plan_id": "rp", "amount": f"{rate * nights:.2f}",
@@ -638,6 +741,408 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertNotIn(lines[0].parent, self.unreconciled())
 		self.assertEqual(post_remaining_nights(frappe.get_doc("Reservation", res.name)), 3)
 		self.settles_even(res.name)
+
+	# --- n. the platform's card comes without its commission (HR-507) -----------
+
+	def net(self, nights=2, arrive_in=0, channel="Despegar", room=None):
+		"""A booking of 125 a night and a virtual card, which Despegar sends without its 20%; in house with `room`."""
+		res = self.book("ota", "credit_card", arrive_in, nights=nights, rate=100 if channel == "Despegar" else 125,
+		                channel=channel)
+		if room:
+			api.check_in(res.name, room=room)
+			self.same_day(res.name)
+		return frappe.get_doc("Reservation", res.name)
+
+	def charge_card(self, res, amount):
+		api.add_folio_payment(guest_folio(res.name), "Card", amount, reference="UT HR507",
+		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{frappe.generate_hash(length=8)}")
+
+	def fees(self, res):
+		return round(sum(float(r.amount) for r in self.all_ota_lines(res.name)), 2)
+
+	def leaves_even(self, res, total):
+		"""Nobody is asked for anything more: out, with the bill at `total` and at 0."""
+		ctx = checkout.checkout_context(res.name)
+		self.assertEqual((ctx["collect"], ctx["refunds"], ctx["virtual_card"]), ([], [], None))
+		api.check_out(res.name)
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked Out")
+		folio = guest_folio(res.name)
+		row = frappe.db.get_value("Folio", folio, ["grand_total", "balance"], as_dict=True)
+		self.assertEqual((round(float(row.grand_total), 2), round(float(row.balance), 2)), (total, 0.0))
+		self.assertNotIn(folio, self.unreconciled())
+
+	def test_n1_the_card_is_asked_for_the_price_less_the_commission(self):
+		self.tills_on()
+		cashier.open_session(PROP, 0)
+		frappe.db.set_value("Property", PROP, "deposit_pct", 100)
+		frappe.clear_document_cache("Property", PROP)
+		res = self.net(arrive_in=1)
+		self.assertEqual((api._stay_balance(res.name)["due"], api._deposit_state(res)["due"]), (200.0, 200.0))
+		res = self.net(room=self.room)
+		(line,) = self.all_ota_lines(res.name)
+		self.assertEqual(line.amount, 50.0)
+		c, row = self.collection(res.name), self.listed(res.name)
+		self.assertEqual((c["state"], c["due"], c["card_fee"], c["card_holds"]), ("to_collect", 200.0, 50.0, 200.0))
+		self.assertEqual((row["collector"], row["amount"]), ("Virtual card", 200.0))
+		folio = guest_folio(res.name)
+		self.assertEqual(api.folio_invoice(folio)["stay"]["virtual_card_due"], 200.0)
+		ctx = checkout.checkout_context(res.name)
+		self.assertEqual((ctx["virtual_card"]["amount"], [x["amount"] for x in ctx["collect"]]), (200.0, [200.0]))
+		self.charge_card(res, 200)
+		self.assertEqual(self.collection(res.name)["state"], "collected")
+		self.leaves_even(res, 250.0)
+		self.assertEqual([r.amount for r in self.all_ota_lines(res.name)], [50.0])
+		# only what the card paid came into the till
+		self.assertEqual([float(x) for x in frappe.get_all("Cashier Transaction", {"folio": folio}, pluck="amount")],
+		                 [200.0])
+
+	def test_n2_a_card_that_brings_a_little_more_or_less_closes_the_bill(self):
+		for brings, fee, room in ((199.37, 50.63, self.room), (212.50, 37.50, self.room2)):
+			with self.subTest(brings):
+				res = self.net(room=room)
+				self.charge_card(res, brings)
+				self.assertEqual(self.fees(res), fee)
+				self.leaves_even(res, 250.0)
+		res = self.net(room=make_room(PROP, self.rt, "382"))
+		self.charge_card(res, 150)  # too far: it was not charged whole
+		self.assertEqual((self.fees(res), cp.card_due(res.name)), (50.0, 50.0))
+		self.charge_card(res, 50)
+		self.leaves_even(res, 250.0)
+
+	def test_n3_the_stay_gets_shorter(self):
+		# the guest leaves after one night of three: the platform sold the three
+		res = self.net(nights=3, room=self.room)
+		api.early_departure(res.name, "Flight changed")
+		self.assertEqual(cp.card_due(res.name), 300.0)
+		self.charge_card(res, 300)
+		self.leaves_even(res, 375.0)
+		# the channel takes a night off a stay whose card was charged
+		res = self.net(nights=5, room=self.room2)
+		self.charge_card(res, 500)
+		self.modify(res, 4, 100, ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.fees(res), 100.0)
+		(refund,) = checkout.checkout_context(res.name)["refunds"]
+		self.assertEqual((refund["kind"], refund["amount"]), ("virtual_card", 100.0))
+		api.refund_folio_payment(refund["folio"], amount=100, payment_row=refund["payment_row"], reason="UT shorter")
+		self.assertEqual(self.fees(res), 100.0)
+		self.assertEqual(self.collection(res.name)["state"], "collected")
+
+	def test_n4_one_that_does_not_come_pays_the_fee_with_the_card(self):
+		from kamra.night_audit import eod_mark_no_show
+		frappe.db.set_value("Property", PROP, "no_show_charge", "Full Stay")
+		frappe.clear_document_cache("Property", PROP)
+
+		def balance(res):
+			return round(float(frappe.db.get_value("Folio", guest_folio(res.name), "balance")), 2)
+		res = self.net()
+		eod_mark_no_show(res.name)
+		self.assertEqual((balance(res), self.fees(res)), (250.0, 0))
+		self.assertEqual((self.collection(res.name)["due"], self.listed(res.name)["amount"]), (200.0, 200.0))
+		self.charge_card(res, 200)
+		self.assertEqual((balance(res), self.fees(res)), (0.0, 50.0))
+		self.assertIsNone(self.listed(res.name))
+		# the platform does not pay it after all: the fee comes off, and the card gets back what it paid
+		folio = guest_folio(res.name)
+		api.void_folio_charge(folio, frappe.db.get_value("Folio Charge", {"parent": folio}, "name"), reason="UT not paid")
+		self.assertEqual((balance(res), self.fees(res)), (-200.0, 0))
+		self.assertNotIn(folio, self.unreconciled())
+		# the card charged before the guest did not come
+		res = self.net()
+		api.record_advance(res.name, 200, "Card", reference="UT HR507",
+		                   idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{res.name}")
+		eod_mark_no_show(res.name)
+		self.assertEqual((balance(res), self.fees(res)), (0.0, 50.0))
+		self.assertIsNone(self.listed(res.name))
+
+	def test_n5_the_platform_says_now_that_it_pays_another_way(self):
+		res = self.net(room=self.room)
+		self.modify(res, 2, 100, channel="Despegar")  # by transfer: all of it
+		self.assertEqual(self.fees(res), 250.0)
+		self.modify(res, 2, 105, collect="property", ptype=None, channel="Despegar")  # the guest pays the rest here
+		self.assertEqual((self.fees(res), api._stay_balance(res.name)["due"]), (40.0, 210.0))
+		# the card was charged already: it is not paid twice
+		res = self.net(room=self.room2)
+		self.charge_card(res, 200)
+		self.modify(res, 2, 100, channel="Despegar")
+		self.assertEqual(self.fees(res), 50.0)
+		self.leaves_even(res, 250.0)
+
+	def test_n6_undoing_the_check_in_takes_the_commission_off(self):
+		res = self.net(room=self.room)
+		self.assertEqual(self.fees(res), 50.0)
+		api.reverse_check_in(res.name, "Wrong guest")
+		self.assertEqual((self.all_ota_lines(res.name), api._stay_balance(res.name)["due"]), ([], 200.0))
+
+	def test_n7_the_card_of_another_platform_brings_the_whole_price(self):
+		res = self.net(channel="Booking.com", room=self.room)
+		self.assertEqual((self.fees(res), cp.card_due(res.name), self.collection(res.name)["card_fee"]), (0, 250.0, 0.0))
+		self.charge_card(res, 200)
+		self.assertEqual((self.fees(res), cp.card_due(res.name)), (0, 50.0))
+
+	def test_n8_no_whatsapp_asks_the_guest_for_what_the_card_pays(self):
+		from unittest.mock import patch
+
+		from kamra import whatsapp
+		res = self.net(arrive_in=1)
+		frappe.db.set_value("Guest", res.guest, "phone", "+91 90000 50700")
+		api.add_folio_charge(open_folio(res), "Misc", "Airport transfer", 30)
+		extra = round(api.stay_due(res.name) - 200, 2)
+		with patch.object(whatsapp, "_conn", return_value=frappe._dict(tpl_payment_request="pay")), \
+				patch("kamra.payments.create_payment_link", return_value={"url": "https://pay.example/ut"}), \
+				patch.object(whatsapp, "send_template", return_value={"ok": True}) as sent:
+			self.assertRaisesRegex(frappe.ValidationError, "to the virtual card",
+			                       whatsapp.send_payment_request, res.name, 250)
+			sent.assert_not_called()
+			self.assertEqual(whatsapp.send_payment_request(res.name, extra)["payment_link"], "https://pay.example/ut")
+
+	def test_n9_what_the_hotel_gives_back_never_moves_the_commission(self):
+		from kamra.folio import post_allowance
+
+		def gives_back(res, amount):
+			post_allowance(guest_folio(res.name), amount, "UT noise")
+			if cp.card_due(res.name):
+				self.charge_card(res, cp.card_due(res.name))
+			(refund,) = checkout.checkout_context(res.name)["refunds"]
+			self.assertEqual(refund["amount"], amount)
+			api.refund_folio_payment(refund["folio"], amount, refund["mode"], "UT noise")
+			self.assertEqual((self.collection(res.name)["state"], cp.card_due(res.name)), ("collected", 0.0))
+		# what the card brings, its commission and the allowances; 0: it is charged after the allowance
+		for i, (brings, fee, allowances) in enumerate((
+				(200, 50.0, (10,)), (0, 50.0, (10,)), (203.5, 46.5, (5, 5)), (200, 50.0, (30,)))):
+			with self.subTest(brings=brings, allowances=allowances):
+				res = self.net(room=make_room(PROP, self.rt, f"39{i}"))
+				if brings:
+					self.charge_card(res, brings)
+				for amount in allowances:
+					gives_back(res, amount)
+				self.assertEqual(self.fees(res), fee)
+				self.leaves_even(res, 250.0 - sum(allowances))
+		# an extra paid with the card once it was charged whole is not less commission either
+		res = self.net(room=self.room)
+		self.charge_card(res, 200)
+		api.add_folio_charge(guest_folio(res.name), "Misc", "Dinner", 10)
+		self.charge_card(res, api.stay_due(res.name))
+		self.assertEqual(self.fees(res), 50.0)
+		# given back whole before the arrival and charged again: what it brings now
+		res = self.net(arrive_in=1)
+		self.charge_advance(res, 200)
+		api.refund_folio_payment(guest_folio(res.name), 200, "Card", "UT wrong card")
+		self.assertEqual(cp.card_due(res.name), 200.0)
+		self.charge_advance(res, 203.5)
+		self.assertEqual((self.collection(res.name)["card_fee"], cp.card_due(res.name)), (46.5, 0.0))
+
+	def charge_advance(self, res, amount):
+		api.record_advance(res.name, amount, "Card", reference="UT HR507",
+		                   idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{frappe.generate_hash(length=8)}")
+
+	def test_n10_a_fee_below_what_was_sold_is_paid_by_its_own_part_of_the_card(self):
+		from kamra.night_audit import eod_mark_no_show  # it charges the first night only
+		res = self.net(nights=10)
+		eod_mark_no_show(res.name)
+		folio = guest_folio(res.name)
+		self.assertEqual((float(frappe.db.get_value("Folio", folio, "balance")), cp.card_due(res.name)), (125.0, 100.0))
+		self.charge_card(res, 10)
+		self.assertEqual((self.fees(res), float(frappe.db.get_value("Folio", folio, "balance"))), (25.0, 90.0))
+		self.assertEqual((self.collection(res.name)["due"], self.listed(res.name)["amount"]), (90.0, 90.0))
+		self.charge_card(res, 90)
+		self.assertEqual((self.fees(res), float(frappe.db.get_value("Folio", folio, "balance"))), (25.0, 0.0))
+		self.assertIsNone(self.listed(res.name))
+
+	# --- o. the guest pays the hotel what Despegar sends: the price without its 16% (HR-507d) ---
+
+	def at_hotel(self, nights=5, arrive_in=0, room=None):
+		"""250 a night sold by Despegar, 210 of them to collect here; in house with `room`."""
+		res = self.book("property", "credit_card", arrive_in, nights=nights, rate=210, channel="Despegar")
+		if room:
+			api.check_in(res.name, room=room)
+			self.same_day(res.name)
+		return frappe.get_doc("Reservation", res.name)
+
+	def priced(self, res):
+		"""(price, what its nights add up to, commission, what is left to take, the platform's line)"""
+		res = frappe.get_doc("Reservation", res.name)
+		return (float(res.amount_after_tax), sum(float(n.rate) for n in res.night_rates), float(res.commission_amount),
+		        api._stay_balance(res.name)["due"], self.fees(res))
+
+	def test_o1_the_price_and_the_commission_come_out_of_what_the_hotel_is_paid(self):
+		self.tills_on()
+		cashier.open_session(PROP, 0)
+		frappe.db.set_value("Property", PROP, "deposit_pct", 100)
+		frappe.clear_document_cache("Property", PROP)
+		res = self.at_hotel(arrive_in=1)
+		self.assertEqual(self.priced(res), (1250.0, 1250.0, 200.0, 1050.0, 0))
+		self.assertEqual((api._deposit_state(res)["due"], self.listed(res.name)["amount"]), (1050.0, 1050.0))
+		res = self.at_hotel(room=self.room)
+		self.assertEqual(self.priced(res), (1250.0, 1250.0, 200.0, 1050.0, 200.0))
+		c, row = self.collection(res.name), self.listed(res.name)
+		self.assertEqual((c["collector"], c["state"], c["due"], c["card_fee"]), ("Hotel", "to_collect", 1050.0, 200.0))
+		self.assertEqual((row["collector"], row["amount"]), ("Hotel", 1050.0))
+		ctx = checkout.checkout_context(res.name)
+		self.assertEqual((ctx["virtual_card"], [x["amount"] for x in ctx["collect"]]), (None, [1050.0]))
+		api.early_departure(res.name, "Flight changed", fee="All Nights")
+		api.add_folio_payment(guest_folio(res.name), "Card", 1050, reference="UT HR507")
+		self.leaves_even(res, 1250.0)
+		# cents: the nights add up to the price, and the hotel asks for what it was sent
+		res = self.book("property", "credit_card", 3, nights=3, rate=159.28, channel="Despegar")
+		total, nights, fee, due, _line = self.priced(res)
+		self.assertEqual((round(nights, 2), due, round(total - fee, 2)), (total, 477.84, 477.84))
+
+	def test_o2_the_platform_changes_the_nights_or_who_collects_with_the_guest_in_house(self):
+		res = self.at_hotel(room=self.room)
+		for nights, rate, collect, ptype, seen in (
+				(6, 210, "property", "credit_card", (1500.0, 1500.0, 240.0, 1260.0, 240.0)),
+				(4, 210, "property", "credit_card", (1000.0, 1000.0, 160.0, 840.0, 160.0)),
+				(4, 200, "ota", "credit_card", (1000.0, 1000.0, 200.0, 800.0, 200.0)),
+				(4, 210, "property", "credit_card", (1000.0, 1000.0, 160.0, 840.0, 160.0))):
+			with self.subTest(nights=nights, collect=collect):
+				self.modify(res, nights, rate, collect=collect, ptype=ptype, channel="Despegar")
+				self.assertEqual(self.priced(res), seen)
+		# another % for the agent does not move what was sold
+		self.agent(20, 18)
+		self.modify(res, 4, 210, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(res), seen)
+		# in another currency its price stays, and so does what the platform kept of it
+		self.currency = "EUR" if self.currency != "EUR" else "USD"
+		self.modify(res, 4, 150, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(res), seen)
+
+	def test_o3_one_that_does_not_come_owes_the_hotel_its_part_of_the_fee(self):
+		from kamra.night_audit import eod_mark_no_show
+		for charge, fee, kept, owed in (("First Night", 250.0, 40.0, 210.0), ("Full Stay", 1250.0, 200.0, 1050.0)):
+			frappe.db.set_value("Property", PROP, {"no_show_charge": charge, "cancellation_fee": charge})
+			frappe.clear_document_cache("Property", PROP)
+			for how in ("no show", "late", "late, paid"):
+				with self.subTest(charge=charge, how=how):
+					res = self.at_hotel(arrive_in=0 if how == "no show" else 3)
+					if how == "no show":
+						eod_mark_no_show(res.name)
+					else:
+						if how == "late, paid":
+							api.record_advance(res.name, 1050, "Cash")
+						res.db_set("ota_free_cancel_until", add_days(self.today, -1), update_modified=False)
+						self.cancel(res, ota_name="Despegar")
+					paid = 1050.0 if how == "late, paid" else 0.0
+					row = frappe.db.get_value("Folio", guest_folio(res.name), ["grand_total", "balance"], as_dict=True)
+					self.assertEqual((float(row.grand_total), self.fees(res), round(float(row.balance), 2)),
+					                 (fee, kept, owed - paid))
+					self.assertEqual((self.collection(res.name)["due"], self.collection(res.name)["refund"]),
+					                 (owed - paid, max(0.0, paid - owed)))
+		# the fee comes off: so does what the platform had paid of it
+		folio = guest_folio(res.name)
+		api.void_folio_charge(folio, frappe.db.get_value("Folio Charge", {"parent": folio}, "name"), reason="UT waived")
+		self.assertEqual((self.fees(res), self.collection(res.name)["refund"]), (0, 1050.0))
+		# what the platform charges for it is the hotel's part too
+		res = self.cancel(self.at_hotel(arrive_in=3), "210.00", ota_name="Despegar")
+		self.assertEqual((float(res.cancellation_fee), self.collection(res.name)["due"]), (250.0, 210.0))
+		# in time: nothing is owed, and no bill is opened to say so
+		res = self.cancel(self.at_hotel(arrive_in=20), ota_name="Despegar")
+		self.assertEqual((res.status, frappe.db.exists("Folio", {"reservation": res.name})), ("Cancelled", None))
+
+	def test_o4_the_desk_shortens_it_and_the_hotel_gives_back_only_what_it_took(self):
+		res = self.at_hotel(nights=10, room=self.room)
+		api.add_folio_payment(guest_folio(res.name), "Card", 2100, reference="UT HR507")
+		day = getdate(res.check_in_date)
+		api.amend_stay(res.name, str(day), str(add_days(day, 1)), confirm_price=1)
+		self.assertEqual(self.fees(res), 250.0)
+		self.assertEqual([x["amount"] for x in checkout.checkout_context(res.name)["refunds"]], [2100.0])
+		self.assertEqual(checkout.checkout_context(res.name)["blockers"][0]["code"], "refund")
+
+	def test_o5_one_from_before_stays_as_it_was_until_its_message_comes_again(self):
+		self.agent(0, 0)
+		old = self.at_hotel(arrive_in=3)
+		gone = self.at_hotel(arrive_in=6)
+		self.agent(20, 16)
+		for res in (old, gone):
+			res.db_set("commission_amount", 210, update_modified=False)
+		self.assertEqual((self.priced(old), self.collection(old.name)["card_fee"]), ((1050.0, 1050.0, 210.0, 1050.0, 0), 0.0))
+		self.modify(old, 5, 210, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(old), (1250.0, 1250.0, 200.0, 1050.0, 0))
+		# one that ended before keeps the bill it had
+		gone.db_set("status", "Checked Out", update_modified=False)
+		e = {"event": "modify", "channel": "Despegar", "total": 1050, "payment_collect": "property"}
+		self.assertEqual(cm._at_sale_price(self.conn, e, gone), e)
+
+	def test_o6_a_group_or_a_company_never_pays_again_what_the_guest_paid_the_platform(self):
+		from kamra.folio import own_company_pays, paid_by_group
+		res = self.at_hotel(arrive_in=3)
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR507", "status": "Confirmed",
+		                        "check_in_date": res.check_in_date, "check_out_date": res.check_out_date,
+		                        "bill_pays_rooms": 1}).insert(ignore_permissions=True).name
+		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": "UT HR507", "property": PROP,
+		                          "credit_allowed": 1}).insert(ignore_permissions=True).name
+		frappe.db.set_value("Reservation", res.name, {"group_booking": group, "company": company})
+		res = frappe.get_doc("Reservation", res.name)
+		self.assertEqual((paid_by_group(res), own_company_pays(res, "Room")), (False, False))
+		self.assertEqual(api._stay_balance(res.name)["due"], 1050.0)
+
+	def test_o7_the_desk_is_told_when_the_price_is_not_the_hotel_s(self):
+		# 1000 a night here: 840 from the guest, 800 from the card
+		for i, (collect, rate, told) in enumerate((("property", 840, 0), ("ota", 800, 0), ("property", 855, 0),
+		                                           ("ota", 1000, 1), ("property", 800, 1))):
+			with self.subTest(collect=collect, rate=rate):
+				res = self.book(collect, "credit_card", 10 + 3 * i, rate=rate, channel="Despegar")
+				self.assertEqual(len([x for x in self.told(res) if "was selling those nights at" in x]), told)
+		res = self.book("property", "credit_card", 40, rate=500)  # what Booking sends is its price
+		self.assertEqual(self.told(res), [])
+
+	def test_o8_the_whole_price_when_the_platform_does_not_take_its_commission_first(self):
+		self.agent(20, 16, first=0)
+		whole = self.book("property", "credit_card", 0, nights=5, rate=250, channel="Despegar")
+		self.assertEqual((self.priced(whole), self.collection(whole.name)["card_fee"]),
+		                 ((1250.0, 1250.0, 200.0, 1250.0, 0), 0.0))
+		later = self.book("property", "credit_card", 3, nights=5, rate=250, channel="Despegar")
+		# its virtual card always comes without it
+		card = self.book("ota", "credit_card", 6, nights=5, rate=200, channel="Despegar")
+		self.assertEqual(self.priced(card), (1250.0, 1250.0, 250.0, 1000.0, 0))
+		# what the platform charges for a late cancellation is the whole of it too
+		late = self.cancel(self.book("property", "credit_card", 9, nights=5, rate=250, channel="Despegar"), "250.00",
+		                   ota_name="Despegar")
+		self.assertEqual((float(late.cancellation_fee), self.collection(late.name)["due"]), (250.0, 250.0))
+		# sold that way, it stays so whatever the agent says later
+		self.agent(20, 18, first=1)
+		self.modify(later, 4, 250, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(later), (1000.0, 1000.0, 160.0, 1000.0, 0))
+		api.check_in(whole.name, room=self.room)
+		self.same_day(whole.name)
+		self.modify(whole, 4, 250, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(whole), (1000.0, 1000.0, 160.0, 1000.0, 0))
+		# the card and back, in house
+		self.modify(whole, 4, 200, collect="ota", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(whole), (1000.0, 1000.0, 200.0, 800.0, 200.0))
+		self.modify(whole, 4, 250, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(whole)[0::3], (1000.0, 1000.0))
+		self.assertEqual(self.fees(whole), 0)
+		api.early_departure(whole.name, "Flight changed", fee="All Nights")
+		api.add_folio_payment(guest_folio(whole.name), "Card", 1000, reference="UT HR507")
+		self.leaves_even(whole, 1000.0)
+
+	def test_o9_one_sold_without_the_commission_stays_so_when_the_platform_stops_taking_it(self):
+		res = self.at_hotel(arrive_in=3)
+		self.agent(20, 16, first=0)
+		self.modify(res, 6, 210, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(self.priced(res), (1500.0, 1500.0, 240.0, 1260.0, 0))
+
+	def test_o10_the_desk_is_told_when_a_whole_price_is_not_the_hotel_s(self):
+		self.agent(20, 16, first=0)
+		for i, (rate, told) in enumerate(((1000, 0), (840, 1))):  # 1000 a night here
+			with self.subTest(rate=rate):
+				res = self.book("property", "credit_card", 10 + 3 * i, rate=rate, channel="Despegar")
+				self.assertEqual(len([x for x in self.told(res) if "was selling those nights at" in x]), told)
+
+	def test_o11_the_desk_is_told_when_a_change_brings_a_price_that_is_not_the_hotel_s(self):
+		# 1000 a night here: 840 from the guest
+		res = self.book("property", "credit_card", 10, rate=840, channel="Despegar")
+		told = lambda: len([x for x in self.told(res) if "was selling those nights at" in x])  # noqa: E731
+		for nights, rate, seen in ((3, 840, 0), (3, 1000, 1), (3, 1000, 1), (3, 800, 2), (4, 840, 2), (4, 840, 2)):
+			with self.subTest(nights=nights, rate=rate):
+				self.modify(res, nights, rate, collect="property", ptype="credit_card", channel="Despegar")
+				self.assertEqual(told(), seen)
+		# one already so, whose change is not of its price
+		self.agent(20, 16, first=0)
+		res = self.book("property", "credit_card", 20, rate=840, channel="Despegar")
+		self.assertEqual(told(), 1)
+		self.modify(res, 2, 840, collect="property", ptype="credit_card", channel="Despegar")
+		self.assertEqual(told(), 1)
 
 	# --- d. the no-show fee ---------------------------------------------------
 

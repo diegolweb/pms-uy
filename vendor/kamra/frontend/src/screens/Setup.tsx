@@ -8,7 +8,7 @@ import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { cn } from "../lib/utils"
-import { cur, loadLocale } from "../lib/money"
+import { cur, loadLocale, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import GoLiveImport from "./GoLiveImport"
 import { UsageSetupCard } from "./settings/UsageReportingPage"
@@ -1078,8 +1078,7 @@ export default function Setup() {
                   .filter((r) => r.code)
                   .map((r) => (
                     <Badge key={r.code} tone="zinc">
-                      {r.name} {cur()}
-                      {r.base_price}
+                      {r.name} {withCur(r.base_price)}
                       {!isStr || topology === "rooms"
                         ? ` ×${r.numbers.split(",").filter((x) => x.trim()).length || 0}`
                         : ""}

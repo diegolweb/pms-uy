@@ -31,7 +31,7 @@ import {
 } from "../lib/api"
 import { agentFailureText, fold, isBasketClear, isBasketClose, spokenHitsChoice } from "../lib/agentMatch"
 import { cn } from "../lib/utils"
-import { cur, moneyLocale } from "../lib/money"
+import { moneyLocale, withCur } from "../lib/money"
 import { Markdown } from "../lib/markdown"
 import AgentCards, { type AgentCard } from "../components/AgentCards"
 import {
@@ -283,7 +283,7 @@ export default function Assistant() {
         role: "assistant",
         content: translate("Sent to the kitchen. Order {order}, total {total}.", {
           order: r.order,
-          total: `${cur()}${Number(r.order_total || 0).toLocaleString(moneyLocale())}`,
+          total: withCur(Number(r.order_total || 0).toLocaleString(moneyLocale())),
         }),
         choices: [{ label: translate("Another food order"), goto: "order" }, startOver()],
       })
@@ -860,7 +860,7 @@ export default function Assistant() {
             <div className="mb-1 flex items-center justify-between text-sm">
               <span className="font-medium text-zinc-800">{translate("In the order")}</span>
               <span className="tabular-nums text-zinc-700">
-                {cur()}{basketLines.reduce((s, l) => s + l.qty * l.price, 0).toLocaleString(moneyLocale())}
+                {withCur(basketLines.reduce((s, l) => s + l.qty * l.price, 0).toLocaleString(moneyLocale()))}
               </span>
             </div>
             {basketLines.length === 0 && (

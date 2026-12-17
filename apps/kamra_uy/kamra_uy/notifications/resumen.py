@@ -92,10 +92,13 @@ def importes(res, money: dict, col: dict | None, de_grupo: bool | None = None) -
 	(«nota_grupo» o «nota_plataforma»). Pura con `de_grupo` dado (sin él, `paga_el_grupo`)."""
 	if money.get("unknown"):
 		frappe.throw("The bill of this booking is being updated: try again in a minute.")
-	if paga_el_grupo(res, money) if de_grupo is None else de_grupo:
-		return {"filas": [], "nota": "nota_grupo"}
-	filas = []
 	cobra = res.get("ota_collect")
+	if paga_el_grupo(res, money) if de_grupo is None else de_grupo:
+		# HR-501: alojada, lo que la ficha y su página de pago le piden (lo suyo y, si es la última, lo del grupo)
+		clave = "pendiente_hotel" if cobra in ("OTA", "Virtual card") else "pendiente"
+		debe = flt(money.get("due")) if res.get("status") == "Checked In" else 0.0
+		return {"filas": [(clave, debe)] if debe > _CENT else [], "nota": "nota_grupo"}
+	filas = []
 	if cobra in ("OTA", "Virtual card"):
 		nota = "nota_plataforma"  # lo pagó en la plataforma: nunca el total ni lo pagado
 		if cobra == "OTA":

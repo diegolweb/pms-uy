@@ -94,7 +94,7 @@ class Position:
 		self.rooms = {r.name: r for r in frappe.get_all(
 			"Reservation", filters={"group_booking": group}, order_by="creation asc, name asc",
 			fields=["name", "property", "status", "amount_after_tax", "pays_own_charges", "group_booking",
-			        "company", "ota_collect", "meal_plan", "over_capacity_charge", "pets"])}
+			        "company", "ota_collect", "channel", "ota_sent", "meal_plan", "over_capacity_charge", "pets"])}
 		self.by_company = bool(g.company and self.rooms and _company_pays(
 			g.company, "Room", next(iter(self.rooms.values())).property))
 		credit = bool(g.company and frappe.db.get_value("Corporate Account", g.company, "credit_allowed"))
@@ -526,7 +526,7 @@ def company_part(bill, company: str) -> float | None:
 	rooms are there because the main room, or the bill itself, pays them, only the
 	lines its rules say."""
 	rooms = frappe.get_all("Reservation", filters={"group_booking": bill.get("group_booking")}, fields=[
-		"name", "property", "pays_own_charges", "group_booking", "company", "ota_collect"])
+		"name", "property", "pays_own_charges", "group_booking", "company", "ota_collect", "channel", "ota_sent"])
 	if not rooms or not (any(paid_by_group(r) for r in rooms) or frappe.db.get_value(
 			"Group Booking", bill.get("group_booking"), "master_reservation")):
 		return None
@@ -555,10 +555,7 @@ def settle(group: str | None) -> bool:
 	_rehang(position)
 	if not position.next_move():
 		return False
-	# a booking is always locked before its folio
-	frappe.db.get_value("Reservation", position.main_name or position.bill.reservation, "name", for_update=True)
-	for name in sorted(f.name for f in (position.bill, *position.own.values()) if f):
-		frappe.db.get_value("Folio", name, "name", for_update=True)
+	_lock(position)
 	moved = False
 	for _i in range(4 * len(position.rooms) + 4):
 		move = position.next_move()
@@ -567,6 +564,41 @@ def settle(group: str | None) -> bool:
 		_move(group, *move)
 		moved, position = True, Position(group)
 	return moved
+
+
+def _lock(position: Position) -> None:
+	# a booking is always locked before its folio
+	frappe.db.get_value("Reservation", position.main_name or (position.bill and position.bill.reservation)
+	                    or next(iter(position.rooms)), "name", for_update=True)
+	for name in sorted(f.name for f in (position.bill, *position.own.values()) if f):
+		frappe.db.get_value("Folio", name, "name", for_update=True)
+
+
+def pay_group_part(stay: str, folio: str, amount: float, mode: str) -> float:
+	"""The last room of a group paid `amount` through a link on its own folio: the link
+	asked for what the group still owes too, less what this room had over
+	(api.stay_account), and that goes to the group's bill, so check-out asks nothing and
+	gives nothing back. Never what its own bill needs, nor a security deposit. What was
+	moved."""
+	group = frappe.db.get_value("Reservation", stay, "group_booking")
+	if not group:
+		return 0.0
+	from kamra.api import _stay_balance
+	money = _stay_balance(stay, deposit_apart=True)
+	part = flt(money.get("group_part"))
+	x = round(min(part, part - flt(money["due"])), 2)
+	if money.get("unknown") or x < CENT:
+		return 0.0
+	position = Position(group)
+	own = position.own.get(stay)
+	if not own or own.name != folio:
+		return 0.0
+	_lock(position)
+	# with what its own nights still to come will take: what is there of a room pays them first
+	x = round(x + max(0.0, Position(group).in_the_end().ahead.get(stay, 0.0)), 2)
+	_move(group, own, position.bill, stay, x, {mode: flt(amount), **own.by_mode()}, False)
+	settle(group)  # and from there, the fees nobody paid
+	return x
 
 
 def _rehang(position: Position) -> None:
@@ -610,11 +642,17 @@ def settle_folio(folio: str) -> bool:
 def on_reservation_update(doc, method=None) -> None:
 	"""A room of the group ended, or costs something else."""
 	before = doc.get_doc_before_save()
+	if doc.get("group_booking") and (not before or (before.status, before.group_booking) != (doc.status, doc.group_booking)):
+		from kamra.payments import watch_group_links
+		watch_group_links(doc.group_booking)
 	if not doc.get("group_booking") or not before:
 		return
 	if (doc.status != before.status and doc.status in (*ENDED, "Checked Out")) \
 			or abs(flt(doc.amount_after_tax) - flt(before.amount_after_tax)) >= CENT:
 		settle(doc.group_booking)
+	if doc.status in ENDED:
+		from kamra.over_paid import bell_if_group_left
+		doc.flags.group_bill_left = bell_if_group_left(doc, before.status)
 
 
 def fees_left(res, fields: list) -> list:

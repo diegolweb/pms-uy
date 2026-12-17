@@ -6,7 +6,7 @@ import { Sheet } from "../components/ui/sheet"
 import { Button } from "../components/ui/button"
 import { Badge } from "../components/ui/badge"
 import { cn } from "../lib/utils"
-import { cur, sellsAlcohol } from "../lib/money"
+import { sellsAlcohol, withCur } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
 
 /** Bulk menu upload: paste or drop a spreadsheet export, see exactly how the
@@ -278,7 +278,7 @@ export default function MenuImport({
                             {translate(s.category) || "-"}
                           </td>
                           <td className="px-2 text-right tabular-nums">
-                            {cur()}{s.price}
+                            {withCur(s.price)}
                           </td>
                           <td className="px-2">
                             <span

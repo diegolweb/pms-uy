@@ -255,7 +255,7 @@ def execute():
         f("sb_why", "Section Break", label="Explainability"),
         f("rationale", "Small Text",
           description="Human-readable reason the agent took this action"),
-    ], naming_rule="Expression", autoname="format:AAL-{YYYY}-{######}",
+    ], naming_rule="Random", autoname="hash",
        extra={"in_create": 0})
 
     frappe.db.commit()  # nosemgrep: frappe-manual-commit -- batch/seed/migration script runs outside the request cycle; explicit commit persists the staged writes

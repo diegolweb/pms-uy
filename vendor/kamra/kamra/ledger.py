@@ -17,6 +17,7 @@ from frappe.utils import add_days, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm, require_roles
 from kamra.business_date import get_business_date
+from kamra.lost_race import retry_lost_race
 
 CHARGE_TYPE_TO_CODE = {
 	"Room": ("1000", "Room Charge", "Rooms", "Room"),
@@ -232,6 +233,8 @@ def ledger_charges(folio_doc, rows, session: str | None = None) -> None:
 			continue
 		try:
 			record_charge_ledger(folio_doc, row.as_dict(), session=session)
+		except frappe.QueryDeadlockError:
+			raise  # the whole transaction is gone, the folio line included
 		except Exception:
 			from kamra.privacy import guest_traceback
 			frappe.log_error(title="ledger charge write failed", message=guest_traceback(folio_doc))
@@ -2166,6 +2169,7 @@ def batch_print_folios(folios: str | list):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "check_in_out")
+@retry_lost_race
 def quick_checkout(reservation: str, pin: str | None = None):
 	"""Check out and close the guest folio in one step. check_out settles the
 	stay the one way: the company's folio (Company, or the group master)
@@ -2185,6 +2189,7 @@ def quick_checkout(reservation: str, pin: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
+@retry_lost_race
 def group_checkout(group: str, pin: str | None = None, reservations=None):
 	"""Quick-checkout every Checked In reservation on a group, or only the
 	`reservations` picked on the rooming list."""
@@ -2198,6 +2203,8 @@ def group_checkout(group: str, pin: str | None = None, reservations=None):
 	for r in res_names:
 		try:
 			results.append({"reservation": r, **quick_checkout(r, pin=pin)})
+		except frappe.QueryDeadlockError:
+			raise  # the whole transaction is gone, the stays before this one included
 		except Exception as e:
 			results.append({"reservation": r, "error": str(e)})
 	return {"results": results}

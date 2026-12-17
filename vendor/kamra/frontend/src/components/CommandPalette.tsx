@@ -33,7 +33,7 @@ import { itemVisible, usePathShown, visibleApps, type AppNavItem } from "../lib/
 import type { Can } from "../lib/can"
 import { FEATURES } from "../lib/searchIndex"
 import { cn } from "../lib/utils"
-import { cur, moneyLocale } from "../lib/money"
+import { moneyLocale, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { listDate } from "../lib/localDates"
 
@@ -382,7 +382,7 @@ export function CommandPalette() {
       invoices.map((f) => ({
         id: `inv:${f.name}`,
         label: `${f.invoice_number} · ${f.guest_name || ""}`.trim(),
-        hint: `${t("Invoice")} · ${cur()}${(f.grand_total || 0).toLocaleString(moneyLocale())} · ${t(f.status)}`,
+        hint: `${t("Invoice")} · ${withCur((f.grand_total || 0).toLocaleString(moneyLocale()))} · ${t(f.status)}`,
         icon: FileText,
         onSelect: () => {
           setOpen(false)

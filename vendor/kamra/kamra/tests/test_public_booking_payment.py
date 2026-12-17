@@ -321,6 +321,32 @@ class TestTheGuestGoesBackToCorrectSomething(WebDepositCase):
 		self.assertFalse(self.folio(self.first["reservation"]) and frappe.db.get_value(
 			"Folio", self.folio(self.first["reservation"]), "payment_link_url"))
 
+	def test_a_lost_one_is_made_again_without_asking_the_gateway_twice(self):
+		from kamra import api, reservation_state
+		from kamra.lost_race import no_way_back
+		real, may, calls, asked = api.create_booking, reservation_state.may_replace_hold, [], []
+
+		def dropped_once(**kw):
+			calls.append(1)
+			if len(calls) == 1:
+				raise frappe.QueryDeadlockError("1020")
+			return real(**kw)
+
+		def the_gateway_is_asked(res):
+			asked.append(res.name)
+			no_way_back()
+			return may(res)
+
+		with patch.object(api, "create_booking", side_effect=dropped_once), patch.object(frappe.db, "rollback"), \
+				patch.object(reservation_state, "may_replace_hold", side_effect=the_gateway_is_asked):
+			second = self.book(replaces=self.first["status_token"])
+		self.assertEqual((len(calls), asked), (2, [self.first["reservation"]]))
+		self.assertEqual(frappe.get_all("Reservation", filters={
+			"property": PROP, "status": ("!=", "Cancelled")}, pluck="name"), [second["reservation"]])
+		self.assertEqual(frappe.db.count("Payment Link Record", {
+			"reservation": second["reservation"], "state": "Open"}), 1)
+		self.assertTrue(frappe.flags.kamra_no_way_back)  # saved: never a second booking
+
 	def test_a_payment_under_way_keeps_their_booking(self):
 		with patch.object(payments, "unsettled_payment", return_value={"state": "pending", "since": None}):
 			again = self.book(replaces=self.first["status_token"])

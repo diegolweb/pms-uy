@@ -7,7 +7,7 @@ import { useEffect } from "react"
 import { Clock, Maximize2, X, XCircle } from "lucide-react"
 import { Button } from "../../components/ui/button"
 import { cn } from "../../lib/utils"
-import { cur, fmtAmount } from "../../lib/money"
+import { fmtAmount, withCur } from "../../lib/money"
 import { useT, t as translate } from "../../lib/i18n"
 
 
@@ -157,8 +157,7 @@ export default function OpenBillsPopup({
                         {tag}
                       </span>
                       <span className="mt-1 text-sm font-semibold tabular-nums text-zinc-800">
-                        {cur()}
-                        {fmtAmount(o.order_total)}
+                        {withCur(fmtAmount(o.order_total))}
                         {o.kot_no ? translate(" · KOT {v0}", { v0: String(o.kot_no) }) : ""}
                         {o.items ? ` · ${o.items}` : ""}
                       </span>
@@ -187,8 +186,7 @@ export default function OpenBillsPopup({
                   </div>
                   <div className="text-right">
                     <div className="text-2xl font-semibold tabular-nums text-zinc-900">
-                      {cur()}
-                      {fmtAmount(grand)}
+                      {withCur(fmtAmount(grand))}
                     </div>
                   </div>
                 </div>
@@ -232,8 +230,7 @@ export default function OpenBillsPopup({
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className="text-base font-semibold tabular-nums text-zinc-800">
-                            {cur()}
-                            {fmtAmount(it.amount)}
+                            {withCur(fmtAmount(it.amount))}
                           </span>
                           {!it.voided && it.kot_status === "New" && onRemove && (
                             <button
@@ -271,8 +268,7 @@ export default function OpenBillsPopup({
                     {t("Back to till")}
                   </Button>
                   <Button className="h-12 flex-1 text-base font-semibold" disabled={busy} onClick={onSettle}>
-                    {t("Settle")} · {cur()}
-                    {fmtAmount(grand)}
+                    {t("Settle")} · {withCur(fmtAmount(grand))}
                   </Button>
                 </div>
               </>

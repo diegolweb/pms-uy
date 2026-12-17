@@ -237,6 +237,18 @@ class FiscalCase(AuditTestCase):
 
 
 class TestCheckIn(FiscalCase):
+	def test_asking_the_iva_lets_the_request_start_over_and_issuing_a_cfe_does_not(self):
+		# HR-502b: si la base deshace el check-in después, la pregunta del IVA (en core solo calcula) puede repetirse; la
+		# factura, no
+		frappe.flags.kamra_no_way_back = False
+		self.addCleanup(frappe.flags.pop, "kamra_no_way_back", None)
+		res = self.stay()
+		self.assertTrue(self.core.bodies("/v1/fiscal/iva/determine"))
+		self.assertFalse(frappe.flags.kamra_no_way_back)
+		connector.process_reservation(res.name)
+		self.assertTrue(self.core.bodies("/v1/fiscal/cfe"))
+		self.assertTrue(frappe.flags.kamra_no_way_back)
+
 	def test_a_non_resident_with_the_copy_pays_iva_0_and_gets_the_cfe_at_check_in(self):
 		res = self.stay()
 		res.reload()

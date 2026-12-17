@@ -8,7 +8,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { recipeTotals, type CostIngredient } from "../lib/recipeCost"
 import { fmtUnitCost } from "../lib/stockCost"
-import { cur } from "../lib/money"
+import { withCur } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { Button } from "./ui/button"
 
@@ -70,7 +70,7 @@ export default function MadeRecipe({ value, onChange, draft, recordName }: {
       {unitCost !== null ? (
         <p className="text-sm text-zinc-600">
           {translate("Cost / {uom}", { uom: String(draft.uom ?? "") })}{" "}
-          <b className="tabular-nums text-zinc-900">{cur()}{fmtUnitCost(unitCost)}</b>
+          <b className="tabular-nums text-zinc-900">{withCur(fmtUnitCost(unitCost))}</b>
           <span className="ms-2 text-xs text-zinc-400">{translate("worked out from the recipe")}</span>
         </p>
       ) : totals.missing.length > 0 && (

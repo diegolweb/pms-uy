@@ -11,7 +11,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { Card } from "../components/ui/card"
 import { Badge } from "../components/ui/badge"
-import { cur, fmtAmount, instantLabel, moneyLocale } from "../lib/money"
+import { fmtAmount, instantLabel, moneyLocale, withCur } from "../lib/money"
 import { useT, t as translate, useUILanguage, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { downloadCsv } from "../lib/csv"
@@ -177,9 +177,9 @@ function ManagerFlash({ p }: { p: Pack }) {
     <div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Stat label={translate("Occupancy")} value={`${today.occupancy_pct ?? 0}%`} />
-        <Stat label={translate("ADR")} value={`${cur()}${money(today.adr)}`} />
-        <Stat label={translate("RevPAR")} value={`${cur()}${money(today.revpar)}`} />
-        <Stat label={translate("Total revenue")} value={`${cur()}${money(today.total_revenue)}`} />
+        <Stat label={translate("ADR")} value={withCur(money(today.adr))} />
+        <Stat label={translate("RevPAR")} value={withCur(money(today.revpar))} />
+        <Stat label={translate("Total revenue")} value={withCur(money(today.total_revenue))} />
       </div>
       <Sub>{t("Day and month to date")}</Sub>
       <DataTable
@@ -456,8 +456,8 @@ function Occupancy({ p }: { p: Pack }) {
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         <Stat label={translate("Occupancy")} value={`${s.occupancy_pct ?? 0}%`} />
         <Stat label={translate("Rooms sold")} value={`${s.rooms_sold ?? 0} / ${s.total_rooms ?? 0}`} />
-        <Stat label={translate("ADR")} value={`${cur()}${money(s.adr)}`} />
-        <Stat label={translate("RevPAR")} value={`${cur()}${money(s.revpar)}`} />
+        <Stat label={translate("ADR")} value={withCur(money(s.adr))} />
+        <Stat label={translate("RevPAR")} value={withCur(money(s.revpar))} />
       </div>
       <Sub>{t("Revenue")}</Sub>
       <DataTable

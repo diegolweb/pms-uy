@@ -4,14 +4,14 @@
 
 import type { ReactNode } from "react"
 import type { FunctionStatus } from "../../lib/api"
-import { cur, fmtAmount, locale } from "../../lib/money"
+import { fmtAmount, locale, withCur } from "../../lib/money"
 import { t as translate, useUILanguage, uiDateLocale } from "../../lib/i18n"
 import { todayPlus } from "../../lib/stay"
 
-export const inr = (n: unknown) => cur() + fmtAmount(n || 0)
+export const inr = (n: unknown) => withCur(fmtAmount(n || 0))
 
 /** Money with the currency's own decimals - totals on paper, where rounding would be noticed. */
-export const inrExact = (n: unknown) => cur() + fmtAmount(n || 0)
+export const inrExact = (n: unknown) => withCur(fmtAmount(n || 0))
 
 export const STATUSES: FunctionStatus[] = [
   "Enquiry",

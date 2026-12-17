@@ -3,7 +3,7 @@ import { ArrowLeft, Printer } from "lucide-react"
 import { Link, useParams } from "react-router-dom"
 import { call } from "../lib/api"
 import { Button } from "../components/ui/button"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { shownDate, shownDay } from "../lib/shownDates"
@@ -58,7 +58,7 @@ interface Quote {
 }
 
 const money = (n: number) =>
-  `${cur()}${fmtAmount(n)}`
+  withCur(fmtAmount(n))
 
 export default function GroupQuotation() {
   useUILanguage()

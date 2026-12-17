@@ -112,7 +112,9 @@ def test_el_iva_de_lo_declarado_va_antes_que_el_del_check_in() -> None:
     assert events["validate"] == ["kamra_uy.booking.residence.require_at_check_in",
                                   "kamra_uy.booking.residence.on_reservation_validate",
                                   "kamra_uy.fiscal.events.on_reservation_validate"]
-    assert events["on_update"][-1] == "kamra_uy.booking.residence.on_reservation_update"
+    # el último, el de Caja Mayor (HR-508): solo actúa al salir una habitación de un grupo
+    assert events["on_update"][-2:] == ["kamra_uy.booking.residence.on_reservation_update",
+                                        "kamra_uy.caja.saldo.on_reservation_update"]
 
 
 # --- sin apertura ni cierre de ventas (HR-275) ---------------------------------------------------------------------

@@ -6,7 +6,6 @@ behind auth. Money still comes only from the pricing engine.
 """
 
 import re
-from functools import wraps
 
 import frappe
 from frappe.rate_limiter import rate_limit
@@ -15,6 +14,7 @@ from frappe.utils import cint, date_diff
 from kamra.authz import act_as
 from kamra.booking_slugs import resolve_public_slug, slugify
 from kamra.install import AGENT_EMAIL
+from kamra.lost_race import no_way_back, retry_lost_race
 from kamra.token_limit import rate_limit_token
 
 
@@ -1205,24 +1205,6 @@ def clean_source_tag(property: str, tag: str | None) -> str | None:
 	return tag
 
 
-def _retry_lost_race(fn):
-	"""Run a booking again when the database drops its transaction because
-	another one was saved at the same moment (QueryDeadlockError: MariaDB 1020
-	and 1213). Nothing was written, and the new attempt waits for the
-	property's lock before it reads anything. Never once the booking is saved."""
-	@wraps(fn)
-	def wrapper(*args, **kwargs):
-		for attempt in (1, 2, 3):
-			frappe.flags.kamra_web_booking_saved = False
-			try:
-				return fn(*args, **kwargs)
-			except frappe.QueryDeadlockError:
-				if attempt == 3 or frappe.flags.kamra_web_booking_saved:
-					raise
-				frappe.db.rollback()
-	return wrapper
-
-
 def _note_wanted_details(res, guest_name: str, phone: str, email: str, people: int, special_requests: str) -> None:
 	"""The guest went back to correct something and their booking stays as it
 	is: what they typed instead, for the desk, in a comment and the bell. Once
@@ -1290,7 +1272,6 @@ def _kept_booking(res) -> dict:
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=20, seconds=3600)
-@_retry_lost_race
 def book(property: str, room_type: str, check_in_date: str,
          check_out_date: str, guest_name: str, phone: str,
          email: str = "", adults: int = 2, children: int = 0,
@@ -1333,19 +1314,44 @@ def book(property: str, room_type: str, check_in_date: str,
 		frappe.throw("Name and phone are required.")
 	_return_url(return_url, "")  # an unlisted origin is refused before anything is booked
 
+	held, free = _ask_about_the_hold(replaces, property)
+	return _book(
+		held, free, property, room_type, check_in_date, check_out_date, guest_name, phone, email=email,
+		adults=adults, children=children, meal_plan=meal_plan, special_requests=special_requests, addons=addons,
+		voucher_code=voucher_code, idempotency_key=idempotency_key, pets=pets, child_ages=child_ages,
+		marketing_consent=marketing_consent, return_url=return_url, source_tag=source_tag,
+		seen_priced_guests=seen_priced_guests)
+
+
+@retry_lost_race(entry_only=False)
+def _ask_about_the_hold(replaces: str, property: str) -> tuple:
+	"""(the unpaid hold the guest came back from or None, whether it can give way), with its links annulled and saved.
+	Apart from the booking (_book), which can start over without asking the gateway again."""
 	held = _unpaid_hold(replaces, property)
-	if held:
-		from kamra.reservation_state import may_replace_hold
-		with act_as(GUEST_AGENT):
-			free = may_replace_hold(held)
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the gateway's links are already annulled; the booking starts a transaction of its own
-		if not free:
-			if (held.room_type, str(held.check_in_date), str(held.check_out_date)) == (
-					room_type, str(check_in_date), str(check_out_date)):
-				with act_as(GUEST_AGENT):
-					_note_wanted_details(held, guest_name, phone, email, cint(adults) + cint(children), special_requests)
-				return _kept_booking(held)
-			held = None
+	if not held:
+		return None, False
+	from kamra.reservation_state import may_replace_hold
+	with act_as(GUEST_AGENT):
+		free = may_replace_hold(held)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the gateway's links are already annulled; the booking starts a transaction of its own
+	return held, free
+
+
+@retry_lost_race(entry_only=False)  # it waits for the property's lock before it reads anything
+def _book(held, free: bool, property: str, room_type: str, check_in_date: str, check_out_date: str,
+          guest_name: str, phone: str, *, email, adults, children, meal_plan, special_requests, addons,
+          voucher_code, idempotency_key, pets, child_ages, marketing_consent, return_url, source_tag,
+          seen_priced_guests):
+	"""book, once the hold it takes the place of was asked about. Until the booking is saved (no_way_back) nothing is
+	asked of anybody outside, so a lost transaction starts over from here."""
+	if held and not free:
+		if (held.room_type, str(held.check_in_date), str(held.check_out_date)) == (
+				room_type, str(check_in_date), str(check_out_date)):
+			held = frappe.get_doc("Reservation", held.name)
+			with act_as(GUEST_AGENT):
+				_note_wanted_details(held, guest_name, phone, email, cint(adults) + cint(children), special_requests)
+			return _kept_booking(held)
+		held = None
 	# before the price is read: a booking made at the same moment waits here
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	lock_property_for_inventory(property)
@@ -1515,7 +1521,7 @@ def book(property: str, room_type: str, check_in_date: str,
 			# the guest ticked the (unticked by default) offers box
 			from kamra.privacy import set_marketing_consent
 			set_marketing_consent(result["guest"], 1, "Booking Page", property)
-		frappe.flags.kamra_web_booking_saved = True
+		no_way_back()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
 
 	name = result["reservation"]
@@ -1724,7 +1730,7 @@ def check_voucher(property: str, code: str, nights: int = 1):
 		return {"ok": False, "message": str(e)}
 	from kamra.localization import money_text
 	label = (f"{v.value:g}% off" if v.discount_type == "Percent"
-	         else f"{money_text(property, round(v.value))} off")
+	         else f"{money_text(property, round(v.value), short=True)} off")
 	return {"ok": True, "message": f"'{v.voucher_code}' applied - {label}.",
 	        "discount_type": v.discount_type, "value": float(v.value)}
 

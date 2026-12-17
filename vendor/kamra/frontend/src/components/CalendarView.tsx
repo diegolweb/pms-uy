@@ -5,7 +5,7 @@ import { Button } from "./ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 import { cn } from "../lib/utils"
 import { dayOf, shiftDate, todayPlus } from "../lib/stay"
-import { cur, moneyLocale, fmtAmount } from "../lib/money"
+import { cur, moneyLocale, fmtAmount, withCur } from "../lib/money"
 import { t as translate, useUILanguage, uiDateLocale } from "../lib/i18n"
 import { shownDate } from "../lib/shownDates"
 
@@ -152,7 +152,7 @@ export function CalendarView(props: {
                           {c.available}
                         </div>
                         <div className="mt-0.5 text-[10px] leading-none opacity-70">
-                          {cur()}{inr(c.rate)}
+                          {withCur(inr(c.rate))}
                         </div>
                       </button>
                     </td>

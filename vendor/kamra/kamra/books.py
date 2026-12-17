@@ -75,7 +75,7 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 	the cash and bank to start from; without it, the cash in open tills.
 	Read-only."""
 	from kamra.api import _DEPOSIT_STATUSES, _guest_folio_sums, _stay_balances
-	from kamra.channel_payments import PAID_TO_PLATFORM
+	from kamra.channel_payments import paid_there
 	from kamra.folio import company_takes, paid_by_group
 	from kamra.group_deposit import deposit_state
 	from kamra.group_money import LIVE, in_the_end
@@ -112,7 +112,8 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 		filters={"property": property, "status": ("in", _DEPOSIT_STATUSES),
 		         "check_in_date": ("between", [today, end])},
 		fields=["name", "property", "status", "guest_name", "check_in_date",
-		        "amount_after_tax", "advance_paid", "group_booking", "pays_own_charges", "company", "ota_collect"])
+		        "amount_after_tax", "advance_paid", "group_booking", "pays_own_charges", "company", "ota_collect",
+		        "channel", "ota_sent"])
 	# the main room of a group is asked for all the rooms the group pays: theirs are in it
 	masters = set(frappe.get_all("Group Booking", filters={
 		"name": ("in", [r.group_booking for r in arriving if r.group_booking] or [""])}, pluck="master_reservation"))
@@ -133,14 +134,14 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 		         "status": ("in", ("Checked In",) + tuple(_DEPOSIT_STATUSES)),
 		         "check_out_date": ("<=", end)},
 		fields=["name", "property", "status", "guest_name", "check_out_date", "company",
-		        "group_booking", "pays_own_charges", "amount_after_tax", "ota_collect"])
+		        "group_booking", "pays_own_charges", "amount_after_tax", "ota_collect", "channel", "ota_sent"])
 	group_co = dict(frappe.get_all(
 		"Group Booking", filters={"name": ("in", [r.group_booking for r in deps
 		                                           if r.group_booking] or [""])},
 		fields=["name", "company"], as_list=True))
 	deps = [r for r in deps if r.status == "Checked In" or getdate(r.check_out_date) >= today]
 	# nor is a room a platform was paid for on any company's credit (folio.own_company_pays)
-	on_credit = {r.name for r in deps if not r.pays_own_charges and r.ota_collect not in PAID_TO_PLATFORM
+	on_credit = {r.name for r in deps if not r.pays_own_charges and not paid_there(r)
 	             and _company_credit(r.company or group_co.get(r.group_booking), property)}
 	money = _stay_balances([r.name for r in deps])
 	own_bill = _guest_folio_sums(list(on_credit))

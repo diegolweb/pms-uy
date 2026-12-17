@@ -628,6 +628,10 @@ def compose_pago(res, fila: str) -> dict | None:
 	intro = texts.ALOJADO[idioma]["intro_alojado"] if alojado else p["intro_pago"]
 	# HR-466: la habitación la cobró la plataforma (o su tarjeta virtual): lo que pagó aquí no se compara con el total
 	aparte = _de_grupo(fila) or (de_plataforma(res) and res.get("ota_collect") in ("OTA", "Virtual card"))
+	if alojado and res.get("group_booking"):  # HR-501: ni con el de una si pagó también lo de su grupo
+		from kamra.folio import paid_by_group
+
+		aparte = aparte or paid_by_group(res) or datos["pagado"] > datos["total"] + 0.005
 	datos.update(recibo=_recibo_del_pago(fila), alojado=alojado, de_grupo=aparte, medio=_medio_del_pago(fila, idioma),
 	             intro_pago=intro.format(importe=_importe_del_pago(fila, datos["moneda"], idioma)))
 	if de_plataforma(res) or alojado:
@@ -700,7 +704,10 @@ def _property(res):
 
 def _datos(res, prop, idioma: str) -> dict:
 	"""Lo que el cuerpo del correo cuenta de `res`, con la habitación en `idioma`."""
-	pagado = _pagado(res.name)
+	from kamra.channel_payments import kept_off_the_bill
+
+	# HR-507f: la comisión que el huésped ya le pagó a Despegar también es pagado suyo, aunque su línea nazca al entrar
+	pagado = round(_pagado(res.name) + kept_off_the_bill(res), 2)
 	return {
 		"hotel": prop.property_name or res.property,
 		"nombre": (res.get("guest_name") or "").strip(),

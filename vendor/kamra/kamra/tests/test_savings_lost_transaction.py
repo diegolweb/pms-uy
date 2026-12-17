@@ -6,9 +6,10 @@
 MariaDB 11.8 runs InnoDB with snapshot isolation: a locking read of a row that
 another connection changed after this transaction took its snapshot fails with
 1020 ("Record has changed since last read") and the whole transaction is rolled
-back, savepoint included. Frappe raises it as QueryDeadlockError. Every
-Agent Action Log row locks its tabSeries counter, so a log_action can be where
-that happens, after the business action it describes was already written. If
+back, savepoint included. Frappe raises it as QueryDeadlockError. A log_action
+can be where that happens, after the business action it describes was already
+written: here the row is named from a tabSeries counter of its own, as every row
+was before its names were random. If
 log_action swallowed it and wrote its row again in a fresh transaction, the
 caller would carry on and commit as if its writes were still there.
 
@@ -17,6 +18,7 @@ takes them with it) and no AuditTestCase (its savepoint would be lost too).
 """
 
 import inspect
+from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
@@ -24,19 +26,7 @@ from frappe.tests import IntegrationTestCase
 from kamra.savings import log_action
 
 
-def _series_key() -> str:
-	"""The tabSeries row an Agent Action Log takes its name from, measured: name
-	one row, see which counter moved, and roll it all back (Frappe's key for a
-	format: rule is not necessarily the name's visible prefix)."""
-	counters = "SELECT `name`, `current` FROM `tabSeries`"
-	frappe.db.rollback()
-	before = dict(frappe.db.sql(counters))
-	name = log_action("hr365_series_probe", channel="API")
-	moved = [k for k, v in frappe.db.sql(counters) if before.get(k) != v]
-	frappe.db.rollback()
-	if len(moved) != 1:
-		raise AssertionError(f"naming {name} moved {len(moved)} tabSeries rows: {moved[:5]}")
-	return moved[0]
+SERIES = "HR365LOG-"
 
 
 def _second_connection():
@@ -55,7 +45,8 @@ def _second_connection():
 
 class TestSavingsLostTransaction(IntegrationTestCase):
 	def test_a_transaction_lost_under_log_action_raises_and_keeps_nothing(self):
-		series = _series_key()
+		series = SERIES
+		self.enterContext(patch.object(frappe.get_meta("Agent Action Log"), "autoname", f"{SERIES}.#####"))
 		witness = f"HR365PROBE-{frappe.generate_hash(length=8)}-"
 		rationale = f"HR-365 lost transaction probe {frappe.generate_hash(length=10)}"
 		bump = ("INSERT INTO `tabSeries` (`name`, `current`) VALUES (%s, 0) "

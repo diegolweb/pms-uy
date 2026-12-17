@@ -3,7 +3,7 @@ import { ArrowLeft, Printer } from "lucide-react"
 import { Link, useParams } from "react-router-dom"
 import { call } from "../lib/api"
 import { Button } from "../components/ui/button"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { shownDate, shownStamp } from "../lib/shownDates"
 
@@ -31,6 +31,7 @@ interface Letter {
     cancellation_fee: number
     cancelled_on: string
     advance_paid: number
+    refund_due: number
   }
 }
 
@@ -52,7 +53,6 @@ export default function CancellationLetter() {
   if (!d) return <p className="py-10 text-center text-zinc-400">{translate("Loading…")}</p>
 
   const r = d.reservation
-  const refundDue = Math.max(0, r.advance_paid - r.cancellation_fee)
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -100,23 +100,23 @@ export default function CancellationLetter() {
         <div className="mt-5 space-y-1.5 rounded-lg bg-zinc-50 px-4 py-3 text-sm">
           <div className="flex justify-between">
             <span className="text-zinc-500">{translate("Stay value")}</span>
-            <span>{cur()}{inr(r.amount_after_tax)}</span>
+            <span>{withCur(inr(r.amount_after_tax))}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-zinc-500">{translate("Cancellation fee")}</span>
             <span>
-              {r.cancellation_fee > 0 ? `${cur()}${inr(r.cancellation_fee)}` : translate("None")}
+              {r.cancellation_fee > 0 ? withCur(inr(r.cancellation_fee)) : translate("None")}
             </span>
           </div>
           {r.advance_paid > 0 && (
             <>
               <div className="flex justify-between">
                 <span className="text-zinc-500">{translate("Advance paid")}</span>
-                <span>{cur()}{inr(r.advance_paid)}</span>
+                <span>{withCur(inr(r.advance_paid))}</span>
               </div>
               <div className="flex justify-between border-t border-zinc-200 pt-1.5 font-medium">
                 <span>{translate("Refund due")}</span>
-                <span>{cur()}{inr(refundDue)}</span>
+                <span>{withCur(inr(r.refund_due))}</span>
               </div>
             </>
           )}

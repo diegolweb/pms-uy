@@ -407,6 +407,8 @@ export const travelAgentsConfig: ScreenConfig = {
     { field: "agent_name", label: "Agent name", type: "data", required: true },
     { field: "agent_type", label: "Type", type: "select", options: ["Travel Agent", "OTA", "Tour Operator", "Corporate Desk"] },
     { field: "commission_pct", label: "Commission %", type: "float" },
+    { field: "commission_pct_at_hotel", label: "Commission % when the guest pays at the hotel", type: "float" },
+    { field: "commission_taken_first", label: "The platform takes its commission from the guest when booking (guest pays at the hotel)", type: "check" },
     { field: "contact_name", label: "Contact name", type: "data" },
     { field: "contact_phone", label: "Contact phone", type: "data" },
     { field: "contact_email", label: "Contact email", type: "data" },

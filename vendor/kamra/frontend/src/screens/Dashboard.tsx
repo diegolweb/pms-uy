@@ -9,7 +9,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { StatCard } from "../components/ui/stat-card"
-import { cur, moneyLocale } from "../lib/money"
+import { moneyLocale, withCur } from "../lib/money"
 import { usePathShown } from "../lib/apps"
 import { getLang } from "../lib/dir"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
@@ -191,15 +191,15 @@ export default function Dashboard() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
             <Tile icon={PieChart} label={t("Occupancy")} value={`${prop.occupancy_pct}%`}
               sub={t("{n} rooms", { n: prop.total_rooms })} tone="text-brand-600" />
-            <Tile icon={TrendingUp} label={t("ADR")} value={`${cur()}${inr(prop.statistics.adr)}`}
+            <Tile icon={TrendingUp} label={t("ADR")} value={withCur(inr(prop.statistics.adr))}
               sub={t("month to date")} />
-            <Tile icon={BarChart3} label={t("RevPAR")} value={`${cur()}${inr(prop.statistics.revpar)}`}
+            <Tile icon={BarChart3} label={t("RevPAR")} value={withCur(inr(prop.statistics.revpar))}
               sub={t("month to date")} />
-            <Tile icon={Banknote} label={t("Revenue")} value={`${cur()}${inr(prop.revenue_today)}`}
+            <Tile icon={Banknote} label={t("Revenue")} value={withCur(inr(prop.revenue_today))}
               sub={t("today")} />
-            <Tile icon={Wallet} label={t("Collections")} value={`${cur()}${inr(prop.collections_today)}`}
+            <Tile icon={Wallet} label={t("Collections")} value={withCur(inr(prop.collections_today))}
               sub={t("today")} />
-            <Tile icon={Receipt} label={t("Outstanding")} value={`${cur()}${inr(prop.finance.outstanding)}`}
+            <Tile icon={Receipt} label={t("Outstanding")} value={withCur(inr(prop.finance.outstanding))}
               sub={t("receivable")} />
           </div>
 
@@ -216,9 +216,9 @@ export default function Dashboard() {
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
                 {[
                   [t("Occupancy"), `${prop.statistics.mtd_occupancy_pct}%`],
-                  [t("Revenue"), `${cur()}${inr(prop.statistics.mtd_revenue)}`],
-                  [t("ADR"), `${cur()}${inr(prop.statistics.adr)}`],
-                  [t("RevPAR"), `${cur()}${inr(prop.statistics.revpar)}`],
+                  [t("Revenue"), withCur(inr(prop.statistics.mtd_revenue))],
+                  [t("ADR"), withCur(inr(prop.statistics.adr))],
+                  [t("RevPAR"), withCur(inr(prop.statistics.revpar))],
                   [t("Rooms sold"), inr(prop.statistics.rooms_sold_mtd)],
                 ].map(([k, v]) => (
                   <div key={String(k)}>
@@ -247,9 +247,9 @@ export default function Dashboard() {
             <Card>
               <CardHeader><CardTitle className="flex items-center gap-1.5"><Receipt className="size-4 text-brand-600" />{t("Finance")}</CardTitle></CardHeader>
               <CardContent className="space-y-1.5 text-sm">
-                <Row label={t("Collected today")} value={`${cur()}${inr(prop.finance.collections_today)}`} />
-                <Row label={t("Outstanding")} value={`${cur()}${inr(prop.finance.outstanding)}`} tone={prop.finance.outstanding ? "text-amber-600" : undefined} />
-                <Row label={t("Paid ahead by guests")} value={`${cur()}${inr(prop.finance.paid_ahead)}`} />
+                <Row label={t("Collected today")} value={withCur(inr(prop.finance.collections_today))} />
+                <Row label={t("Outstanding")} value={withCur(inr(prop.finance.outstanding))} tone={prop.finance.outstanding ? "text-amber-600" : undefined} />
+                <Row label={t("Paid ahead by guests")} value={withCur(inr(prop.finance.paid_ahead))} />
                 <Row label={t("Open folios")} value={prop.finance.open_folios} />
               </CardContent>
             </Card>
@@ -265,8 +265,8 @@ export default function Dashboard() {
             <Tile icon={BedDouble} label={t("Occupancy")} value={`${port.totals.occupancy_pct}%`} tone="text-brand-600" />
             <Tile icon={LogIn} label={t("Arrivals")} value={String(port.totals.arrivals)} />
             <Tile icon={Users} label={t("In house")} value={String(port.totals.in_house)} />
-            <Tile icon={Banknote} label={t("Revenue")} value={`${cur()}${inr(port.totals.revenue_today)}`} sub={t("today")} />
-            <Tile icon={Wallet} label={t("Collections")} value={`${cur()}${inr(port.totals.collections_today)}`} sub={t("today")} />
+            <Tile icon={Banknote} label={t("Revenue")} value={withCur(inr(port.totals.revenue_today))} sub={t("today")} />
+            <Tile icon={Wallet} label={t("Collections")} value={withCur(inr(port.totals.collections_today))} sub={t("today")} />
           </div>
 
           <Card>
@@ -294,9 +294,9 @@ export default function Dashboard() {
                         <td className="py-2 pr-3 text-right tabular-nums">{p.arrivals}</td>
                         <td className="py-2 pr-3 text-right tabular-nums">{p.departures}</td>
                         <td className="py-2 pr-3 text-right tabular-nums">{p.in_house}</td>
-                        <td className="py-2 pr-3 text-right tabular-nums">{cur()}{inr(p.revenue_today)}</td>
-                        <td className="py-2 pr-3 text-right tabular-nums">{cur()}{inr(p.collections_today)}</td>
-                        <td className="py-2 text-right tabular-nums">{cur()}{inr(p.outstanding)}</td>
+                        <td className="py-2 pr-3 text-right tabular-nums">{withCur(inr(p.revenue_today))}</td>
+                        <td className="py-2 pr-3 text-right tabular-nums">{withCur(inr(p.collections_today))}</td>
+                        <td className="py-2 text-right tabular-nums">{withCur(inr(p.outstanding))}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -352,7 +352,7 @@ function Comparison({ data }: { data: NonNullable<PropDash["comparison"]> }) {
     revpar: t("RevPAR"),
   }
   const show = (v: number | undefined, kind: string) =>
-    v == null ? "" : kind === "pct" ? `${v}%` : kind === "money" ? `${cur()}${inr(v)}` : inr(v)
+    v == null ? "" : kind === "pct" ? `${v}%` : kind === "money" ? withCur(inr(v)) : inr(v)
   const range = (a: string, b: string) => (a === b ? a : t("{from} to {to}", { from: a, to: b }))
   return (
     <Card>

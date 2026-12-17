@@ -338,7 +338,9 @@ class TestGatewaySettlement(AuditTestCase):
 		payments.record_gateway_refund(folio, "refund:pay_1:r1", 400, "Payment Link", "x")
 		provider = self.refunding({"status": "approved"})
 		from kamra.localization import money_text
+		frappe.local.lang = lang  # with the separators of who reads it
 		left = money_text(PROP_A, 100)
+		frappe.local.lang = "en"
 		cases = [
 			((folio, "pay_1", 0, "Guest cancelled"), messages["positive"]),
 			((folio, "pay_1", 50, "  "), messages["reason"]),

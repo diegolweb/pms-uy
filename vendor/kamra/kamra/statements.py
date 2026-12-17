@@ -434,7 +434,7 @@ def _reminded(folio: str, stage: str, company: str) -> bool:
 
 def _line(r: dict, amount: float, stage: str, late: int, property: str) -> str:
 	from kamra.localization import money_text
-	inv, amt = r.get("invoice_number") or r["folio"], money_text(property, amount)
+	inv, amt = r.get("invoice_number") or r["folio"], money_text(property, amount, short=True)
 	if stage == "pre":
 		return _("Invoice {0} for {1} is due on {2}.").format(inv, amt, r["due_date"])
 	if stage == "due":

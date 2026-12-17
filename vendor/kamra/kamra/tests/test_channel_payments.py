@@ -24,6 +24,14 @@ class CollectorTestCase(UnitTestCase):
 		# D-S4-4: Airbnb always collects itself, whatever the revision says
 		self.assertEqual(cp.collector_of(None, None, "AirBNB"), "OTA")
 		self.assertEqual(cp.collector_of("property", "credit_card", "Airbnb"), "OTA")
+		# Despegar collects, by card or transfer, unless it says the hotel does
+		for ptype, theirs in (("credit_card", "Virtual card"), (None, "Virtual card"), ("bank_transfer", "OTA")):
+			for collect in (None, "ota", "property"):
+				with self.subTest(collect=collect, ptype=ptype):
+					self.assertEqual(cp.collector_of(collect, ptype, "Despegar"),
+					                 "Hotel" if collect == "property" else theirs)
+		for name in ("DESPEGAR", "Decolar.com", "DespegarHotels", "Despegar.com.uy"):
+			self.assertEqual(cp.collector_of(None, None, name), "Virtual card")
 
 
 class ChargeFromTestCase(UnitTestCase):

@@ -1009,6 +1009,8 @@ def apply_early_departure(reservation: str, reason: str,
 			})
 		_recalculate(folio)
 		save_folio(folio)
+	from kamra.channel_payments import follow_card
+	follow_card(res.name)
 	return {"ok": True, "reservation": res.name,
 	        "check_out_date": plan["new_check_out"],
 	        "booked_check_out": plan["booked_check_out"],

@@ -5,7 +5,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader } from "../components/ui/card"
-import { cur, moneyLocale } from "../lib/money"
+import { moneyLocale, withCur } from "../lib/money"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
 import { downloadCsv } from "../lib/csv"
@@ -213,10 +213,7 @@ export default function AccountingExport() {
           {data && (
             <>
               <p className="mb-3 text-sm text-zinc-500">
-                {data.totals.invoices}{translate(" invoice")}{data.totals.invoices === 1 ? "" : translate("s")}{translate(" · taxable ")}{cur()}
-                {data.totals.taxable.toLocaleString(moneyLocale())} · {data.tax_label} {cur()}
-                {data.totals.total_tax.toLocaleString(moneyLocale())}{translate(" · total ")}{cur()}
-                {data.totals.grand_total.toLocaleString(moneyLocale())}
+                {data.totals.invoices}{translate(" invoice")}{data.totals.invoices === 1 ? "" : translate("s")}{translate(" · taxable ")}{withCur(data.totals.taxable.toLocaleString(moneyLocale()))} · {data.tax_label} {withCur(data.totals.total_tax.toLocaleString(moneyLocale()))}{translate(" · total ")}{withCur(data.totals.grand_total.toLocaleString(moneyLocale()))}
               </p>
               {data.rows.length === 0 ? (
                 <p className="py-6 text-center text-sm text-zinc-400">{translate("No closed invoices in this window.")}</p>

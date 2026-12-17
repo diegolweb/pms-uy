@@ -7,7 +7,7 @@ import { useEffect, useState } from "react"
 import { ShieldCheck, X } from "lucide-react"
 import { call } from "../../lib/api"
 import { serverError } from "../../lib/resource"
-import { cur, fmtAmount } from "../../lib/money"
+import { fmtAmount, withCur } from "../../lib/money"
 import { useT, t as translate } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
 import { Button } from "../../components/ui/button"
@@ -82,7 +82,7 @@ export default function RefundDialog({ order, onClose, onDone }: {
     return () => { live = false; clearTimeout(wait) }
   }, [ask, order, round])
   const current = quote && quote.ask === ask ? quote.got : null
-  const money = (n: number) => `${cur()}${fmtAmount(n)}`
+  const money = (n: number) => withCur(fmtAmount(n))
   const needsNote = reason === "POS-REF-OTHER" && !note.trim()
   const problem = (refused?.ask === ask ? refused.why : null) ?? error
   const approval = opts ? refundApproval(opts, supervisor, pin) : null

@@ -20,7 +20,8 @@ cfe_type, serie|null, number|null, invoice_date|null, pdf_url|null, qr_url|null,
 "0.00", cae|null, dgi_status|null, by_hand bool}`. Si la venta salió en dos facturas (la estancia que cruza el cambio de
 IVA, HR-500), además `parts`: cada una con esos mismos campos, `rates`, `missing` (no salió) y `error`. Las reglas que dependen de la factura (D-SC-8: 403 a recepción,
 409 `invoice_mismatch`, borrado) ya leen esos campos aquí. `settled` lee las líneas que HR-490 apunta en el folio
-(clave `caja:<movimiento>:<folio>:<n>`): vacía hasta que HR-490 salde algo.
+(clave `caja:<movimiento>:<folio>:<n>`, con `virtual-card:` delante lo de la tarjeta virtual): vacía hasta que HR-490
+salde algo.
 """
 
 from __future__ import annotations
@@ -28,13 +29,16 @@ from __future__ import annotations
 import csv
 import io
 import json
+import random
 import re
+import time
 from functools import wraps
 
 import frappe
 from frappe.utils import add_days, cint, cstr, flt, get_fullname, getdate
 
 from kamra.authz import ADMIN, assert_property_access, require_roles, restricted_properties
+from kamra.lost_race import ATTEMPTS, retry_lost_race
 from kamra_uy.caja import rules
 from kamra_uy.caja.rules import DOCTYPE
 
@@ -143,29 +147,41 @@ def _stamp(value) -> str | None:
 
 
 def _settled(name: str, reservation: str | None, currency: str | None) -> list[dict]:
-	"""Lo que HR-490 saldó en el folio de la reserva por este movimiento (solo lectura)."""
+	"""Lo que este movimiento saldó (HR-490), en la cuenta de su reserva o en otra de su grupo (HR-508; solo lectura)."""
 	if not reservation:
 		return []
+	from kamra_uy.caja.saldo import CARD_KEY, KEY
+
 	rows = frappe.db.sql(
-		"""SELECT f.name AS folio, fp.amount, fp.currency, fp.creation
-		   FROM `tabFolio Payment` fp JOIN `tabFolio` f ON f.name = fp.parent
-		   WHERE fp.parenttype = 'Folio' AND f.reservation = %(res)s AND fp.idempotency_key LIKE %(key)s
+		"""SELECT fp.parent AS folio, fp.amount, fp.currency, fp.creation
+		   FROM `tabFolio Payment` fp
+		   WHERE fp.parenttype = 'Folio' AND (fp.idempotency_key LIKE %(key)s OR fp.idempotency_key LIKE %(card)s)
 		   ORDER BY fp.creation ASC, fp.idx ASC""",
-		{"res": reservation, "key": f"caja:{name}:%"}, as_dict=True)
+		{"key": f"{KEY}{name}:%", "card": f"{CARD_KEY}{name}:%"}, as_dict=True)
 	return [{"folio": r.folio, "amount": _money(r.amount), "currency": r.currency or currency, "at": _stamp(r.creation)}
 	        for r in rows]
 
 
 def _reference_amounts(reservation: str, property: str) -> dict | None:
 	"""«Total de la reserva» y «Cobrado en Kamra»: la cuenta de la ficha de la reserva (kamra.api.stay_account, las
-	mismas reglas que su cajón; una lectura: la proyección del check-out se deshace). None si no se puede calcular."""
-	from kamra.api import stay_account
+	mismas reglas que su cajón; una lectura: la proyección del check-out se deshace). De una habitación de un grupo, solo
+	lo suyo, también de la última en salir: lo que falta de la cuenta del grupo está en esa cuenta, y al pagarlo por su
+	enlace se va a ella (HR-501); con ella alojada o ya salida, `group_owes` dice cuánto falta ahí (HR-508). None si no se
+	puede calcular."""
+	from kamra.api import _stay_balance, stay_account
 
-	account = stay_account(reservation)
+	account = stay_account(reservation, with_group=False)
 	if not account:
 		return None
-	return {"total": _money(account["total"]), "paid": _money(account["paid"]),
-	        "currency": frappe.get_cached_value("Property", property, "currency")}
+	out = {"total": _money(account["total"]), "paid": _money(account["paid"]),
+	       "currency": frappe.get_cached_value("Property", property, "currency")}
+	if frappe.db.get_value("Reservation", reservation, "group_booking"):
+		money = _stay_balance(reservation)
+		# la última en salir la salda con lo suyo: ahí Kamra lo llama `group_part`
+		owes = flt(money.get("group_owes") or money.get("group_part"), 2)
+		if owes > 0:
+			out["group_owes"] = _money(owes)
+	return out
 
 
 def _movement(doc, *, heavy: bool = True) -> dict:
@@ -356,6 +372,7 @@ def _insert(doc) -> str:
 
 @frappe.whitelist(methods=["POST"])
 @caja_roles(*RES)
+@retry_lost_race
 def save_movement(data, confirm_mismatch=False):
 	"""Crea (sin `name`) o cambia un movimiento. D-SC-8/9: un manual, solo ADMIN; recepción cambia el de su reserva
 	hasta que tiene factura (después, 403); ADMIN cambia todo siempre, pero si con factura viva el monto, la moneda o la
@@ -426,13 +443,54 @@ def save_movement(data, confirm_mismatch=False):
 	frappe.db.commit()
 	movement = frappe.get_doc(DOCTYPE, saved)
 	if movement.reservation:
-		from kamra_uy.caja import saldo
+		_settle_saved(movement.reservation)
+	return _read_saved(movement)
 
-		# HR-490: una Cancelada o No Show no pasa por el check-out; el movimiento salda aquí su penalidad pendiente
-		if frappe.db.get_value("Reservation", movement.reservation, "status") in saldo.ENDED:
-			saldo.settle(movement.reservation)
+
+def _read_saved(movement) -> dict:
+	"""El movimiento recién guardado, con los importes de su reserva. Esa lectura prueba la salida y la deshace, así que puede
+	chocar con una de verdad: se repite, y si sigue chocando responde sin esos importes (HR-508b)."""
+	messages = len(frappe.local.message_log or [])
+	for attempt in range(1, ATTEMPTS + 1):
+		try:
+			return _movement(movement)
+		except frappe.QueryDeadlockError:
+			frappe.db.rollback()
+			del frappe.local.message_log[messages:]
+			time.sleep(random.uniform(0.02, 0.08) * attempt)
+	return {**_movement(movement, heavy=False), "resident_charged": _resident_charged_of(movement),
+	        "settled": _settled(movement.name, movement.reservation, movement.currency)}
+
+
+def _settle_saved(reservation: str) -> None:
+	"""Lo que salda un movimiento recién guardado cuya reserva ya no pasa por el check-out. Si choca con otra petición
+	(1020 o 1213), se deshace y se repite, tres veces como mucho: el movimiento ya está confirmado, así que guardar nunca
+	acaba en error por esto (HR-508b); si sigue chocando, queda en el registro y lo recoge la salida siguiente del grupo."""
+	from kamra_uy.caja import saldo
+
+	messages = len(frappe.local.message_log or [])
+	for attempt in range(1, ATTEMPTS + 1):
+		try:
+			# HR-490: una Cancelada o No Show no pasa por el check-out; el movimiento salda aquí su penalidad pendiente
+			res = frappe.db.get_value("Reservation", reservation, ["name", "status", "group_booking"], as_dict=True)
+			if res.status in saldo.ENDED:
+				saldo.settle(res.name)
+				frappe.db.commit()
+			elif res.status == saldo.GONE and res.group_booking:
+				saldo.pay_late(res)  # HR-508: su salida ya pasó; lo que pagó por el grupo se apunta aquí
+				frappe.db.commit()
+			return
+		except frappe.QueryDeadlockError:
+			frappe.db.rollback()
+			del frappe.local.message_log[messages:]
+			if attempt < ATTEMPTS:
+				time.sleep(random.uniform(0.02, 0.08) * attempt)
+				continue
+			from kamra.privacy import guest_traceback
+
+			frappe.log_error(title="kamra_uy: movimiento de caja guardado sin saldar por un choque",
+			                 message=guest_traceback(frappe.get_doc("Reservation", reservation)))
 			frappe.db.commit()
-	return _movement(movement)
 
 
 @frappe.whitelist(methods=["POST"])

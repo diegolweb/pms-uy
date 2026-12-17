@@ -41,6 +41,7 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import flt
 
+from kamra.lost_race import retry_lost_race
 from kamra_uy.notifications import confirmation
 
 PAGO_FLAG = "kamra_uy_pago_a_mano"  # frappe.flags[PAGO_FLAG]: set de nombres de reserva con un pago a mano en curso
@@ -57,6 +58,7 @@ _SAVEPOINT = "kamra_uy_pago_mail"
 
 
 @frappe.whitelist(methods=["POST"])
+@retry_lost_race
 def record_advance(reservation: str, amount: float, **kwargs) -> dict:
 	"""`kamra.api.record_advance` y, con todo asentado, el correo de ese pago."""
 	from kamra import api
@@ -72,6 +74,7 @@ def record_advance(reservation: str, amount: float, **kwargs) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+@retry_lost_race
 def add_folio_payment(folio: str, mode: str, amount: float, **kwargs) -> dict:
 	"""`kamra.api.add_folio_payment` y, si el folio es de una reserva, el correo de ese pago."""
 	from kamra import api
@@ -91,6 +94,7 @@ def add_folio_payment(folio: str, mode: str, amount: float, **kwargs) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+@retry_lost_race
 def walk_in(property: str, **kwargs) -> dict:
 	"""`kamra.api.walk_in` (llega sin reserva) y, con todo asentado, su correo (HR-454). Kamra la crea confirmada y cobra
 	después, por dentro: la confirmación salía sin «Pagado» y sin el recibo."""

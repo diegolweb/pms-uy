@@ -572,3 +572,179 @@ class GroupPaidShownTestCase(AuditTestCase):
 				frappe.db.rollback(save_point="ut_hr499")
 				frappe.local.document_cache = {}
 				self.at(d(0), *MODULES, "kamra.checkout")
+
+	def test_the_last_room_s_link_pays_what_the_check_out_would_ask(self):  # HR-501
+		from kamra import payments
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		a, b = self.group()
+		for x in (a, b):
+			frappe.db.set_value("Reservation", x, "status", "Confirmed")
+		api.add_folio_payment(self.bill, "Cash", 50, kind="Advance")
+		for x, number in zip((a, b), self.rooms):
+			api.check_in(x, room=number)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		own = api.stay_due(b)
+		self.assertLess(own, 200)  # two rooms in house: the group's part is asked of neither
+		self.assertEqual(api.stay_due(a), 0)
+		self.last_day(2)
+		api.check_out(a)
+		due = round(flt(api._stay_balance(b)["due"]), 2)
+		self.assertAlmostEqual(due, own + self.cost(a, b) - 50, 2)
+		account, folio = api.stay_account(b), open_folio(frappe.get_doc("Reservation", b))
+		self.assertEqual((account["due"], account.get("own")), (due, own))
+		self.assertRaises(frappe.ValidationError, api.folio_payment_link, folio, due + 1)
+
+		# the desk takes part of it on the group's bill: the link asks too much now; one for its own bill stands
+		for amount, left in ((due, "Annulled"), (own, "Open")):
+			frappe.db.savepoint("ut_hr501")
+			link = api.folio_payment_link(folio, amount=amount)["link_id"]
+			api.add_folio_payment(self.bill, "Cash", 500)
+			payments.close_group_links(self.g)
+			self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": link}, "state"), left)
+			frappe.db.rollback(save_point="ut_hr501")
+			frappe.local.document_cache = {}
+
+		link = api.folio_payment_link(folio, amount=due)
+		payments.settle_payment_link(folio, link["link_id"], due, reference="pay_hr501")
+		self.assertEqual(api.stay_due(b), 0)
+		ctx = checkout.checkout_context(b)
+		self.assertEqual((ctx["collect"], ctx["refunds"]), ([], []))
+		api.check_out(b)
+		self.assertEqual([f.balance for f in frappe.get_all("Folio", or_filters={
+			"reservation": ("in", (a, b)), "group_booking": self.g}, fields=["balance"]) if abs(flt(f.balance)) > 0.009], [])
+
+	def test_a_fee_settled_on_its_own_room_s_bill_looks_at_the_last_room_s_link(self):  # HR-501
+		from kamra import payments
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		a, b = self.group()
+		for x in (a, b):
+			frappe.db.set_value("Reservation", x, "status", "Confirmed")
+		api.add_folio_payment(self.bill, "Cash", 50, kind="Advance")
+		api.check_in(b, room=self.rooms[1])
+		api.cancel_reservation(a)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		fee = frappe.get_doc("Folio", {"reservation": a, "folio_type": "Guest"})
+		account, folio = api.stay_account(b), open_folio(frappe.get_doc("Reservation", b))
+		self.assertGreater(fee.balance, 0)
+		self.assertAlmostEqual(account["due"], account["own"] + self.cost(b) - 50 + fee.balance, 2)
+
+		def paid():
+			api.add_folio_payment(fee.name, "Cash", fee.balance)
+
+		def forgiven():
+			api.void_folio_charge(fee.name, fee.charges[0].name, "UT")
+
+		def paid_by_its_link():
+			payments.settle_payment_link(fee.name, its, fee.balance, reference="pay_hr501c")
+
+		# (what happens to the fee, has it a link of its own, what the last room's link asks for, how that one ends)
+		for settles, own_link, asks, state in (
+				(paid, False, "due", "Annulled"), (forgiven, False, "due", "Annulled"), (paid, False, "own", "Open"),
+				(paid, False, None, None), (paid, True, "due", "Annulled"), (paid_by_its_link, True, "due", "Annulled")):
+			with self.subTest(settles=settles.__name__, own_link=own_link, asks=asks):
+				frappe.db.savepoint("ut_hr501c")
+				its = own_link and api.folio_payment_link(fee.name, amount=fee.balance)["link_id"]
+				link = asks and api.folio_payment_link(folio, amount=account[asks])["link_id"]
+				with patch("frappe.enqueue") as queue:
+					settles()
+				jobs = [c.kwargs["group"] for c in queue.call_args_list if c.args[:1] == ("kamra.payments.close_group_links",)]
+				self.assertEqual(jobs, [self.g] if link else [])  # with no link, nothing is asked of the gateway
+				for group in jobs:
+					payments.close_group_links(group)
+				self.assertAlmostEqual(api.stay_due(b), account["due"] - fee.balance, 2)
+				self.assertEqual(link and frappe.db.get_value(payments.RECORD, {"link_id": link}, "state"), state)
+				frappe.db.rollback(save_point="ut_hr501c")
+				frappe.local.document_cache = {}
+
+	def test_the_desk_is_told_of_a_group_s_bill_nobody_is_left_to_settle(self):  # HR-501
+		from kamra import channel_manager, night_audit
+		from kamra.folio import run_night_audit
+		from kamra.localization import money_text
+		frappe.db.set_value("Property", PROP, {"cancellation_fee": "None", "no_show_charge": "None"})
+		corp = _corp("UT Paid Shown Laundry Corp", 1, rules=("Laundry",))
+		paid, main = {}, {"master_index": 0, "master_pays": "Room only"}
+
+		def bells():
+			return frappe.get_all("Kamra Notification", {"property": PROP, "module": "front-desk", "route": f"/billing/{self.bill}"}, pluck="subject")
+
+		def channel(b):
+			frappe.db.set_value("Reservation", b, {"source": "OTA", "channel": "Booking.com", "ota_ref": "UT501", "ota_collect": "Hotel"})
+			conn = frappe.get_doc({"doctype": "Channel Manager Connection", "property": PROP, "provider": "AioSell",
+			                       "active": 1, "external_property_id": "ut501"}).insert(ignore_permissions=True)
+			channel_manager._apply_event(conn, {"event": "cancel", "ota_ref": "UT501", "booking_id": "UT501", "channel": "Booking.com"})
+
+		def all_at_once(b):
+			return api.group_cancel(self.g)["results"][-1]
+
+		def audit(b):
+			with patch("kamra.folio.nowdate", return_value=d(2)):
+				run_night_audit(PROP)
+
+		# (what is paid ahead on the bill, how the group is booked, an extra of the company, has the first stayed, how the other ends)
+		for how, ahead, kw, extra, stayed, end in (
+				("desk", 0, main, 0, True, api.cancel_reservation),
+				("desk, over", 4000, paid, 0, True, api.cancel_reservation),
+				("settled", 1000, paid, 0, True, api.cancel_reservation),
+				("no-show", 0, main, 0, True, night_audit.eod_mark_no_show),
+				("audit", 4000, paid, 0, True, audit),
+				("channel", 0, main, 0, True, channel),
+				("all at once", 4000, paid, 0, False, all_at_once),
+				("company", 0, {**main, "company": corp}, 100, True, api.cancel_reservation)):
+			with self.subTest(how=how):
+				frappe.db.savepoint("ut_hr501b")
+				a, b = self.group(nights=1, **kw)
+				if ahead:
+					api.add_folio_payment(self.bill, "Cash", ahead, kind="Advance")
+				for x in (a, b):
+					frappe.db.set_value("Reservation", x, "status", "Confirmed")
+				if stayed:
+					api.amend_stay(b, d(1), d(2), confirm_price=1)
+					api.check_in(a, room=self.rooms[0])
+					post_room_night(frappe.get_doc("Reservation", a), d(0))
+					if extra:
+						api.post_stay_charge(a, "Laundry", "UT washed", extra)
+					self.last_day(1)
+					frappe.db.set_value("Property", PROP, "business_date", d(1))
+					api.check_out(a)
+				self.assertEqual(bells(), [])  # the other one settles it
+				out = end(b)
+				balance = round(flt(frappe.db.get_value("Folio", self.bill, "balance")), 2)
+				if how == "settled":
+					self.assertEqual((balance, bells(), out.get("warning")), (0.0, [], None))
+				else:
+					part = api.group_detail(self.g)["master_folio_company_part"] if extra else 0.0
+					self.assertEqual(part > 0, bool(extra))
+					here = money_text(PROP, abs(round(balance - part, 2)))
+					(said,) = bells()
+					self.assertIn(f"To give back: {here}." if balance < 0 else f"Left to collect: {here}.", said)
+					self.assertEqual(corp in said, bool(extra))
+					if out:
+						self.assertIn(out["warning"], said)
+					# and it is settled from the bill it opens
+					if balance < 0:
+						api.refund_folio_payment(self.bill, -balance, "Cash", "UT")
+					else:
+						api.add_folio_payment(self.bill, "Cash", round(balance - part, 2))
+					if part:
+						ledger.city_ledger_transfer(self.bill, corp)
+					api.close_folio(self.bill)
+					self.assertEqual(frappe.db.get_value("Folio", self.bill, ["status", "balance"]), ("Closed", 0.0))
+				frappe.db.rollback(save_point="ut_hr501b")
+				frappe.local.document_cache = {}
+				self.at(d(0), *MODULES, "kamra.checkout")
+
+		# a bell that fails never stops the cancellation; a lost race does
+		for error, status in ((ValueError, "Cancelled"), (frappe.QueryDeadlockError, "Confirmed")):
+			a, b = self.group(nights=1)
+			frappe.db.set_value("Reservation", b, "status", "Confirmed")
+			frappe.db.savepoint("ut_hr501b")
+			with patch("kamra.over_paid._group_left", side_effect=error):
+				try:
+					api._do_cancel(frappe.get_doc("Reservation", b))
+				except frappe.QueryDeadlockError:
+					frappe.db.rollback(save_point="ut_hr501b")
+			self.assertEqual(frappe.db.get_value("Reservation", b, "status"), status)
+			for x in (a, b):
+				frappe.db.set_value("Reservation", x, "status", "Cancelled")

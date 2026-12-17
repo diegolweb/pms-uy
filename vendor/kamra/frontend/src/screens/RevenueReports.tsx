@@ -6,7 +6,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import PickupPace from "../components/PickupPace"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, withCur } from "../lib/money"
 import { getLang } from "../lib/dir"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { todayPlus } from "../lib/stay"
@@ -49,7 +49,7 @@ function shiftMonth(period: string, by: number) {
 }
 const isPct = (k: string) => k === "occupancy_pct"
 const fmt = (k: string, n: number) =>
-  isPct(k) ? `${n}%` : `${cur()}${inr(n)}`
+  isPct(k) ? `${n}%` : withCur(inr(n))
 
 function attainTone(a: number | null) {
   if (a === null) return "text-zinc-400"

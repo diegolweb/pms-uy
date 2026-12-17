@@ -63,6 +63,8 @@ def _send(conn, method: str, path: str, *, params: dict | None = None,
 
 	key = conn.get_password("api_key", raise_exception=False)
 	base = (conn.endpoint or DEFAULT_ENDPOINT).rstrip("/")
+	from kamra.lost_race import no_way_back
+	no_way_back()
 	try:
 		res = requests.request(
 			method, f"{base}/{path}", params=params, json=payload,

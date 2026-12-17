@@ -129,7 +129,7 @@ class TestNotificationBell(AuditTestCase):
 		line = _lines("front-desk")[0]
 		self.assertIn("Booking.com changed the booking of Ana: dates 01/08/2027 - 05/08/2027 (before, 01/08/2027 - "
 		              "04/08/2027); total ", line)
-		self.assertIn("800 (before, ", line)
+		self.assertIn("800.00 (before, ", line)
 
 	def test_one_departments_lines_are_not_behind_anothers(self):
 		notifications.record(PROP_A, "operations", "New request: towels")

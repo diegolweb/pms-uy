@@ -11,7 +11,7 @@ import { Link } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
 import { subscribeRealtime } from "../lib/realtime"
 import { serverError } from "../lib/resource"
-import { cur, moneyLocale } from "../lib/money"
+import { cur, moneyLocale, withCur } from "../lib/money"
 import { cn } from "../lib/utils"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 
@@ -98,7 +98,7 @@ function BucketBars({ title, rows }: { title: string; rows: Bucket[] }) {
             <div className="flex items-baseline justify-between text-sm">
               <span className="font-medium text-zinc-700">{translate(r.label)}</span>
               <span className="tabular-nums text-zinc-600">
-                {cur()}{inr(r.total)} <span className="text-xs text-zinc-400">· {r.bills}{translate(" bill")}{r.bills === 1 ? "" : translate("s")}</span>
+                {withCur(inr(r.total))} <span className="text-xs text-zinc-400">· {r.bills}{translate(" bill")}{r.bills === 1 ? "" : translate("s")}</span>
               </span>
             </div>
             <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-zinc-100">
@@ -172,16 +172,16 @@ export default function PosDashboard() {
         <>
           {/* KPIs */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            <Kpi icon={Wallet} label={translate("Gross sales")} value={`${cur()}${inr(data.gross_sales)}`}
+            <Kpi icon={Wallet} label={translate("Gross sales")} value={withCur(inr(data.gross_sales))}
               sub={tn(data.bills, "{n} bill settled", "{n} bills settled")} />
             {data.refunds?.count > 0 && (
               <>
-                <Kpi icon={Receipt} label={translate("Refunds")} value={`-${cur()}${inr(data.refunds.amount)}`} tone="amber"
+                <Kpi icon={Receipt} label={translate("Refunds")} value={`-${withCur(inr(data.refunds.amount))}`} tone="amber"
                   sub={tn(data.refunds.count, "{n} refund", "{n} refunds")} />
-                <Kpi icon={Wallet} label={translate("Net sales")} value={`${cur()}${inr(data.net_sales)}`} />
+                <Kpi icon={Wallet} label={translate("Net sales")} value={withCur(inr(data.net_sales))} />
               </>
             )}
-            <Kpi icon={Receipt} label={translate("Avg bill")} value={`${cur()}${inr(data.avg_bill)}`} />
+            <Kpi icon={Receipt} label={translate("Avg bill")} value={withCur(inr(data.avg_bill))} />
             <Kpi icon={Users} label={translate("Covers")} value={inr(data.covers)} />
             <Kpi icon={Clock} label={translate("Open bills")} value={String(data.open_bills.length)}
               sub={translate("{v0}{v1} unsettled", { v0: String(cur()), v1: String(inr(data.open_bills.reduce((s, b) => s + Number(b.order_total || 0), 0))) })} />
@@ -215,7 +215,7 @@ export default function PosDashboard() {
                         </span>
                       </span>
                       <span className="flex shrink-0 items-center gap-2 tabular-nums">
-                        <span className="font-semibold">{cur()}{inr(b.order_total)}</span>
+                        <span className="font-semibold">{withCur(inr(b.order_total))}</span>
                         <span className={cn("rounded px-1 text-[10px] font-bold",
                           Date.now() - new Date(b.creation.replace(" ", "T")).getTime() > 90 * 60000
                             ? "bg-rose-50 text-rose-600" : "bg-zinc-100 text-zinc-500")}>
@@ -242,7 +242,7 @@ export default function PosDashboard() {
                         <span className="font-medium text-zinc-700">{t.item_name}</span>
                       </span>
                       <span className="shrink-0 tabular-nums text-zinc-600">
-                        {Math.round(t.qty)}× <span className="text-xs text-zinc-400">· {cur()}{inr(t.amount)}</span>
+                        {Math.round(t.qty)}× <span className="text-xs text-zinc-400">· {withCur(inr(t.amount))}</span>
                       </span>
                     </li>
                   ))}
@@ -255,7 +255,7 @@ export default function PosDashboard() {
           <div className="grid gap-3 lg:grid-cols-3">
             <div className="rounded-xl border border-amber-200 bg-white p-3">
               <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-amber-700">
-                <Gift className="size-3.5" />{translate("Complimentary (")}{data.nc.count} · {cur()}{inr(data.nc.value)})
+                <Gift className="size-3.5" />{translate("Complimentary (")}{data.nc.count} · {withCur(inr(data.nc.value))})
               </h3>
               {data.nc.bills.length === 0 ? (
                 <p className="py-2 text-xs text-zinc-400">{translate("No NC bills.")}</p>
@@ -268,7 +268,7 @@ export default function PosDashboard() {
                         <span className="block truncate text-xs text-zinc-400">{translate("auth: ")}{b.authorized_by}{b.note ? ` · ${b.note}` : ""}
                         </span>
                       </span>
-                      <span className="shrink-0 tabular-nums text-zinc-600">{cur()}{inr(b.subtotal)}</span>
+                      <span className="shrink-0 tabular-nums text-zinc-600">{withCur(inr(b.subtotal))}</span>
                     </li>
                   ))}
                 </ul>
@@ -289,7 +289,7 @@ export default function PosDashboard() {
                         <span className="font-medium text-zinc-700">{Math.round(v.qty)}× {v.item_name}</span>
                         <span className="block truncate text-xs text-zinc-400">{translate(v.label)} · {v.reason || translate("no reason")}</span>
                       </span>
-                      <span className="shrink-0 tabular-nums text-zinc-600">{cur()}{inr(v.amount)}</span>
+                      <span className="shrink-0 tabular-nums text-zinc-600">{withCur(inr(v.amount))}</span>
                     </li>
                   ))}
                 </ul>
@@ -310,7 +310,7 @@ export default function PosDashboard() {
                         <span className="font-medium text-zinc-700">{translate(c.label)}</span>
                         <span className="block truncate text-xs text-zinc-400">{c.reason || translate("no reason recorded")}</span>
                       </span>
-                      <span className="shrink-0 tabular-nums text-zinc-600">{cur()}{inr(c.order_total)}</span>
+                      <span className="shrink-0 tabular-nums text-zinc-600">{withCur(inr(c.order_total))}</span>
                     </li>
                   ))}
                 </ul>

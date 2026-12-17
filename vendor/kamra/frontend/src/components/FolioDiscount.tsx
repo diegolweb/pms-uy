@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from "react"
 import { call } from "../lib/api"
-import { cur, fmtAmount } from "../lib/money"
+import { cur, fmtAmount, withCur } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useT } from "../lib/i18n"
 import { Button } from "./ui/button"
@@ -130,9 +130,9 @@ export default function FolioDiscount({ folio, adjustCodes: given, act, onPosted
         <p className="mt-2 text-xs text-zinc-600">
           {t("{label}: {amount} off {n} room nights ({base}), before tax", {
             label: preview.label,
-            amount: `${cur()}${fmtAmount(preview.total)}`,
+            amount: withCur(fmtAmount(preview.total)),
             n: nights,
-            base: `${cur()}${fmtAmount(preview.lines.reduce((s, l) => s + l.base, 0))}`,
+            base: `${withCur(fmtAmount(preview.lines.reduce((s, l) => s + l.base, 0)))}`,
           })}
         </p>
       )}

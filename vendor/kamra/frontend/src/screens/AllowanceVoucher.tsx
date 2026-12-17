@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom"
 import { call } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { shownStamp } from "../lib/shownDates"
 
@@ -41,7 +41,7 @@ interface Voucher {
 }
 
 const money = (n: number) =>
-  `${cur()}${fmtAmount(n || 0)}`
+  withCur(fmtAmount(n || 0))
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (

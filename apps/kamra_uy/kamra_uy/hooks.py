@@ -133,6 +133,7 @@ doc_events = {
 			"kamra_uy.notifications.modificada.on_reservation_update",
 			"kamra_uy.booking.voucher.on_reservation_update",
 			"kamra_uy.booking.residence.on_reservation_update",
+			"kamra_uy.caja.saldo.on_reservation_update",  # HR-508, el último: con la cuenta del grupo ya repartida
 		],
 		"on_cancel": "kamra_uy.contingency.alerts.on_reservation_change",
 		"on_trash": "kamra_uy.contingency.alerts.on_reservation_change",

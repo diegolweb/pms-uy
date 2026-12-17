@@ -29,6 +29,7 @@ from frappe.utils import cint, flt, now_datetime, nowdate
 
 from kamra.authz import require_perm
 from kamra.guest_documents import id_status, used_stays_count
+from kamra.lost_race import no_way_back
 
 DESK = ("Front Desk", "Night Auditor", "Kamra Agent")
 # confirmations only a person at the desk can give
@@ -197,7 +198,7 @@ def _mask(value: str | None) -> str | None:
 
 def _billing(res) -> dict:
 	"""Who pays, as the booking says it - the desk confirms or corrects."""
-	from kamra.channel_payments import ENDED, PAID_TO_PLATFORM, card_pending
+	from kamra.channel_payments import ENDED, card_pending, paid_there
 	from kamra.folio import paid_by_group
 	company_name = rules = None
 	if res.get("company"):
@@ -220,7 +221,7 @@ def _billing(res) -> dict:
 			master = None  # its bill pays no room: the guest does
 	is_ota = res.source == "OTA" or bool(res.get("ota_ref"))
 	# the platform was paid for this room: nobody else of its group pays it (folio.target_folio)
-	platform = res.get("group_booking") and res.get("ota_collect") in PAID_TO_PLATFORM
+	platform = res.get("group_booking") and paid_there(res)
 	if (master or by_group) and not platform:  # its bill may not be open yet: the first charge or payment on it opens it
 		payer = "Group"
 	elif res.get("company") and not platform:
@@ -473,6 +474,7 @@ def _call_adapter(adapter, res, count: int) -> dict:
 		valid_to=f"{res.check_out_date} {out_time}:00",
 		key_count=count, guest_name=res.guest_name)
 	try:
+		no_way_back()
 		result = adapter.issue_key(req)
 	except Exception:
 		# a connector must not break check-in; the desk sees the message

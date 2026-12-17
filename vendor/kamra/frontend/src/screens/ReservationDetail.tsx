@@ -63,7 +63,7 @@ import ChangeGuestDialog from "../components/ChangeGuestDialog"
 import { useAuth } from "../lib/auth"
 import CashMovementDialog from "../components/CashMovementDialog"
 import { invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
-import { cur, fmtAmount, fmtMoney } from "../lib/money"
+import { fmtAmount, fmtMoney, withCur } from "../lib/money"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
 import { listDate, momentParts } from "../lib/localDates"
@@ -72,7 +72,7 @@ import type { PlatformCollection } from "../lib/api"
 import { shownDate, shownStamp } from "../lib/shownDates"
 
 const inr = (n: number) =>
-  `${cur()}` + fmtAmount(n || 0)
+  withCur(fmtAmount(n || 0))
 
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
 /** «Tarifa confirmada / noche». Nights less than one unit apart are the
@@ -107,11 +107,18 @@ function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang:
     icon = <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
     title = translate("To collect: {channel}'s virtual card, from {date}", { channel, date: day(c.charge_from) })
     line = translate("The guest paid {channel}. Charge the virtual card, not the guest.", { channel })
+    if ((c.card_fee ?? 0) > 0)
+      line += " " + translate("The card brings {amount}: {channel} already kept its commission ({fee}).",
+        { amount: inr(c.card_holds ?? 0), channel, fee: inr(c.card_fee ?? 0) })
   } else if (c.state === "to_collect") {
     tone = "border-amber-200 bg-amber-50 text-amber-900"
     icon = <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
     title = translate("To collect: the hotel collects it")
-    line = [translate("Collect it now."), freeCancel].filter(Boolean).join(" ")
+    const kept = c.collector === "Hotel" && (c.card_fee ?? 0) > 0
+      ? translate("The guest already paid {fee} to {channel}: {amount} is collected at the hotel.",
+        { fee: inr(c.card_fee ?? 0), channel, amount: inr(c.due) })
+      : null
+    line = [translate("Collect it now."), kept, freeCancel].filter(Boolean).join(" ")
   } else if (c.state === "collected") {
     tone = "border-emerald-200 bg-emerald-50 text-emerald-900"
     icon = <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />

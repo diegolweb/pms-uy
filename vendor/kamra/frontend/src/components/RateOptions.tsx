@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { call, getCurrentProperty } from "../lib/api"
 import { InfoTip } from "./InfoTip"
-import { cur, moneyDigits, moneyLocale, fmtAmount } from "../lib/money"
+import { cur, moneyDigits, moneyLocale, fmtAmount, withCur } from "../lib/money"
 import { isOverride, maxPriceDigits, nightLabel, parsePrice, splitRoomTotal } from "../lib/nightPrices"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
@@ -21,7 +21,7 @@ export interface Restriction {
 
 /** What a season does to the price: "+10%", or the price it sets. */
 export const seasonChange = (s: { change: string; type?: string; value?: number }) =>
-  s.type === "Absolute" ? translate("set to {price}", { price: `${cur()}${n0(s.value ?? 0)}` }) : s.change
+  s.type === "Absolute" ? translate("set to {price}", { price: withCur(n0(s.value ?? 0)) }) : s.change
 
 export interface NightRate {
   date: string
@@ -292,14 +292,13 @@ export function RateOptions({
                 </span>
               ) : (
                 <span className="font-medium tabular-nums">
-                  {cur()}
-                  {n0(priceOf(x))}
+                  {withCur(n0(priceOf(x)))}
                 </span>
               )}
               {typed ? (
                 <>
                   <span className="text-xs text-zinc-400 tabular-nums line-through">
-                    {t("BAR {r}", { r: `${cur()}${n0(x.rate)}` })}
+                    {t("BAR {r}", { r: withCur(n0(x.rate)) })}
                   </span>
                   <button
                     type="button"
@@ -315,7 +314,7 @@ export function RateOptions({
               ) : (
                 x.rate !== x.bar && (
                   <span className="text-xs text-zinc-400 tabular-nums">
-                    {t("BAR {r}", { r: `${cur()}${n0(x.bar)}` })}
+                    {t("BAR {r}", { r: withCur(n0(x.bar)) })}
                   </span>
                 )
               )}
@@ -362,8 +361,7 @@ export function RateOptions({
             >
               <span>{t("Standard rate")}</span>
               <span className="tabular-nums">
-                {cur()}
-                {n0(data.plain.room_total)}
+                {withCur(n0(data.plain.room_total))}
               </span>
             </button>
             {data.plain.restriction && <p className="px-1 text-xs text-rose-700">{translate(data.plain.restriction)}</p>}
@@ -385,8 +383,7 @@ export function RateOptions({
                   {p.restriction ? <span className="block text-start text-xs text-rose-700">{translate(p.restriction)}</span> : null}
                 </span>
                 <span className="tabular-nums">
-                  {cur()}
-                  {n0(p.room_total)}
+                  {withCur(n0(p.room_total))}
                   {p.vs_plain !== 0 && (
                     <span className={cn("ms-2 text-xs", p.vs_plain < 0 ? "text-emerald-700" : "text-rose-700")}>
                       {p.vs_plain > 0 ? "+" : ""}
@@ -403,7 +400,7 @@ export function RateOptions({
       {data.voucher && (
         <p className={cn("text-sm", data.voucher.valid ? "text-emerald-700" : "text-rose-700")}>
           {data.voucher.valid
-            ? t("Voucher {code} takes {amt} off.", { code: data.voucher.code, amt: `${cur()}${n0(data.voucher.discount ?? 0)}` })
+            ? t("Voucher {code} takes {amt} off.", { code: data.voucher.code, amt: withCur(n0(data.voucher.discount ?? 0)) })
             : data.voucher.reason}
         </p>
       )}

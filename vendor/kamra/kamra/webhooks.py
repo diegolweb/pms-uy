@@ -302,6 +302,8 @@ def emit(event: str, property: str | None, data: dict) -> list[str]:
 	try:
 		return [_queue(name, property, event, data)
 		        for name in _subscribers(property, event)]
+	except frappe.QueryDeadlockError:
+		raise  # the whole transaction is gone, what it tells of included
 	except Exception:
 		from kamra.privacy import guest_traceback
 		frappe.log_error(title=f"Webhook emit failed: {event}",

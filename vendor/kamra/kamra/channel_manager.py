@@ -45,12 +45,15 @@ _CHANNEL_ALIASES = {"booking": "Booking.com", "mmt": "MakeMyTrip"}
 
 
 def canonical_channel(name: str | None) -> str | None:
-	"""Booking.com for "BookingCom" / "booking.com" / "booking"; any other
-	site is kept as typed."""
+	"""Booking.com for "BookingCom" / "booking.com" / "booking"; Despegar for
+	any name that starts as its own or Decolar's ("Despegar.com.uy"); any
+	other site is kept as typed."""
 	name = (name or "").strip()
 	if not name:
 		return None
 	key = re.sub(r"[^a-z0-9]", "", name.lower())
+	if key.startswith(("despegar", "decolar")):
+		return "Despegar"
 	known = {re.sub(r"[^a-z0-9]", "", c.lower()): c for c in OTA_CHANNELS}
 	return known.get(key) or _CHANNEL_ALIASES.get(key) or name
 
@@ -62,6 +65,23 @@ def channel_commission_pcts() -> dict[str, float]:
 	        for a in frappe.get_all(
 	            "Travel Agent", filters={"agent_type": "OTA", "disabled": 0},
 	            fields=["agent_name", "commission_pct"])}
+
+
+def _ota_agent(channel: str) -> dict:
+	"""The OTA agent of a channel: its commissions, and when it takes the one of a
+	booking its guest pays at the hotel. {} when there is none."""
+	return next((agent for agent in frappe.get_all(
+		"Travel Agent", filters={"agent_type": "OTA", "disabled": 0},
+		fields=["agent_name", "commission_pct", "commission_pct_at_hotel", "commission_taken_first"])
+		if canonical_channel(agent.agent_name) == channel), {})
+
+
+def _commission_pct(channel: str, collector: str) -> float:
+	"""The OTA's commission % for a booking `collector` collects: when the guest
+	pays at the hotel, its own one (commission_pct_at_hotel), if it has one."""
+	from kamra.channel_payments import HOTEL
+	agent = _ota_agent(channel)
+	return flt(collector == HOTEL and agent.get("commission_pct_at_hotel")) or flt(agent.get("commission_pct"))
 
 
 def set_ota_commission(doc, pct) -> None:
@@ -331,6 +351,8 @@ def enqueue_property_push(property: str | None, outbox: bool = True) -> None:
 			return
 		frappe.enqueue("kamra.channel_manager.push_all_ari", queue="long",
 		               enqueue_after_commit=True, property=property)
+	except frappe.QueryDeadlockError:
+		raise  # the whole transaction is gone, the change that moved it included
 	except Exception:
 		frappe.log_error(title="enqueue_property_push failed",
 		                 message=frappe.get_traceback(with_context=False))
@@ -707,9 +729,105 @@ def _lines(text: str | None) -> list[str]:
 	return [line.strip() for line in re.split(r"<br\s*/?>|\n", text or "") if line.strip()]
 
 
+# what _sent keeps besides for a platform that sends the hotel's part of the price
+# (_at_sale_price): that part, the commission % its price came from, who collects, and
+# whether the guest who pays at the hotel had paid it the commission when booking
+_NET_KEYS = ("net", "fee_pct", "who", "taken_first")
+
+
+def _at_sale_price(conn, e: dict, existing) -> dict:
+	"""The event of a platform that sends what the hotel is paid (NET_CARD), at the
+	price it sold: that amount and its commission, which is the one it sends or, with
+	none, the agent's %. When the guest pays at the hotel and the agent does not take its
+	commission first (commission_taken_first), that amount is the price already and the
+	commission, a part of it the hotel pays later. A booking already here keeps the % it
+	was sold with while the same one collects it, and which of the two ways it was. As it
+	came: without a %, and for a booking that ended or left before its price was read so.
+	In another currency its price is left as it was, and so is what is kept of it."""
+	from kamra.channel_payments import HOTEL, NET_CARD, collector_of
+	if e["channel"] not in NET_CARD:
+		return e
+	kept = sent_by_platform(frappe._dict(
+		ota_sent=frappe.db.get_value("Reservation", existing.name, "ota_sent"))) if existing else {}
+	kept = {k: kept[k] for k in _NET_KEYS if k in kept}
+	if existing and not kept and existing.status in ("Checked Out", "Cancelled", "No Show"):
+		return e
+	home = frappe.db.get_value("Property", conn.property, "currency")
+	if e.get("currency") and home and e["currency"] != home:
+		return dict(e, **kept)
+	net, commission = round(flt(e.get("total")), 2), round(flt(e.get("commission")), 2)
+	who = collector_of(e.get("payment_collect"), e.get("payment_type"), e["channel"])
+	if net <= 0:
+		return e
+	first = kept.get("taken_first")
+	if first is None and who == HOTEL:
+		first = bool(_ota_agent(e["channel"]).get("commission_taken_first"))
+	how = {"who": who} if first is None else {"who": who, "taken_first": first}
+	if who == HOTEL and not first:
+		pct = commission * 100 / net or flt(kept.get("who") == who and kept.get("fee_pct")) or _commission_pct(
+			e["channel"], who)
+		return dict(e, commission=commission or round(net * pct / 100, 2), fee_pct=pct, **how)
+	if commission > 0:
+		total = round(net + commission, 2)
+		pct = commission * 100 / total
+	else:
+		pct = flt(kept.get("who") == who and kept.get("fee_pct")) or _commission_pct(e["channel"], who)
+		if not 0 < pct < 100:
+			return e
+		total = round(net * 100 / (100 - pct), 2)
+	return dict(e, total=total, commission=round(total - net, 2), net=net, fee_pct=pct, **how)
+
+
+# how far the price worked out of what a platform sent may be from the hotel's own
+PRICE_BAND = 0.02
+
+
+def _our_price(conn, e: dict, room_type: str) -> float | None:
+	"""What the hotel was selling the nights of a platform's booking at there: the
+	full room's price or, if nearer to what was sold, the one for its guests. None
+	when a night has no price."""
+	from kamra.channel_ari import _plan_night_rate
+	plan = e["sent"]["rate_plan"] or None
+	nights = range(max(1, (getdate(e["check_out"]) - getdate(e["check_in"])).days))
+	prices = []
+	for adults in (None, cint(e.get("adults")) or 2):
+		rates = [_plan_night_rate(conn.property, room_type, plan, add_days(getdate(e["check_in"]), i), adults=adults)
+		         for i in nights]
+		if None not in rates:
+			prices.append(float(sum(rates)))
+	return min(prices, key=lambda price: abs(price - e["total"]), default=None)
+
+
+def _another_price(reservation: str, e: dict) -> bool:
+	"""Whether a platform's change brings another amount, or other nights, than
+	what it last sent for the booking."""
+	changed = _only_changes(frappe.get_doc("Reservation", reservation), e)["changed"]
+	return bool(changed & {"check_in", "check_out", "total", "currency"})
+
+
+def _tell_other_price(doc, e: dict, ours: float | None) -> None:
+	"""A booking, new or changed, whose price, as read in what the platform sent
+	(_at_sale_price), is not the hotel's: what it sent may not be what the hotel is paid, or who
+	collects may be wrong. Nothing is corrected by itself."""
+	if ours is None or abs(e["total"] - ours) <= ours * PRICE_BAND:
+		return
+	from kamra.localization import money_text
+	if not e.get("net"):
+		_tell_desk(doc, lambda: _(
+			"{0} sent a price of {1}, but Kamra was selling those nights at {2}. "
+			"Check on the platform how much the guest pays and how much the hotel gets.").format(
+			e["channel"], *(money_text(doc.property, x) for x in (e["total"], ours))))
+		return
+	_tell_desk(doc, lambda: _(
+		"{0} sent {1}: with its commission that would be a price of {2}, but Kamra was selling those nights at {3}. "
+		"Check on the platform how much the guest pays and how much the hotel gets.").format(
+		e["channel"], *(money_text(doc.property, x) for x in (e["net"], e["total"], ours))))
+
+
 def _sent(conn, e: dict) -> dict:
 	"""The state a platform's event carries, as Reservation.ota_sent keeps it."""
 	return {
+		**{k: e[k] for k in _NET_KEYS if k in e},
 		"check_in": str(getdate(e["check_in"])),
 		"check_out": str(getdate(e["check_out"])),
 		"adults": cint(e.get("adults")) or 2,
@@ -929,6 +1047,9 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 			conn.property, e.get("booking_id") or e.get("ota_ref"))
 		if not rows:
 			return {"ota_ref": e.get("ota_ref"), "result": "cancel_unmatched"}
+		pct = next((flt(sent["fee_pct"]) for r in rows if flt((sent := sent_by_platform(r)).get("net"))), 0.0)
+		if pct and flt(e.get("cancellation_fee")):  # the hotel's part of it, as its price (_at_sale_price)
+			e = dict(e, cancellation_fee=round(flt(e["cancellation_fee"]) * 100 / (100 - pct), 2))
 		cancelled, vouchers = [], []
 		fees, unclear = _platform_fees(conn.property, e, rows)
 		for r in rows:
@@ -979,6 +1100,7 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 	if not room_type:
 		return {"ota_ref": e.get("ota_ref"), "result": "unmapped_room",
 		        "external_room_id": e.get("room_type_external_id")}
+	e = _at_sale_price(conn, e, existing)
 	e = dict(e, sent=_sent(conn, e))
 	property_currency = frappe.db.get_value("Property", conn.property, "currency")
 	if e.get("currency") and property_currency and e["currency"] != property_currency:
@@ -988,12 +1110,20 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 		e = dict(e, total=0, foreign=True)
 
 	if e["event"] == "modify" and existing:
-		return _apply_change(conn, existing, e, room_type, requested_reason)
+		ours = None
+		if e.get("who") and not e.get("foreign") and _another_price(existing.name, e):
+			ours = _our_price(conn, e, room_type)
+		out = _apply_change(conn, existing, e, room_type, requested_reason)
+		if out["result"] == "modified":
+			_tell_other_price(frappe.get_doc("Reservation", existing.name), e, ours)
+		return out
 
 	keyed = None if e["event"] == "modify" else _by_hand(conn.property, e, room_type)
+	ours = _our_price(conn, e, room_type) if e.get("who") and not existing else None
 	if keyed:
 		_apply_change(conn, keyed, e, room_type, requested_reason if e.get("foreign") else None)
 		_fill_contact(frappe.db.get_value("Reservation", keyed.name, "guest"), e, conn.property)
+		_tell_other_price(frappe.get_doc("Reservation", keyed.name), e, ours)
 		existing = keyed
 	if existing:
 		return {"ota_ref": e["ota_ref"], "result": "duplicate_ignored",
@@ -1051,6 +1181,7 @@ def _apply_event(conn, e: dict, requested_reason: str | None = None) -> dict:
 		raise
 	_set_commission(doc, e)
 	_tell_let_in(doc, problems)
+	_tell_other_price(doc, e, ours)
 	if listed:
 		_tell_desk(doc, lambda: _("{0} sold this booking to a guest on the blacklist: it is in Booking requests. "
 		                          "Accept it, or cancel it on the platform too.").format(e["channel"]))
@@ -1377,11 +1508,13 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 			if e.get("total"):
 				doc.keep_own_nights(e["sold_in"], e["sold_out"], had_nights)
 	# who collects and from when (HR-380): recomputed, money kept
-	from kamra.channel_payments import PAID_TO_PLATFORM, PLATFORM, over_paid_here
+	from kamra.channel_payments import PAID_TO_PLATFORM, PLATFORM, VIRTUAL_CARD, over_paid_here
 	from kamra.channel_payments import apply_to as apply_collection
 	was_collector = doc.get("ota_collect")
 	apply_collection(doc, e)
-	platform_now = doc.ota_collect == PLATFORM and was_collector != PLATFORM
+	# it collects now what the hotel did: the money itself, or with its virtual card
+	platform_now = doc.ota_collect in PAID_TO_PLATFORM and was_collector not in PAID_TO_PLATFORM
+	card_no_more = doc.ota_collect == PLATFORM and was_collector == VIRTUAL_CARD
 	doc.flags.kamra_oversell, doc.flags.kamra_over_block = oversell, over_block
 	problems = _let_in(doc, party, arrival)
 	old_transition = frappe.flags.kamra_status_transition
@@ -1419,7 +1552,8 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	if doc.status == "Checked In" and doc.ota_collect in PAID_TO_PLATFORM and was_collector not in PAID_TO_PLATFORM:
 		from kamra.folio import back_from_company
 		back_from_company(doc)
-	if platform_now and (taken := over_paid_here(doc)) > 0.01:
+	# (before the arrival, what the card had paid is told by bell_if_over)
+	if (platform_now or (card_no_more and arrived)) and (taken := over_paid_here(doc)) > 0.01:
 		# only a person knows whether it is the guest's money or a wrong entry (HR-496)
 		from kamra.localization import money_text
 		_tell_desk(doc, lambda: " ".join((
@@ -1435,7 +1569,7 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	# total it had, whoever set it); last, once the platform's payment on the bill
 	# follows the new total, or a right link for extras would look out of date
 	from kamra.payments import annul_outdated_links
-	annul_outdated_links(doc, hand_total, platform_collects=platform_now)
+	annul_outdated_links(doc, hand_total, platform_collects=platform_now or card_no_more)
 	return {"ota_ref": e["ota_ref"], "result": "modified", "reservation": name}
 
 

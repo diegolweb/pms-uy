@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Printer, Receipt, Save, Trash2, TriangleAlert, X } from "lucide-react"
 import { Button } from "./ui/button"
+import { GroupOwes } from "./GroupMoney"
 import ResidentChargedNote from "./ResidentChargedNote"
 import InvoiceDialog, { type InvoiceMode } from "./InvoiceDialog"
 import { useT, useUILanguage } from "../lib/i18n"
@@ -407,6 +408,9 @@ export default function CashMovementDialog(props: {
                         <dd className="whitespace-nowrap text-zinc-900">{money(refs.total, refs.currency)}</dd>
                         <dt>{t("Collected in Kamra")}</dt>
                         <dd className="whitespace-nowrap text-zinc-900">{money(refs.paid, refs.currency)}</dd>
+                        {refs.group_owes && (
+                          <dd className="col-span-2"><GroupOwes amount={Number(refs.group_owes)} className="font-medium text-amber-700" /></dd>
+                        )}
                       </>
                     )}
                     {Object.entries(settled).map(([c, n]) => (
@@ -475,7 +479,10 @@ export default function CashMovementDialog(props: {
                     ))}
                   </div>
                 </fieldset>
-                {!fiscalLocked && !m?.invoice && <ResidentChargedNote chosen={form.resident} charged={charged} />}
+                {!fiscalLocked && !m?.invoice && (
+                  <ResidentChargedNote chosen={form.resident} charged={charged}
+                    amount={amount} currency={form.currency} booking={refs} />
+                )}
 
                 {confirming && (
                   <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">

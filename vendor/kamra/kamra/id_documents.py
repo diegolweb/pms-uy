@@ -184,6 +184,8 @@ def discard_id_document(reservation: str) -> int:
 			DOC_FIELD: None,
 			"id_document_discarded": 1,
 		}, update_modified=False)
+	except frappe.QueryDeadlockError:
+		raise  # the whole transaction is gone, the check-out included
 	except Exception:
 		from kamra.privacy import guest_traceback
 		frappe.log_error(title=f"ID document discard failed: {reservation}",

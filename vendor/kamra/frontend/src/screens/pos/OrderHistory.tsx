@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { Download, Receipt, Search, X } from "lucide-react"
 import { call } from "../../lib/api"
 import { serverError } from "../../lib/resource"
-import { cur, locale } from "../../lib/money"
+import { locale, withCur } from "../../lib/money"
 import { useT, t as translate, useUILanguage } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
 import { Button } from "../../components/ui/button"
@@ -255,18 +255,18 @@ export default function OrderHistory({ outlet, onClose, onOpenBill }: {
             {totals && (
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                 <Tile title={t("Bills")} value={String(totals.bills)} />
-                <Tile title={t("Sales")} value={`${cur()}${money(totals.sales)}`} strong />
+                <Tile title={t("Sales")} value={withCur(money(totals.sales))} strong />
                 {!!totals.refunds && (
                   <>
-                    <Tile title={t("Refunds")} value={`-${cur()}${money(totals.refunds)}`} tone="rose" />
-                    <Tile title={t("Net")} value={`${cur()}${money(totals.net)}`} strong />
+                    <Tile title={t("Refunds")} value={`-${withCur(money(totals.refunds))}`} tone="rose" />
+                    <Tile title={t("Net")} value={withCur(money(totals.net))} strong />
                   </>
                 )}
                 {Object.entries(totals.by_mode).map(([m, v]) => (
-                  <Tile key={m} title={t(m === "Room" ? "Posted to room" : m)} value={`${cur()}${money(v)}`} />
+                  <Tile key={m} title={t(m === "Room" ? "Posted to room" : m)} value={withCur(money(v))} />
                 ))}
                 {totals.cancelled > 0 && (
-                  <Tile title={t("Cancelled")} value={`${cur()}${money(totals.cancelled)}`} tone="rose" />
+                  <Tile title={t("Cancelled")} value={withCur(money(totals.cancelled))} tone="rose" />
                 )}
               </div>
             )}
@@ -332,7 +332,7 @@ export default function OrderHistory({ outlet, onClose, onOpenBill }: {
                           </td>
                           <td className={cn("px-3 py-2 text-end font-semibold tabular-nums",
                             r.state === "cancelled" && "text-zinc-400 line-through")}>
-                            {cur()}{money(r.amount)}
+                            {withCur(money(r.amount))}
                           </td>
                           <td className="px-3 py-2 text-end">
                             <Button variant={r.state === "open" || r.state === "sent" ? "primary" : "outline"}
@@ -360,7 +360,7 @@ export default function OrderHistory({ outlet, onClose, onOpenBill }: {
                           </span>
                           <span className={cn("shrink-0 text-sm font-semibold tabular-nums",
                             r.state === "cancelled" && "text-zinc-400 line-through")}>
-                            {cur()}{money(r.amount)}
+                            {withCur(money(r.amount))}
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">

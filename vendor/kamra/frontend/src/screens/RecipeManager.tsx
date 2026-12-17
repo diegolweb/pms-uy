@@ -4,7 +4,7 @@ import { call, getCurrentProperty } from "../lib/api"
 import { Button } from "../components/ui/button"
 import { cn } from "../lib/utils"
 import { t as translate, useUILanguage } from "../lib/i18n"
-import { cur } from "../lib/money"
+import { withCur } from "../lib/money"
 import { fmtCost, recipeTotals } from "../lib/recipeCost"
 import { useAuth } from "../lib/auth"
 import { TrackStockForm, TrackedStock } from "../components/TrackStock"
@@ -297,17 +297,17 @@ export default function RecipeManager({ onClose }: { onClose: () => void }) {
                       <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 tabular-nums">
                         <dt className="text-zinc-500">{translate("Cost per portion")}</dt>
                         <dd className="text-right font-semibold text-zinc-800">
-                          {totals.cost === null ? "-" : `${cur()}${fmtCost(totals.cost)}`}
+                          {totals.cost === null ? "-" : withCur(fmtCost(totals.cost))}
                         </dd>
                         <dt className="text-zinc-500">{translate("Menu price")}
                           <span className="ml-1 text-xs text-zinc-400">{translate("before tax and service charge")}</span>
                         </dt>
-                        <dd className="text-right text-zinc-800">{`${cur()}${fmtCost(price ?? 0)}`}</dd>
+                        <dd className="text-right text-zinc-800">{withCur(fmtCost(price ?? 0))}</dd>
                         <dt className="text-zinc-500">{translate("Margin")}</dt>
                         <dd className={cn("text-right font-semibold",
                           totals.margin !== null && totals.margin < 0 ? "text-rose-600" : "text-zinc-800")}>
                           {totals.margin === null ? "-"
-                            : `${cur()}${fmtCost(totals.margin)}${totals.pct === null ? "" : ` · ${totals.pct.toFixed(1)}%`}`}
+                            : `${withCur(fmtCost(totals.margin))}${totals.pct === null ? "" : ` · ${totals.pct.toFixed(1)}%`}`}
                         </dd>
                       </dl>
                       {totals.missing.length > 0 && (

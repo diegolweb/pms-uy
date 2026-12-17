@@ -75,7 +75,7 @@ interface Pace { periods: { pickup_7: number; status: string }[] }
 const DASH = "—"
 const inr = (n: number) =>
   Number(n || 0).toLocaleString(moneyLocale(), { maximumFractionDigits: 0 })
-const money = (n: number | null | undefined) => (n == null ? DASH : `${cur()} ${inr(n)}`)
+const money = (n: number | null | undefined) => (n == null ? DASH : (n < 0 ? "-" : "") + `${cur()} ${inr(Math.abs(n))}`)
 const pct = (n: number | null | undefined, digits = 0) =>
   n == null
     ? DASH

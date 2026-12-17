@@ -15,6 +15,7 @@ from frappe.utils import now_datetime
 from kamra.authz import is_agent_identity, require_perm
 from kamra.business_date import ensure_business_date, get_business_date
 from kamra.business_date import report_range_end as _range_end
+from kamra.lost_race import retry_lost_race
 from kamra.settings import get_setting
 
 CASH_MODES = ("Cash",)
@@ -565,6 +566,7 @@ def _sync_shift_handover(sess) -> None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
+@retry_lost_race
 def post_paid_out(property: str, amount: float, reason: str,
                   payee: str | None = None, pin: str | None = None):
 	"""Cash leaving the drawer (vendor / guest paid-out)."""
@@ -586,6 +588,7 @@ def post_paid_out(property: str, amount: float, reason: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
+@retry_lost_race
 def cash_drop(property: str, amount: float, location: str | None = None,
               pin: str | None = None, to_terminal: str | None = None):
 	"""Move cash from the till to a drop safe / general cashier.
@@ -629,6 +632,7 @@ def cash_drop(property: str, amount: float, location: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
+@retry_lost_race
 def post_petty_cash(property: str, amount: float, payee: str, category: str,
                     reason: str, pin: str | None = None):
 	if float(amount) <= 0:

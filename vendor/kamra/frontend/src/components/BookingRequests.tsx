@@ -10,7 +10,7 @@ import { Badge } from "./ui/badge"
 import { Button } from "./ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { stayDates } from "../lib/localDates"
 import { useAuth } from "../lib/auth"
@@ -155,7 +155,7 @@ export default function BookingRequests({
                     {t("{n} ad", { n: r.adults })}
                     {r.children ? translate(" + {v0} ch", { v0: String(r.children) }) : ""}
                     {Number(r.amount_after_tax) > 0 &&
-                      ` · ${cur()}${money0(Number(r.amount_after_tax))}`}
+                      ` · ${withCur(money0(Number(r.amount_after_tax)))}`}
                   </div>
                   {!r.can_accept && r.blocker && (
                     <div className="mt-0.5 text-xs text-rose-600">{r.blocker}</div>

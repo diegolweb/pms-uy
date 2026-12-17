@@ -631,9 +631,8 @@ def _company_pays(company: str, charge_type: str,
 def own_company_pays(reservation, charge_type: str) -> bool:
 	"""Does a charge of this stay go to its own company? As its rules say, but never
 	what a platform was paid for: that is paid, on the guest's folio with its payment."""
-	from kamra.channel_payments import PAID_TO_PLATFORM
-	if not reservation.get("company") or (
-			charge_type in _PLATFORM_PAID and reservation.get("ota_collect") in PAID_TO_PLATFORM):
+	from kamra.channel_payments import paid_there
+	if not reservation.get("company") or (charge_type in _PLATFORM_PAID and paid_there(reservation)):
 		return False
 	return _company_pays(reservation.company, charge_type, reservation.get("property"))
 
@@ -645,8 +644,8 @@ def paid_by_group(reservation, charge_type: str = "Room") -> bool:
 		return False
 	g = frappe.db.get_value("Group Booking", group, [
 		"company", "master_reservation", "master_pays", "bill_pays_rooms"], as_dict=True)
-	from kamra.channel_payments import PAID_TO_PLATFORM
-	if charge_type in _ROOM_CHARGES and reservation.get("ota_collect") in PAID_TO_PLATFORM:
+	from kamra.channel_payments import paid_there
+	if charge_type in _ROOM_CHARGES and paid_there(reservation):
 		return False  # paid to the platform: nobody else pays them
 	company = reservation.get("company")
 	if g.company and _company_pays(g.company, charge_type, reservation.get("property")):
@@ -667,10 +666,11 @@ def company_takes(name: str | None) -> float:
 	the extra guests its rules leave out, and the fees of the guest's folio); and its
 	group's company, of the meals or the extra guests that go on the group's bill. 0 when
 	none has credit, or the group's bill or a platform pays the room."""
-	from kamra.channel_payments import PAID_TO_PLATFORM
+	from kamra.channel_payments import paid_there
 	row = frappe.db.get_value("Reservation", name, [
-		"company", "property", "group_booking", "pays_own_charges", "ota_collect"], as_dict=True) if name else None
-	if not row or row.ota_collect in PAID_TO_PLATFORM or paid_by_group(row):
+		"company", "property", "group_booking", "pays_own_charges", "ota_collect", "channel", "ota_sent"],
+		as_dict=True) if name else None
+	if not row or paid_there(row) or paid_by_group(row):
 		return 0.0
 	its, group = (c if c and frappe.db.get_value("Corporate Account", c, "credit_allowed") else None for c in (
 		row.company, row.group_booking and frappe.db.get_value("Group Booking", row.group_booking, "company")))
@@ -2278,8 +2278,14 @@ def apply_no_show(res, pol, decision, business_date) -> dict:
 		                      posting_date=business_date)
 		ns["fee_amount"] = round(float(fee or 0), 2)
 		ns["outcome"] = f"No show - {pol.charge.lower()} fee posted"
+	from kamra.channel_payments import follow_card
+	follow_card(res.name)  # a fee the platform's card had already paid
 	from kamra.group_money import settle
 	settle(res.get("group_booking"))
+	from kamra.over_paid import bell_if_group_left
+	left = bell_if_group_left(res, before)
+	if left:
+		ns["warning"] = left
 	ns["credit"] = no_show_credit(res.name)
 	return ns
 
@@ -2536,17 +2542,23 @@ def run_night_audit(property: str, business_date: str | None = None,
 			log_lines.append(
 				f"posted no-show charge {ns['fee_amount']:,.2f} for {row.name}")
 
-	# purge stale waitlist entries - two days after their requested departure
+	# purge stale waitlist entries - two days after their requested departure; one
+	# that holds anything (money, a live link, a group...) stays, and is told
 	from frappe.utils import add_days as _add_days
-	from kamra.kamra.doctype.reservation.reservation import delete_for_good
-	purged = 0
+	from kamra.api import purge_stale_waitlist
+	purged, kept = 0, []
 	for wl in frappe.get_all("Reservation", filters={
 			"property": property, "status": "Waitlist",
 			"check_out_date": ("<=", _add_days(business_date, -2))}, pluck="name"):
-		delete_for_good(wl)
-		purged += 1
+		problem = purge_stale_waitlist(wl)
+		if problem:
+			kept.append(f"{wl} ({problem})")
+		else:
+			purged += 1
 	if purged:
 		log_lines.append(f"purged {purged} stale waitlist entries")
+	if kept:
+		log_lines.append(f"kept {len(kept)} stale waitlist entries: {'; '.join(kept)}")
 
 	for a in acks:
 		log_lines.append(f"acknowledged {a['key']} ({a['count']}) by {a['by']}: "

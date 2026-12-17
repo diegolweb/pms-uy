@@ -9,7 +9,7 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { InfoTip } from "../components/InfoTip"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { shownDate } from "../lib/shownDates"
@@ -149,8 +149,8 @@ export default function RateCalendar() {
                       )}
                     </td>
                     <td className="px-2 py-2 text-end tabular-nums text-zinc-500">
-                      {cur()}{n0(r.base_price)}
-                      {r.base_others?.map((p, k) => <div key={k} className="text-xs">{cur()}{n0(p)}</div>)}
+                      {withCur(n0(r.base_price))}
+                      {r.base_others?.map((p, k) => <div key={k} className="text-xs">{withCur(n0(p))}</div>)}
                     </td>
                     {r.nights.map((x, i) => {
                       const up = x.rate > r.base_price
@@ -211,12 +211,12 @@ export default function RateCalendar() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5 text-sm">
-            <p>{t("BAR")}: <span className="font-medium tabular-nums">{cur()}{n0(picked.bar)}</span></p>
+            <p>{t("BAR")}: <span className="font-medium tabular-nums">{withCur(n0(picked.bar))}</span></p>
             {picked.season ? (
               (picked.seasons ?? [{ ...picked.season, price: picked.after_season }]).map((s, k) => (
                 <p key={k}>
                   {t("Season")}: <span className="font-medium">{s.label}</span> ({seasonChange(s)}) {"->"}{" "}
-                  <span className="tabular-nums">{cur()}{n0(s.price)}</span>
+                  <span className="tabular-nums">{withCur(n0(s.price))}</span>
                 </p>
               ))
             ) : (
@@ -225,15 +225,15 @@ export default function RateCalendar() {
             {picked.demand ? (
               <p>
                 {t("Busy house")}: {Math.round(picked.occupancy)}% {t("full")}, +{picked.demand.premium_pct}%
-                {picked.demand.min_rate ? `, ${t("never below")} ${cur()}${n0(picked.demand.min_rate)}` : ""}
+                {picked.demand.min_rate ? `, ${t("never below")} ${withCur(n0(picked.demand.min_rate))}` : ""}
               </p>
             ) : (
               <p className="text-zinc-400">{t("No busy-house rule applies ({p}% full).", { p: Math.round(picked.occupancy) })}</p>
             )}
-            <p className="font-semibold">{t("Rate")}: <span className="tabular-nums">{cur()}{n0(picked.rate)}</span></p>
+            <p className="font-semibold">{t("Rate")}: <span className="tabular-nums">{withCur(n0(picked.rate))}</span></p>
             {picked.others?.map((o) => (
               <p key={o.adults} className="font-semibold">
-                {tn(o.adults, "{n} guest", "{n} guests")}: <span className="tabular-nums">{cur()}{n0(o.rate)}</span>
+                {tn(o.adults, "{n} guest", "{n} guests")}: <span className="tabular-nums">{withCur(n0(o.rate))}</span>
               </p>
             ))}
             {(picked.restrictions ?? []).map((z) => (

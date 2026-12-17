@@ -60,6 +60,8 @@ export interface ReferenceAmounts {
   total: string
   paid: string
   currency: string
+  /** What the bill of its group still lacks: in none of the two above. */
+  group_owes?: string
 }
 
 export interface Movement {
@@ -174,6 +176,8 @@ export interface InvoicePreview {
   missing?: boolean
   /** as Movement.resident_charged */
   resident_charged?: Resident | null
+  /** only when that differs from what the movement says: its note names the booking's total */
+  reference_amounts?: ReferenceAmounts | null
 }
 
 /** The papers the desk can pick for core's buyer (CfeBuyer.doc_type); a RUT goes on its own. */

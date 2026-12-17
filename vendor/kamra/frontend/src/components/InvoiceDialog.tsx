@@ -335,7 +335,8 @@ export default function InvoiceDialog(props: {
 
           {mode === "generate" && pre && (
             <>
-              <ResidentChargedNote chosen={m.resident} charged={pre.resident_charged} />
+              <ResidentChargedNote chosen={m.resident} charged={pre.resident_charged}
+                amount={m.amount} currency={m.currency} booking={pre.reference_amounts} />
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
                 <dt className="text-zinc-500">{t("Document")}</dt>
                 <dd className="font-medium">{cfeLabel(pre.cfe_type)}</dd>

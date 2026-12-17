@@ -350,6 +350,7 @@ The price for {0} must be above zero.,O preço de {0} deve ser maior que zero.
 The price for {0} is above the highest price Kamra accepts ({1}).,O preço de {0} está acima do máximo que o Kamra aceita ({1}).
 The price for {0} can have at most 2 decimals.,O preço de {0} pode ter no máximo 2 casas decimais.
 The end date is before the start date.,A data final é anterior à data inicial.
+The OTA,A OTA
 Room {0},Quarto {0}
 Cancellation fee ({0}),Taxa de cancelamento ({0})
 No-show charge ({0}),Taxa de não comparecimento ({0})
@@ -636,6 +637,8 @@ Booking {0} had that room and is left without one: find it another.,A reserva {0
 "This booking is paid and its room is no longer free on its dates: it is confirmed without a room number. Assign it another.","Esta reserva está paga e o quarto dela já não está livre nessas datas: fica confirmada, sem número de quarto. Atribua outro."
 Find a room of another type for one of the arrivals.,Encontre um quarto de outra categoria para uma das chegadas.
 {0} changed this stay in another currency: its price was left as it was. Check it.,{0} modificou esta estadia em outra moeda: o preço ficou como estava. Confira.
+"{0} sent a price of {1}, but Kamra was selling those nights at {2}. Check on the platform how much the guest pays and how much the hotel gets.","A {0} enviou um preço de {1}, mas o Kamra vendia essas noites a {2}. Veja na plataforma quanto o hóspede paga e quanto o hotel recebe."
+"{0} sent {1}: with its commission that would be a price of {2}, but Kamra was selling those nights at {3}. Check on the platform how much the guest pays and how much the hotel gets.","A {0} enviou {1}: com a comissão seriam {2} de venda, mas o Kamra vendia essas noites a {3}. Veja na plataforma quanto o hóspede paga e quanto o hotel recebe."
 {0} changed this booking to {1} and the guest is in house in room {2}: the guest stays there. Move them if it was agreed.,{0} mudou esta reserva para {1} e o hóspede está no quarto {2}: continua lá. Mude-o de quarto se foi combinado.
 {0} changed this booking to {1}: it has no room number now. Assign it one.,{0} mudou esta reserva para {1}: ficou sem número de quarto. Atribua um.
 {0} already collects this booking. The hotel only takes the extras and the tax: {1} is left to take.,{0} já cobra esta reserva. No hotel só são cobrados os extras e o imposto: faltam {1} a cobrar.
@@ -643,6 +646,10 @@ What another room of the group owes is taken on that room's booking.,O que outro
 {0} now collects this booking and the hotel had already taken {1}.,{0} agora cobra esta reserva e o hotel já tinha cobrado {1}.
 {0} collects this booking and the hotel has taken {1} too much.,{0} cobra esta reserva e o hotel cobrou {1} a mais.
 "If it is the guest's money, give it back from the bill before check-in.","Se for dinheiro do hóspede, devolva-o pela conta antes do check-in."
+"Nobody of this group is still to come or in house, and its bill is open.","Neste grupo já não há ninguém por chegar nem hospedado, e a conta continua aberta."
+Left to collect: {0}.,Falta cobrar: {0}.
+To give back: {0}.,É preciso devolver: {0}.
+{0} of it is on the credit of {1}.,{0} ficam a crédito de {1}.
 {0} sold booking {1} and it could not be entered: enter it by hand with that booking reference.,{0} vendeu a reserva {1} e ela não pôde entrar: lance-a à mão com esse número de reserva.
 {0} cancelled booking {1} and it could not be cancelled here: cancel it by hand.,{0} cancelou a reserva {1} e aqui não foi possível cancelá-la: cancele-a à mão.
 {0} changed booking {1} and the change could not be entered: check the booking against the platform and correct it by hand.,{0} modificou a reserva {1} e a mudança não pôde entrar: compare-a com a plataforma e corrija-a à mão.
@@ -789,7 +796,16 @@ This booking has payments or charges: it cannot be deleted.,Esta reserva tem pag
 This booking has an invoice or a receipt: it cannot be deleted.,Esta reserva tem uma fatura ou um recibo: não pode ser excluída.
 This booking has a live payment link: void it before deleting the booking.,Esta reserva tem um link de pagamento ativo: anule-o antes de excluí-la.
 This booking has {0} linked to it: it cannot be deleted.,Esta reserva tem {0} associado: não pode ser excluída.
+Cancelled Invoice,Fatura cancelada
+Cashier Transaction,Movimento do caixa
+City Ledger Entry,Lançamento de contas a receber
+Credit Note,Nota de crédito
+Exchange Transaction,Câmbio de moeda
+External POS Charge,Cobrança de PDV externo
+Folio Reprint,Reimpressão do fólio
+Proforma Folio,Fólio proforma
 Mercado Pago still has a payment of this booking open: wait until it settles.,O Mercado Pago ainda tem um pagamento desta reserva em aberto: aguarde até que seja concluído.
+Could not check this booking's payment link with Mercado Pago. Try again in a moment.,Não foi possível verificar com o Mercado Pago o link de pagamento desta reserva. Tente de novo em um momento.
 {0} {1} not found,Não foi possível encontrar {0} {1}
 Cancelled,Cancelada,reservation status
 Checked In,Em andamento,reservation status

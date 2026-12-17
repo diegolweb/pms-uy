@@ -26,10 +26,12 @@ class TestCountryNeutralCore(unittest.TestCase):
 				patch.object(frappe.db, "get_value", return_value="AED "), \
 				patch.object(localization, "pack_for", return_value=generic):
 			text = localization.money_text("P", 1500)
-		self.assertEqual(text, "AED 1,500")
+		self.assertEqual(text, "AED 1,500.00")
 		with patch.object(frappe, "get_cached_doc", return_value=_prop("INR")), \
 				patch.object(localization, "pack_for", return_value=india):
-			self.assertEqual(localization.money_text("P", 1500), "₹1,500")
+			self.assertEqual(localization.money_text("P", 1500), "₹1,500.00")
+			# a guest's text keeps a round amount without decimals
+			self.assertEqual(localization.money_text("P", 1500, short=True), "₹1,500")
 
 	def test_payment_row_currency_falls_back_to_the_pack(self):
 		for pack, expected in ((generic, "USD"), (india, "INR")):

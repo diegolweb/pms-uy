@@ -17,7 +17,9 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
-from kamra import api
+from kamra import api, notifications, payments
+from kamra.patches.v48 import record_current_payment_links
+from kamra.reservation_state import expire_holds
 from kamra.savings import log_action
 from kamra.tests.audit_fixtures import (
 	PROP_A,
@@ -30,6 +32,8 @@ from kamra.tests.audit_fixtures import (
 	make_room,
 	make_room_type,
 )
+from kamra.tests.test_payment_links_and_holds import LinkCase
+from kamra.tests.test_public_booking_payment import PROP
 
 DESK = "desk-delete-ut@example.com"
 ADMIN = "admin-delete-ut@example.com"
@@ -128,6 +132,8 @@ class DeleteReservationTestCase(AuditTestCase):
 			"open link with no expiry": (lambda n: self.link(n, "Open", None), "live payment link"),
 			"paid link": (lambda n: self.link(n, "Paid", -24), "live payment link"),
 			"late payment": (lambda n: self.link(n, "Annulled", -24, late_payment=1), "live payment link"),
+			# closed with nothing on it: it took an invoice number all the same
+			"invoiced bill": (lambda n: api.close_folio(self.folio(n)), "an invoice or a receipt"),
 			# a kind this rule does not know keeps the booking too
 			"another record": (lambda n: frappe.get_doc({
 				"doctype": "Service Ticket", "property": PROP_A, "subject": "Extra towels",
@@ -191,6 +197,33 @@ class DeleteReservationTestCase(AuditTestCase):
 		# the number is not given again
 		self.assertNotEqual(self.booking(), name)
 
+	def test_the_action_log_of_the_bill_and_the_tasks_does_not_hold_them(self):
+		"""A link sent and annulled, or a task declined, leaves a line in the
+		action log that names the bill or the task: the line stays, they go."""
+		name = self.booking()
+		folio = self.folio(name)
+		self.link(name, "Replaced", -48)
+		self.link(name, "Annulled", -24)
+		log_action("send_payment_link", "Folio", folio, PROP_A, rationale="UT sent")
+		clean = frappe.get_doc({"doctype": "Housekeeping Task", "property": PROP_A, "room": self.room,
+		                        "reservation": name, "status": "Pending"}).insert(ignore_permissions=True).name
+		log_action("hk_reject", "Housekeeping Task", clean, PROP_A, rationale="UT declined")
+		# inspected, then sent back to clean
+		inspection = frappe.get_doc({"doctype": "Housekeeping Task", "property": PROP_A, "room": self.room,
+		                             "task_type": "Inspection", "clean_task": clean,
+		                             "status": "Done"}).insert(ignore_permissions=True).name
+		self.assertTrue(self.can_delete(name))
+
+		self.assertEqual(api.delete_reservation(name), {"ok": True, "deleted": name})
+
+		self.assertFalse(frappe.db.exists("Folio", folio))
+		self.assertFalse(frappe.db.exists("Housekeeping Task", clean))
+		self.assertEqual(frappe.db.get_value("Housekeeping Task", inspection, ["name", "clean_task"]),
+		                 (inspection, None))
+		for gone in (folio, clean):
+			self.assertTrue(frappe.db.exists("Agent Action Log", {"reference_name": gone}))
+		self.assertTrue(frappe.db.exists("Deleted Document", {"deleted_doctype": "Folio", "deleted_name": folio}))
+
 	def test_the_front_desk_cannot_even_through_the_api(self):
 		name = self.booking()
 		self.assertTrue(self.can_delete(name))
@@ -234,3 +267,103 @@ class DeleteReservationTestCase(AuditTestCase):
 		finally:
 			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
 		self.assertFalse(frappe.db.exists("Reservation", name))
+
+	def test_the_night_audit_purges_only_the_waitlist_that_holds_nothing(self):
+		"""The rule of the button: what holds something stays and the audit says so;
+		the rest goes whole, no bill left behind naming a booking that is gone."""
+		from kamra.folio import run_night_audit
+		clean, paid, asked = (self.booking("Waitlist") for _ in range(3))
+		empty_bill = api.split_folio(clean, "Extra")["folio"]
+		dead = self.link(clean, "Annulled", -48)
+		log_action("send_payment_link", "Folio", empty_bill, PROP_A, rationale="UT sent")
+		bill = api.split_folio(paid, "Extra")["folio"]
+		api.add_folio_payment(bill, "Cash", 500)
+		live = self.link(asked, "Open", 24)
+		for name in (clean, paid, asked):
+			frappe.db.set_value("Reservation", name, {"check_in_date": d(-6), "check_out_date": d(-3)},
+			                    update_modified=False)
+
+		run_night_audit(PROP_A)
+
+		self.assertFalse(frappe.db.exists("Reservation", clean))
+		self.assertFalse(frappe.db.exists("Folio", {"reservation": clean}))
+		self.assertFalse(frappe.db.exists("Payment Link Record", dead))
+		for name in (paid, asked):
+			self.assertTrue(frappe.db.exists("Reservation", name))
+		self.assertTrue(frappe.db.exists("Folio Payment", {"parent": bill}))
+		self.assertTrue(frappe.db.exists("Payment Link Record", live))
+		log = frappe.get_all("Night Audit Run", filters={"property": PROP_A}, pluck="log")[0]
+		self.assertIn("purged 1 stale waitlist entries", log)
+		self.assertIn("kept 2 stale waitlist entries", log)
+		self.assertIn(paid, log)
+		self.assertIn(asked, log)
+
+
+class TestDeleteAWebBooking(LinkCase):
+	"""A booking of the web that nobody paid: the site made its link on its own."""
+
+	def lapsed(self, dated: bool = False) -> str:
+		"""Booked on the web, never paid, cancelled by its own hold. Not dated: from before
+		Payment Link Record existed, its record made later by the patch, with no date."""
+		if not dated:
+			frappe.db.delete(payments.RECORD, {"link_id": "lh_1"})
+		self.lapse()
+		expire_holds()
+		self.assertEqual(self.field("status"), "Cancelled")
+		if not dated:
+			record_current_payment_links.execute()
+			self.assertEqual(self.record(), ("Open", None))
+		return self.name
+
+	def record(self):
+		return frappe.db.get_value(payments.RECORD, {"link_id": "lh_1"}, ["state", "expires_at"])
+
+	def can_delete(self) -> bool:
+		return api.reservation_detail(self.name)["actions"]["can_delete"]
+
+	def ends(self, status: str, hours: int, **more):
+		self.live = {"status": status, "reference": None, "pending_since": None,
+		             "expires_at": str(add_to_date(now_datetime(), hours=hours)), **more}
+
+	def refused(self, why: str):
+		with self.assertRaisesRegex(frappe.ValidationError, why):
+			api.delete_reservation(self.name)
+		self.assertTrue(frappe.db.exists("Reservation", self.name))
+		self.assertTrue(frappe.db.exists(payments.RECORD, {"link_id": "lh_1"}))
+
+	def test_never_paid_and_cancelled_on_its_own_goes_whole(self):
+		folio = self.folio(self.lapsed())
+		notifications.record(PROP, "front-desk", f"{self.name}: UT", doctype="Reservation", name=self.name)
+		self.ends("expired", -200)
+		self.assertTrue(self.can_delete())
+
+		self.assertEqual(api.delete_reservation(self.name), {"ok": True, "deleted": self.name})
+
+		self.assertFalse(frappe.db.exists("Reservation", self.name))
+		self.assertFalse(frappe.db.exists("Folio", folio))
+		self.assertFalse(frappe.db.exists(payments.RECORD, {"link_id": "lh_1"}))
+		self.assertFalse(frappe.db.exists("Kamra Notification", {"reference_name": ("in", (self.name, folio))}))
+
+	def test_a_link_with_no_date_is_asked_to_the_gateway_on_delete(self):
+		self.lapsed()
+		self.live = None
+		self.assertTrue(self.can_delete())  # the drawer asks nothing
+		self.refused("Could not check")
+		self.ends("pending", -1, pending_since="2026-12-01T10:00:00Z")
+		self.refused("Mercado Pago still has a payment")
+		frappe.db.set_value(payments.RECORD, {"link_id": "lh_1"}, "expires_at", None)
+		self.ends("paid", -1, reference="pay_ut")
+		self.refused("Mercado Pago still has a payment")
+		frappe.db.set_value(payments.RECORD, {"link_id": "lh_1"}, "expires_at", None)
+		self.ends("pending", 3)
+		self.refused("live payment link")
+		self.assertIsNotNone(self.record()[1])  # kept: the drawer knows from now on
+		self.assertFalse(self.can_delete())
+
+	def test_the_list_of_links_keeps_the_date_the_gateway_gives(self):
+		self.lapsed()
+		self.ends("expired", -200)
+		self.assertEqual(api.payment_links(reservation=self.name)[0]["status"], "expired")
+		state, end = self.record()
+		self.assertEqual(state, "Open")
+		self.assertLess(end, now_datetime())

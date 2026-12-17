@@ -8,7 +8,7 @@ import { ArrowRight, BedDouble, Loader2, Search, X } from "lucide-react"
 import { call } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { Button } from "./ui/button"
@@ -51,7 +51,7 @@ const hkTone: Record<string, string> = {
 }
 
 const money = (n: number) =>
-  `${cur()}${fmtAmount(Math.abs(n))}`
+  withCur(fmtAmount(Math.abs(n)))
 
 export default function RoomChangeDialog(props: {
   reservation: string

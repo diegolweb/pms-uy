@@ -9,7 +9,7 @@ import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { cn } from "../lib/utils"
-import { cur } from "../lib/money"
+import { cur, withCur } from "../lib/money"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { shownStamp } from "../lib/shownDates"
 import {
@@ -218,7 +218,7 @@ export default function Laundry() {
         </div>
         {o.total > 0 && (
           <span className="shrink-0 self-start text-sm font-semibold tabular-nums">
-            {cur()}{inr(o.total)}
+            {withCur(inr(o.total))}
           </span>
         )}
       </div>
@@ -544,7 +544,7 @@ export default function Laundry() {
               onClick={submitCollect}
             >
               {tn(countPieces, "Collect {n} piece · {total}", "Collect {n} pieces · {total}", {
-                total: `${cur()}${inr(countTotal)}`,
+                total: withCur(inr(countTotal)),
               })}
             </Button>
           }
@@ -611,7 +611,7 @@ export default function Laundry() {
                         {r.item_name}
                       </p>
                       <p className="text-xs text-zinc-400">
-                        {translate(r.service_type)} · {cur()}{inr(price)}
+                        {translate(r.service_type)} · {withCur(inr(price))}
                       </p>
                     </div>
                     <Stepper
@@ -657,7 +657,7 @@ export default function Laundry() {
               onClick={submitDeliver}
             >
               {t("Deliver & bill {total}{short}", {
-                total: `${cur()}${inr(returning.order.total)}`,
+                total: withCur(inr(returning.order.total)),
                 short: returnPending > 0 ? t(" ({n} short)", { n: returnPending }) : "",
               })}
             </Button>
@@ -1013,9 +1013,9 @@ function PriceMenu({
                 <tr key={r.name} className="border-t border-zinc-100">
                   <td className="py-1.5 font-medium">{r.item_name}</td>
                   <td className="text-zinc-500">{translate(r.service_type)}</td>
-                  <td className="text-right tabular-nums">{cur()}{inr(r.rate)}</td>
+                  <td className="text-right tabular-nums">{withCur(inr(r.rate))}</td>
                   <td className="text-right tabular-nums text-zinc-500">
-                    {cur()}{inr(r.express_rate)}
+                    {withCur(inr(r.express_rate))}
                   </td>
                   {canEdit && (
                     <td className="text-right">
@@ -1098,7 +1098,7 @@ function Billing({
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <Stat label={t("Revenue")} value={`${cur()}${inr(rev.revenue)}`} />
+              <Stat label={t("Revenue")} value={withCur(inr(rev.revenue))} />
               <Stat label={t("Billed orders")} value={rev.billed_orders} />
               <Stat label={t("Pieces")} value={rev.pieces} />
               <Stat label={t("Express")} value={rev.express_orders} />
@@ -1126,7 +1126,7 @@ function Billing({
                       <td className="py-1.5">{translate(s.service_type)}</td>
                       <td className="text-right tabular-nums">{s.pieces}</td>
                       <td className="text-right tabular-nums">
-                        {cur()}{inr(s.revenue)}
+                        {withCur(inr(s.revenue))}
                       </td>
                     </tr>
                   ))}
@@ -1172,7 +1172,7 @@ function Billing({
                   <td className="text-zinc-500">{o.guest_name || o.name}</td>
                   <td className="text-right tabular-nums">{o.pieces}</td>
                   <td className="text-right tabular-nums">
-                    {o.total > 0 ? `${cur()}${inr(o.total)}` : "-"}
+                    {o.total > 0 ? withCur(inr(o.total)) : "-"}
                   </td>
                   <td>
                     <Badge tone={STATUS_TONE[o.status] || "zinc"}>
@@ -1200,7 +1200,7 @@ function Billing({
         )}
         {delivered.length > 0 && (
           <p className="mt-3 text-right text-sm font-semibold">
-            {t("Delivered today")}: {cur()}{inr(daySum)}
+            {t("Delivered today")}: {withCur(inr(daySum))}
           </p>
         )}
       </CardContent>

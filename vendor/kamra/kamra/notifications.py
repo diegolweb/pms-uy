@@ -76,6 +76,8 @@ def record(property: str | None, module: str, subject, *,
 			# the bell tells one's own lines by their owner: this one is nobody's
 			# (modified_by keeps who it was)
 			line.db_set("owner", "Administrator", update_modified=False)
+	except frappe.QueryDeadlockError:
+		raise  # the whole transaction is gone, what it tells of included
 	except Exception:
 		# the subject names the guest ("Checked in - <guest>"): the title says
 		# which bell, the trace leaves the guest out (HR-139)

@@ -8,7 +8,10 @@ What the hotel took was right when it took it; then, before the guest arrives,
 what is owed here goes down (an extra voided, the tax of a document taken off) or
 a link is paid late. The platform's payment makes up for it on the bill, so no
 screen asks for that money back. Only a person knows whether it is the guest's:
-this tells the desk, and neither gives money back nor marks a debt."""
+this tells the desk, and neither gives money back nor marks a debt.
+
+And when the last room of a group still to leave is cancelled or does not come,
+with the group's bill not settled (HR-501): no check-out will ask for it."""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import functools
 import inspect
 
 import frappe
+from frappe.utils import flt
 
 
 def bell_if_over(param: str, doctype: str = "Folio"):
@@ -64,13 +68,13 @@ def _over(res) -> float | None:
 	"""What the hotel has over on a booking a platform collects and still to
 	come; None for any other."""
 	from kamra.api import _DEPOSIT_STATUSES
-	from kamra.channel_payments import PLATFORM, over_paid_here
+	from kamra.channel_payments import PAID_TO_PLATFORM, over_paid_here
 	if isinstance(res, str):
 		row = frappe.db.get_value("Reservation", res, ["ota_collect", "status"], as_dict=True)
-		if not row or row.ota_collect != PLATFORM or row.status not in _DEPOSIT_STATUSES:
+		if not row or row.ota_collect not in PAID_TO_PLATFORM or row.status not in _DEPOSIT_STATUSES:
 			return None
 		res = frappe.get_doc("Reservation", res)
-	elif res.get("ota_collect") != PLATFORM or res.status not in _DEPOSIT_STATUSES:
+	elif res.get("ota_collect") not in PAID_TO_PLATFORM or res.status not in _DEPOSIT_STATUSES:
 		return None
 	return over_paid_here(res)
 
@@ -90,6 +94,57 @@ def _tell(res, before: float) -> None:
 		_("{0} collects this booking and the hotel has taken {1} too much.").format(
 			doc.get("channel") or _("The OTA"), money_text(doc.property, over)),
 		_("If it is the guest's money, give it back from the bill before check-in."))), to_author=True)
+
+
+def bell_if_group_left(res, before: str) -> str | None:
+	"""Rings when this room, `before` still to come, was the last one of its group and
+	the group's bill is not at 0. Call it once the money is in its place
+	(group_money.settle). What it said, for the answer to whoever did it."""
+	from kamra.group_money import LIVE
+	if not res.get("group_booking") or before not in LIVE:
+		return None
+	return _quietly(_group_left, res)
+
+
+def _group_left(res) -> str | None:
+	from frappe import _
+
+	from kamra.group_money import _NOT_THE_GUESTS, LIVE
+	from kamra.ledger import company_part_of
+	from kamra.localization import money_text
+	from kamra.notifications import in_desk_language, record
+	group = res.group_booking
+	if frappe.db.exists("Reservation", {"group_booking": group, "status": ("in", LIVE)}):
+		return None  # that one settles the bill when it leaves
+	bill = frappe.db.get_value("Folio", {"group_booking": group, "folio_type": "Group", "status": ("!=", "Closed")}, [
+		"name", "folio_type", "group_booking", "reservation", "balance"], as_dict=True, order_by="creation desc")
+	balance = round(flt(bill.balance), 2) if bill else 0.0
+	company, part, back = None, 0.0, 0.0
+	if balance > 0:
+		company, part = company_part_of(bill)
+	elif balance < 0:
+		# what a platform or a company paid is not given back here
+		back = min(-balance, sum(flt(x) for x in frappe.get_all("Folio Payment", filters={
+			"parenttype": "Folio", "parent": bill.name, "mode": ("not in", _NOT_THE_GUESTS)}, pluck="amount")))
+	collect, part, back = round(max(0.0, balance - part), 2), round(part, 2), round(back, 2)
+	if max(collect, part, back) < 0.01:
+		return None
+
+	def say():
+		out = [_("Nobody of this group is still to come or in house, and its bill is open.")]
+		if collect >= 0.01:
+			out.append(_("Left to collect: {0}.").format(money_text(res.property, collect)))
+		if back >= 0.01:
+			out.append(_("To give back: {0}.").format(money_text(res.property, back)))
+		if part >= 0.01:
+			out.append(_("{0} of it is on the credit of {1}.").format(money_text(res.property, part), company))
+		return " ".join(out)
+
+	text = in_desk_language(res.property, say)
+	name = frappe.db.get_value("Group Booking", group, "group_name") or group
+	record(res.property, "front-desk", f"{name[:60]}: {text}", doctype="Folio", name=bill.name,
+	       route=f"/billing/{bill.name}", to_author=True)
+	return text
 
 
 def _quietly(fn, *args):

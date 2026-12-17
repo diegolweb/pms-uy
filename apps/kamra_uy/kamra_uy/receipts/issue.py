@@ -32,7 +32,7 @@ import frappe
 from frappe.utils import add_to_date, get_datetime, get_url, getdate, nowdate
 from kamra.folio import ADVANCE_FROM, ADVANCE_TO
 
-from kamra_uy.caja.saldo import KEY as CAJA_KEY
+from kamra_uy.caja.saldo import is_caja_line
 from kamra_uy.notifications.confirmation import LANGUAGE_FIELD
 from kamra_uy.receipts import model
 
@@ -61,10 +61,10 @@ def on_folio_update(doc, method=None) -> None:
 	before = doc.get_doc_before_save()
 	old = {p.name for p in (before.get("payments") or [])} if before else set()
 	# lo que pasa de una cuenta a otra del grupo (kamra.group_money) no es otro cobro: su recibo es el del pago
-	# ni el saldado de Caja Mayor (HR-490, clave `caja:`): lo cobrado está en el movimiento, con su recibo propio
+	# ni el saldado de Caja Mayor (HR-490, claves de `is_caja_line`): lo cobrado está en el movimiento, con su recibo propio
 	new = [p for p in doc.get("payments") or [] if p.name not in old
 	       and not (p.reference or "").startswith((ADVANCE_FROM, ADVANCE_TO))
-	       and not (p.get("idempotency_key") or "").startswith(CAJA_KEY)]
+	       and not is_caja_line(p.get("idempotency_key"))]
 	if not new:
 		return
 	status = frappe.db.get_value("Reservation", doc.reservation, "status")
@@ -94,6 +94,8 @@ def _issue_safely(folio, row, kind: str, refund_of: str | None) -> None:
 	frappe.db.savepoint(_SAVEPOINT)
 	try:
 		issue(folio, row, kind, refund_of)
+	except frappe.QueryDeadlockError:
+		raise  # la base ya deshizo la transacción entera, y el pago con ella
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		# sin traza: ni el pagador ni las variables locales (HR-21); la línea de pago (su nombre, sin datos) y el tipo

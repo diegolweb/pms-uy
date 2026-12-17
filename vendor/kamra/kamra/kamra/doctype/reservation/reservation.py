@@ -219,8 +219,8 @@ _DELETING = "kamra_deleting_reservation"
 
 
 def delete_for_good(name: str) -> None:
-	"""Delete a booking past Reservation.on_trash: for api.delete_reservation once
-	its rules hold, and the night audit's purge of stale waitlist entries."""
+	"""Delete a booking past Reservation.on_trash: only for api._delete_whole, once
+	the rules of api.delete_reservation hold."""
 	frappe.flags[_DELETING] = name
 	try:
 		frappe.delete_doc("Reservation", name, ignore_permissions=True, force=True)
@@ -301,6 +301,8 @@ class Reservation(Document):
 		try:
 			from kamra.deposit import ensure_deposit_for_reservation
 			ensure_deposit_for_reservation(self)
+		except frappe.QueryDeadlockError:
+			raise  # the whole transaction is gone, this booking included
 		except Exception:
 			from kamra.privacy import guest_traceback
 			frappe.log_error(title="Security deposit ensure failed", message=guest_traceback(self))

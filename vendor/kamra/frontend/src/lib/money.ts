@@ -181,8 +181,16 @@ export const fmtAmount = (n: unknown, currency?: string | null) => {
   const d = moneyDigits(currency || undefined)
   return Number(n ?? 0).toLocaleString(cache.locale, { minimumFractionDigits: d, maximumFractionDigits: d })
 }
+/** The currency symbol in front of an amount already written, and its minus in
+ *  front of both: "-US$242,00", never "US$-242,00". Screens put the symbol with
+ *  this, not by hand. */
+export const withCur = (amount: unknown, symbol = cache.currency_symbol) => {
+  const text = String(amount ?? "")
+  const minus = /^\u200e?[-\u2212](?=\d)/.exec(text)?.[0] ?? ""
+  return minus + symbol + text.slice(minus.length)
+}
 /** fmtAmount with the currency symbol in front. */
-export const fmtMoney = (n: unknown) => cache.currency_symbol + fmtAmount(n)
+export const fmtMoney = (n: unknown) => withCur(fmtAmount(n))
 export const taxRates = () => cache.tax_rates
 export const taxLabel = () => cache.tax_label
 /** False where the hotel charges no tax: its only rate is 0% (a country

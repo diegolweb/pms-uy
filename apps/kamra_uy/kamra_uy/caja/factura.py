@@ -40,7 +40,7 @@ from frappe.utils import cint, cstr, flt
 
 from kamra.authz import ADMIN, act_as, assert_property_access
 from kamra_uy.caja import rules
-from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _require_admin_for, _resident_charged_of, caja_roles, is_admin
+from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _reference_amounts, _require_admin_for, _resident_charged_of, caja_roles, is_admin
 from kamra_uy.caja.rules import DOCTYPE
 from kamra_uy.core.client import CoreError
 from kamra_uy.fiscal import agency, connector, forfeit, fx, model, texts
@@ -1089,7 +1089,7 @@ def preview(name: str, buyer=None):
 	"""Lo que enseña el modal de «Generar factura» (D-SC-4): tipo de comprobante, líneas con su tasa (el IVA va dentro),
 	el comprador y lo que la ley pide de él y falta; `export`, si lleva alguna línea de exportación (se guarda la copia del
 	documento, sea cual sea el comprobante); `resident_charged`, con qué residencia se cobró la estancia, para avisar si el
-	movimiento dice otra. `buyer` (opcional): lo que ya escribió en el modal."""
+	movimiento dice otra, y entonces `reference_amounts`, el total de la reserva. `buyer` (opcional): lo que ya escribió en el modal."""
 	doc = _movement_for(name)
 	missing = _check_invoiceable(doc)
 	if missing:
@@ -1101,7 +1101,10 @@ def preview(name: str, buyer=None):
 			frappe.throw(str(e)[:1000], Unprocessable)
 		frappe.throw(CORE_DOWN, CoreDown)
 	shown = _previewed({**plan, "documents": _documents(plan["lines"], plan["buyer_block"]["type"] == "rut")})
-	return {**shown, "resident_charged": _resident_charged_of(doc)}
+	charged = _resident_charged_of(doc)
+	# el aviso dice también el total de la reserva, por si el movimiento se quedó en el de antes de llegar (HR-503)
+	total = _reference_amounts(doc.reservation, doc.property) if charged and charged != doc.resident else None
+	return {**shown, "resident_charged": charged, "reference_amounts": total}
 
 
 def _previewed(plan: dict, missing: bool = False) -> dict:

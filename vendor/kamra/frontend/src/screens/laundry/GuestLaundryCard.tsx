@@ -3,7 +3,7 @@ import { Check, Shirt, Zap } from "lucide-react"
 import { call } from "../../lib/api"
 import { Button } from "../../components/ui/button"
 import { inr, type Rate } from "./shared"
-import { cur } from "../../lib/money"
+import { withCur } from "../../lib/money"
 import { t as translate, useUILanguage } from "../../lib/i18n"
 
 /** In-stay guest self-service: request a laundry pickup from the check-in page.
@@ -123,7 +123,7 @@ export function GuestLaundryCard({ token }: Readonly<{ token: string }>) {
                         {translate(r.service_type)}
                       </td>
                       <td className="px-3 py-1.5 text-right tabular-nums">
-                        {cur()}{inr(r.rate)}
+                        {withCur(inr(r.rate))}
                       </td>
                     </tr>
                   ))}

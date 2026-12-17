@@ -10,7 +10,7 @@ import {
 } from "../lib/api"
 import { reservationPath } from "../lib/routing"
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card"
-import { cur, fmtAmount } from "../lib/money"
+import { fmtAmount, withCur } from "../lib/money"
 import { momentParts } from "../lib/localDates"
 import { useT } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
@@ -22,7 +22,7 @@ const LIST_ROLES = ["Front Desk", "Hotel Admin", "System Manager", "Administrato
 const SHOWN = 8
 
 // money owed or owed back, to the cent, as the booking, the folio and check-out say it
-const money = (n: number) => cur() + fmtAmount(n || 0)
+const money = (n: number) => withCur(fmtAmount(n || 0))
 
 const PILL: Record<PlatformCollectionState, string> = {
   // a refund is owed to someone, not a debt: the information blue

@@ -230,11 +230,11 @@ def confirm_covered(group_booking: str) -> list[str]:
 	pays its own charges, or that a platform was paid for, is not the group
 	bill's: it neither counts nor is confirmed. The confirmed rooms' names."""
 	from kamra.api import _confirm_status
-	from kamra.channel_payments import PAID_TO_PLATFORM
+	from kamra.channel_payments import paid_there
 	names = frappe.get_all("Reservation", filters={
 		"group_booking": group_booking, "status": ("in", (*WAITING, "Confirmed", *ARRIVED)),
 		"pays_own_charges": 0}, pluck="name", order_by="name asc")
-	rooms = [r for r in (frappe.get_doc("Reservation", n) for n in names) if r.get("ota_collect") not in PAID_TO_PLATFORM]
+	rooms = [r for r in (frappe.get_doc("Reservation", n) for n in names) if not paid_there(r)]
 	waiting = [r for r in rooms if r.status in WAITING]
 	if not waiting:
 		return []
@@ -309,6 +309,8 @@ def _annul_links(rooms: list) -> None:
 				give_back = True
 				text = frappe._("The guest also paid the link of {0}, and the group's bill already covers this "
 				                "room: give one of the two back.").format(amount)
+			except frappe.QueryDeadlockError:
+				raise  # the whole transaction is gone, the payment included
 			except Exception:
 				text = frappe._("The payment link of {0} could not be annulled: annul it on the "
 				                "booking.").format(amount)
