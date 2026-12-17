@@ -957,6 +957,269 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertEqual((self.fees(res), float(frappe.db.get_value("Folio", folio, "balance"))), (25.0, 0.0))
 		self.assertIsNone(self.listed(res.name))
 
+	def test_n11_the_card_is_never_charged_more_than_what_is_left_of_the_fee(self):  # HR-513
+		from kamra.night_audit import eod_mark_no_show  # it charges the first night only
+		for channel, left in (("Booking.com", 125.0), ("Despegar", 100.0)):
+			with self.subTest(channel):
+				res = self.net(channel=channel)
+				eod_mark_no_show(res.name)
+				folio = guest_folio(res.name)
+				self.assertEqual(api.folio_invoice(folio)["stay"]["virtual_card_due"], left)
+				self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", self.charge_card, res, 250)
+				self.charge_card(res, left)
+				self.assertEqual(float(frappe.db.get_value("Folio", folio, "balance")), 0.0)
+				self.assertRaisesRegex(frappe.ValidationError, "nothing left", self.charge_card, res, 10)
+
+	def taxed(self, res, nights):
+		"""The guest's document puts 10% on its nights of 125."""
+		for row in res.night_rates:
+			frappe.db.set_value("Reservation Night Rate", row.name, "gst_rate", 10)
+		frappe.db.set_value("Reservation", res.name, {
+			"amount_before_tax": 125 * nights, "tax_amount": 12.5 * nights, "amount_after_tax": 137.5 * nights})
+
+	def test_n16_of_a_fee_the_card_is_asked_for_its_part_and_the_guest_for_their_tax(self):  # HR-513b
+		from kamra.night_audit import eod_mark_no_show
+		# the card without Despegar's 20%; the fee the platform says is the platform's, all of it
+		for channel, nights, said, card, guest in (
+				("Despegar", 1, None, 100.0, 12.5), ("Despegar", 2, None, 100.0, 12.5), ("Despegar", 2, 100, 100.0, 0.0),
+				("Booking.com", 1, None, 125.0, 12.5), ("Booking.com", 2, None, 125.0, 12.5), ("Booking.com", 2, 125, 125.0, 0.0)):
+			for ends in ("cancelled",) if said else ("cancelled", "no show"):
+				with self.subTest(channel=channel, nights=nights, said=said, ends=ends):
+					res = self.net(nights=nights, channel=channel)
+					self.taxed(res, nights)
+					if ends == "no show":
+						eod_mark_no_show(res.name)
+					else:
+						frappe.db.set_value("Reservation", res.name, "ota_free_cancel_until", add_days(self.today, -1))
+						self.cancel(res, fee=said, ota_name=channel)
+					folio = guest_folio(res.name)
+					stay = api.folio_invoice(folio)["stay"]
+					self.assertEqual((cp.card_due(res.name), stay["virtual_card_due"], stay["guest_due"]), (card, card, guest))
+					self.assertEqual((self.collection(res.name)["due"], self.listed(res.name)["amount"]), (card, card))
+					self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", self.charge_card, res, card * 1.1)
+					self.charge_card(res, card)
+					self.assertAlmostEqual(float(frappe.db.get_value("Folio", folio, "balance")), guest, 2)
+					self.assertEqual((self.collection(res.name)["collector"], self.collection(res.name)["due"]),
+					                 ("Hotel" if guest else "Virtual card", guest))
+
+	def ends(self, res, said=None, no_show=False):
+		"""It is cancelled late, with the fee the platform says if it does, or it does not come."""
+		from kamra.night_audit import eod_mark_no_show
+		if no_show:
+			eod_mark_no_show(res.name)
+		else:
+			frappe.db.set_value("Reservation", res.name, "ota_free_cancel_until", add_days(self.today, -1))
+			self.cancel(res, fee=said, ota_name=res.channel)
+		return frappe.get_doc("Reservation", res.name)
+
+	def test_n17_a_card_charged_before_it_was_cancelled_gets_back_all_but_its_part_of_the_fee(self):  # HR-513c
+		# 2 nights of 125, 100 without Despegar's 20%, and a fee of 1
+		for charged, said, no_show in ((200, None, False), (200, None, True), (200, 100, False), (150, None, False)):
+			with self.subTest(charged=charged, said=said, no_show=no_show):
+				res = self.net()
+				self.charge_advance(res, charged)
+				res, over = self.ends(res, said, no_show), charged - 100.0
+				self.assertEqual((self.collection(res.name)["refund"], self.listed(res.name)["amount"], self.fees(res),
+				                  -float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))), (over, over, 25.0, over))
+				if not no_show:
+					self.assertEqual(api.cancellation_letter(res.name)["reservation"]["refund_due"], over)
+				self.assertRaisesRegex(frappe.ValidationError, "is due back", self.give_back, res, over + 1)
+				self.give_back(res, over)
+				self.assertEqual((self.collection(res.name)["state"], self.fees(res), cp.card_due(res.name),
+				                  float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))), ("settled", 25.0, 0.0, 0.0))
+
+	def test_n18_what_is_over_on_the_card_goes_back_whole_and_the_guest_is_asked_for_theirs(self):  # HR-513c
+		for channel, no_show, part in (
+				("Booking.com", False, 125.0), ("Booking.com", True, 125.0), ("Expedia", False, 125.0), ("Despegar", False, 100.0)):
+			with self.subTest(channel=channel, no_show=no_show):
+				res = self.net(channel=channel)
+				self.taxed(res, 2)
+				self.charge_advance(res, part * 2)
+				res = self.ends(res, no_show=no_show)
+				folio = guest_folio(res.name)
+				c, inv = self.collection(res.name), api.folio_invoice(folio)
+				self.assertEqual((c["state"], c["refund"], c["due"]), ("refund_due", part, 12.5))
+				self.assertEqual([(r["collector"], r["state"], r["amount"]) for r in cp.to_collect(PROP)["rows"]
+				                  if r["name"] == res.name], [("Virtual card", "refund", part),
+				                                              ("Hotel", "no_show" if no_show else "cancelled", 12.5)])
+				self.assertEqual((inv["refundable"][0]["over"], inv["stay"]["guest_due"]), (part, 12.5))
+				if not no_show:
+					self.assertEqual(api.cancellation_letter(res.name)["reservation"]["refund_due"], part)
+				self.assertRaisesRegex(frappe.ValidationError, "is due back", self.give_back, res, part + 1)
+				self.give_back(res, part)
+				c = self.collection(res.name)
+				self.assertEqual((c["state"], c["collector"], c["due"], float(frappe.db.get_value("Folio", folio, "balance"))),
+				                 ("to_collect", "Hotel", 12.5, 12.5))
+		# in house, a night less and an extra of 90: the same as check-out says
+		res = self.net(channel="Booking.com", room=self.room)
+		self.charge_card(res, 250)
+		api.add_folio_charge(guest_folio(res.name), "Misc", "UT extra", 90)
+		self.modify(res, 1, 125, ptype="credit_card")
+		ctx = checkout.checkout_context(res.name)
+		self.assertEqual(([x["amount"] for x in ctx["collect"]], [(x["kind"], x["amount"]) for x in ctx["refunds"]]),
+		                 ([90.0], [("virtual_card", 125.0)]))
+		self.assertEqual([(r["state"], r["amount"]) for r in cp.to_collect(PROP)["rows"] if r["name"] == res.name],
+		                 [("refund", 125.0), ("in_house", 90.0)])
+		self.assertEqual(api.stay_due(res.name), 90.0)
+		self.assertEqual([r["balance_due"] for r in api.front_desk_snapshot(PROP)["in_house"] if r["name"] == res.name], [90.0])
+		api.add_folio_payment(guest_folio(res.name), "Cash", 90)
+		self.give_back(res, 125)
+		self.leaves_even(res, 215.0)
+
+	def test_n21_what_is_over_on_the_card_is_listed_when_the_guest_owes_just_that(self):  # HR-517
+		# a fee of 125 and 12.5 of tax, all 137.5 charged to the card: the bill is at zero, and both are still pending
+		for no_show in (False, True):
+			with self.subTest(no_show=no_show):
+				res = self.net(channel="Booking.com")
+				self.taxed(res, 2)
+				self.charge_advance(res, 137.5)
+				res = self.ends(res, no_show=no_show)
+				c = self.collection(res.name)
+				self.assertEqual((c["state"], c["refund"], c["due"]), ("refund_due", 12.5, 12.5))
+				listed = lambda: [(r["collector"], r["state"], r["amount"]) for r in cp.to_collect(PROP)["rows"] if r["name"] == res.name]
+				owes = ("Hotel", "no_show" if no_show else "cancelled", 12.5)
+				self.assertEqual(listed(), [("Virtual card", "refund", 12.5), owes])
+				self.give_back(res, 12.5)
+				self.assertEqual(listed(), [owes])
+				api.add_folio_payment(guest_folio(res.name), "Cash", 12.5)
+				self.assertEqual(listed(), [])
+
+	def give_back(self, res, amount):
+		folio = frappe.get_doc("Folio", guest_folio(res.name))
+		row = next(p.name for p in reversed(folio.payments) if cp.is_virtual_card_payment(p))
+		api.refund_folio_payment(folio.name, amount=amount, payment_row=row, reason="UT")
+
+	def test_n12_a_card_given_back_whole_is_asked_for_all_of_its_part_again(self):  # HR-513
+		from kamra.folio import post_allowance
+		res = self.net(room=self.room)
+		self.charge_card(res, 200)
+		api.add_folio_charge(guest_folio(res.name), "Misc", "Parking", 30)
+		post_allowance(guest_folio(res.name), 30, "UT no space")
+		self.give_back(res, 200)
+		self.assertEqual((cp.card_due(res.name), api.stay_due(res.name)), (200.0, 200.0))
+		self.charge_card(res, 150)
+		self.assertEqual((cp.card_due(res.name), api.stay_due(res.name)), (50.0, 50.0))
+		self.charge_card(res, 50)
+		self.leaves_even(res, 250.0)
+
+	def test_n13_a_charge_typed_for_more_and_put_right_is_as_the_right_one(self):  # HR-513
+		from kamra.folio import post_allowance
+		for i, (typed, back) in enumerate(((210, (10,)), (203.5, (3.5,)), (212, (6, 6)))):
+			with self.subTest(typed):
+				res = self.net(room=make_room(PROP, self.rt, f"37{i}"))
+				self.charge_card(res, typed)
+				for amount in back:
+					self.give_back(res, amount)
+				self.assertEqual((cp.card_due(res.name), self.fees(res)), (0.0, 50.0))
+				self.leaves_even(res, 250.0)
+		# given back for an allowance, posted after it: the card had brought all of it
+		for i, (brings, fee) in enumerate(((210, 40.0), (200, 50.0))):
+			with self.subTest(brings=brings):
+				res = self.net(room=make_room(PROP, self.rt, f"36{i}"))
+				self.charge_card(res, brings)
+				self.give_back(res, 10)
+				post_allowance(guest_folio(res.name), 10, "UT noise")
+				self.assertEqual((cp.card_due(res.name), self.fees(res)), (0.0, fee))
+				self.leaves_even(res, 240.0)
+
+	def test_n14_a_night_of_a_long_stay_is_asked_for_or_given_back(self):  # HR-513
+		for i, (nights, now, brings, arrive_in) in enumerate((
+				(16, 17, 1600, 0), (20, 19, 2000, 0), (16, 17, 1600, 1), (16, 17, 1595, 0))):
+			with self.subTest(nights=nights, now=now, brings=brings, arrive_in=arrive_in):
+				room = make_room(PROP, self.rt, f"35{i}")
+				res = self.net(nights=nights, arrive_in=arrive_in, room=None if arrive_in else room)
+				(self.charge_advance if arrive_in else self.charge_card)(res, brings)
+				self.assertEqual((cp.card_due(res.name), self.collection(res.name)["card_fee"]),
+				                 (0.0, 125.0 * nights - brings))
+				self.modify(res, now, 100, ptype="credit_card", channel="Despegar")
+				if not arrive_in:
+					self.assertEqual(self.fees(res), 25.0 * now)
+				self.assertEqual(cp.card_due(res.name), max(0.0, 100.0 * now - brings))
+				# its notes change: the nights that card was charged for are still the others
+				self.modify(res, now, 100, ptype="credit_card", channel="Despegar")
+				if now > nights:
+					(self.charge_advance if arrive_in else self.charge_card)(res, cp.card_due(res.name))
+				else:
+					(refund,) = checkout.checkout_context(res.name)["refunds"]
+					self.assertEqual((refund["kind"], refund["amount"]), ("virtual_card", brings - 100.0 * now))
+					self.give_back(res, refund["amount"])
+				self.assertEqual((cp.card_due(res.name), self.collection(res.name)["card_fee"]), (0.0, 25.0 * now))
+				if not arrive_in:
+					self.leaves_even(res, 125.0 * now)
+		# back to the nights it was charged for: that was all of it
+		res = self.net(nights=16, room=self.room)
+		self.charge_card(res, 1595)
+		for nights in (17, 16):
+			self.modify(res, nights, 100, ptype="credit_card", channel="Despegar")
+		self.assertEqual((cp.card_due(res.name), self.fees(res)), (0.0, 405.0))
+		self.leaves_even(res, 2000.0)
+
+	def test_n15_an_extra_goes_by_link_when_the_card_was_charged_without_its_mark(self):  # HR-513
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+
+		def links(res):
+			return [x["amount"] for x in api._open_stay_links(res.name)]
+
+		def void_last(folio):
+			with patch.object(frappe, "enqueue") as queue:
+				api.void_folio_charge(folio, frappe.get_doc("Folio", folio).charges[-1].name, "UT not taken")
+			jobs = [c.kwargs["folio"] for c in queue.call_args_list if c.args[:1] == ("kamra.payments.close_links_over",)]
+			for job in jobs:
+				payments.close_links_over(job)
+			return jobs
+		for channel, card, room in (("Booking.com", 250, self.room), ("Despegar", 200, self.room2)):
+			with self.subTest(channel):
+				res = self.net(channel=channel, room=room)
+				folio = guest_folio(res.name)
+				api.add_folio_charge(folio, "Misc", "Parking", 30)
+				self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", api.folio_payment_link, folio, 31)
+				api.add_folio_payment(folio, "Card", 20, reference="UT HR513")  # the guest's own: the card is not charged
+				self.assertRaisesRegex(frappe.ValidationError, "to the virtual card", api.folio_payment_link, folio, 11)
+				api.add_folio_charge(folio, "Misc", "Transfer", 20)
+				api.add_folio_payment(folio, "Card", card, reference="UT HR513")  # the card's, without its mark
+				self.assertEqual(api.folio_invoice(folio)["stay"]["guest_due"], 30.0)
+				self.assertRaisesRegex(frappe.ValidationError, "left to pay", api.folio_payment_link, folio, 31)
+				api.folio_payment_link(folio, 30)
+				self.assertEqual(links(res), [30.0])
+				# what it was sent for is taken off: so is the link
+				self.assertEqual((void_last(folio), links(res)), ([folio], []))
+				# one for what is still owed stands
+				api.folio_payment_link(folio, 10)
+				api.add_folio_charge(folio, "Misc", "Transfer", 20)
+				self.assertEqual((void_last(folio), links(res)), ([folio], [10.0]))
+
+	def test_n19_what_the_guest_pays_over_their_own_is_not_the_cards(self):  # HR-513c
+		# the card still has 250 to pay, or 200 without Despegar's 20%
+		for i, (channel, extra, mode, amount, key) in enumerate((
+				("Booking.com", 170, "Cash", 250, None), ("Booking.com", 170, "Bank Transfer", 250, None),
+				("Booking.com", 170, "Card", 250, payments.gateway_payment_key("UT-HR513c")),
+				("Despegar", 190, "Card", 205, None))):
+			with self.subTest(channel=channel, mode=mode, key=key):
+				res = self.net(channel=channel, room=make_room(PROP, self.rt, f"36{i}"))
+				folio = guest_folio(res.name)
+				api.add_folio_charge(folio, "Misc", "UT extra", extra)
+				self.assertEqual(api.folio_invoice(folio)["stay"]["guest_due"], extra)
+				api.add_folio_payment(folio, mode, amount, reference="UT HR513c", idempotency_key=key)
+				self.assertEqual((api.folio_invoice(folio)["stay"]["guest_due"], cp.card_due(res.name)),
+				                 (0.0, 200.0 if channel == "Despegar" else 250.0))
+
+	def test_n20_a_link_paid_as_it_is_annulled_says_only_what_is_over(self):  # HR-513c
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		res = self.net(channel="Booking.com", room=self.room)
+		folio = guest_folio(res.name)
+		for extra in (50, 30):
+			api.add_folio_charge(folio, "Misc", "UT extra", extra)
+		api.folio_payment_link(folio, 80)
+		api.void_folio_charge(folio, frappe.get_doc("Folio", folio).charges[-1].name, "UT not taken")
+		with patch.object(payments, "annul_link", side_effect=payments.LinkAlreadyPaid("paid")):
+			payments.close_links_over(folio)
+		said = frappe.get_all("Comment", filters={"reference_name": res.name, "content": ("like", "%already paid%")},
+		                      pluck="content")
+		self.assertEqual(len(said), 1)
+		self.assertRegex(said[0], r"give \D*30(\.00)? back")
+
 	# --- o. the guest pays the hotel what Despegar sends: the price without its 16% (HR-507d) ---
 
 	def at_hotel(self, nights=5, arrive_in=0, room=None):
@@ -1607,7 +1870,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertEqual((self.listed(res.name)["state"], self.listed(res.name)["amount"]), ("in_house", 1000.0))
 		held = frappe.QueryTimeoutError("Lock wait timeout exceeded; try restarting transaction")
 		with patch("kamra.folio.post_remaining_nights", side_effect=held):
-			self.assertIsNone(self.listed(res.name))
+			listed, totals = self.listed(res.name), cp.to_collect(PROP)
+			self.assertEqual((listed["state"], listed["amount"]), ("unknown", None))  # it stays on the list, and in no total
+			self.assertEqual((totals["count"], totals["total"], totals["refunds"]["count"]), (0, 0.0, 0))
 			self.assertIsNone(self.collection(res.name))
 			row = next(r for r in api.front_desk_snapshot(PROP)["in_house"] if r["name"] == res.name)
 			self.assertEqual((row["paid_total"], row["balance_due"]), (None, None))

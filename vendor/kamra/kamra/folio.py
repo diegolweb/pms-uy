@@ -553,7 +553,7 @@ def open_group_folio(group_booking: str) -> str:
 			fields=["name", "property", "guest"],
 			order_by="creation asc", limit=1)
 	if not lead:
-		frappe.throw(f"Group {group_booking} has no active reservations.")
+		frappe.throw(frappe._("Group {0} has no active reservations.").format(group_booking))
 	lead = lead[0]
 	folio = frappe.get_doc({
 		"doctype": "Folio",
@@ -635,6 +635,26 @@ def own_company_pays(reservation, charge_type: str) -> bool:
 	if not reservation.get("company") or (charge_type in _PLATFORM_PAID and paid_there(reservation)):
 		return False
 	return _company_pays(reservation.company, charge_type, reservation.get("property"))
+
+
+def paid_for_group(reservation: str, counted: float | None = None) -> float:
+	"""What came in on a room's own guest bill and was passed on to its group's (group_money._move): its guest paid it
+	too, and that bill no longer counts it. Only once in house: before, its part of the group's money is told apart.
+	`counted`: what its figures say it paid (api.stay_account). For the last room of a group, they count what is over on
+	its bill as the group's already: until its check-out passes it on, that is what its bill holds beyond them."""
+	res = frappe.db.get_value("Reservation", reservation, ["status", "group_booking", "ota_collect"], as_dict=True)
+	if not res or res.status not in ("Checked In", "Checked Out"):
+		return 0.0
+	passed = frappe.db.sql("""SELECT -SUM(p.amount) FROM `tabFolio` f
+		JOIN `tabFolio Payment` p ON p.parent = f.name AND p.parenttype = 'Folio'
+		JOIN `tabFolio` g ON p.reference = CONCAT(%s, ' ', g.name) AND g.folio_type = 'Group'
+		WHERE f.reservation = %s AND f.folio_type = 'Guest' """, (ADVANCE_TO, reservation))[0][0]
+	waits = 0.0
+	if counted is not None and res.status == "Checked In" and res.group_booking and res.ota_collect != "Virtual card":
+		holds = frappe.db.sql("""SELECT SUM(payments_total) FROM `tabFolio`
+			WHERE reservation = %s AND folio_type = 'Guest' """, reservation)[0][0]
+		waits = max(0.0, float(holds or 0) - float(counted))
+	return max(0.0, round(float(passed or 0) + waits, 2))
 
 
 def paid_by_group(reservation, charge_type: str = "Room") -> bool:
@@ -1631,7 +1651,7 @@ def _assert_same_stay(src, dst):
 	sg, dg = _folio_group(src), _folio_group(dst)
 	if sg and sg == dg:
 		return
-	frappe.throw("Folios belong to different stays.")
+	frappe.throw(frappe._("Folios belong to different stays."))
 
 
 def transfer_charges(from_folio: str, charge_rows: list, to_folio: str):
@@ -1669,18 +1689,18 @@ def move_charges(src, dst, charge_rows: list, reservation: str | None = None,
 	keeps it within a stay or group, pos.move_room_bill to the right room.
 	`reservation` re-points the lines at another stay."""
 	if "Closed" in (src.status, dst.status):
-		frappe.throw("Both folios must be open to transfer charges.")
+		frappe.throw(frappe._("Both folios must be open to transfer charges."))
 	from kamra.ledger import ledger_charges, reverse_ledger_for_charge
 	moved = []
 	voided = voided_rows(src)
 	for charge_row in charge_rows:
 		row = next((c for c in src.charges if c.name == charge_row), None)
 		if not row:
-			frappe.throw(f"Charge {charge_row} not found on {src.name}.")
+			frappe.throw(frappe._("Charge {0} not found on {1}.").format(charge_row, src.name))
 		if row.get("reversal_of") or voided.get(row.name):
-			frappe.throw("A voided line and its reversal stay on the folio they were posted to.")
+			frappe.throw(frappe._("A voided line and its reversal stay on the folio they were posted to."))
 		if row.get("is_alcohol") and dst.folio_type in ("Company", "Group"):
-			frappe.throw("Alcohol cannot be billed to a company folio.")
+			frappe.throw(frappe._("Alcohol cannot be billed to a company folio."))
 		dst.append("charges", {
 			"posting_date": row.posting_date,
 			"stay_date": row.get("stay_date"),
@@ -1725,31 +1745,31 @@ def split_charge(from_folio: str, charge_row: str, to_folio: str,
 	src = frappe.get_doc("Folio", from_folio)
 	dst = frappe.get_doc("Folio", to_folio)
 	if from_folio == to_folio:
-		frappe.throw("Pick a different folio to split into.")
+		frappe.throw(frappe._("Pick a different folio to split into."))
 	_assert_same_stay(src, dst)
 	if "Closed" in (src.status, dst.status):
-		frappe.throw("Both folios must be open to split charges.")
+		frappe.throw(frappe._("Both folios must be open to split charges."))
 	row = next((c for c in src.charges if c.name == charge_row), None)
 	if not row:
-		frappe.throw(f"Charge {charge_row} not found on {from_folio}.")
+		frappe.throw(frappe._("Charge {0} not found on {1}.").format(charge_row, from_folio))
 	if row.get("reversal_of") or voided_rows(src).get(row.name):
-		frappe.throw("A voided line and its reversal can't be split.")
+		frappe.throw(frappe._("A voided line and its reversal can't be split."))
 	base = Decimal(str(row.amount or 0))
 	sign = -1 if credit else 1
 	base *= sign  # work on the line's size; the sign goes back on below
 	if base <= 0 or (credit and row.charge_type != "Allowance"):
-		frappe.throw("Only positive charge lines can be split.")
+		frappe.throw(frappe._("Only positive charge lines can be split."))
 	if percent:
 		part = (base * Decimal(str(percent)) / 100).quantize(Decimal("0.01"))
 	elif amount:
 		part = abs(Decimal(str(amount))).quantize(Decimal("0.01"))
 	else:
-		frappe.throw("Give a percent or an amount to split off.")
+		frappe.throw(frappe._("Give a percent or an amount to split off."))
 	if part <= 0 or part >= base:
 		from kamra.localization import money_text
-		frappe.throw(f"Split must be between 0 and {money_text(src.property, base)} (exclusive).")
+		frappe.throw(frappe._("Split must be between 0 and {0} (exclusive).").format(money_text(src.property, base)))
 	if row.get("is_alcohol") and dst.folio_type in ("Company", "Group"):
-		frappe.throw("Alcohol cannot be billed to a company folio.")
+		frappe.throw(frappe._("Alcohol cannot be billed to a company folio."))
 
 	remainder = (base - part) * sign
 	part *= sign
@@ -2055,13 +2075,13 @@ def post_allowance(folio_name: str, amount: float, reason: str,
 	charge being adjusted."""
 	folio = frappe.get_doc("Folio", folio_name)
 	if folio.status == "Closed":
-		frappe.throw("This folio is settled - pass the allowance on the "
-		             "guest's open folio, or cancel the invoice first.")
+		frappe.throw(frappe._("This folio is settled - pass the allowance on the "
+		             "guest's open folio, or cancel the invoice first."))
 	amount = abs(float(amount))
 	if not amount:
-		frappe.throw("Allowance amount is required.")
+		frappe.throw(frappe._("Allowance amount is required."))
 	if not (reason or "").strip():
-		frappe.throw("An allowance needs a reason - it goes on the record.")
+		frappe.throw(frappe._("An allowance needs a reason - it goes on the record."))
 	folio.append("charges", {
 		# the business date, like every other folio line: the calendar runs a
 		# day ahead between midnight and the audit
@@ -2086,6 +2106,9 @@ def post_allowance(folio_name: str, amount: float, reason: str,
 	                        else ""),
 	           approver=approver,
 	           after_snapshot={"serial": serial} if serial else None)
+	if folio.reservation and frappe.db.get_value("Reservation", folio.reservation, "status") == "Checked In":
+		from kamra.channel_payments import follow_card
+		follow_card(folio.reservation)  # what had gone back to the platform's card was for this
 	return folio.name
 
 
@@ -2100,18 +2123,18 @@ def void_charge(folio_name: str, charge_row: str, reason: str = "") -> dict:
 	allowance instead. Every void is logged with who and why."""
 	folio = frappe.get_doc("Folio", folio_name)
 	if folio.status == "Closed":
-		frappe.throw("This folio is settled - post an allowance to reverse a "
-		             "charge, or cancel the invoice first.")
+		frappe.throw(frappe._("This folio is settled - post an allowance to reverse a "
+		             "charge, or cancel the invoice first."))
 	if not (reason or "").strip():
-		frappe.throw("A void needs a reason - it goes on the record.")
+		frappe.throw(frappe._("A void needs a reason - it goes on the record."))
 	row = next((c for c in folio.charges if c.name == charge_row), None)
 	if not row:
-		frappe.throw("That charge line is not on this folio.")
+		frappe.throw(frappe._("That charge line is not on this folio."))
 	if row.get("reversal_of"):
-		frappe.throw("This line reverses a void and can't be voided. Post the "
-		             "charge again if it was right.")
+		frappe.throw(frappe._("This line reverses a void and can't be voided. Post the "
+		             "charge again if it was right."))
 	if voided_rows(folio).get(row.name):
-		frappe.throw("This line is already voided.")
+		frappe.throw(frappe._("This line is already voided."))
 	removed = {"charge_type": row.charge_type, "description": row.description,
 	           "amount": row.amount}
 	line = {**removed, "row": row.name, "posting_date": row.posting_date,
@@ -2170,13 +2193,13 @@ def part_settle(folio_name: str) -> dict:
 	The room stays occupied; only the bill closes."""
 	folio = frappe.get_doc("Folio", folio_name)
 	if folio.status == "Closed":
-		frappe.throw("This folio is already settled.")
+		frappe.throw(frappe._("This folio is already settled."))
 	_recalculate(folio)
 	if round(folio.balance or 0, 2) != 0:
-		frappe.throw("Settle the balance first - an interim invoice needs "
-		             "the folio fully paid.")
+		frappe.throw(frappe._("Settle the balance first - an interim invoice needs "
+		             "the folio fully paid."))
 	if not folio.charges:
-		frappe.throw("Nothing to invoice on this folio.")
+		frappe.throw(frappe._("Nothing to invoice on this folio."))
 	invoice = close_folio(folio.name)
 	fresh = frappe.get_doc({
 		"doctype": "Folio",
@@ -2201,14 +2224,14 @@ def cancel_invoice(folio_name: str, reason: str) -> dict:
 	corrected and re-closed under a fresh number."""
 	folio = frappe.get_doc("Folio", folio_name)
 	if folio.status != "Closed" or not folio.invoice_number:
-		frappe.throw("Only a settled folio with an invoice can be cancelled.")
+		frappe.throw(frappe._("Only a settled folio with an invoice can be cancelled."))
 	if folio.folio_type == "Account":
 		# reopened, an account invoice has no stay to correct it from and
 		# nothing would reissue it: the AR way out is a credit note
-		frappe.throw("An account invoice can't be cancelled - issue a credit "
-		             "note against it instead.")
+		frappe.throw(frappe._("An account invoice can't be cancelled - issue a credit "
+		             "note against it instead."))
 	if not (reason or "").strip():
-		frappe.throw("A cancellation needs a reason - it goes on the record.")
+		frappe.throw(frappe._("A cancellation needs a reason - it goes on the record."))
 	frappe.get_doc({
 		"doctype": "Cancelled Invoice",
 		"property": folio.property,
@@ -2720,12 +2743,15 @@ def audit_due_at(property: str, day):
 def scheduled_attempt_made(property: str, business_date, local_now, due) -> bool:
 	"""The scheduler already tried this business date since today's due
 	time and did not close it (held, skipped or failed). It then waits for
-	tomorrow or for staff, instead of retrying and alerting every tick."""
+	tomorrow or for staff, instead of retrying and alerting every tick. One
+	that lost to something saved at the same moment is not an attempt."""
+	from kamra.night_audit import LOST_RACE
 	since = now_datetime() - (local_now - due)
-	return bool(frappe.db.exists("Night Audit Log", {
+	tries = frappe.get_all("Night Audit Log", filters={
 		"property": property, "run_trigger": "Scheduled",
 		"business_date": business_date, "status": ("!=", "Closed"),
-		"started_at": (">=", since)}))
+		"started_at": (">=", since)}, pluck="message")
+	return any(message != LOST_RACE for message in tries)
 
 
 def nightly_audit_all_properties():

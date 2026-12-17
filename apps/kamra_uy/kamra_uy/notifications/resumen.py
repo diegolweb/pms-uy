@@ -97,7 +97,9 @@ def importes(res, money: dict, col: dict | None, de_grupo: bool | None = None) -
 		# HR-501: alojada, lo que la ficha y su página de pago le piden (lo suyo y, si es la última, lo del grupo)
 		clave = "pendiente_hotel" if cobra in ("OTA", "Virtual card") else "pendiente"
 		debe = flt(money.get("due")) if res.get("status") == "Checked In" else 0.0
-		return {"filas": [(clave, debe)] if debe > _CENT else [], "nota": "nota_grupo"}
+		# HR-514: a la última, que paga lo que queda del grupo, no se le dice que la estadía va a la cuenta del grupo
+		nota = None if debe > _CENT and flt(money.get("group_part")) > _CENT else "nota_grupo"
+		return {"filas": [(clave, debe)] if debe > _CENT else [], "nota": nota}
 	filas = []
 	if cobra in ("OTA", "Virtual card"):
 		nota = "nota_plataforma"  # lo pagó en la plataforma: nunca el total ni lo pagado
@@ -116,6 +118,10 @@ def importes(res, money: dict, col: dict | None, de_grupo: bool | None = None) -
 
 def compose(res, money: dict, col: dict | None) -> dict:
 	"""{to, subject, message, sender, reply_to, idioma, texto, llano} del resumen de `res` (money y col, como importes)."""
+	from kamra.folio import paid_for_group
+
+	if del_grupo := paid_for_group(res.name, flt(money.get("paid"))):  # HR-514: lo que pagó por la cuenta de su grupo, también lo pagó él
+		money = {**money, "total": flt(money.get("total")) + del_grupo, "paid": flt(money.get("paid")) + del_grupo}
 	prop = confirmation._property(res)
 	idioma = marca.idioma(res.get(confirmation.LANGUAGE_FIELD) or prop.booking_language)
 	r, t = texts.RESUMEN[idioma], TEXTOS[idioma]

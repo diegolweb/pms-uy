@@ -32,6 +32,7 @@ from frappe import _
 from frappe.utils import cint, get_datetime, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
+from kamra.panel_language import kept_language
 
 DT = "Channel Message Thread"
 JOB = "ota-msgs::{connection}"
@@ -569,10 +570,11 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 	                                                 guest_message):
 		return False
 	from kamra.notifications import record
-	record(conn.property, "front-desk",
-	       _("New message from {0}: {1}").format(
-	           platform(provider), _bell_guest(reservation, provider, provider == "AirBNB" and not booking_id)),
-	       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
+	with kept_language():
+		record(conn.property, "front-desk",
+		       _("New message from {0}: {1}").format(
+		           platform(provider), _bell_guest(reservation, provider, provider == "AirBNB" and not booking_id)),
+		       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
 	return True
 
 

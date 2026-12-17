@@ -294,6 +294,43 @@ class TestResidence(AuditTestCase):
 		if folio:
 			self.assertTrue(frappe.db.exists("Comment", {"reference_doctype": "Folio", "reference_name": folio}))
 
+	def test_hr514_un_choque_al_apuntar_la_diferencia_repite_el_check_in_entero(self):
+		"""La base deshace la transacción entera, con sus puntos de vuelta: aquí, hasta el de antes de la petición."""
+		from frappe.utils import get_url
+		from kamra import api
+		from werkzeug.test import EnvironBuilder
+
+		frappe.db.set_value("Property", PROP, "business_date", d(0))
+		frappe.clear_document_cache("Property", PROP)
+		self.at(d(0), "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.api")
+		guest = make_guest("UT Huésped Choque", id_type="Passport", id_number="X2", uy_document_country="Uruguay")
+		res = make_reservation(PROP, self.rt, d(0), d(2), room=self.room, source="Website", guest=guest,
+		                       **{residence.FIELD: uy_tax.NON_RESIDENT})
+		deshace, cuenta, choques = frappe.db.rollback, residence._tax_with_extras, []
+
+		def choca_una_vez(doc):
+			if not choques:
+				choques.append(1)
+				deshace(save_point="ut_hr514")
+				raise frappe.QueryDeadlockError("1020")
+			return cuenta(doc)
+
+		def core(doc, timeout=None):
+			connector.apply_room_rates(doc, {str(getdate(r.stay_date)): Decimal("10") for r in doc.night_rates})
+			return {}
+
+		request = EnvironBuilder(method="POST", base_url=get_url(), path="/api/method/kamra.api.check_in").get_request()
+		frappe.local.form_dict = frappe._dict({"cmd": "kamra.api.check_in"})
+		frappe.db.savepoint("ut_hr514")
+		with (patch.object(frappe.local, "request", request, create=True),
+		      patch.object(connector, "adjust_iva", side_effect=core),
+		      patch.object(residence, "_tax_with_extras", choca_una_vez),
+		      patch.object(frappe.db, "rollback", lambda *, save_point=None: deshace(save_point=save_point or "ut_hr514"))):
+			api.check_in(res.name)
+		self.assertEqual(choques, [1])
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked In")
+		self.assertEqual(len([n for n in self.notes(res) if "IVA" in n]), 1)
+
 	def test_sin_la_foto_la_nota_dice_que_falta_la_foto(self):
 		# HR-447: documento extranjero, como declaró, pero sin la copia core cobra el 10
 		with patch.object(residence, "document_country", return_value="AR"):

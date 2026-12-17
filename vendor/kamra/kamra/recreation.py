@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import add_days, add_months, cint, flt, get_datetime, getdate, now_datetime, nowdate, nowtime
 
 from kamra.authz import require_roles
+from kamra.panel_language import kept_lang
 
 CATEGORIES = ("Gym", "Pool", "Spa", "Sauna", "Steam", "Yoga", "Court", "Other")
 ACCESS = ("Complimentary", "Paid", "Both")
@@ -347,7 +348,7 @@ def _enter(facility, reservation=None, customer=None, complimentary=0,
 		if not res or res.property != fac.property or res.status != "Checked In":
 			frappe.throw(_("That guest is not checked in at this property."))
 		guest = res.guest
-		who = res.guest_name or _("Guest")
+		who = res.guest_name or _("Guest", lang=kept_lang())
 		covered = None
 	else:
 		cust = frappe.db.get_value(
@@ -747,7 +748,7 @@ def receipt(name: str) -> dict:
 	        	"address": prop.get("address_line"),
 	        	"city": prop.get("city"),
 	        },
-	        **row, "note": _("Receipt. Not a tax invoice.")}
+	        **row, "note": _("Receipt. Not a tax invoice.", lang=kept_lang())}
 
 
 @frappe.whitelist()

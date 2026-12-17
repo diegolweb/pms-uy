@@ -14,6 +14,7 @@ from frappe.utils import get_datetime, now_datetime, time_diff_in_seconds
 
 from kamra.authz import assert_property_access, require_roles
 from kamra.kamra.doctype.housekeeping_task.housekeeping_task import sla_minutes
+from kamra.panel_language import kept_lang
 
 HK_SUPERVISOR = "Housekeeping Supervisor"
 
@@ -236,7 +237,7 @@ def hk_fail_inspection(task: str, reason: str):
 		"task_type": "Checkout Clean", "priority": "High", "status": "Pending",
 		"reservation": doc.reservation, "assigned_to_user": attendant,
 		"assignment_status": "Assigned" if attendant else "Unassigned",
-		"notes": _("Re-clean: inspection failed - {0}").format(reason)[:500],
+		"notes": _("Re-clean: inspection failed - {0}", lang=kept_lang()).format(reason)[:500],
 	}).insert(ignore_permissions=True)
 	from kamra.savings import log_action
 	log_action("hk_inspection_failed", "Housekeeping Task", doc.name, doc.property,

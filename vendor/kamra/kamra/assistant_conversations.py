@@ -44,6 +44,7 @@ from frappe import _
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from kamra.authz import require_perm
+from kamra.panel_language import kept_language
 
 DT = "Assistant Conversation"
 SETTINGS = "Messaging Assistant Settings"
@@ -465,6 +466,7 @@ def whatsapp_guest_message(property: str, from_number: str, reservation: str | N
 	return mode != "off", not (told and mode == "auto")
 
 
+@kept_language()
 def ring_guest_message(property: str, channel: str, conversation: str, provider: str | None,
                        reservation: str | None) -> None:
 	"""The front-desk bell for a guest message: who wrote and where, never what."""

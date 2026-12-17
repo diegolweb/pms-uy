@@ -37,6 +37,7 @@ from frappe import _
 from frappe.utils import getdate, now_datetime, nowdate
 
 from kamra.authz import assert_property_access, require_perm
+from kamra.panel_language import kept_lang
 
 OTA_DT = "Channel Message Thread"
 WA_DT = "WhatsApp Message"
@@ -400,7 +401,7 @@ def start_email(property: str, text: str, reservation: str | None = None, guest:
 	ref = ("Reservation", res.name) if res else ("Guest", ctx.guest.name)
 	try:
 		frappe.sendmail(recipients=[email["to"]],
-		                subject=_("Message from {0}").format(ctx.prop.property_name or property),
+		                subject=_("Message from {0}", lang=kept_lang()).format(ctx.prop.property_name or property),
 		                message=paragraphs_html(text), reference_doctype=ref[0], reference_name=ref[1])
 	except Exception as exc:
 		# no traceback: neither the address nor the text (HR-21)

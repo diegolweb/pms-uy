@@ -28,6 +28,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from kamra.panel_language import kept_lang
+
 # a deposit can be taken on a booking that is still coming, or in-house
 COLLECT_STATUSES = ("Confirmed", "Pending Payment", "Held", "Checked In")
 REFUND_REASON = "Security deposit refund"
@@ -280,7 +282,7 @@ def apply_held_to_bill(res) -> float:
 	_transfer_to_guest(res, folio, dep, amt, "Deposit applied to the bill")
 	dep.withheld_amount = flt(dep.withheld_amount) + amt
 	dep.reason = "\n".join(filter(None, [  # nosemgrep: frappe-no-functional-code -- drops an empty previous reason
-		dep.reason, _("Applied to the bill at check-out")]))
+		dep.reason, _("Applied to the bill at check-out", lang=kept_lang())]))
 	dep.status = "Withheld"
 	dep.save(ignore_permissions=True)
 	from kamra.savings import log_action

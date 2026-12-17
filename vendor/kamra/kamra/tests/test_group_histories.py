@@ -206,6 +206,10 @@ class Story:
 		mine = {p.name for p in rows if str(p.idempotency_key or "").startswith(channel_payments.VIRTUAL_CARD_KEY)}
 		return round(sum(flt(p.amount) for p in rows if p.name in mine or p.refund_of in mine), 2)
 
+	def card_over(self, x):
+		"""What the virtual card was charged beyond its part: it goes back to the card, whatever the guest owes."""
+		return max(0.0, round(self.card_paid(x) - self.card_share(x), 2)) if x in self.card else 0.0
+
 	def guest_over(self, x):
 		"""What the guest of a card room paid beyond their own part (their nights and extras past what
 		the platform sold): it goes back to them once the card is charged."""
@@ -223,8 +227,10 @@ class Story:
 		alone = set(self.stays) if not self.together() else self.own
 		for x in alone:
 			over = self.paid_on(x) - self.cost(x) - self.extras.get(x, 0.0)
-			least, most = least + max(0.0, over), most + max(0.0, over)
-			lacks += max(0.0, -over)
+			# what is over on the virtual card pays nothing of the guest's: each on its own (HR-513c)
+			back = max(0.0, over, self.card_over(x))
+			least, most = least + back, most + back
+			lacks += back - over
 		if len(alone) < len(self.stays) or self.paid_on_bill():
 			rest = [x for x in self.stays if x not in alone]
 			over = self.paid_on_bill() + sum(self.paid_on(x) - self.cost(x) for x in rest)
@@ -462,6 +468,13 @@ class Story:
 	def give(self, folio, amount):
 		"""Give money back as the desk does: by the gateway, if it was paid there."""
 		self.n += 1
+		# what is over on the virtual card goes back to it: the bill proposes its line (FolioView, cardOver)
+		over = next((p for p in api.folio_invoice(folio)["refundable"] if flt(p.get("over")) > 0), None) if self.card else None
+		if over:
+			api.refund_folio_payment(folio, min(amount, over["over"]), over["mode"], "UT over", payment_row=over["row"])
+			amount = round(amount - over["over"], 2)
+			if amount < 0.01:
+				return
 		doc = frappe.get_doc("Folio", folio)
 		if amount > -flt(doc.balance) + 0.005:  # the desk's own button would refuse it
 			from kamra.group_money import settle_folio
@@ -480,11 +493,9 @@ class Story:
 		back, more = (round(sum(y["amount"] for y in sheet[k]), 2) for k in ("refunds", "collect"))
 		# a card room's guest who paid over their own part gets it back once the card is charged its whole
 		over = self.guest_over(x) if x in self.card else 0.0
-		# and the card charged more than its part from the bill: the guest pays all of theirs, the card gets it back
-		card_over = max(0.0, round(self.card_paid(x) - self.card_share(x), 2)) if x in self.card else 0.0
-		if back > books["most"] + card_over + OK:
+		if back > books["most"] + OK:
 			raise Wrong(f"check-out of {self.i(x)} gives back {back}, over {books}")
-		if more > books["lacks"] + self.extras.get(x, 0.0) + over + card_over + OK:
+		if more > books["lacks"] + self.extras.get(x, 0.0) + over + OK:
 			raise Wrong(f"check-out of {self.i(x)} asks for {more}, {books}")
 		said = flt(api._stay_balance(x)["due"])
 		# what the guest paid over waits for the card only while the card is still to charge: once it is
@@ -775,6 +786,20 @@ class GroupHistoriesTestCase(AuditTestCase):
 		self.tell(kind, (*range(11), *FOUND.get(kind, ()), *FOUND_EARLY.get(kind, ()), *FOUND_CARD.get(kind, ())),
 		          wrong.append)
 		self.assertEqual(wrong, [], "\n".join(wrong))
+
+	def test_the_card_and_the_groups_bill_both_have_money_over(self):
+		"""The group's bill hangs from the room on the virtual card: the list says what goes back from
+		each, the card's 100 too though its guest owes 930 (HR-513e)."""
+		s = Story(self, "company", 5134)
+		s.cards = frappe._dict(choice=lambda _amounts: 100)  # charged to the card beyond its part
+		s.card_from_the_bill()
+		s.card_night()
+		books = s.books()
+		api.add_folio_payment(s.bill(), "Cash", round(books["cost"] - books["paid"], 2), kind="Advance")
+		self.assertEqual(sorted(x["amount"] for x in s.listed()), [100, 830])
+		s.check()
+		s.do_the_list(whole=True)
+		self.assertEqual((s.listed(), s.card_paid(next(iter(s.card)))), ([], s.card_share(next(iter(s.card)))))
 
 	def test_the_main_room_pays(self):
 		self.stories("main")

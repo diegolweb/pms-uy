@@ -30,6 +30,8 @@ from frappe.utils import (
 	time_diff_in_seconds,
 )
 
+from kamra.panel_language import kept_lang
+
 # What a line is taxed at when nobody said. Food carries the F&B rate from
 # the property's localization pack; everything else is a service.
 _FNB_TYPES = ("Menu", "Food & Beverage")
@@ -451,7 +453,7 @@ class VenueBooking(Document):
 		# Block's to_date is exclusive, the way a checkout date is
 		last_day = getdate(self.green_room_to or self.end_date or self.event_date)
 		to = frappe.utils.add_days(max(last_day, frm), 1)
-		note = _("Green room for {0} ({1})").format(self.customer_name, self.name)
+		note = _("Green room for {0} ({1})", lang=kept_lang()).format(self.customer_name, self.name)
 		values = {"room": self.green_room, "from_date": frm, "to_date": to,
 		          "block_status": "Active", "note": note}
 		try:

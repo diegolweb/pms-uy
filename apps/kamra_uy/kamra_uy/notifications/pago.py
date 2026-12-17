@@ -41,8 +41,9 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import flt
 
-from kamra.lost_race import retry_lost_race
+from kamra.lost_race import asked_property, folio_property, retry_lost_race, stay_property
 from kamra_uy.notifications import confirmation
+from kamra_uy.savepoint import deshaz_hasta
 
 PAGO_FLAG = "kamra_uy_pago_a_mano"  # frappe.flags[PAGO_FLAG]: set de nombres de reserva con un pago a mano en curso
 MOSTRADOR_FLAG = "kamra_uy_llega_sin_reserva"
@@ -58,7 +59,7 @@ _SAVEPOINT = "kamra_uy_pago_mail"
 
 
 @frappe.whitelist(methods=["POST"])
-@retry_lost_race
+@retry_lost_race(turn=stay_property)
 def record_advance(reservation: str, amount: float, **kwargs) -> dict:
 	"""`kamra.api.record_advance` y, con todo asentado, el correo de ese pago."""
 	from kamra import api
@@ -74,7 +75,7 @@ def record_advance(reservation: str, amount: float, **kwargs) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-@retry_lost_race
+@retry_lost_race(turn=folio_property)
 def add_folio_payment(folio: str, mode: str, amount: float, **kwargs) -> dict:
 	"""`kamra.api.add_folio_payment` y, si el folio es de una reserva, el correo de ese pago."""
 	from kamra import api
@@ -94,7 +95,7 @@ def add_folio_payment(folio: str, mode: str, amount: float, **kwargs) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-@retry_lost_race
+@retry_lost_race(turn=asked_property)
 def walk_in(property: str, **kwargs) -> dict:
 	"""`kamra.api.walk_in` (llega sin reserva) y, con todo asentado, su correo (HR-454). Kamra la crea confirmada y cobra
 	después, por dentro: la confirmación salía sin «Pagado» y sin el recibo."""
@@ -174,8 +175,8 @@ def a_mano(reservation: str) -> bool:
 
 def tras_pago(reservation: str, antes: str | None, fila: str | None, por_enlace: bool = False) -> str | None:
 	"""El correo del pago `fila` de `reservation`, que antes del pago estaba en `antes`: «confirmacion», «pago» o None
-	(no sale ninguno, por una de las reglas de abajo, o no pudo salir: Error Log). Nunca lanza: el pago ya está
-	asentado y no se deshace por su correo. `por_enlace`: lo pagó el huésped con nuestro enlace (el aviso de core)."""
+	(no sale ninguno, por una de las reglas de abajo, o no pudo salir: Error Log). Nunca lanza por su correo: el pago
+	ya está asentado; solo QueryDeadlockError, que ya se llevó el pago (lo repite `retry_lost_race` o el aviso de core). `por_enlace`: lo pagó el huésped con nuestro enlace (el aviso de core)."""
 	return _sin_frenar(reservation, lambda: _decide(reservation, antes, fila, por_enlace))
 
 
@@ -184,7 +185,7 @@ def _sin_frenar(reservation: str, decide) -> str | None:
 	try:
 		que = decide()
 	except Exception as e:
-		frappe.db.rollback(save_point=_SAVEPOINT)
+		deshaz_hasta(_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
 		frappe.log_error(title=LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
 		                 reference_name=reservation)

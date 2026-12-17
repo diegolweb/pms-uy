@@ -33,6 +33,7 @@ from kamra.kamra.doctype.channel_manager_connection.channel_manager_connection i
 	no_property_id_message,
 )
 from kamra.over_paid import bell_if_over
+from kamra.panel_language import kept_lang, speaking
 from kamra.privacy import _scrub_guest  # HR-76's scrubber, shared with every Error Log
 
 
@@ -649,7 +650,7 @@ def _contact_line(channel: str | None, items: list[str]) -> str:
 	"""The notes line that keeps an OTA contact the guest profile can't
 	hold (#468 follow-up)."""
 	return _("Contact from {0} could not be saved on the guest profile and is kept here: {1}"
-	         ).format(channel, ", ".join(items))
+	         , lang=kept_lang()).format(channel, ", ".join(items))
 
 
 def _kept_contact_line(notes: str | None) -> str | None:
@@ -1254,12 +1255,8 @@ def _in_desk_language(property: str, say) -> str:
 	"""What `say` returns, translated for the front desk: a worker has no user
 	and would write in English."""
 	from kamra.localization import desk_language
-	before = frappe.local.lang
-	frappe.local.lang = desk_language(property)
-	try:
+	with speaking(desk_language(property)):
 		return say()
-	finally:
-		frappe.local.lang = before
 
 
 def _tell_desk(doc, say, to_author: bool = False) -> None:
@@ -1508,7 +1505,7 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 			if e.get("total"):
 				doc.keep_own_nights(e["sold_in"], e["sold_out"], had_nights)
 	# who collects and from when (HR-380): recomputed, money kept
-	from kamra.channel_payments import PAID_TO_PLATFORM, PLATFORM, VIRTUAL_CARD, over_paid_here
+	from kamra.channel_payments import PAID_TO_PLATFORM, PLATFORM, VIRTUAL_CARD, nights_charged, over_paid_here
 	from kamra.channel_payments import apply_to as apply_collection
 	was_collector = doc.get("ota_collect")
 	apply_collection(doc, e)
@@ -1525,7 +1522,8 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 		doc.save(ignore_permissions=True)
 	finally:
 		frappe.flags.kamra_status_transition = old_transition
-	doc.db_set("ota_sent", json.dumps(e["sent"], sort_keys=True), update_modified=False)
+	doc.db_set("ota_sent", json.dumps({**e["sent"], **nights_charged(doc, e["sent"])}, sort_keys=True),
+	           update_modified=False)
 	if doc.guest != had_guest:
 		papers = drop_old_guest_scan(doc)[0] or papers
 		for folio in frappe.get_all("Folio", filters={
@@ -1579,7 +1577,7 @@ def printable_requests(res) -> str | None:
 	the money lines Airbnb sends in them. For the card the guest signs."""
 	rules_en = "Booked by {0} outside the stay rules: {1}"
 	rules = [re.escape(text).replace(r"\{0\}", ".*").replace(r"\{1\}", ".*") for text in (
-		rules_en, _("Booked by {0} outside the stay rules: {1}"),
+		rules_en, _("Booked by {0} outside the stay rules: {1}", lang=kept_lang()),
 		_in_desk_language(res.property, lambda: _("Booked by {0} outside the stay rules: {1}")))]
 	money = canonical_channel(res.get("channel")) == "Airbnb"
 	return "\n".join(

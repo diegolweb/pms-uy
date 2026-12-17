@@ -290,7 +290,9 @@ def replace_hold(name: str) -> None:
 	if doc.status not in ("Held", "Pending Payment") or flt(doc.advance_paid):
 		return
 	_release(doc, now_datetime())
-	doc.add_comment("Comment", frappe._("Released: the guest went back and made another booking instead of paying this one."))
+	from kamra.panel_language import kept_lang
+	doc.add_comment("Comment", frappe._(
+		"Released: the guest went back and made another booking instead of paying this one.", lang=kept_lang()))
 
 
 def _hold_waits(row, now) -> bool:
@@ -406,6 +408,8 @@ def _annul_links_of_lapsed(row, now) -> bool:
 		except LinkAlreadyPaid:
 			frappe.clear_last_message()
 			return False
+		except frappe.QueryDeadlockError:
+			raise  # the whole transaction is gone: the link is annulled there and still open here
 		except Exception:
 			frappe.clear_last_message()
 			if _gateway_annuls(row.property) and now < add_to_date(

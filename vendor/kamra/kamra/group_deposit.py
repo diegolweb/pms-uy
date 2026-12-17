@@ -22,6 +22,8 @@ from __future__ import annotations
 import frappe
 from frappe.utils import flt
 
+from kamra.panel_language import kept_language
+
 WAITING = ("Held", "Pending Payment")
 ARRIVED = ("Checked In", "Checked Out")
 
@@ -179,11 +181,11 @@ def _with_card(res, state: dict) -> dict:
 	"""`deposit_state` of a booking to come whose stay the platform's virtual card
 	pays, with `card_due`, what may be charged to that card now, and `guest_due`,
 	what is asked of the guest: the rest of `due`, the card charged or not."""
-	from kamra.channel_payments import VIRTUAL_CARD, card_due, card_due_today
+	from kamra.channel_payments import VIRTUAL_CARD, card_due_today, guest_part
 	if res.get("ota_collect") != VIRTUAL_CARD or not state["can_take"]:
 		return state
 	return {**state, "card_due": card_due_today(res),
-	        "guest_due": max(0.0, round(flt(state["due"]) - card_due(res.name), 2))}
+	        "guest_due": guest_part(res, state["due"])}
 
 
 def _of_the_group(res, state: dict) -> dict:
@@ -305,6 +307,7 @@ def _for_the_rooms(group_booking: str) -> tuple[float, float]:
 	return round(sum(flt(p.amount) for p in rows) - max(0.0, sum(flt(t) for t in other)), 2), short
 
 
+@kept_language()
 def _annul_links(rooms: list) -> None:
 	"""The rooms' own payment links, now that the group's bill pays them. What
 	cannot be annulled is told to the desk: the guest could pay twice."""

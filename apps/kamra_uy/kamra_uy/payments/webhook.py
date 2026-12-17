@@ -22,6 +22,7 @@ from kamra_uy.payments import payer, texts
 from kamra_uy.payments.mercadopago import GATEWAY, refund_settled
 from kamra_uy.pure.core_signature import verify
 from kamra_uy.pure.payments import amount_to_float, charged_fx, parse_core_event
+from kamra_uy.savepoint import deshaz_hasta
 
 EVENT_DOCTYPE = "UY Core Event"
 APPLIED, DUPLICATE, NEEDS_ATTENTION = "Applied", "Duplicate", "Needs attention"
@@ -299,7 +300,7 @@ def _mail_finance(doc, event: dict, action: str) -> None:
 		frappe.sendmail(recipients=recipients, subject=subject, message=message,
 		                reference_doctype=EVENT_DOCTYPE, reference_name=doc.name)
 	except Exception as e:
-		frappe.db.rollback(save_point=savepoint)
+		deshaz_hasta(savepoint)
 		frappe.log_error(title="kamra_uy cobros: correo a Finanzas sin enviar",  # sin traza: ni destinatarios ni locales
 		                 message=f"{type(e).__name__}: {e}", reference_doctype=EVENT_DOCTYPE, reference_name=doc.name)
 	else:

@@ -109,7 +109,7 @@ def bell_if_group_left(res, before: str) -> str | None:
 def _group_left(res) -> str | None:
 	from frappe import _
 
-	from kamra.group_money import _NOT_THE_GUESTS, LIVE
+	from kamra.group_money import _NOT_THE_GUESTS, LIVE, Position
 	from kamra.ledger import company_part_of
 	from kamra.localization import money_text
 	from kamra.notifications import in_desk_language, record
@@ -126,7 +126,11 @@ def _group_left(res) -> str | None:
 		# what a platform or a company paid is not given back here
 		back = min(-balance, sum(flt(x) for x in frappe.get_all("Folio Payment", filters={
 			"parenttype": "Folio", "parent": bill.name, "mode": ("not in", _NOT_THE_GUESTS)}, pluck="amount")))
-	collect, part, back = round(max(0.0, balance - part), 2), round(part, 2), round(back, 2)
+	# what is charged for a room that did not come is on its own bill, and the group pays it too
+	position = Position(group)
+	fees = position.unpaid_fees() if position.pays() else []
+	collect = round(max(0.0, balance - part) + sum(f.balance for f in fees), 2)
+	part, back = round(part, 2), round(back, 2)
 	if max(collect, part, back) < 0.01:
 		return None
 
@@ -142,8 +146,9 @@ def _group_left(res) -> str | None:
 
 	text = in_desk_language(res.property, say)
 	name = frappe.db.get_value("Group Booking", group, "group_name") or group
-	record(res.property, "front-desk", f"{name[:60]}: {text}", doctype="Folio", name=bill.name,
-	       route=f"/billing/{bill.name}", to_author=True)
+	opens = bill.name if balance else fees[0].name  # at 0, the fee is what is left to take
+	record(res.property, "front-desk", f"{name[:60]}: {text}", doctype="Folio", name=opens,
+	       route=f"/billing/{opens}", to_author=True)
 	return text
 
 

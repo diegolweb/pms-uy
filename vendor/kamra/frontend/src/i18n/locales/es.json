@@ -8083,6 +8083,7 @@
   "Uruguayan resident": "Residente uruguayo",
   "{amount} had already been collected in Kamra before this movement. Does the amount include it?": "Ya se cobraron {amount} en Kamra antes de este movimiento. ¿El monto los incluye?",
   "Yes, it is the total": "Sí, es el total",
+  "Only the {amount} from before": "Solo los {amount} de antes",
   "No, it is separate": "No, es aparte",
   "Date from": "Desde",
   "Date to": "Hasta",
@@ -8149,6 +8150,7 @@
   "Invoice {number}: {amount} still to credit.": "Factura {number}: quedan {amount} por acreditar.",
   "Amount to credit ({currency})": "Importe a acreditar ({currency})",
   "It cannot be more than what is left to credit.": "No puede pasar de lo que queda por acreditar.",
+  "Its bill could not be read. Reload the page.": "No se pudo leer su cuenta. Vuelva a cargar la página.",
   "Reason (goes on the credit note)": "Motivo (va en la nota de crédito)",
   "Issue credit note": "Emitir nota de crédito",
   "The hotel's cash movements, from reservations and by hand.": "Los movimientos de caja del hotel, de reservas y manuales.",
@@ -8164,5 +8166,11 @@
   "Includes {amount} for the rest of the group.": "Incluye {amount} del resto del grupo.",
   "This stay was charged a resident's VAT. With \"No\", the invoice goes out without that VAT.": "A esta estadía se le cobró el IVA de un residente. Con «No», la factura sale sin ese IVA.",
   "The movement is for {amount} and the booking total is {total}.": "El movimiento es de {amount} y el total de la reserva es de {total}.",
-  "This stay was charged no VAT (foreign document with its photo). With \"Yes\", the invoice goes out with VAT.": "A esta estadía no se le cobró IVA (documento extranjero con su foto). Con «Sí», la factura sale con IVA."
+  "This stay was charged no VAT (foreign document with its photo). With \"Yes\", the invoice goes out with VAT.": "A esta estadía no se le cobró IVA (documento extranjero con su foto). Con «Sí», la factura sale con IVA.",
+  "Add a payment line.": "Agregue una línea de pago.",
+  "Choose a payment mode on every line.": "Elija un medio de pago en cada línea.",
+  "Every line needs an amount above zero.": "Cada línea necesita un importe mayor que cero.",
+  "Enter a reference on every non-cash line.": "Escriba una referencia en cada línea que no sea en efectivo.",
+  "The lines do not cover the balance yet.": "Las líneas todavía no cubren el saldo.",
+  "The lines add up to more than the balance.": "Las líneas suman más que el saldo."
 }

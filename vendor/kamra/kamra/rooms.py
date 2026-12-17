@@ -217,14 +217,15 @@ def room_detail(room: str):
 		stay["check_out_date"] = str(stay.check_out_date)
 		stay["departing_today"] = getdate(stay.check_out_date) <= today
 		# the platform's virtual card pays the stay: a payment taken here may be charged to that card
-		from kamra.channel_payments import card_due
+		from kamra.channel_payments import card_due, over_on_card
 		channel, collect = stay.pop("channel"), stay.pop("ota_collect")
 		stay["virtual_card"] = (channel or "OTA") if collect == "Virtual card" and card_due(stay.name) else None
 		m = _stay_balances([stay.name]).get(stay.name) or {} if can["money"] else {}
 		if can["money"] and not m.get("unknown"):  # a bill not worked out now: no figures
 			stay["total"] = m.get("total", 0.0)
 			stay["paid"] = m.get("paid", 0.0)
-			stay["balance_due"] = max(0.0, m.get("due", 0.0))
+			# what is over on that card is the card's, and pays nothing of what the guest owes
+			stay["balance_due"] = max(0.0, over_on_card({**stay, "ota_collect": collect}, m or {"due": 0.0})[1])
 			stay["group_owes"] = m.get("group_owes", 0.0)
 			stay["covered"], stay["covered_by"] = m.get("covered", 0.0), m.get("covered_by")
 	if nxt:
@@ -543,7 +544,7 @@ def room_insights(property: str, days: int = 30, refresh: int = 0,
 		to_date = to_date or str(add_days(today, -1))
 		days = date_diff(to_date, from_date) + 1
 		if not 1 <= days <= max(INSIGHT_WINDOWS):
-			frappe.throw(f"Pick a range of 1 to {max(INSIGHT_WINDOWS)} days.")
+			frappe.throw(_("Pick a range of 1 to {0} days.").format(max(INSIGHT_WINDOWS)))
 		today = str(add_days(to_date, 1))
 	key = f"kamra_room_insights:{property}:{days}:{today}:{int(money)}"
 	cached = None if cint(refresh) else frappe.cache().get_value(key)

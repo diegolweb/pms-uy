@@ -35,6 +35,7 @@ import frappe
 from frappe import _
 
 from kamra.authz import require_perm
+from kamra.panel_language import kept_lang, kept_language
 
 # latest with a published changelog on 2026-12-01; v19.0 expired 2026-05-21
 GRAPH_VERSION = "v26.0"
@@ -533,11 +534,12 @@ def send_room_charge_alert(folio: str, reservation: str, amount: float,
 	if not (conn and conn.get("tpl_room_charge")):
 		return {"sent": False, "reason": "no_template_configured"}
 	from kamra.localization import money_text
-	return send_template(
-		f.property, phone, conn.tpl_room_charge,
-		[res.guest_name or "Guest", money_text(f.property, amount, short=True),
-		 (description or "")[:120], money_text(f.property, f.balance, short=True)],
-		guest=guest, reservation=reservation)
+	with kept_language():
+		return send_template(
+			f.property, phone, conn.tpl_room_charge,
+			[res.guest_name or "Guest", money_text(f.property, amount, short=True),
+			 (description or "")[:120], money_text(f.property, f.balance, short=True)],
+			guest=guest, reservation=reservation)
 
 
 @frappe.whitelist()
@@ -961,7 +963,7 @@ def _account_update(waba_id: str | None, value: dict) -> None:
 	from kamra import notifications
 	property = frappe.db.get_value("Channel Provider Connection", conn_name, "property")
 	notifications.record(property, "front-desk",
-	                     _("WhatsApp disconnected from Kamra: {0}").format(reason),
+	                     _("WhatsApp disconnected from Kamra: {0}", lang=kept_lang()).format(reason),
 	                     doctype="Channel Provider Connection", name=conn_name)
 
 

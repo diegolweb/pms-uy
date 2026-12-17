@@ -348,29 +348,29 @@ export default function CheckOutDialog(props: {
       if (c.reservation.status !== "Checked In") setCheckedOut(true)
       return c
     } catch (e) {
+      // what it asked before is not what it asks now: no figure to collect or give back until it is read
+      setCtx(null)
       setLoadError(serverError(e))
       return null
     }
   }, [props.reservation])
 
   // the country pack settles first what it collected outside Kamra (Uruguay:
-  // Caja Mayor), so the bill below already shows it; a failure is shown and
-  // the check-out goes on as always
-  const settleOutside = useCallback(async () => {
-    if (!(locale() as Locale & { caja_settles?: boolean }).caja_settles) return
+  // Caja Mayor), so the bill below already shows it; if it could not, the bill
+  // would ask for what is already paid: it is not shown, and the desk tries again
+  const open = useCallback(async () => {
     try {
-      await call("kamra_uy.caja.saldo.settle_for_checkout", { reservation: props.reservation })
+      if ((locale() as Locale & { caja_settles?: boolean }).caja_settles)
+        await call("kamra_uy.caja.saldo.settle_for_checkout", { reservation: props.reservation })
     } catch (e) {
-      setError(serverError(e))
+      setCtx(null)
+      setLoadError(serverError(e))
+      return null
     }
-  }, [props.reservation])
+    return load()
+  }, [load, props.reservation])
 
-  useEffect(() => {
-    void (async () => {
-      await settleOutside()
-      await load()
-    })()
-  }, [load, settleOutside])
+  useEffect(() => { void open() }, [open])
 
   // sensible defaults once the context arrives
   useEffect(() => {
@@ -526,7 +526,7 @@ export default function CheckOutDialog(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkedOut])
 
-  async function run(fn: () => Promise<unknown>, money = true) {
+  async function run(fn: () => Promise<unknown>, money = true, read: () => Promise<unknown> = load) {
     setBusy(true)
     setError(null)
     try {
@@ -535,7 +535,7 @@ export default function CheckOutDialog(props: {
     } catch (e) {
       setError(serverError(e))
     } finally {
-      await load()
+      await read()
       setBusy(false)
     }
   }
@@ -609,8 +609,7 @@ export default function CheckOutDialog(props: {
         reservation: props.reservation, reason: earlyReason.trim(),
         fee: earlyFee && earlyFee !== early.policy ? earlyFee : undefined,
       })
-      await settleOutside()  // the charge for the nights not stayed may be paid there too
-    }, false)
+    }, false, open)  // the charge for the nights not stayed may be paid outside too
   }
 
   function addLateFee() {
@@ -821,7 +820,12 @@ export default function CheckOutDialog(props: {
           {t("Loading bill…")}
         </p>
       )}
-      {loadError && !ctx && <p role="alert" className="text-sm text-rose-700">{loadError}</p>}
+      {loadError && !ctx && (
+        <div className="space-y-3">
+          <p role="alert" className="text-sm text-rose-700">{loadError}</p>
+          <Button variant="outline" onClick={() => { setLoadError(null); setError(null); void open() }}>{t("Try again")}</Button>
+        </div>
+      )}
       {ctx && r && (
         <div className="space-y-4">
           <StepFlowHeader

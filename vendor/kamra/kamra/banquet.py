@@ -45,6 +45,7 @@ from frappe.utils import (
 
 from kamra.authz import require_perm
 from kamra.localization import money_text
+from kamra.panel_language import kept_lang
 from kamra.settings import get_setting
 
 # who sells and runs functions
@@ -290,7 +291,7 @@ def create_enquiry(property: str, venue: str, event_date: str,
 			              and not v.base_price)
 			doc.append("items", {
 				"item_type": "Venue Rental",
-				"item_name": _("{0} rental").format(v.venue_name or venue),
+				"item_name": _("{0} rental", lang=kept_lang()).format(v.venue_name or venue),
 				"uom": "Hour" if hourly else "Lot",
 				"qty": 0,  # the controller fills hours / 1
 				"list_rate": float(v.hourly_rate if hourly else v.base_price),
@@ -679,7 +680,7 @@ def negotiate(function: str, rows=None, discount_amount=None,
 	doc.save(ignore_permissions=True)
 	after = float(doc.grand_total or 0)
 	_snapshot(doc, note or (", ".join(changes) if changes
-	                        else _("Reviewed, no change")))
+	                        else _("Reviewed, no change", lang=kept_lang())))
 	from kamra.savings import log_action
 	log_action("banquet_negotiate", "Venue Booking", doc.name, doc.property,
 	           rationale=f"{doc.customer_name}: {before:,.0f} → {after:,.0f}"
@@ -782,11 +783,11 @@ def default_payment_terms(function: str, advance_percent: float | None = None,
 	if adv + mid > 100:
 		frappe.throw(_("The advance and interim add up to more than the bill."))
 	terms = [
-		{"milestone": _("Booking advance"), "percent": adv,
+		{"milestone": _("Booking advance", lang=kept_lang()), "percent": adv,
 		 "due_date": nowdate()},
-		{"milestone": _("Before the function"), "percent": mid,
+		{"milestone": _("Before the function", lang=kept_lang()), "percent": mid,
 		 "due_date": add_days(doc.event_date, -interim_days_before)},
-		{"milestone": _("On completion"), "percent": round(100 - adv - mid, 2),
+		{"milestone": _("On completion", lang=kept_lang()), "percent": round(100 - adv - mid, 2),
 		 "due_date": doc.end_date or doc.event_date},
 	]
 	return set_payment_terms(function, [t for t in terms if t["percent"] > 0])
@@ -856,7 +857,7 @@ def assign_green_room(function: str, room: str | None = None,
 		room_no = frappe.db.get_value("Room", room, "room_number") or room
 		doc.append("items", {
 			"item_type": "Accommodation",
-			"item_name": _("Green room ({0})").format(room_no),
+			"item_name": _("Green room ({0})", lang=kept_lang()).format(room_no),
 			"qty": 1, "uom": "Day",
 			"list_rate": float(rate or 0), "rate": float(rate or 0),
 			"chargeable": 0 if int(complimentary or 0) else 1,
@@ -1264,9 +1265,9 @@ def banquet_document(function: str, kind: str = "quote"):
 
 	header = {
 		"kind": kind,
-		"title": {"quote": _("Quotation"), "contract": _("Function Contract"),
-		          "beo": _("Banquet Event Order"), "pack_list": _("Pack List"),
-		          "invoice": _(loc.invoice_title(pack))}[kind],
+		"title": {"quote": _("Quotation", lang=kept_lang()), "contract": _("Function Contract", lang=kept_lang()),
+		          "beo": _("Banquet Event Order", lang=kept_lang()), "pack_list": _("Pack List", lang=kept_lang()),
+		          "invoice": _(loc.invoice_title(pack), lang=kept_lang())}[kind],
 		"number": number,
 		"is_final": bool(number != doc.name),
 		"function": doc.name,
@@ -1363,8 +1364,8 @@ def banquet_document(function: str, kind: str = "quote"):
 	if kind == "contract":
 		body["signatures"] = [
 			{"for": prop.get("property_name") or doc.property,
-			 "role": _("Authorised signatory")},
-			{"for": customer["name"], "role": _("Client")},
+			 "role": _("Authorised signatory", lang=kept_lang())},
+			{"for": customer["name"], "role": _("Client", lang=kept_lang())},
 		]
 		body["signed_on"] = str(doc.contract_signed_on) \
 			if doc.contract_signed_on else None
@@ -1432,7 +1433,7 @@ def _menu_detail(doc):
 		picks = chosen.get(m.name)
 		if picks:
 			courses = [{
-				"course": course or _("Chosen"),
+				"course": course or _("Chosen", lang=kept_lang()),
 				"dishes": ", ".join(x.dish_name for x in rows),
 				"choice_of": 0, "is_live_counter": False,
 				"kitchen": rows[0].kitchen,
@@ -1495,7 +1496,7 @@ def generate_quote(function: str, valid_days: int = 15,
 	doc.quote_sent_on = nowdate()
 	doc.quote_valid_till = add_days(nowdate(), int(valid_days or 15))
 	doc.save(ignore_permissions=True)
-	_snapshot(doc, note or _("Quote v{0} issued").format(doc.quote_version))
+	_snapshot(doc, note or _("Quote v{0} issued", lang=kept_lang()).format(doc.quote_version))
 	from kamra.savings import log_action
 	log_action("banquet_quote", "Venue Booking", doc.name, doc.property,
 	           minutes_saved=20,
@@ -1692,7 +1693,7 @@ def close_out(function: str, damage_amount: float = 0,
 			doc.append("receipts", {
 				"receipt_date": get_business_date(doc.property), "kind": "Refund",
 				"mode": refund_mode, "amount": refund,
-				"reference": _("Deposit returned")
+				"reference": _("Deposit returned", lang=kept_lang())
 				             + (f" (less {damage:,.0f} damages)" if damage else ""),
 				"received_by": frappe.session.user,
 			})
@@ -1704,7 +1705,7 @@ def close_out(function: str, damage_amount: float = 0,
 	if damage:
 		# the hotel keeps the damage money: it's revenue, not a deposit
 		doc.append("items", {
-			"item_type": "Other", "item_name": _("Damage recovery"),
+			"item_type": "Other", "item_name": _("Damage recovery", lang=kept_lang()),
 			"description": doc.damage_note, "qty": 1, "uom": "Lot",
 			"rate": damage, "list_rate": damage, "chargeable": 1,
 			"notes": "damage-recovery",
@@ -1776,7 +1777,7 @@ def reopen_function(function: str, reason: str):
 		             .format(doc.folio))
 	reason = reason.strip()[:500]
 	doc.status = "Confirmed"
-	note = _("Reopened by {0}: {1}").format(frappe.session.user, reason)
+	note = _("Reopened by {0}: {1}", lang=kept_lang()).format(frappe.session.user, reason)
 	doc.internal_notes = ((doc.internal_notes + "\n")
 	                      if doc.internal_notes else "") + note
 	doc.save(ignore_permissions=True)
@@ -1809,7 +1810,7 @@ def receipt_document(function: str, receipt: str):
 	prop_doc = frappe.get_cached_doc("Property", doc.property)
 	return {
 		"header": {
-			"kind": "receipt", "title": _("Receipt"),
+			"kind": "receipt", "title": _("Receipt", lang=kept_lang()),
 			"reference": f"{doc.name}/{row.idx}",
 			"receipt_no": row.name,
 			"date": str(row.receipt_date),
@@ -1854,7 +1855,7 @@ def menu_card(function: str):
 		["property_name", "legal_name", "address_line", "city", "phone",
 		 "logo_url"], as_dict=True) or {}
 	return {
-		"header": {"kind": "menu_card", "title": _("Selected Menu"),
+		"header": {"kind": "menu_card", "title": _("Selected Menu", lang=kept_lang()),
 		           "reference": doc.name,
 		           "printed_on": str(now_datetime())},
 		"property": prop,
@@ -1879,9 +1880,9 @@ def menu_card(function: str):
 		],
 		"notes": doc.beo_notes,
 		"signatures": [
-			{"for": doc.customer_name, "role": _("Customer")},
+			{"for": doc.customer_name, "role": _("Customer", lang=kept_lang())},
 			{"for": prop.get("property_name") or doc.property,
-			 "role": _("Banquet manager")},
+			 "role": _("Banquet manager", lang=kept_lang())},
 		],
 	}
 
@@ -2348,7 +2349,7 @@ def _sync_supplement(doc, menu: str, per_pax: float):
 	menu_name = frappe.db.get_value("Banquet Menu", menu, "menu_name") or menu
 	doc.append("items", {
 		"item_type": "Menu", "banquet_menu": menu,
-		"item_name": _("{0} - upgrades").format(menu_name),
+		"item_name": _("{0} - upgrades", lang=kept_lang()).format(menu_name),
 		"qty": 0, "uom": "Pax", "list_rate": per_pax, "rate": per_pax,
 		"chargeable": 1, "notes": tag,
 	})
@@ -2517,7 +2518,7 @@ def issue_indent(function: str, outlet: str, rows=None):
 		after = _apply_move(
 			doc.property, outlet, ingredient, -qty, "Consumed",
 			ref_dt="Venue Booking", ref_dn=doc.name,
-			note=_("Banquet indent for {0}").format(doc.customer_name))
+			note=_("Banquet indent for {0}", lang=kept_lang()).format(doc.customer_name))
 		moved.append({"ingredient": ingredient, "qty": qty,
 		              "balance_after": after})
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional

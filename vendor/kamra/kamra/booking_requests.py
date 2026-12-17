@@ -20,6 +20,7 @@ from frappe import _
 from frappe.utils import getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
+from kamra.panel_language import kept_language
 
 # an existing cancellation reason, so reports and the cancellation letter
 # need nothing new; the note carries "Request declined: <why>"
@@ -260,6 +261,7 @@ def _already_written(res, email: str) -> bool:
 		"Email Queue Recipient", {"parent": ("in", mails), "recipient": email}))
 
 
+@kept_language()
 def _notify_guest(res, *, accepted: bool, reason: str | None = None) -> list[str]:
 	"""Tell the guest by the paths the property has configured. Returns the
 	channels used. OTA guests are the OTA's to message - skipped. One email:

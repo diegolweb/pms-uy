@@ -6,7 +6,7 @@
 // (see kamra/www/kamra.py). Frappe enforces it on POSTs from a logged-in
 // session; guests and the dev server (ignore_csrf) don't need it.
 import { htmlToText } from "./utils"
-import { t as translate } from "./i18n"
+import { serverLang, t as translate } from "./i18n"
 import type { NightPrice } from "./nightPrices"
 import * as offline from "./offline"
 import { noteHotelDay } from "./stay"
@@ -15,6 +15,10 @@ function csrfToken(): string | undefined {
   const t = (window as unknown as { csrf_token?: string }).csrf_token
   return t && t !== "None" ? t : undefined
 }
+
+/** The language the panel is shown in: the server answers in it, not in the
+ *  account's (kamra/panel_language.py). */
+const languageHeader = () => ({ "X-Kamra-Language": serverLang() })
 
 /** Fetch the session's current CSRF token into window.csrf_token. Signing in
  *  or out in another tab rotates it, and every POST from this tab is then
@@ -56,6 +60,7 @@ async function doFetch(path: string, init?: RequestInit, retried = false): Promi
       ...init,
       headers: {
         "Content-Type": "application/json",
+        ...languageHeader(),
         ...(token ? { "X-Frappe-CSRF-Token": token } : {}),
         ...(init?.headers as Record<string, string> | undefined),
       },
@@ -260,6 +265,7 @@ export async function postRaw(url: string, body: FormData | object): Promise<Res
       method: "POST",
       headers: {
         ...(form ? {} : { "Content-Type": "application/json" }),
+        ...languageHeader(),
         ...(token ? { "X-Frappe-CSRF-Token": token } : {}),
       },
       body: form ? body : JSON.stringify(body),
@@ -412,7 +418,7 @@ export async function callGuest<T = unknown>(
     // no auto-retry here: guest calls include book/pay, which must not repeat
     res = await fetch(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...languageHeader() },
       body: JSON.stringify(params),
       credentials: "omit",
     })
@@ -2353,7 +2359,7 @@ export interface PlatformCollection {
   card_holds?: number
 }
 
-export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming"
+export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming" | "unknown"
 
 export interface PlatformCollectionRow {
   name: string
@@ -2366,8 +2372,8 @@ export interface PlatformCollectionRow {
   nights: number
   charge_from: string | null
   free_cancel_until: string | null
-  /** the refund in a "refund" row, what is due in the others */
-  amount: number
+  /** the refund in a "refund" row, what is due in the others; null in an "unknown" one: its bill could not be read */
+  amount: number | null
   folio: string | null
   state: PlatformCollectionState
 }

@@ -5,6 +5,8 @@ is priced night by night and booked; with one, longer stays are refused.
 Runs with `bench run-tests --module kamra.tests.test_long_online_stay`.
 """
 
+from unittest.mock import patch
+
 import frappe
 
 from kamra import public_api
@@ -59,3 +61,35 @@ class TestLongOnlineStay(AuditTestCase):
 			with self.assertRaisesRegex(frappe.ValidationError, "longer than 30 nights"):
 				call()
 		self.assertTrue(public_api.search_stay(PROP, d(50), d(80), 2, 0)[0]["available"])
+
+	def refused_without_a_turn(self, why: str, **asked):
+		"""The booking is refused before it waits for the property's row or asks about another one."""
+		stay = dict(property=PROP, room_type="", check_in_date=d(5), check_out_date=d(8),
+		            guest_name="UT Long Guest", phone=PHONE, adults=2)
+		with patch("kamra.kamra.doctype.reservation.reservation.lock_property_for_inventory") as turn, \
+				patch.object(public_api, "_ask_about_the_hold", return_value=(None, False)) as hold, \
+				self.assertRaisesRegex(frappe.ValidationError, why):
+			public_api.book(**{**stay, **asked})
+		turn.assert_not_called()
+		hold.assert_not_called()
+
+	def test_a_stay_out_of_all_proportion_is_refused_before_any_work(self):
+		"""Without a cap of the property, a booking to the year 9999 held the property's row for minutes."""
+		frappe.local.lang = "en"
+		make_property(PROP, booking_engine_enabled=1, maximum_nights=0)
+		self.refused_without_a_turn("longer than 400 nights", check_out_date=d(5 + 401))
+		self.refused_without_a_turn("longer than 400 nights", check_out_date="9999-12-31")
+		with self.assertRaisesRegex(frappe.ValidationError, "longer than 400 nights"):
+			public_api.search_stay(PROP, d(5), d(5 + 401), 2, 0)
+		self.assertEqual(public_api.search_stay(PROP, d(5), d(5 + 400), 2, 0), [])  # 400 is fine: no rooms here
+		frappe.db.set_value("Property", PROP, "maximum_nights", 30)
+		frappe.clear_document_cache("Property", PROP)
+		self.refused_without_a_turn("longer than 30 nights", check_out_date="9999-12-31")
+
+	def test_thousands_of_ages_or_extras_are_refused_before_any_work(self):
+		frappe.local.lang = "en"
+		make_property(PROP, booking_engine_enabled=1, maximum_nights=0)
+		for ages in ([0] * 51, "[" + "0," * 50 + "0]", "0," * 50 + "0"):
+			self.refused_without_a_turn("number of people", child_ages=ages)
+		self.assertEqual(len(public_api._child_ages([0] * 50)), 50)
+		self.refused_without_a_turn("not valid", addons=[{"experience": "x"}] * 51)

@@ -11,6 +11,7 @@ from frappe.utils import now_datetime
 
 from kamra.authz import require_perm, require_roles
 from kamra.over_paid import bell_if_over
+from kamra.panel_language import kept_lang, kept_language
 
 RECORD = "Payment Link Record"
 # a stay change's link (kamra.assistant_changes) is only the difference of
@@ -53,14 +54,14 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 
 	folio = frappe.get_doc("Folio", folio_name)
 	if folio.status == "Closed":
-		frappe.throw("Folio is closed.")
+		frappe.throw(frappe._("Folio is closed."))
 	amount = float(amount) if amount else (
 		most_a_link_may_charge(folio) if in_house_bill(folio) else float(folio.balance or 0))
 	if not amount or amount <= 0:
-		frappe.throw("Nothing due on this folio.")
+		frappe.throw(frappe._("Nothing due on this folio."))
 	pack = loc.pack_for(folio.property)
 	if not loc.payment_gateways(pack):
-		frappe.throw("Online payment links are not available for this property's country.")
+		frappe.throw(frappe._("Online payment links are not available for this property's country."))
 	settings = _settings(folio.property)
 	guest = frappe.get_doc("Guest", folio.guest)
 	currency = frappe.get_cached_value("Property", folio.property,
@@ -102,18 +103,33 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 			notes={"folio": folio.name, "property": folio.property},
 		)
 
-	folio.db_set("payment_link_id", link_id, update_modified=False)
-	folio.db_set("payment_link_url", url, update_modified=False)
-	folio.db_set("payment_link_amount", amount, update_modified=False)
-	_record_open(folio, link_id, url, amount, currency, purpose, expires_at, sent_at)
-
 	from kamra.savings import log_action
-	log_action("send_payment_link", "Folio", folio.name, folio.property,
-	           minutes_saved=4,
-	           rationale=f"{purpose} link {currency} {amount:,.0f} for {guest.full_name}",
-	           channel="API")
+	try:
+		folio.db_set("payment_link_id", link_id, update_modified=False)
+		folio.db_set("payment_link_url", url, update_modified=False)
+		folio.db_set("payment_link_amount", amount, update_modified=False)
+		_record_open(folio, link_id, url, amount, currency, purpose, expires_at, sent_at)
+		log_action("send_payment_link", "Folio", folio.name, folio.property,
+		           minutes_saved=4,
+		           rationale=f"{purpose} link {currency} {amount:,.0f} for {guest.full_name}",
+		           channel="API")
+	except frappe.QueryDeadlockError:
+		# the database dropped the whole transaction: no record of the link is left and nobody has seen it
+		if not settings.test_mode:
+			_cancel_unseen_link(pack, settings, link_id)
+		raise
 	return {"url": url, "link_id": link_id, "amount": amount,
 	        "currency": currency, "test_mode": bool(settings.test_mode)}
+
+
+def _cancel_unseen_link(pack, settings, link_id: str) -> None:
+	"""Ask the gateway to stop charging a link nobody was given. One that cannot
+	or does not answer keeps it until it expires."""
+	from kamra import localization as loc
+	try:
+		loc.cancel_gateway_link(pack, settings, link_id)
+	except Exception:
+		frappe.clear_last_message()
 
 
 def in_house_bill(folio) -> bool:
@@ -422,7 +438,7 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 	from frappe.utils import flt
 
 	from kamra.api import _DEPOSIT_STATUSES, _deposit_state, _open_stay_links, stay_account
-	from kamra.channel_payments import VIRTUAL_CARD, card_due
+	from kamra.channel_payments import guest_part
 	from kamra.localization import money_text
 	out = {"annulled": [], "notice": None}
 	if not (platform_collects or company_pays) and abs(flt(res.amount_after_tax) - flt(was_total)) < 0.005:
@@ -435,12 +451,9 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 		return money_text(res.property, amount)
 
 	account = stay_account(res.name)
-	due = account and account["due"]
-	card = card_due(res.name) if due is not None and res.get("ota_collect") == VIRTUAL_CARD else 0.0
-	if card:
-		due = max(0.0, round(due - card, 2))
+	due = guest_part(res, account["due"]) if account else None
 	# the last room of a group owes the group's part too: a link for its own bill stands
-	right = [] if due is None else [due, *([round(account["own"] - card, 2)] if account.get("own") else [])]
+	right = [] if due is None else [due, *([guest_part(res, account["own"])] if account.get("own") else [])]
 	if res.status in _DEPOSIT_STATUSES:
 		deposit = flt(_deposit_state(res)["due"])
 		if deposit > 0 and (due is None or deposit <= due):
@@ -459,8 +472,8 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 			                "payment to show on the booking and look at it again.").format(shown(link["amount"]))
 			if refuse:
 				frappe.throw(text, exc=LinkAlreadyPaid)
-			lines.append(frappe._("The link of {0} was already paid with the amount before this "
-			                      "change.").format(shown(link["amount"])))
+			lines.append(lambda a=link["amount"]: frappe._(
+				"The link of {0} was already paid with the amount before this change.").format(shown(a)))
 			continue
 		except frappe.QueryDeadlockError:
 			raise  # the whole transaction is gone, the change of the total included
@@ -468,24 +481,27 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 			if refuse:
 				raise
 			frappe.clear_last_message()
-			lines.append(frappe._("The payment link of {0} could not be annulled: annul it on the "
-			                      "booking.").format(shown(link["amount"])))
+			lines.append(lambda a=link["amount"]: frappe._(
+				"The payment link of {0} could not be annulled: annul it on the booking.").format(shown(a)))
 			continue
 		out["annulled"].append(link["amount"])
-		lines.append(frappe._("Payment link of {0} annulled.").format(shown(link["amount"])))
+		lines.append(lambda a=link["amount"]: frappe._("Payment link of {0} annulled.").format(shown(a)))
 	if not lines:
 		return out
 	if out["annulled"] and platform_collects:
 		if due is not None:
-			lines.append(frappe._("{0} already collects this booking. The hotel only takes the extras and the tax: "
-			                      "{1} is left to take.").format(res.get("channel") or frappe._("The OTA"), shown(due)))
+			lines.append(lambda: frappe._(
+				"{0} already collects this booking. The hotel only takes the extras and the tax: "
+				"{1} is left to take.").format(res.get("channel") or frappe._("The OTA"), shown(due)))
 	elif out["annulled"] and due:
-		lines.append(frappe._("The booking changed and {0} is left to pay: send a new link.").format(shown(due)))
-	out["notice"] = " ".join(lines)
-	res.add_comment("Comment", out["notice"])
+		lines.append(lambda: frappe._("The booking changed and {0} is left to pay: send a new link.").format(shown(due)))
+	out["notice"] = " ".join(line() for line in lines)  # read now, in the panel's language
+	with kept_language():
+		kept = " ".join(line() for line in lines)
+	res.add_comment("Comment", kept)
 	if not refuse:
 		from kamra.notifications import record
-		record(res.property, "front-desk", f"{res.name}: {out['notice']}", doctype="Reservation",
+		record(res.property, "front-desk", f"{res.name}: {kept}", doctype="Reservation",
 		       name=res.name, route=f"/reservations?open={res.name}")
 	return out
 
@@ -520,27 +536,29 @@ def annul_links_of_cancelled(res, refuse_paid: bool = True) -> None:
 		links = [(known[0].link_id, known[0].amount)]
 	lines, alarm, give_back = [], False, False
 	for link_id, amount in links:
-		shown = money_text(res.property, amount)
+		with kept_language():
+			shown = money_text(res.property, amount)
 		try:
 			annul_link(link_id, keep_hold=True)
-			lines.append(frappe._("Payment link of {0} annulled.").format(shown))
+			lines.append(frappe._("Payment link of {0} annulled.", lang=kept_lang()).format(shown))
 		except LinkAlreadyPaid:
 			frappe.clear_last_message()  # the gateway's words: the desk reads its own
 			if refuse_paid:
 				frappe.throw(frappe._("The link of {0} was already paid: the booking was not cancelled. Wait for "
-				                      "the payment to show on it and cancel it then.").format(shown),
+				                      "the payment to show on it and cancel it then.").format(
+				                          money_text(res.property, amount)),
 				             exc=LinkAlreadyPaid)
 			alarm = True
 			give_back = True
 			lines.append(frappe._("The link of {0} was already paid: give the payment back once it shows on "
-			                      "the booking.").format(shown))
+			                      "the booking.", lang=kept_lang()).format(shown))
 		except frappe.QueryDeadlockError:
 			raise  # the whole transaction is gone, the cancellation included
 		except Exception:
 			frappe.clear_last_message()
 			alarm = True
 			lines.append(frappe._("The payment link of {0} could not be annulled: annul it on the "
-			                      "booking.").format(shown))
+			                      "booking.", lang=kept_lang()).format(shown))
 	if not lines:
 		return
 	text = " ".join(lines)
@@ -594,25 +612,51 @@ def close_links_paid_another_way(folio: str, since: str) -> list[str]:
 	return _annul_and_tell(folio, rows)
 
 
-def _annul_and_tell(folio: str, rows: list, outdated: bool = False) -> list[str]:
+def charge_voided(folio: str) -> None:
+	"""A charge was taken off a bill: a link sent for it may ask for more than what
+	is left. Only queues close_links_over, and only when there is a link."""
+	if frappe.db.exists(RECORD, {"folio": folio, "state": "Open", "purpose": ("!=", STAY_CHANGE)}):
+		frappe.enqueue("kamra.payments.close_links_over", queue="short", enqueue_after_commit=True, folio=folio)
+
+
+def close_links_over(folio: str) -> list[str]:
+	"""Annul the links of a guest bill that ask for more than what is left for the
+	guest to pay now (channel_payments.guest_part); any other stands."""
+	from kamra.channel_payments import guest_part
+
+	doc = frappe.get_doc("Folio", folio)
+	left = most_a_link_may_charge(doc) if doc.reservation and doc.folio_type == "Guest" else None
+	if left is None:
+		return []
+	left = guest_part(frappe.get_doc("Reservation", doc.reservation), left)
+	rows = [r for r in frappe.get_all(RECORD, filters={
+		"folio": folio, "state": "Open", "purpose": ("!=", STAY_CHANGE)},
+		fields=["link_id", "amount"], order_by="creation asc") if float(r.amount) > left + 0.005]
+	return _annul_and_tell(folio, rows, outdated=True, keep_hold=False) if rows else []
+
+
+@kept_language()
+def _annul_and_tell(folio: str, rows: list, outdated: bool = False, keep_hold: bool = True) -> list[str]:
 	"""Annul these links of a guest bill and tell it on its booking."""
 	from kamra.localization import money_text
 	from kamra.notifications import record
 
 	doc = frappe.get_doc("Folio", folio)
 	annulled, lines, alarm, give_back = [], [], False, False
+	came = 0.0  # what was paid on the links before this one, not on the bill yet
 	for row in rows:
 		shown = money_text(doc.property, row.amount)
 		try:
-			annul_link(row.link_id, keep_hold=True, outdated=outdated)
+			annul_link(row.link_id, keep_hold=keep_hold, outdated=outdated)
 			annulled.append(row.link_id)
 			lines.append(frappe._("Payment link of {0} annulled.").format(shown))
 		except LinkAlreadyPaid:
 			frappe.clear_last_message()  # the gateway's words: the desk reads its own
 			alarm = True
-			give_back = True
-			lines.append(frappe._("The link of {0} was already paid: give the payment back once it shows on "
-			                      "the booking.").format(shown))
+			over = _over_once_it_comes(doc, row.amount, came)
+			came += float(row.amount)
+			give_back = give_back or over > 0
+			lines.append(_already_paid(doc.property, row.amount, over))
 		except Exception:
 			frappe.clear_last_message()
 			alarm = True
@@ -627,6 +671,36 @@ def _annul_and_tell(folio: str, rows: list, outdated: bool = False) -> list[str]
 	from kamra.realtime import notify
 	notify(doc, "on_update")
 	return annulled
+
+
+def _over_once_it_comes(folio, amount: float, came: float = 0.0) -> float:
+	"""How much of a link paid as it was being annulled is over once its payment is on
+	the bill: beyond what is left for the guest to pay (channel_payments.guest_part),
+	which is not the part of the platform's virtual card. `came`: other payments still
+	on their way there. All of it when what is left cannot be told."""
+	from kamra.channel_payments import guest_part
+
+	left = most_a_link_may_charge(folio)
+	if left is None:
+		return round(float(amount), 2)
+	if folio.reservation and folio.folio_type == "Guest":
+		left = guest_part(frappe.get_doc("Reservation", folio.reservation), left)
+	over = round(float(amount) - max(0.0, left - came), 2)
+	return over if over > 0.005 else 0.0
+
+
+def _already_paid(property: str, amount: float, over: float) -> str:
+	"""What the desk reads of a link that was paid before it could be annulled."""
+	from kamra.localization import money_text
+
+	shown = money_text(property, amount)
+	if over >= round(float(amount), 2):
+		return frappe._("The link of {0} was already paid: give the payment back once it shows on "
+		                "the booking.").format(shown)
+	if over:
+		return frappe._("The link of {0} was already paid: give {1} back once the payment shows on "
+		                "the booking.").format(shown, money_text(property, over))
+	return frappe._("The link of {0} was already paid: wait for the payment to show on the booking.").format(shown)
 
 
 def _group_links(group: str) -> list:
@@ -672,8 +746,13 @@ def folio_account(folio) -> dict | None:
 			return stay_account(folio.reservation)
 	elif not folio.get("charges"):
 		return None
-	return {"total": round(flt(folio.grand_total), 2), "paid": round(flt(folio.payments_total), 2),
-	        "due": max(0.0, flt(folio.balance))}
+	over, due = 0.0, flt(folio.balance)
+	if folio.reservation and folio.folio_type == "Guest":
+		from kamra.channel_payments import over_on_card
+		over, due = over_on_card(frappe.db.get_value("Reservation", folio.reservation, [
+			"name", "status", "ota_collect"], as_dict=True), {"due": due})
+	return {"total": round(flt(folio.grand_total), 2), "paid": round(flt(folio.payments_total) - over, 2),
+	        "due": max(0.0, due)}
 
 
 def most_a_link_may_charge(folio) -> float | None:

@@ -24,7 +24,7 @@ const SHOWN = 8
 // money owed or owed back, to the cent, as the booking, the folio and check-out say it
 const money = (n: number) => withCur(fmtAmount(n || 0))
 
-const PILL: Record<PlatformCollectionState, string> = {
+const PILL: Record<Exclude<PlatformCollectionState, "unknown">, string> = {
   // a refund is owed to someone, not a debt: the information blue
   refund: "bg-sky-50 text-sky-800 ring-sky-200",
   no_show: "bg-rose-50 text-rose-700 ring-rose-200",
@@ -60,10 +60,10 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
     return () => clearInterval(id)
   }, [load, refreshKey, canSee])
 
-  if (!data || (data.count === 0 && data.refunds.count === 0)) return null
+  if (!data || data.rows.length === 0) return null
 
   const day = (d: string | null) => (d ? momentParts(d, lang)?.date ?? d : "")
-  const pill = (r: PlatformCollectionRow) =>
+  const pill = (r: PlatformCollectionRow, state: keyof typeof PILL) =>
     ({
       refund: t("To refund"),
       no_show: t("Did not show"),
@@ -72,9 +72,11 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       arrival: t("Arrives unpaid"),
       now: t("Charge now"),
       upcoming: t("From {date}", { date: day(r.charge_from) }),
-    })[r.state]
+    })[state]
   const detail = (r: PlatformCollectionRow) =>
-    r.state === "refund"
+    r.state === "unknown"
+      ? t("Its bill could not be read. Reload the page.")
+      : r.state === "refund"
       ? r.status === "Cancelled" ? t("cancelled with credit") : t("costs less than was charged")
       : r.state === "no_show" || r.state === "cancelled"
         ? t("policy fee")
@@ -107,20 +109,24 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
           {rows.map((r) => {
             const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house") && r.folio
             return (
-              <li key={`${r.name} ${r.folio}`} className="py-2.5">
+              <li key={`${r.name} ${r.folio} ${r.state}`} className="py-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-sm font-medium text-zinc-900">{r.guest_name}</span>
-                    <span
-                      className={cn(
-                        "inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset",
-                        PILL[r.state],
-                      )}
-                    >
-                      {pill(r)}
-                    </span>
+                    {r.state !== "unknown" && (
+                      <span
+                        className={cn(
+                          "inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold ring-1 ring-inset",
+                          PILL[r.state],
+                        )}
+                      >
+                        {pill(r, r.state)}
+                      </span>
+                    )}
                   </div>
-                  <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-900">{money(r.amount)}</span>
+                  {r.amount != null && (
+                    <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-900">{money(r.amount)}</span>
+                  )}
                 </div>
                 <div className="mt-0.5 flex items-center justify-between gap-3">
                   <span className="min-w-0 text-xs text-zinc-500">
@@ -132,7 +138,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                       : reservationPath(r.name)}
                     className="shrink-0 text-xs font-medium text-brand-700 hover:underline"
                   >
-                    {r.state === "refund" ? t("Refund it") : t("Record payment")}
+                    {r.state === "unknown" ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
                   </Link>
                 </div>
               </li>

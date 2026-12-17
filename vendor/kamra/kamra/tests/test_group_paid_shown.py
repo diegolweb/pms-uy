@@ -614,6 +614,35 @@ class GroupPaidShownTestCase(AuditTestCase):
 		self.assertEqual([f.balance for f in frappe.get_all("Folio", or_filters={
 			"reservation": ("in", (a, b)), "group_booking": self.g}, fields=["balance"]) if abs(flt(f.balance)) > 0.009], [])
 
+	def test_what_the_last_room_paid_in_part_is_all_told(self):  # HR-513c
+		from kamra import payments
+		from kamra.folio import paid_for_group
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		a, b = self.group()
+		for x in (a, b):
+			frappe.db.set_value("Reservation", x, "status", "Confirmed")
+		api.add_folio_payment(self.bill, "Cash", 50, kind="Advance")  # the group's bill pays the rooms
+		for x, number in zip((a, b), self.rooms):
+			api.check_in(x, room=number)
+		api.post_stay_charge(b, "Laundry", "UT washed", 100)
+		self.last_day(2)
+		api.check_out(a)
+		folio, total = open_folio(frappe.get_doc("Reservation", b)), api.stay_due(b)
+
+		def told():
+			account = api.stay_account(b)
+			theirs = paid_for_group(b, account["paid"])
+			return [round(x, 2) for x in (account["total"] + theirs, account["paid"] + theirs, account["due"])]
+
+		self.assertEqual(told(), [total, 0.0, total])
+		for amount, paid in ((60, 60), (940, 1000), (total - 1000, total)):  # less than its own bill, more, and the rest
+			link = api.folio_payment_link(folio, amount=amount)
+			payments.settle_payment_link(folio, link["link_id"], amount, mode="Card", reference=f"ut513c{paid}")
+			self.assertEqual(told(), [total, paid, round(total - paid, 2)])
+		api.check_out(b)
+		self.assertEqual(told(), [total, total, 0.0])
+
 	def test_a_fee_settled_on_its_own_room_s_bill_looks_at_the_last_room_s_link(self):  # HR-501
 		from kamra import payments
 		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
@@ -657,6 +686,38 @@ class GroupPaidShownTestCase(AuditTestCase):
 				self.assertEqual(link and frappe.db.get_value(payments.RECORD, {"link_id": link}, "state"), state)
 				frappe.db.rollback(save_point="ut_hr501c")
 				frappe.local.document_cache = {}
+
+	def test_the_fee_of_the_last_room_counts_in_what_the_group_left_to_pay(self):  # HR-513
+		from kamra import night_audit
+		from kamra.localization import money_text
+		frappe.db.set_value("Property", PROP, {"cancellation_fee": "First Night", "no_show_charge": "First Night", "free_cancel_days": 5})
+		frappe.clear_document_cache("Property", PROP)
+		for paid in (False, True):
+			for end in (api.cancel_reservation, night_audit.eod_mark_no_show):
+				with self.subTest(paid=paid, end=end.__name__):
+					frappe.db.savepoint("ut_hr513")
+					a, b = self.group(nights=1, master_index=0, master_pays="Room only")
+					for x in (a, b):
+						frappe.db.set_value("Reservation", x, "status", "Confirmed")
+					api.amend_stay(b, d(1), d(2), confirm_price=1)
+					api.check_in(a, room=self.rooms[0])
+					post_room_night(frappe.get_doc("Reservation", a), d(0))
+					self.last_day(1)
+					frappe.db.set_value("Property", PROP, "business_date", d(1))
+					api.check_out(a)
+					if paid:
+						api.add_folio_payment(self.bill, "Cash", flt(frappe.db.get_value("Folio", self.bill, "balance")))
+					left = flt(frappe.db.get_value("Folio", self.bill, "balance"))
+					end(b)
+					fee = frappe.db.get_value("Folio", {"reservation": b, "folio_type": "Guest"}, ["name", "balance"], as_dict=True)
+					self.assertEqual((left > 0, flt(fee.balance) > 0), (not paid, True))
+					(bell,) = frappe.get_all("Kamra Notification", {"property": PROP, "module": "front-desk", "subject": (
+						"like", "%Nobody of this group%")}, ["subject", "route"])
+					self.assertIn(f"Left to collect: {money_text(PROP, left + flt(fee.balance))}.", bell.subject)
+					self.assertEqual(bell.route, f"/billing/{fee.name if paid else self.bill}")
+					frappe.db.rollback(save_point="ut_hr513")
+					frappe.local.document_cache = {}
+					self.at(d(0), *MODULES, "kamra.checkout")
 
 	def test_the_desk_is_told_of_a_group_s_bill_nobody_is_left_to_settle(self):  # HR-501
 		from kamra import channel_manager, night_audit

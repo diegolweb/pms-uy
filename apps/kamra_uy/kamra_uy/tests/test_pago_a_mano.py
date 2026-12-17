@@ -396,6 +396,36 @@ class TestPagoAMano(CasoDeCorreos):
 		self.assertEqual(len(self.correos(res.name)), 2)
 		self.assertEqual(self.decisiones, ["pago"])
 
+	def test_hr514_un_choque_al_encolar_el_correo_no_pierde_el_pago_ni_lo_cobra_dos_veces(self):
+		"""La base deshace la transacción entera, con sus puntos de vuelta: aquí, hasta el de antes de la petición."""
+		deshace, encola = frappe.db.rollback, confirmation.encolar
+		for estado, quien in (("Confirmed", "recepción"), ("Pending Payment", "recepción"), ("Confirmed", "enlace")):
+			with self.subTest(estado=estado, quien=quien):
+				res = self.reserva(status=estado)
+				folio = open_folio(res)
+				antes = len(self.correos(res.name))
+				frappe.db.savepoint("ut_hr514")
+				choques = []
+
+				def choca_una_vez(*args, choques=choques, **kwargs):
+					if not choques:
+						choques.append(1)
+						deshace(save_point="ut_hr514")
+						raise frappe.QueryDeadlockError("1020")
+					return encola(*args, **kwargs)
+
+				with patch.object(confirmation, "encolar", choca_una_vez), patch.object(
+						frappe.db, "rollback", lambda *, save_point=None: deshace(save_point=save_point or "ut_hr514")):
+					if quien == "enlace":
+						aviso = event("payment.approved", folio, amount="100.00", payment_id=str(uuid.uuid4()))
+						self.assertEqual(webhook.receive_with_retry(*signed(aviso))["status"], "Applied")
+					else:
+						self.http("kamra.api.record_advance", reservation=res.name, amount=100, mode="Cash",
+						          idempotency_key=f"ut-514-{res.name}")
+				self.assertEqual(choques, [1])
+				self.assertEqual(frappe.get_all("Folio Payment", {"parent": folio}, pluck="amount"), [100])
+				self.assertEqual(len(self.correos(res.name)), antes + 1)
+
 	# --- el envoltorio no se salta el permiso ni el PIN de caja de Kamra ---
 
 	def test_el_envoltorio_conserva_el_permiso_y_el_pin_de_caja(self):

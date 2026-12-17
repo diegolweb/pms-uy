@@ -48,6 +48,7 @@ from frappe import _
 from frappe.utils import cint, flt, formatdate, getdate, now_datetime
 
 from kamra.authz import require_perm, require_roles
+from kamra.panel_language import kept_lang
 from kamra.reservation_state import UNSECURED_STATUSES
 
 AUDIT_ROLES = ("Front Desk", "Finance", "Night Auditor", "Hotel Admin", "Kamra Agent")
@@ -1207,7 +1208,7 @@ def rebuild_audit_pack(audit: str):
 			"guest_name": None,
 			"eta": None,
 			"reason": _("({n} late arrival(s) held that night — list not "
-			            "saved on the original pack)").format(
+			            "saved on the original pack)", lang=kept_lang()).format(
 				n=cint(run.late_arrivals_held)),
 		}]
 	summary = _pack_summary_from_run(run)
@@ -1310,6 +1311,11 @@ def night_audit_history(property: str, limit: int = 20, from_date: str | None = 
 
 # --- run log (scheduled and manual) -------------------------------------------
 
+# in the log of a run the database dropped because something else was saved at the same moment: the scheduler's next tick
+# tries again (folio.scheduled_attempt_made)
+LOST_RACE = "Something else was being saved at the same moment and nothing of this run was kept."
+
+
 def record_run(property: str, trigger: str, fn):
 	"""Run one night audit attempt (`fn`) and write a Night Audit Log row:
 	Closed, Held, Skipped or Failed, with when, who and why. `fn` returning
@@ -1321,9 +1327,10 @@ def record_run(property: str, trigger: str, fn):
 	try:
 		out = fn()
 	except Exception as e:
-		frappe.db.rollback(save_point="kamra_na_run")
+		lost = isinstance(e, frappe.QueryDeadlockError)
+		frappe.db.rollback(save_point=None if lost else "kamra_na_run")  # a lost transaction took its savepoint with it
 		refused = trigger == "Manual" and isinstance(e, frappe.ValidationError)
-		msg = frappe.utils.strip_html(str(e))[:1000] or type(e).__name__
+		msg = LOST_RACE if lost else frappe.utils.strip_html(str(e))[:1000] or type(e).__name__
 		_write_log(property, trigger, get_business_date(property),
 		           "Skipped" if refused else "Failed", msg, started)
 		if not refused and trigger == "Scheduled":

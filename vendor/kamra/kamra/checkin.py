@@ -30,6 +30,7 @@ from frappe.utils import cint, flt, now_datetime, nowdate
 from kamra.authz import require_perm
 from kamra.guest_documents import id_status, used_stays_count
 from kamra.lost_race import no_way_back
+from kamra.panel_language import kept_lang
 from kamra.reads import reads_only
 
 DESK = ("Front Desk", "Night Auditor", "Kamra Agent")
@@ -682,7 +683,7 @@ def skip_checkin_step(reservation: str, step: str, reason: str | None = None):
 	if (s.get("step_key") or step) in CHECKIN_ALWAYS_REQUIRED:
 		frappe.throw(_("{0} cannot be skipped — assign a room first.")
 		             .format(_(s.get("title") or step)))
-	note = (reason or "").strip() or _("Backfill after check-in")
+	note = (reason or "").strip() or _("Backfill after check-in", lang=kept_lang())
 	record_step(res, step, "skipped", note=note)
 	return checkin_flow(reservation)
 
@@ -840,7 +841,7 @@ def assign_checkin_room(reservation: str, room: str | None = None):
 			frappe.throw(_("Pick a room first."))
 	number = frappe.db.get_value("Room", res.room, "room_number") if res.room else None
 	record_step(res, "assign_room", "done",
-	            note=_("Room {0}").format(number) if number else _("Whole place"),
+	            note=_("Room {0}", lang=kept_lang()).format(number) if number else _("Whole place", lang=kept_lang()),
 	            room=res.room)
 	return checkin_flow(reservation)
 
@@ -864,7 +865,7 @@ def sign_registration_card(reservation: str, signature: str | None = None,
 		}, update_modified=False)
 		res.precheckin_signature = signature
 	record_step(res, "registration_card", "done",
-	            note=_("Signed on screen") if signed else _("Signed on paper"),
+	            note=_("Signed on screen", lang=kept_lang()) if signed else _("Signed on paper", lang=kept_lang()),
 	            method="screen" if signed else "paper")
 	return checkin_flow(reservation)
 
@@ -899,7 +900,7 @@ def issue_keys(reservation: str, key_count: int = 1,
 		          .format(count, number or "")}
 	elif res.status == "Checked In" and res.room:
 		result = _call_adapter(adapter, res, count)
-	record_step(res, "keys", "done", note=_("{0} key(s)").format(count),
+	record_step(res, "keys", "done", note=_("{0} key(s)", lang=kept_lang()).format(count),
 	            count=count, adapter=adapter.key)
 	out = checkin_flow(reservation)
 	out["key_result"] = result
@@ -967,7 +968,7 @@ def log_checkin_requests(reservation: str, requests=None, note: str | None = Non
 				room=res.room, reservation=res.name, guest=res.guest,
 				description=note)["ticket"])
 	record_step(res, "guest_requests", "done",
-	            note=", ".join(REQUEST_PRESETS[k][0] for k in requests) or note or _("Nothing needed"),
+	            note=", ".join(REQUEST_PRESETS[k][0] for k in requests) or note or _("Nothing needed", lang=kept_lang()),
 	            tickets=tickets, billed=billed)
 	out = checkin_flow(reservation)
 	out["tickets"] = tickets
@@ -988,7 +989,8 @@ def set_room_charges(reservation: str, allowed: int = 1, reason: str | None = No
 	                    update_modified=False)
 	res.room_charges_allowed = allowed
 	record_step(res, "room_charges", "done",
-	            note=(_("Room charges allowed") if allowed else _("Room charges blocked"))
+	            note=(_("Room charges allowed", lang=kept_lang()) if allowed
+	                  else _("Room charges blocked", lang=kept_lang()))
 	            + (f": {reason.strip()}" if (reason or "").strip() else ""),
 	            allowed=allowed)
 	return checkin_flow(reservation)

@@ -14,8 +14,14 @@ from frappe.utils import cint, date_diff
 from kamra.authz import act_as
 from kamra.booking_slugs import resolve_public_slug, slugify
 from kamra.install import AGENT_EMAIL
-from kamra.lost_race import no_way_back, retry_lost_race
+from kamra.lost_race import NOTHING_BOOKED, no_way_back, retry_lost_race
 from kamra.token_limit import rate_limit_token
+
+# What one anonymous request may ask for, whatever the property sells: the work grows with each of them, and a booking
+# does it holding the property's row. Far above any real stay.
+MOST_NIGHTS = 400
+MOST_AGES = 50
+MOST_EXTRAS = 50
 
 
 def _room_type_filters(property: str, listing_slug: str | None = None,
@@ -178,7 +184,7 @@ def catalog_index(property_slug: str | None = None):
 	if property_slug:
 		chosen = property_for_slug(property_slug)
 		if not chosen:
-			frappe.throw("Property not found.", frappe.DoesNotExistError)
+			frappe.throw(frappe._("Property not found."), frappe.DoesNotExistError)
 		properties = [frappe._dict(name=chosen)]
 	else:
 		properties = frappe.get_all(
@@ -362,7 +368,7 @@ def _public_property(prop):
 	"""The property, if its public booking page is live (catalog_index's rule);
 	every guest-facing read and write goes through this."""
 	if not prop.get("booking_engine_enabled") or prop.get("disabled"):
-		frappe.throw("Online booking is not enabled for this property.")
+		frappe.throw(frappe._("Online booking is not enabled for this property."))
 	return prop
 
 
@@ -449,7 +455,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 
 	nights = date_diff(check_out_date, check_in_date)
 	if nights < 1:
-		frappe.throw("Check-out must be after check-in.")
+		frappe.throw(frappe._("Check-out must be after check-in."))
 	prop = _public_property(frappe.get_cached_doc("Property", property))
 	_within_online_stay(prop, nights)
 	ages = _child_ages(child_ages)
@@ -538,9 +544,10 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 
 def _within_online_stay(prop, nights: int) -> None:
 	"""The property's `maximum_nights` caps what the public page quotes and
-	books; 0 or blank is no cap (longer stays go through the property)."""
-	most = cint(prop.get("maximum_nights"))
-	if most and nights > most:
+	books (longer stays go through the property); 0 or blank is no cap of its
+	own, and then only MOST_NIGHTS does. Called before any work per night."""
+	most = min(cint(prop.get("maximum_nights")) or MOST_NIGHTS, MOST_NIGHTS)
+	if nights > most:
 		frappe.throw(frappe._("Stays longer than {0} nights: please contact the hotel.").format(most))
 
 
@@ -558,10 +565,10 @@ def _usable_voucher(property: str, code: str | None, nights: int) -> str | None:
 
 def _res_by_token(token: str):
 	if not token or len(token) < 20:
-		frappe.throw("Invalid link.")
+		frappe.throw(frappe._("Invalid link."))
 	name = frappe.db.get_value("Reservation", {"precheckin_token": token})
 	if not name:
-		frappe.throw("This check-in link is not valid anymore.")
+		frappe.throw(frappe._("This check-in link is not valid anymore."))
 	return frappe.get_doc("Reservation", name)
 
 
@@ -577,7 +584,7 @@ def precheckin_info(token: str):
 	"""Stay summary for the pre-arrival check-in page."""
 	res = _res_by_token(token)
 	if res.status not in ("Confirmed", "Checked In"):
-		frappe.throw("This booking is no longer active.")
+		frappe.throw(frappe._("This booking is no longer active."))
 	prop = frappe.get_doc("Property", res.property)
 	guest = frappe.get_doc("Guest", res.guest)
 	from kamra.localization import front_desk_vocabulary, likely_nationality, pack_for
@@ -715,9 +722,9 @@ def _save_id_image(guest: str, data_url: str,
 	m = _re.match(r"^data:image/(jpeg|jpg|png|webp);base64,(.+)$",
 	              data_url or "", _re.S)
 	if not m:
-		frappe.throw("The ID photo must be a JPEG, PNG or WebP image.")
+		frappe.throw(frappe._("The ID photo must be a JPEG, PNG or WebP image."))
 	if len(m.group(2)) > 8_000_000:  # ~6 MB decoded
-		frappe.throw("The ID photo is too large - please retake it.")
+		frappe.throw(frappe._("The ID photo is too large - please retake it."))
 	content = base64.b64decode(m.group(2))
 	# replace, never accumulate: one current ID document per guest
 	for f in frappe.get_all("File", filters={
@@ -757,18 +764,18 @@ def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
 	from kamra.id_documents import ACTIVE_STATUSES
 	res = _res_by_token(token)
 	if res.status not in ACTIVE_STATUSES:
-		frappe.throw("This booking is no longer active.")
+		frappe.throw(frappe._("This booking is no longer active."))
 	# the Guest profile is shared by all their stays: identity the desk
 	# verified on any current stay stays locked, not only on this one
 	if res.precheckin_status == "Verified" or frappe.db.exists("Reservation", {
 			"guest": res.guest, "precheckin_status": "Verified",
 			"status": ("in", ACTIVE_STATUSES)}):
-		frappe.throw("Check-in details were already verified by the desk.")
+		frappe.throw(frappe._("Check-in details were already verified by the desk."))
 	in_house = _guest_in_house(res)
 	if in_house and (id_type or id_number.strip() or nationality):
-		frappe.throw("You are already at the hotel: to change your ID details, ask at the desk.")
+		frappe.throw(frappe._("You are already at the hotel: to change your ID details, ask at the desk."))
 	if not in_house and (not id_type or not id_number.strip()):
-		frappe.throw("ID type and number are required.")
+		frappe.throw(frappe._("ID type and number are required."))
 	if not in_house and id_type != frappe.db.get_value("Guest", res.guest, "id_type"):
 		from kamra.localization import validate_id_type
 		validate_id_type(res.property, id_type)
@@ -776,7 +783,7 @@ def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
 	# a signed card requires the declaration to be accepted
 	signed = bool(signature and str(signature).startswith("data:image"))
 	if signed and not int(consent or 0):
-		frappe.throw("Please accept the registration declaration to sign.")
+		frappe.throw(frappe._("Please accept the registration declaration to sign."))
 
 	id_file = _save_id_image(res.guest, id_image) if id_image else None
 	addr_file = (_save_id_image(res.guest, address_image,
@@ -845,7 +852,7 @@ def precheckin_upload_id(token: str, data: str):
 
 	res = _res_by_token(token)
 	if res.precheckin_status == "Verified":
-		frappe.throw("The desk has already verified your check-in details.")
+		frappe.throw(frappe._("The desk has already verified your check-in details."))
 
 	with act_as(GUEST_AGENT):
 		# owning the File as the agent matters: File.has_permission short-
@@ -879,7 +886,7 @@ def laundry_info(token: str):
 	Read-only — the guest sees what things cost, never a folio."""
 	res = _res_by_token(token)
 	if res.status != "Checked In":
-		frappe.throw("Laundry pickup is available once you're checked in.")
+		frappe.throw(frappe._("Laundry pickup is available once you're checked in."))
 	guest = frappe.get_doc("Guest", res.guest)
 	rates = frappe.get_all(
 		"Laundry Rate",
@@ -916,7 +923,7 @@ def request_guest_laundry(token: str, notes: str = "", express: int = 0):
 	'Requested', exactly where a staff-logged pickup lands)."""
 	res = _res_by_token(token)
 	if res.status != "Checked In":
-		frappe.throw("Laundry pickup is available once you're checked in.")
+		frappe.throw(frappe._("Laundry pickup is available once you're checked in."))
 	# don't stack duplicate open requests for the same room
 	existing = frappe.db.exists(
 		"Laundry Order", {"room": res.room, "status": "Requested"})
@@ -965,15 +972,26 @@ def _child_ages(child_ages) -> list[int] | None:
 	if isinstance(child_ages, str):
 		raw = child_ages.strip()
 		child_ages = frappe.parse_json(raw) if raw.startswith("[") else raw.split(",")
+	if len(child_ages) > MOST_AGES:
+		frappe.throw(TOO_MANY_GUESTS)
 	ages = []
 	for a in child_ages:
 		if str(a).strip() == "":
 			continue
 		age = cint(a)
 		if age < 0 or age > 17:
-			frappe.throw("Child ages must be between 0 and 17.")
+			frappe.throw(frappe._("Child ages must be between 0 and 17."))
 		ages.append(age)
 	return ages
+
+
+def _extras(addons) -> list:
+	"""The extras a booking asks for, a list or a JSON list."""
+	if isinstance(addons, str):
+		addons = frappe.parse_json(addons)
+	if len(addons or []) > MOST_EXTRAS:
+		frappe.throw(frappe._("This booking link is not valid."))
+	return addons or []
 
 
 def _party(rt_doc, adults, children, ages) -> tuple[int, int, int]:
@@ -982,9 +1000,9 @@ def _party(rt_doc, adults, children, ages) -> tuple[int, int, int]:
 	from kamra.pricing import party_by_age
 
 	if cint(adults) < 1:
-		frappe.throw("At least one adult is required.")
+		frappe.throw(frappe._("At least one adult is required."))
 	if cint(children) < 0:
-		frappe.throw("The number of children cannot be negative.")
+		frappe.throw(frappe._("The number of children cannot be negative."))
 	if ages is None:
 		return cint(adults), cint(children), 0
 	return party_by_age(rt_doc, cint(adults), ages)
@@ -1050,6 +1068,8 @@ def _payment_split(prop, total: float, rules: dict | None = None,
 # a link that can be paid needs a few minutes of life (gateways refuse one
 # that ends sooner): a hold with an online deposit is never shorter than this
 ONLINE_HOLD_MINUTES = 10
+# bookings followed from a hold to the one in its place (_hold_in_place_of): a guest corrects a few times, not this many
+MOST_REPLACED = 50
 
 
 def _status_signature(reservation: str) -> str:
@@ -1097,6 +1117,23 @@ def _unpaid_hold(token: str | None, property: str):
 			or res.status not in ("Pending Payment", "Held")):
 		return None
 	return res
+
+
+def _hold_in_place_of(token: str, property: str, key: str | None):
+	"""The unpaid hold of a status token or, when a correction sent from another tab already took its place, that one.
+	None too when the booking of `key` is already made: it is a retry, and that one is the answer."""
+	from kamra.reservation_state import find_by_idempotency
+	held = _unpaid_hold(token, property)
+	if not token or held or find_by_idempotency(property, (key or "").strip()):
+		return held
+	followed = {token}
+	while not held and len(followed) <= MOST_REPLACED:
+		token = frappe.cache.get_value(f"kamra_replaced_hold:{token}", use_local_cache=False)
+		if not token or token in followed:
+			break
+		followed.add(token)
+		held = _unpaid_hold(token, property)
+	return held
 
 
 def _online_payment(property: str) -> str | None:
@@ -1178,18 +1215,45 @@ def _guest_folio(reservation: str):
 		["name", "status", "payment_link_url", "payment_link_amount"], as_dict=True)
 
 
+@retry_lost_race(entry_only=False)
 def _deposit_link(reservation: str, amount: float, return_url: str | None) -> str:
 	"""Ask the property's gateway for a link to the booking's deposit, as the
 	booking page's agent; the link goes back to the booking's status page and,
-	where the gateway's provider offers one, is the hotel's own payment page."""
+	where the gateway's provider offers one, is the hotel's own payment page.
+	Call it with nothing left to save: a lost transaction starts over from here."""
 	from kamra import payments
 
 	with act_as(GUEST_AGENT):
-		link = payments.booking_deposit_link(
-			reservation, amount,
-			return_url=_return_url(return_url, booking_status_token(reservation)),
-			guest_page=True)
+		try:
+			link = payments.booking_deposit_link(
+				reservation, amount,
+				return_url=_return_url(return_url, booking_status_token(reservation)),
+				guest_page=True)
+		except frappe.QueryDeadlockError:
+			# nothing of it was saved, and the gateway no longer charges the link it gave (create_payment_link)
+			frappe.flags.kamra_no_way_back = False
+			raise
 	return link["url"]
+
+
+def _link_of_a_new_booking(reservation: str, amount: float, return_url: str | None) -> dict:
+	"""The link to pay a booking just saved, for book's answer. The booking stays whatever happens here: a link that
+	could not be made leaves it held, as without a gateway, and its page asks for another."""
+	frappe.db.savepoint("kamra_web_deposit")
+	try:
+		url, failed = _deposit_link(reservation, amount, return_url), False
+	except Exception as e:
+		try:
+			frappe.db.rollback(save_point="kamra_web_deposit")
+		except Exception:
+			frappe.db.rollback()  # the savepoint went with a lost transaction, and the booking is saved
+		url, failed = None, True
+		frappe.log_error(title="Web booking deposit link failed",
+		                 message=type(e).__name__,
+		                 reference_doctype="Reservation", reference_name=reservation)
+	no_way_back()
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
+	return {"payment_url": url, "payment_error": failed}
 
 
 _TAG = re.compile(r"[^A-Za-z0-9_.\-]+")
@@ -1311,51 +1375,75 @@ def book(property: str, room_type: str, check_in_date: str,
 	and the page sends the guest back to the search.
 	"""
 	if not guest_name.strip() or not phone.strip():
-		frappe.throw("Name and phone are required.")
+		frappe.throw(frappe._("Name and phone are required."))
 	_return_url(return_url, "")  # an unlisted origin is refused before anything is booked
+	# and so is what is out of all proportion: from here on the booking waits for the property's row and holds it
+	_within_online_stay(_public_property(frappe.get_cached_doc("Property", property)),
+	                    date_diff(check_out_date, check_in_date))
+	child_ages, addons = _child_ages(child_ages), _extras(addons)
 
-	held, free = _ask_about_the_hold(replaces, property)
-	return _book(
+	held, free = _ask_about_the_hold(replaces, property, idempotency_key)
+	answer = _book(
 		held, free, property, room_type, check_in_date, check_out_date, guest_name, phone, email=email,
 		adults=adults, children=children, meal_plan=meal_plan, special_requests=special_requests, addons=addons,
 		voucher_code=voucher_code, idempotency_key=idempotency_key, pets=pets, child_ages=child_ages,
 		marketing_consent=marketing_consent, return_url=return_url, source_tag=source_tag,
 		seen_priced_guests=seen_priced_guests)
+	if answer.pop("wants_link", False):
+		answer.update(_link_of_a_new_booking(answer["reservation"], answer["advance_due"], return_url))
+	return answer
 
 
-@retry_lost_race(entry_only=False)
-def _ask_about_the_hold(replaces: str, property: str) -> tuple:
+@retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)
+def _ask_about_the_hold(replaces: str, property: str, key: str | None) -> tuple:
 	"""(the unpaid hold the guest came back from or None, whether it can give way), with its links annulled and saved.
 	Apart from the booking (_book), which can start over without asking the gateway again."""
-	held = _unpaid_hold(replaces, property)
+	held = _hold_in_place_of(replaces, property, key)
 	if not held:
 		return None, False
 	from kamra.reservation_state import may_replace_hold
 	with act_as(GUEST_AGENT):
-		free = may_replace_hold(held)
+		try:
+			free = may_replace_hold(held)
+		except frappe.QueryDeadlockError:
+			# all it asked the gateway was how the links stand and to annul them: asked again, the answer is the same
+			frappe.flags.kamra_no_way_back = False
+			raise
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the gateway's links are already annulled; the booking starts a transaction of its own
 	return held, free
 
 
-@retry_lost_race(entry_only=False)  # it waits for the property's lock before it reads anything
+@retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
 def _book(held, free: bool, property: str, room_type: str, check_in_date: str, check_out_date: str,
           guest_name: str, phone: str, *, email, adults, children, meal_plan, special_requests, addons,
           voucher_code, idempotency_key, pets, child_ages, marketing_consent, return_url, source_tag,
           seen_priced_guests):
 	"""book, once the hold it takes the place of was asked about. Until the booking is saved (no_way_back) nothing is
 	asked of anybody outside, so a lost transaction starts over from here."""
+	def same_stay(res) -> bool:
+		return (res.room_type, str(res.check_in_date), str(res.check_out_date)) == (
+			room_type, str(check_in_date), str(check_out_date))
+
+	def keep(res) -> dict:
+		res = frappe.get_doc("Reservation", res.name)
+		with act_as(GUEST_AGENT):
+			_note_wanted_details(res, guest_name, phone, email, cint(adults) + cint(children), special_requests)
+		return _kept_booking(res)
+
 	if held and not free:
-		if (held.room_type, str(held.check_in_date), str(held.check_out_date)) == (
-				room_type, str(check_in_date), str(check_out_date)):
-			held = frappe.get_doc("Reservation", held.name)
-			with act_as(GUEST_AGENT):
-				_note_wanted_details(held, guest_name, phone, email, cint(adults) + cint(children), special_requests)
-			return _kept_booking(held)
+		if same_stay(held):
+			return keep(held)
 		held = None
 	# before the price is read: a booking made at the same moment waits here
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	lock_property_for_inventory(property)
 	if held:
+		other = _hold_in_place_of(booking_status_token(held.name), property, idempotency_key)
+		if other and other.name != held.name:
+			# saved from another tab while this one waited, and its link is being made: it is not released now
+			if same_stay(other):
+				return keep(other)
+			frappe.throw(frappe._(NOTHING_BOOKED), title=frappe._("Try again"))
 		# before the price too: the hold gives back its use of the voucher
 		from kamra.reservation_state import replace_hold
 		with act_as(GUEST_AGENT):
@@ -1364,9 +1452,8 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	from kamra.pricing import capacity_overflow
 
 	prop = _public_property(frappe.get_cached_doc("Property", property))
-	_within_online_stay(prop, date_diff(check_out_date, check_in_date))
 	rtd = frappe.get_cached_doc("Room Type", room_type)
-	adults, children, infants = _party(rtd, adults, children, _child_ages(child_ages))
+	adults, children, infants = _party(rtd, adults, children, child_ages)
 	above, beds = capacity_overflow(rtd, adults, children)
 	if above > beds:
 		frappe.throw(TOO_MANY_GUESTS)
@@ -1374,8 +1461,6 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	# a guest may only add experiences the hotel actually publishes for this
 	# property - never a private, disabled or another property's experience,
 	# and always at the hotel's own price (qty is all the guest controls)
-	if isinstance(addons, str):
-		addons = frappe.parse_json(addons)
 	public_ids = set(frappe.get_all(
 		"Experience",
 		filters={"property": property, "disabled": 0, "show_on_booking_page": 1},
@@ -1383,7 +1468,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	))
 	safe_addons = [
 		{"experience": a["experience"], "qty": max(1, int(a.get("qty") or 1))}
-		for a in (addons or [])
+		for a in addons
 		if a.get("experience") in public_ids
 	]
 
@@ -1522,29 +1607,22 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 			from kamra.privacy import set_marketing_consent
 			set_marketing_consent(result["guest"], 1, "Booking Page", property)
 		no_way_back()
+		# only towards a booking made just now, never back to one already there: the trail cannot come round
+		if held and held.name != result["reservation"] and not result.get("idempotent_replay"):
+			frappe.cache.set_value(f"kamra_replaced_hold:{booking_status_token(held.name)}",
+			                       booking_status_token(result["reservation"]), expires_in_sec=86400)
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
 
 	name = result["reservation"]
 	final_status, hold = frappe.db.get_value(
 		"Reservation", name, ["status", "hold_expires_on"])
 	token = booking_status_token(name)
-	payment_url, payment_error = None, False
+	payment_url, wants_link = None, False
 	if gateway and final_status == "Pending Payment" and advance_due > 0:
 		if result.get("idempotent_replay"):
 			payment_url = (_guest_folio(name) or {}).get("payment_link_url") or None
 		else:
-			# the booking is saved whatever happens here: a link the gateway
-			# fails to make leaves it held, as without a gateway
-			frappe.db.savepoint("kamra_web_deposit")
-			try:
-				payment_url = _deposit_link(name, advance_due, return_url)
-			except Exception as e:
-				frappe.db.rollback(save_point="kamra_web_deposit")
-				payment_error = True
-				frappe.log_error(title="Web booking deposit link failed",
-				                 message=type(e).__name__,
-				                 reference_doctype="Reservation", reference_name=name)
-			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
+			wants_link = True  # asked for by book, out of here: the booking is saved and is not made again
 	return {
 		"reservation": name,
 		"amount_after_tax": result["amount_after_tax"],
@@ -1568,7 +1646,8 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 		"payment_url": payment_url,
 		"payment_expires_on": _zoned(hold) if final_status == "Pending Payment" else None,
 		"payment_gateway": gateway,
-		"payment_error": payment_error,
+		"payment_error": False,
+		"wants_link": wants_link,
 	}
 
 

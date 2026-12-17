@@ -231,7 +231,7 @@ after_migrate = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.
 override_whitelisted_methods = {
 	"kamra.public_api.book": "kamra_uy.booking.residence.book",
 	"kamra.public_api.booking_status": "kamra_uy.booking.residence.booking_status",
-	# HR-337: la cotización pública con presupuesto por IP y ráfaga, medidos por noches (sin tope de noches: D-HR-49)
+	# HR-337: la cotización pública con presupuesto por IP y ráfaga, medidos por noches (sin tope comercial: D-HR-49; el técnico, en Kamra)
 	"kamra.public_api.search_stay": "kamra_uy.booking.stay_search.search_stay",
 	# HR-374: el formulario comercial de la empresa de Kamra, cerrado (kamra_uy/closed.py: sin lista blanca, 403)
 	"kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",

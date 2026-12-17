@@ -9,6 +9,8 @@
   "movement_date",
   "amount",
   "includes_paid",
+  "paid_before",
+  "recheck_group",
   "currency",
   "description",
   "payment_method",
@@ -66,6 +68,25 @@
    "options": "\nSí\nNo",
    "no_copy": 1,
    "description": "En una habitación de un grupo: «Sí», el monto es el total y se le resta una vez lo que ya se había cobrado en Kamra; «No», es dinero aparte. Vacío: se deduce del importe."
+  },
+  {
+   "fieldname": "paid_before",
+   "fieldtype": "Float",
+   "precision": "2",
+   "label": "Cobrado antes en Kamra",
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Lo que la hoja decía que ya se había cobrado en Kamra cuando se contestó, en la moneda del hotel: es lo que se le resta al monto con un «Sí». 0: lo cobrado hasta que se puso el monto."
+  },
+  {
+   "fieldname": "recheck_group",
+   "fieldtype": "Check",
+   "label": "Corregido: por mirar lo que pagó al grupo",
+   "default": "0",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Se pone al corregirlo y se quita al mirar si lo que ya pagó a la cuenta del grupo le sigue alcanzando. Si quedó puesto, lo mira la próxima salida del grupo o el próximo guardado."
   },
   {
    "fieldname": "currency",

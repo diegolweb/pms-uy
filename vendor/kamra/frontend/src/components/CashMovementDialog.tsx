@@ -22,8 +22,9 @@
 
     A group's room with money already collected in Kamra: the form says how much
     and asks whether the amount holds it, starting from what the server works
-    out of the amount (caja.api.paid_before). Saved, the answer rules. The method
-    that documents what Kamra collected always holds it: nothing is asked. */
+    out of the amount (caja.api.paid_before). Saved, the answer rules, with the
+    figure it was given for, until the amount changes: then it proposes again, and
+    the amount may hold only what it held before. The method that documents what Kamra collected always holds it: nothing is asked. */
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Printer, Receipt, Save, Trash2, TriangleAlert, X } from "lucide-react"
@@ -32,7 +33,7 @@ import { GroupOwes } from "./GroupMoney"
 import ResidentChargedNote from "./ResidentChargedNote"
 import InvoiceDialog, { type InvoiceMode } from "./InvoiceDialog"
 import { useT, useUILanguage } from "../lib/i18n"
-import { fmtAmount, moneyLocale } from "../lib/money"
+import { fmtAmount, moneyLocale, withCur } from "../lib/money"
 import { listDate, momentParts } from "../lib/localDates"
 import { hotelToday } from "../lib/stay"
 import { getCurrentProperty } from "../lib/api"
@@ -58,6 +59,7 @@ import {
   type PaidBefore,
   type PaymentMethod,
   type ReferenceAmounts,
+  type IncludesPaid,
   type Resident,
 } from "../lib/caja"
 
@@ -74,13 +76,14 @@ interface Form {
   reference: string
   collection_date: string
   resident: Resident | ""
-  /** saved or chosen here; "": the one the server proposes */
-  includes_paid: Resident | ""
+  /** chosen here, seeing `seen_paid`; "": the saved one or the server's proposal */
+  includes_paid: IncludesPaid | ""
+  seen_paid: string
 }
 
 const EMPTY: Form = {
   property: "", movement_date: "", amount: "", currency: "", description: "", payment_method: "", reference: "",
-  collection_date: "", resident: "", includes_paid: "",
+  collection_date: "", resident: "", includes_paid: "", seen_paid: "",
 }
 
 const shownAmount = (m: Movement) => fmtAmount(m.amount, m.currency)
@@ -96,7 +99,8 @@ function formOf(m: Movement): Form {
     reference: m.reference ?? "",
     collection_date: m.collection_date ?? "",
     resident: m.resident ?? "",
-    includes_paid: m.includes_paid ?? "",
+    includes_paid: "",
+    seen_paid: "",
   }
 }
 
@@ -139,7 +143,7 @@ export default function CashMovementDialog(props: {
   const [deleting, setDeleting] = useState(false)
   const [invoice, setInvoice] = useState<InvoiceMode | null>(null)
   // `of`: what it was asked for, so a proposal for another amount is never saved
-  const [asked, setAsked] = useState<(PaidBefore & { of: string }) | null>(null)
+  const [asked, setAsked] = useState<(PaidBefore & { of: string }) | null | undefined>()
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -264,8 +268,15 @@ export default function CashMovementDialog(props: {
       clearTimeout(timer)
     }
   }, [reservation, loaded, about, m])
-  const asks = asked && form.payment_method !== "Saldo MP" ? asked : null
-  const includes = form.includes_paid || (asks?.of === about && asks.includes) || null
+  const told = asked && form.payment_method !== "Saldo MP" ? asked : null
+  // with nothing collected nothing is asked, and what the server answers for it is saved:
+  // a link paid with the form open is not inside the amount
+  const asks = told && Number(told.paid) > 0 ? told : null
+  // a click answers for the figure it was made on; the saved answer, for the amount
+  // it was saved with; otherwise the server proposes again, and the form shows it
+  const clicked = (asks?.paid === form.seen_paid && form.includes_paid) || null
+  const kept = m && sameCents(amount, m.amount) && form.currency === m.currency ? m.includes_paid : null
+  const includes: IncludesPaid | null = clicked || kept || (told?.of === about && told.includes) || null
   const pickHotel = !reservation && (hotels?.length ?? 0) > 1
   const valid =
     hotels !== null && (!pickHotel || !!form.property) &&
@@ -299,7 +310,8 @@ export default function CashMovementDialog(props: {
       reference: form.reference.trim() || null,
       collection_date: form.collection_date || null,
       resident: form.resident || null,
-      includes_paid: includes,
+      includes_paid: includes === "earlier" ? "Sí" : includes,
+      paid_before: (!clicked && kept ? m?.paid_before : includes === "earlier" ? asks?.earlier : includes && asks?.paid) || null,
     }
     try {
       const saved = await saveMovement(data, confirm)
@@ -348,7 +360,8 @@ export default function CashMovementDialog(props: {
     const p = momentParts(v, lang)
     return p ? `${p.date} ${p.time}` : v
   }
-  const money = (v: string, c: string) => `${c} ${fmtAmount(v, c)}`
+  const sign: Record<string, string> = { USD: "US$", UYU: "$" }
+  const money = (v: string, c: string) => withCur(fmtAmount(v, c), sign[c] ?? `${c} `)
   const settled = (m?.settled ?? []).reduce<Record<string, number>>((acc, s) => {
     acc[s.currency] = (acc[s.currency] ?? 0) + Number(s.amount)
     return acc
@@ -438,11 +451,12 @@ export default function CashMovementDialog(props: {
                         { amount: money(asks.paid, asks.currency) })}
                     </legend>
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      {(["Sí", "No"] as Resident[]).map((r) => (
+                      {((asks.earlier ? ["Sí", "earlier", "No"] : ["Sí", "No"]) as IncludesPaid[]).map((r) => (
                         <label key={r} className="flex items-center gap-2">
                           <input type="radio" name="includes_paid" className="size-4 accent-brand-600" disabled={fiscalLocked}
-                            checked={includes === r} onChange={() => set("includes_paid", r)} />
-                          {r === "Sí" ? t("Yes, it is the total") : t("No, it is separate")}
+                            checked={includes === r} onChange={() => setForm((f) => ({ ...f, includes_paid: r, seen_paid: asks.paid }))} />
+                          {r === "Sí" ? t("Yes, it is the total") : r === "No" ? t("No, it is separate")
+                            : t("Only the {amount} from before", { amount: money(asks.earlier ?? "", asks.currency) })}
                         </label>
                       ))}
                     </div>
@@ -454,8 +468,12 @@ export default function CashMovementDialog(props: {
                       <>
                         <dt>{t("Booking total")}</dt>
                         <dd className="whitespace-nowrap text-zinc-900">{money(refs.total, refs.currency)}</dd>
-                        <dt>{t("Collected in Kamra")}</dt>
-                        <dd className="whitespace-nowrap text-zinc-900">{money(refs.paid, refs.currency)}</dd>
+                        {!asks && asked !== undefined && (  /* the question says it already; the same figure with nothing to ask */
+                          <>
+                            <dt>{t("Collected in Kamra")}</dt>
+                            <dd className="whitespace-nowrap text-zinc-900">{asked ? money(asked.paid, asked.currency) : money(refs.paid, refs.currency)}</dd>
+                          </>
+                        )}
                         {refs.group_owes && (
                           <dd className="col-span-2"><GroupOwes amount={Number(refs.group_owes)} className="font-medium text-amber-700" /></dd>
                         )}

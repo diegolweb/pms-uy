@@ -78,6 +78,8 @@ export interface Movement {
   collection_date: string | null
   resident: Resident | null
   includes_paid?: Resident | null
+  /** what the form said Kamra had collected when that was answered; null: not kept */
+  paid_before?: string | null
   /** the one its stay was charged as; null: nothing to warn about, or a row of the list */
   resident_charged?: Resident | null
   invoice: CashInvoice | null
@@ -123,14 +125,22 @@ export interface MovementInput {
   resident: Resident | null
   /** whether the amount holds what Kamra had collected before; null: the server works it out */
   includes_paid: Resident | null
+  /** the figure that answer is about: the one the form showed */
+  paid_before: string | null
 }
 
+/** Whether a movement's amount holds what Kamra had collected: all of it, none,
+ *  or only what it held before its amount was changed (PaidBefore.earlier). */
+export type IncludesPaid = Resident | "earlier"
+
 /** what Kamra had collected from a group's room before this movement, and
- *  whether its amount seems to hold it (null while there is no amount) */
+ *  whether its amount seems to hold it (null while there is no amount); with
+ *  nothing collected, `paid` is zero and it holds nothing */
 export interface PaidBefore {
   paid: string
   currency: string
-  includes: Resident | null
+  includes: IncludesPaid | null
+  earlier?: string | null
 }
 
 /** A hotel a manual movement may go to: the Uruguayan properties the user sees. */

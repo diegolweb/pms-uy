@@ -19,6 +19,7 @@ from frappe import _
 from frappe.utils import cint
 
 from kamra.authz import assert_record_access, require_perm
+from kamra.panel_language import kept_lang
 
 POS_ROLES = ("Front Desk", "Finance", "F&B Manager", "Kamra Agent")
 # Menus written before coursing existed have no course; they behave as mains.
@@ -1390,7 +1391,7 @@ def change_payment_mode(order: str, mode: str, reason: str = "",
 	from kamra.cashier import record_cashier_txn
 	amt = float(original.amount if original else doc.order_total or 0)
 	sess = original.session if original else None
-	why = (reason or "").strip() or _("Wrong payment mode pressed")
+	why = (reason or "").strip() or _("Wrong payment mode pressed", lang=kept_lang())
 	if original:
 		record_cashier_txn(
 			doc.property, "Payment", old or "Cash", -amt, pos_order=doc.name,
@@ -1403,7 +1404,7 @@ def change_payment_mode(order: str, mode: str, reason: str = "",
 	doc.db_set("payment_mode", mode)
 	# the old mode's card details go; a bill corrected to Card carries the ones just given
 	doc.db_set({"card_network": new_network, "card_last4": new_last4})
-	doc.add_comment("Comment", _("Payment mode changed from {0} to {1}: {2}").format(
+	doc.add_comment("Comment", _("Payment mode changed from {0} to {1}: {2}", lang=kept_lang()).format(
 		old, mode, why))
 	return {"ok": True, "order": doc.name, "mode": mode, "was": old}
 

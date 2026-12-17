@@ -43,7 +43,9 @@ interface InvoiceData {
   /** the payments money can still go back against */
   refundable?: { row: string; reference: string | null; mode: string; posting_date: string; left: number
     /** paid in another currency: which, and the rate it came in at */
-    currency?: string | null; rate?: number | null }[]
+    currency?: string | null; rate?: number | null
+    /** what goes back to the platform's virtual card: it was charged more than it pays for */
+    over?: number }[]
   folio: {
     name: string
     property?: string
@@ -624,9 +626,11 @@ export default function FolioView() {
   const byGateway = (p: { reference: string | null }) =>
     Boolean(p.reference && refundable?.payments.some((r) => r.reference === p.reference))
   const toRefund = [...(data.refundable ?? [])].sort((a, b) => Number(byGateway(b)) - Number(byGateway(a)))
+  // what is over on the platform's virtual card goes back to it whole, whatever the guest still owes
+  const cardOver = toRefund.find((p) => (p.over ?? 0) > 0)
   const against = (p: (typeof toRefund)[number]) => ({
     row: p.row,
-    amount: String(Math.min(p.left, credit)),
+    amount: String(p.over || Math.min(p.left, credit)),
     mode: byGateway(p) ? "Bank Transfer" : p.mode === "Foreign Cash" ? "Cash" : p.mode,
     currency: (!byGateway(p) && p.currency) || "",
   })
@@ -1834,13 +1838,13 @@ export default function FolioView() {
                   </Button>
                   <Button variant="ghost" onClick={() => setRefund(null)}>✕</Button>
                 </div>
-              ) : credit > 0 && (
+              ) : (credit > 0 || cardOver) && (
                 /* only money the guest is owed goes back; a guest who still
                    owes settles first (the server refuses it too) */
                 <button className="mt-1 text-xs font-medium text-rose-600 hover:underline"
                   onClick={() => setRefund({
                     amount: String(credit), mode: "Cash", reason: "", row: "", currency: "",
-                    ...(toRefund.length ? against(toRefund[toRefund.length - 1]) : {}),
+                    ...(toRefund.length ? against(cardOver ?? toRefund[toRefund.length - 1]) : {}),
                   })}>
                   {t("Refund money (deposit return / over-collection)")}
                 </button>

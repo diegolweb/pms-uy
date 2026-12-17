@@ -74,7 +74,8 @@ beforeEach(async () => {
 })
 
 // `proposes`: amount -> the answer of caja.api.paid_before; null, nothing to ask
-async function opened({ saved = null, proposes = () => "Sí" } = {}) {
+// `collected`: what it says Kamra had collected for an amount; `earlier`: what the amount held before
+async function opened({ saved = null, refs = null, proposes = () => "Sí", collected = () => "100.00", earlier = () => null } = {}) {
   const context = await browser.newContext()
   await context.addInitScript(() => localStorage.setItem("kamra-lang", "en"))
   const page = await context.newPage()
@@ -94,10 +95,12 @@ async function opened({ saved = null, proposes = () => "Sí" } = {}) {
     const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
     switch (url.pathname.replace("/api/method/", "")) {
       case `${API}.movement_for_reservation`:
-        return reply({ movement: saved, defaults: DEFAULTS })
+        return reply({ movement: saved, defaults: { ...DEFAULTS, reference_amounts: refs } })
       case `${API}.paid_before`: {
         const includes = proposes(body.amount)
-        return reply(includes === undefined ? null : { paid: "100.00", currency: "USD", includes })
+        return reply(includes === undefined ? null : {
+          paid: collected(body.amount), currency: "USD", includes, earlier: earlier(body.amount),
+        })
       }
       case `${API}.save_movement`: {
         const data = JSON.parse(body.data)
@@ -166,10 +169,68 @@ describe("what Kamra collected before a cash movement", () => {
     assert.equal(await marked(page), "No, it is separate")
   })
 
+  test("the figure the form showed is saved with the answer", async () => {
+    let paid = "100.00"
+    const page = await opened({ proposes: PROPOSES, collected: () => paid })
+    await fill(page, "220")
+    paid = "120.00" // a link paid with the form open
+    assert.equal(await save(page), "Sí")
+    assert.equal(page.sent.at(-1).paid_before, "100.00")
+  })
+
+  test("an answer is for the figure it was given on", async () => {
+    const page = await opened({ proposes: PROPOSES, collected: (amount) => (amount === "90.00" ? "120.00" : "100.00") })
+    await fill(page, "70")
+    await question(page).getByLabel("No, it is separate").check()
+    await fill(page, "90")
+    assert.equal(await marked(page), "Yes, it is the total")
+  })
+
+  test("once the saved amount changes, the form proposes again, and goes back with the old amount", async () => {
+    const saved = movement({ amount: "220.00", includes_paid: "Sí", paid_before: "100.00" })
+    const page = await opened({ saved, proposes: PROPOSES })
+    await fill(page, "120")
+    assert.equal(await marked(page), "No, it is separate")
+    await fill(page, "220")
+    assert.equal(await marked(page), "Yes, it is the total")
+    await fill(page, "120")
+    assert.equal(await save(page), "No")
+  })
+
+  test("a raised amount may hold only what it held before", async () => {
+    const saved = movement({ amount: "160.00", includes_paid: "Sí", paid_before: "100.00" })
+    const now = (amount, then) => (amount === "160.00" ? null : then)
+    const page = await opened({
+      saved, proposes: () => "earlier", collected: (amount) => now(amount, "120.00") ?? "100.00",
+      earlier: (amount) => now(amount, "100.00"),
+    })
+    assert.equal(await question(page).getByRole("radio").count(), 2)
+    await fill(page, "200")
+    assert.match(await question(page).innerText(), /120[.,]00 had already been collected/)
+    assert.match(await marked(page), /Only the .*100[.,]00 from before/)
+    assert.equal(await save(page), "Sí")
+    assert.equal(page.sent.at(-1).paid_before, "100.00")
+  })
+
+  test("what was collected is said once, in dollars as the rest of the desk writes them", async () => {
+    const refs = { total: "0.00", paid: "0.00", currency: "USD", group_owes: "340.00" } // the deposit is on the group's bill
+    const said = async (page) => (await page.getByTestId("cash-movement-form").innerText()).match(/Collected in Kamra\s+\S+|US\$100[.,]00|USD.?\d/g)
+    const page = await opened({ refs, proposes: PROPOSES })
+    assert.deepEqual(await said(page), ["US$100.00"])
+    await fill(page, "100", "Saldo MP") // nothing to ask: the figures of the booking say it
+    assert.equal(await question(page).count(), 0)
+    assert.deepEqual(await said(page), ["Collected in Kamra\nUS$100.00"])
+  })
+
   test("nothing is asked with nothing collected, nor of what documents Kamra's own money", async () => {
     assert.equal(await question(await opened({ proposes: () => undefined })).count(), 0)
     const page = await opened({ proposes: PROPOSES })
     await fill(page, "100", "Saldo MP")
     assert.equal(await question(page).count(), 0)
+    const none = await opened({ proposes: () => "No", collected: () => "0.00" })
+    await fill(none, "80")
+    assert.equal(await question(none).count(), 0)
+    assert.equal(await save(none), "No") // what is collected with the form open is apart
+    assert.equal(none.sent.at(-1).paid_before, null)
   })
 })

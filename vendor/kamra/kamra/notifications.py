@@ -21,6 +21,7 @@ from frappe import _
 from frappe.utils import add_days, cint, flt, formatdate, get_datetime, getdate, now_datetime
 
 from kamra.authz import ADMIN, assert_property_access, require_roles
+from kamra.panel_language import speaking
 
 KEEP_DAYS = 30
 
@@ -43,12 +44,8 @@ def in_desk_language(property: str, say) -> str:
 	"""What `say` returns, translated for the front desk."""
 	from kamra.localization import desk_language
 	_("Room {0}")  # a background job sets its user's language on its first translation: before ours, not after
-	before = frappe.local.lang
-	frappe.local.lang = desk_language(property)
-	try:
+	with speaking(desk_language(property)):
 		return say()
-	finally:
-		frappe.local.lang = before
 
 
 def record(property: str | None, module: str, subject, *,

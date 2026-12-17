@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from kamra.authz import assert_property_access, require_perm, require_roles
+from kamra.panel_language import kept_language
 
 # (stage, days past the due date it starts), latest stage first
 STAGES = (("late", 15), ("due", 0), ("pre", -3))
@@ -443,6 +444,7 @@ def _line(r: dict, amount: float, stage: str, late: int, property: str) -> str:
 		inv, amt, r["due_date"], late)
 
 
+@kept_language()
 def send_property_reminders(property: str) -> dict:
 	"""Email each company with a bill that reached a reminder stage today
 	and has not had that stage yet. Returns what was sent and the companies

@@ -7,6 +7,7 @@ from frappe.model.document import Document
 from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate, now_datetime, today
 
 from kamra import sold_terms
+from kamra.panel_language import kept_language
 
 
 class InventoryRefused(frappe.ValidationError):
@@ -567,6 +568,7 @@ class Reservation(Document):
 		            and before.room_type == self.room_type
 		            and (before.rate_plan or "") == (self.rate_plan or ""))
 
+	@kept_language()
 	def _note_platform_outside_stay_rules(self, rules: dict, nights: int, floor: int):
 		"""One line in a new platform booking's notes naming the stay rules it
 		breaks - the platform already sold it, so it is never refused."""

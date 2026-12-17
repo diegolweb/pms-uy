@@ -5611,7 +5611,7 @@
   "Two-way OTA sync through a channel manager. Bring your own Channex.io account (self-serve, covers Booking.com / Agoda / Expedia / Airbnb); STAAH and AioSell adapters activate with their partner credentials. Map your room types under OTA Room Mappings, then availability and rates push automatically every hour and after every booking - and their bookings land as reservations here.": "Sincronização OTA bidirecional por meio de um gerenciador de canais. Traga sua própria conta Channex.io (autoatendimento, abrange Booking.com / Agoda / Expedia / Airbnb); Os adaptadores STAAH e AioSell são ativados com suas credenciais de parceiro. Mapeie seus tipos de quartos em mapeamentos de quartos OTA e, em seguida, a disponibilidade e as tarifas são enviadas automaticamente a cada hora e após cada reserva - e suas reservas chegam como reservas aqui.",
   "Txn codes": "Códigos Txn",
   "Txns": "Txns",
-  "Type": "Digite",
+  "Type": "Tipo",
   "Type the guest's name first.": "Digite primeiro o nome do hóspede.",
   "Type the room number or the guest's name": "Digite o número do quarto ou o nome do hóspede",
   "Type to find or create": "Digite para encontrar ou criar",
@@ -8082,6 +8082,7 @@
   "Uruguayan resident": "Residente no Uruguai",
   "{amount} had already been collected in Kamra before this movement. Does the amount include it?": "Já foram cobrados {amount} no Kamra antes deste movimento. O valor os inclui?",
   "Yes, it is the total": "Sim, é o total",
+  "Only the {amount} from before": "Só os {amount} de antes",
   "No, it is separate": "Não, é à parte",
   "Date from": "De",
   "Date to": "Até",
@@ -8148,6 +8149,7 @@
   "Invoice {number}: {amount} still to credit.": "Fatura {number}: restam {amount} a creditar.",
   "Amount to credit ({currency})": "Valor a creditar ({currency})",
   "It cannot be more than what is left to credit.": "Não pode passar do que resta a creditar.",
+  "Its bill could not be read. Reload the page.": "Não foi possível ler a conta. Recarregue a página.",
   "Reason (goes on the credit note)": "Motivo (vai na nota de crédito)",
   "Issue credit note": "Emitir nota de crédito",
   "The hotel's cash movements, from reservations and by hand.": "Os movimentos de caixa do hotel, de reservas e manuais.",
@@ -8165,5 +8167,11 @@
   "The movement is for {amount} and the booking total is {total}.": "O movimento é de {amount} e o total da reserva é de {total}.",
   "This stay was charged no VAT (foreign document with its photo). With \"Yes\", the invoice goes out with VAT.": "Esta estadia foi cobrada sem IVA (documento estrangeiro com foto). Com «Sim», a fatura sai com IVA.",
   "Tarjeta local": "Cartão local",
-  "Tarjeta extranjera": "Cartão estrangeiro"
+  "Tarjeta extranjera": "Cartão estrangeiro",
+  "Add a payment line.": "Adicione uma linha de pagamento.",
+  "Choose a payment mode on every line.": "Escolha um modo de pagamento em cada linha.",
+  "Every line needs an amount above zero.": "Cada linha precisa de um valor maior que zero.",
+  "Enter a reference on every non-cash line.": "Digite uma referência em cada linha que não seja em dinheiro.",
+  "The lines do not cover the balance yet.": "As linhas ainda não cobrem o saldo.",
+  "The lines add up to more than the balance.": "As linhas somam mais que o saldo."
 }

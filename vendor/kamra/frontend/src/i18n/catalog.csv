@@ -3679,6 +3679,7 @@ Items,Items,العناصر,Artículos,Itens,项目,screens/POS.tsx; screens/pos/
 Items by menu,Items by menu,الأصناف حسب القائمة,Artículos por menú,Itens por cardápio,按菜单统计项目,,,translated
 Items found on property; track storage and returns.,Items found on property; track storage and returns.,أغراض عُثر عليها في العقار، تتبع التخزين والإرجاع.,Objetos encontrados en el alojamiento; seguimiento de custodia y devoluciones.,Itens encontrados na propriedade; rastrear armazenamento e devoluções.,酒店内拾获的物品；跟踪存放与归还。,,,translated
 "Items logged as found, missing or damaged, by date found.","Items logged as found, missing or damaged, by date found.",الأغراض المسجلة كمعثور عليها أو مفقودة أو تالفة، حسب تاريخ العثور.,"Objetos registrados como encontrados, faltantes o dañados, por fecha de hallazgo.","Itens registrados como encontrados, ausentes ou danificados, por data de localização.",按拾获日期登记为已拾获、缺失或损坏的物品。,,,translated
+Its bill could not be read. Reload the page.,Its bill could not be read. Reload the page.,,No se pudo leer su cuenta. Vuelva a cargar la página.,Não foi possível ler a conta. Recarregue a página.,,components/PlatformCollections.tsx,,needs_translation
 Jain,Jain,جايني,Jainista,Jain,耆那教餐,,,translated
 Japanese,Japanese,ياباني,Japonesa,Japonês,日式,,,translated
 Job title,Job title,المسمى الوظيفي,Cargo,Cargo,职位,screens/settings/AccessPages.tsx,,translated

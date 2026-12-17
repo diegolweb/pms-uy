@@ -108,6 +108,7 @@ from kamra_uy.notifications import texts
 from kamra_uy.notifications.texts import TEXTOS
 from kamra_uy.pure.payments import is_payer_email
 from kamra_uy.pure.turismo import aviso_iva_residentes
+from kamra_uy.savepoint import deshaz_hasta
 
 MODULE = "Kamra UY"
 LANGUAGE_FIELD = "uy_booking_language"
@@ -185,7 +186,8 @@ def _page_language() -> str | None:
 	lo toca. Fuera de una petición (consola, trabajos), frappe.local.lang es el del sistema: no dice nada del huésped."""
 	codigo = _codigo((frappe.local.form_dict or {}).get("_lang"))
 	if not codigo and _in_request():
-		codigo = _codigo(getattr(frappe.local, "lang", None))
+		# con el idioma del panel puesto (kamra.panel_language), el que habría sin él
+		codigo = _codigo(getattr(frappe.local, "kept_lang", None) or getattr(frappe.local, "lang", None))
 	return codigo
 
 
@@ -322,7 +324,7 @@ def send(res, por_pago: str | None = None) -> bool:
 		avisa_correo_no_valido(res)
 		return False
 	except Exception as e:
-		frappe.db.rollback(save_point=_SAVEPOINT)
+		deshaz_hasta(_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
 		frappe.log_error(title=LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
 		                 reference_name=res.name)
@@ -385,7 +387,7 @@ def send_to_the_hotel(res) -> bool:
 		frappe.logger("kamra_uy").warning(f"copia al hotel sin enviar: la Property no tiene correo ({res.name})")
 		return False
 	except Exception as e:
-		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)
+		deshaz_hasta(_HOTEL_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
 		frappe.log_error(title=HOTEL_LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
 		                 reference_name=res.name)
@@ -603,7 +605,7 @@ def send_pago(res, fila: str) -> bool:
 		avisa_correo_no_valido(res)
 		return False
 	except Exception as e:
-		frappe.db.rollback(save_point=_PAGO_SAVEPOINT)
+		deshaz_hasta(_PAGO_SAVEPOINT)
 		# sin traza: ni el destinatario ni las variables locales (HR-21)
 		frappe.log_error(title=PAGO_LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
 		                 reference_name=res.name)

@@ -128,6 +128,78 @@ class TestLostRace(IntegrationTestCase):
 		self.assertEqual(len(runs), 4)
 		self.assertEqual([r.get("error") for r in out["results"]], [None, None])
 
+	def test_a_check_out_waits_its_turn_before_it_reads_and_a_booking_cannot_get_in_between(self):
+		"""Bookings saved one after the other while a check-out works, as at a busy desk: it held the stay and asked for
+		the property last, after the booking had moved the counter it names its cleaning with, and lost its three goes."""
+		other = _second_connection()
+		self.addCleanup(other.close)
+		self.addCleanup(frappe.db.rollback)
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		place, name = f"HR517-{frappe.generate_hash(length=8)}", "HR517-STAY"
+
+		def clean():
+			frappe.db.rollback()
+			other.rollback()
+			other.sql("DELETE FROM `tabReservation` WHERE `property` = %s", place)
+			other.sql("DELETE FROM `tabProperty` WHERE `name` = %s", place)
+			other.commit()
+
+		self.addCleanup(clean)
+		other.sql("INSERT INTO `tabProperty` (`name`) VALUES (%s)", place)
+		other.sql("INSERT INTO `tabReservation` (`name`, `property`) VALUES (%s, %s)", (name, place))
+		other.sql(BUMP, (ROW,))
+		other.commit()
+		goes = []
+
+		class Reached(Exception):
+			pass
+
+		def bills(doc):
+			goes.append(1)
+			frappe.db.sql("SELECT `current` FROM `tabSeries` WHERE `name` = %s", (ROW,))  # what it reads
+			try:  # a booking: the property first, then its number
+				other.sql("SELECT `name` FROM `tabProperty` WHERE `name` = %s FOR UPDATE NOWAIT", place)
+				other.sql(BUMP, (ROW,))
+				other.commit()
+			except Exception:
+				other.rollback()  # it waits for the check-out
+			frappe.db.sql("SELECT `current` FROM `tabSeries` WHERE `name` = %s FOR UPDATE", (ROW,))
+			raise Reached
+
+		frappe.db.rollback()
+		frappe.db.get_value("Property", place, "name")  # who asks was read before: an old snapshot
+		frappe.local.request = frappe._dict(path="/api/method/kamra.api.check_out")
+		frappe.local.form_dict = frappe._dict(cmd="kamra.api.check_out")
+		with patch.object(frappe, "get_doc", return_value=frappe._dict(name=name, doctype="Reservation")), \
+				patch("kamra.checkout.early_departure_plan", return_value=None), \
+				patch("kamra.checkout.assert_no_open_bills", side_effect=bills), \
+				self.assertRaises(Reached):
+			api.check_out(name)
+		self.assertEqual(len(goes), 1)
+
+	def test_a_new_group_waits_its_turn_first_and_one_that_always_loses_says_so(self):
+		"""Behind bookings made without a pause a group lost its three goes (the counter it named itself with had moved
+		since it read) and the desk got a 500."""
+		from kamra.kamra.doctype.reservation import reservation
+		self.addCleanup(frappe.db.rollback)
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		stay = {"property": "HR502-PROP", "group_name": "HR514", "check_in_date": "2031-01-01",
+		        "check_out_date": "2031-01-02", "master_pays": "nothing it knows"}  # refused as soon as it is read
+		for cmd, its in (("create_group_booking", {"rooms": [], "guest_name": "HR514"}),
+		                 ("create_group_with_rooming_list", {"blocks": []})):
+			with self.subTest(cmd):
+				frappe.db.rollback()
+				frappe.local.request = frappe._dict(path=f"/api/method/kamra.api.{cmd}")
+				frappe.local.form_dict = frappe._dict(cmd=f"kamra.api.{cmd}")
+				with patch.object(reservation, "lock_property_for_inventory",
+				                  side_effect=frappe.QueryDeadlockError("1020")) as turn, \
+						self.assertRaisesRegex(frappe.ValidationError, "Nothing was booked"):
+					getattr(api, cmd)(**stay, **its)
+				self.assertEqual(turn.call_count, 3)
+				frappe.clear_messages()
+
 	def test_a_new_group_that_loses_at_its_second_room_starts_over_whole(self):
 		"""The group and its first room went with the second one: answering with the rooms that came after left a
 		booking pointing at a group that does not exist."""

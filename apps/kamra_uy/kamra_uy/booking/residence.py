@@ -41,6 +41,7 @@ from kamra_uy.booking import bloqueo
 from kamra_uy.fiscal import agency, connector, model
 from kamra_uy.notifications import confirmation
 from kamra_uy.pure import uy_tax
+from kamra_uy.savepoint import deshaz_hasta
 
 MODULE = "Kamra UY"
 FIELD = "uy_declared_residence"
@@ -301,7 +302,7 @@ def _note_difference(doc, declared: str, before) -> None:
 		                "reference_doctype": "Folio" if folio else "Reservation",
 		                "reference_name": folio or doc.name, "content": text}).insert(ignore_permissions=True)
 	except Exception:
-		frappe.db.rollback(save_point=sp)
+		deshaz_hasta(sp)
 		frappe.log_error(title="kamra_uy: diferencia de IVA en el check-in")
 
 

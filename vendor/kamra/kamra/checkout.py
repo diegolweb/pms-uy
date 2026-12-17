@@ -27,7 +27,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
-from kamra.lost_race import ATTEMPTS
+from kamra.lost_race import ATTEMPTS, stay_property, wait_turn
+from kamra.panel_language import kept_lang
 from kamra.reads import short_wait, trial, undo_to
 
 EPS = 0.009
@@ -422,6 +423,8 @@ def checkout_context(reservation: str) -> dict:
 				raise
 			frappe.db.rollback()
 			short_wait(attempt)
+			if attempt < ATTEMPTS:
+				wait_turn(stay_property(reservation))  # behind whoever is checking out or booking, not in between
 	frappe.throw(_("The bill of this booking is being updated: try again in a minute."))
 
 
@@ -603,7 +606,7 @@ def _checkout_context(reservation: str) -> dict:
 	# the platform's virtual card is charged its whole part first, on the guest's open bill, whatever
 	# the guest paid there: what they paid over their own part goes back to them after, against their
 	# payment (a guest who paid a night the hotel added and left without using it, HR-461g)
-	card, card_folio = 0.0, None
+	card, card_folio, netted = 0.0, None, 0.0
 	if res.get("ota_collect") == "Virtual card" and in_house:
 		card = card_due(res.name) if card_left is None else card_left
 		if card > EPS:
@@ -614,11 +617,13 @@ def _checkout_context(reservation: str) -> dict:
 		if f["folio"] == card_folio:
 			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
 			                "amount": round(max(f["balance"], card), 2), "invoiced": False})
-		elif f["balance"] > EPS and f["card_over"] > EPS and f["status"] != "Closed":
+		elif f["card_over"] > EPS and f["balance"] + f["card_over"] > EPS and f["status"] != "Closed":
 			# the virtual card was charged more than it pays for, and the guest owes their own: the guest
 			# pays all of theirs and what is over goes back to the card, not netted against it
 			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
 			                "amount": round(f["balance"] + f["card_over"], 2), "invoiced": False})
+			if f["balance"] < -EPS:
+				netted += round(f["balance"] + f["card_over"], 2)
 			refunds += _set_against(f["card_over"], f["sources"][1], {
 				"kind": "virtual_card", "folio": f["folio"],
 				"folio_type": f["folio_type"], "source": "virtual_card",
@@ -640,13 +645,14 @@ def _checkout_context(reservation: str) -> dict:
 				continue
 			from_deposit = 0.0
 			if f["folio"] == dep_folio and held > EPS:
-				from_deposit = round(min(held, due), 2)
-				refunds.append({
-					"kind": "deposit", "folio": f["folio"],
-					"folio_type": f["folio_type"], "amount": from_deposit,
-					"source": "security_deposit",
-					"mode": _deposit_mode(f["folio"], modes) or f["main_mode"]
-					or _fallback_mode(modes)})
+				from_deposit = round(min(held, due - f["card_over"]), 2)  # what is over on the card is not the deposit
+				if from_deposit > EPS:
+					refunds.append({
+						"kind": "deposit", "folio": f["folio"],
+						"folio_type": f["folio_type"], "amount": from_deposit,
+						"source": "security_deposit",
+						"mode": _deposit_mode(f["folio"], modes) or f["main_mode"]
+						or _fallback_mode(modes)})
 			rest = round(due - from_deposit, 2)
 			if rest > EPS:
 				avail = round(f["refundable"] - from_deposit, 2)
@@ -699,7 +705,7 @@ def _checkout_context(reservation: str) -> dict:
 				"message": _("Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.").format(
 					row["by"], symbol, Amount(row["paid"], locale))})
 		if row.get("left"):
-			said = [_("{0} more than this stay costs was paid in {1}, for nights not stayed. "
+			said = [_("{0} more than this stay costs was paid in {1}. "
 			          "It is not given back automatically.").format(row["left"], row["by"])]
 			said += [_("This includes {0} still in credit on the bill of {1}: give it back only once.").format(
 				f"{symbol}{Amount(amount, locale):,.2f}", guest) for guest, amount in row.get("in_credit") or ()]
@@ -753,7 +759,8 @@ def _checkout_context(reservation: str) -> dict:
 			"code": "pending_bills", "step": "review",
 			"message": _open_bills_message(open_bills)})
 
-	owed, refund_due = pos["owed"], pos["refund_due"]
+	# a bill in credit because of the card, whose guest owes theirs: the two, not one less the other
+	owed, refund_due = round(pos["owed"] + netted, 2), round(pos["refund_due"] + netted, 2)
 	# what the collect step takes: more than is owed when the virtual card is charged its whole
 	# part after the guest paid theirs; what goes back to the guest then waits for it
 	take = max(owed, round(sum(c["amount"] for c in collect), 2))
@@ -1037,7 +1044,7 @@ def apply_early_departure(reservation: str, reason: str,
 				"charge_type": "Early Departure",
 				"transaction_code": code_for_charge_type("Early Departure"),
 				"reservation": res.name,
-				"description": _("Early departure: {0} of {1} unused night(s) at {2}% tax").format(
+				"description": _("Early departure: {0} of {1} unused night(s) at {2}% tax", lang=kept_lang()).format(
 					line["nights"], plan["unused_nights"], f"{line['tax_rate']:g}"),
 				"qty": 1, "rate": line["amount"], "amount": line["amount"],
 				"gst_rate": line["tax_rate"], "auto_posted": 1,

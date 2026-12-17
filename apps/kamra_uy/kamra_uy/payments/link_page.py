@@ -323,14 +323,18 @@ def _reservation(link: _Link) -> dict:
 def _totals(link: _Link) -> dict:
 	"""El total, lo pagado y lo pendiente que enseña la página: los de la cuenta que decide si deja pagar (`_Link.account`).
 	Si esa cuenta no se puede saber, la del panel de recepción. Solo lo del huésped: lo que paga una empresa a crédito no
-	entra, y total − pagado = pendiente (`rules.guest_total`). De una reserva cancelada sin cargos, su total."""
+	entra, y total − pagado = pendiente (`rules.guest_total`). Lo que pagó por la cuenta de su grupo cuenta en los dos: lo
+	pagó él (HR-514), también lo que pagó a medias y aún está en la suya (HR-513c). De una reserva cancelada sin cargos, su total."""
 	from kamra.api import _stay_balance
+	from kamra.folio import paid_for_group
 
 	account = link.account or _stay_balance(link.res.name)
 	total, pending = rules.guest_total(account), account["due"]
 	if link.res.status in rules.CANCELLED_STATUSES and not total:
 		total = float(link.res.amount_after_tax or 0)
-	return {"total": round(total, 2), "paid": round(account["paid"], 2), "pending": round(pending, 2)}
+	del_grupo = paid_for_group(link.res.name, account["paid"])
+	return {"total": round(total + del_grupo, 2), "paid": round(account["paid"] + del_grupo, 2),
+	        "pending": round(pending, 2)}
 
 
 def _this_payment(link: _Link) -> dict:

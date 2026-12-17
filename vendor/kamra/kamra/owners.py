@@ -44,6 +44,7 @@ from frappe.utils import (
 )
 
 from kamra.authz import require_roles
+from kamra.panel_language import kept_language
 
 OWNER_ROLE = "Owner"
 
@@ -596,12 +597,13 @@ def block_unit(property: str, room: str, from_date: str, to_date: str,
 	try:
 		# the owner has no desk permission on Room Block: the ownership check
 		# above is the guard, and the doctype's own clash check still runs
-		doc = frappe.get_doc({
-			"doctype": "Room Block", "property": property, "room": room,
-			"from_date": from_date, "to_date": to_date, "reason": "Owner",
-			"note": (note or "").strip() or _("Owner hold"),
-			"block_status": "Active",
-		}).insert(ignore_permissions=True)
+		with kept_language():  # the clash message is read below
+			doc = frappe.get_doc({
+				"doctype": "Room Block", "property": property, "room": room,
+				"from_date": from_date, "to_date": to_date, "reason": "Owner",
+				"note": (note or "").strip() or _("Owner hold"),
+				"block_status": "Active",
+			}).insert(ignore_permissions=True)
 		log_action("room_block", "Room Block", doc.name, property,
 		           rationale=f"Owner: {room} {from_date}→{to_date}")
 		return {"name": doc.name}
@@ -656,7 +658,7 @@ def book_unit(property: str, room: str, check_in_date: str, check_out_date: str,
 	from kamra.install import AGENT_EMAIL
 	me = frappe.session.user
 	try:
-		with act_as(AGENT_EMAIL):
+		with act_as(AGENT_EMAIL), kept_language():  # the clash message is read below
 			out = create_booking(
 				property=property, room_type=_room_type_of(room),
 				check_in_date=check_in_date, check_out_date=check_out_date,

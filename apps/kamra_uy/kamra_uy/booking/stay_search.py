@@ -7,7 +7,9 @@ pesa (13 MiB de pico a 10 años), pero el tiempo crece con las noches, ~10,5 ms 
 backend de producción tiene 2 procesos de 4 hilos: unas pocas búsquedas de años a la vez dejarían sin respuesta a
 recepción y a los huéspedes. El borde (Traefik, hrprod-tope-publica) cuenta peticiones, 5 por segundo: no ve el peso.
 
-Dos límites, los dos por coste («unidades» = noches, x2 con código de descuento), y ninguno corta noches ni fechas:
+Kamra rechaza antes lo que pase de su tope técnico (public_api.MOST_NIGHTS, 400 noches: HR-513g), en la búsqueda y en la
+reserva; no es comercial. Por debajo, los límites van por coste («unidades» = noches, x2 con código de descuento) y
+ninguno corta noches ni fechas:
   · PRESUPUESTO por IP: 60.000 unidades por hora. La web hace como mucho 7 búsquedas por página (la estadía y, si no hay
     nada libre, hasta 6 cercanas, cada una con sus noches): una reserva de 37 noches gasta 259 y una de un año, 2.555.
     Caben 100 huéspedes por hora detrás de la misma IP (el CGNAT de los móviles) aunque cada uno pruebe diez estadías de
@@ -28,10 +30,6 @@ Dos límites, los dos por coste («unidades» = noches, x2 con código de descue
 El que pasa de uno u otro recibe el 429 de Frappe («demasiadas peticiones»), que la web ya enseña como «Hiciste muchos
 intentos seguidos…» (error.limite) sin texto nuevo. Lo rechazado no gasta presupuesto ni deja plaza tomada; la plaza
 de un proceso muerto caduca sola (2 min las de hasta 400 unidades, 15 min las pesadas).
-
-Consecuencia que hay que decir: una sola búsqueda que cueste más que el presupuesto entero (más de 60.000 noches, ~164
-años, o 30.000 con código) nunca se cotiza en línea. No es un tope de venta, pero es el techo implícito de cualquier
-límite por coste.
 
 Solo cuenta en peticiones HTTP (como el rate_limit de Frappe): recepción, el MCP por consola, las pruebas y la propia
 Kamra que llamen a la función por dentro no pasan por aquí. La IP es frappe.local.request_ip, que en producción es la de
@@ -177,6 +175,8 @@ def search_stay(property: str, check_in_date: str, check_out_date: str, **kwargs
 	peticiones HTTP."""
 	from kamra import public_api
 
+	# lo que pasa del tope técnico se rechaza con su mensaje, sin gastar presupuesto ni ocupar plaza (HR-513g)
+	public_api._within_online_stay(frappe.get_cached_doc("Property", property), date_diff(check_out_date, check_in_date))
 	ip = getattr(frappe.local, "request_ip", None) if getattr(frappe.local, "request", None) else None
 	cost = units(check_in_date, check_out_date, kwargs.get("voucher_code"))
 	with guard(ip, cost):

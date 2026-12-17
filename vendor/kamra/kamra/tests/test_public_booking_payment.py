@@ -6,6 +6,7 @@ comes back to /book?booking=<status token> and sees their booking's state;
 Runs with `bench run-tests --module kamra.tests.test_public_booking_payment`.
 """
 
+import signal
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -16,6 +17,7 @@ import frappe
 from frappe.utils import add_to_date, get_datetime, get_system_timezone, now_datetime
 
 from kamra import localization, payments, public_api
+from kamra.lost_race import no_way_back
 from kamra.reservation_state import expire_holds
 from kamra.tests.audit_fixtures import AuditTestCase, d, make_property, make_room, make_room_type
 
@@ -323,7 +325,6 @@ class TestTheGuestGoesBackToCorrectSomething(WebDepositCase):
 
 	def test_a_lost_one_is_made_again_without_asking_the_gateway_twice(self):
 		from kamra import api, reservation_state
-		from kamra.lost_race import no_way_back
 		real, may, calls, asked = api.create_booking, reservation_state.may_replace_hold, [], []
 
 		def dropped_once(**kw):
@@ -346,6 +347,75 @@ class TestTheGuestGoesBackToCorrectSomething(WebDepositCase):
 		self.assertEqual(frappe.db.count("Payment Link Record", {
 			"reservation": second["reservation"], "state": "Open"}), 1)
 		self.assertTrue(frappe.flags.kamra_no_way_back)  # saved: never a second booking
+
+	def test_a_lost_one_while_its_link_is_annulled_asks_again_and_leaves_one_booking(self):
+		frappe.db.set_value("Payment Gateway Settings", {"property": PROP}, {"test_mode": 0})
+		real, asked = payments.annul_link, []
+
+		def dropped_once(link_id, **kw):
+			asked.append(link_id)
+			if len(asked) == 1:
+				no_way_back()  # the gateway annulled it
+				raise frappe.QueryDeadlockError("1020")
+			return real(link_id, **kw)
+
+		with patch.object(payments, "annul_link", side_effect=dropped_once), patch.object(frappe.db, "rollback"), \
+				patch.object(payments, "unsettled_payment", return_value={"state": "none", "since": None}), \
+				patch.object(localization, "cancel_gateway_link"), \
+				patch.object(localization, "create_gateway_link", return_value=("l2", "https://pay.example.test/l2")):
+			second = self.book(replaces=self.first["status_token"])
+		self.assertEqual((len(asked), len(set(asked))), (2, 1))
+		self.assertEqual((self.status(self.first["reservation"]), second["payment_url"]),
+		                 ("Cancelled", "https://pay.example.test/l2"))
+		self.assertEqual(frappe.get_all("Reservation", filters={
+			"property": PROP, "status": ("!=", "Cancelled")}, pluck="name"), [second["reservation"]])
+
+	def alive(self):
+		return frappe.get_all("Reservation", filters={"property": PROP, "status": ("!=", "Cancelled")}, pluck="name")
+
+	def test_corrected_from_two_tabs_there_is_one_booking(self):
+		make_room(PROP, self.rt, "W103")  # a room for a second booking, had there been one
+		old = self.first["status_token"]
+		one = self.book(replaces=old, idempotency_key="ut-tab-1")
+		self.assertEqual(self.book(replaces=old, idempotency_key="ut-tab-1")["reservation"], one["reservation"])
+		two = self.book(replaces=old, idempotency_key="ut-tab-2", check_out_date=d(22))
+		self.assertEqual((self.alive(), self.status(one["reservation"])), ([two["reservation"]], "Cancelled"))
+		# a token nobody signed leads nowhere
+		self.assertIsNone(public_api._hold_in_place_of(self.first["reservation"] + "." + "0" * 32, PROP, None))
+
+	def test_corrected_from_two_tabs_at_once_there_is_one_booking(self):
+		make_room(PROP, self.rt, "W103")  # a room for a second booking, had there been one
+		old = self.first["status_token"]
+		asked = public_api._ask_about_the_hold(old, PROP, "ut-tab-2")  # the second tab, waiting for the first one
+		one = self.book(replaces=old, idempotency_key="ut-tab-1")
+		with patch.object(public_api, "_ask_about_the_hold", return_value=asked):
+			same = self.book(replaces=old, idempotency_key="ut-tab-2")
+			with self.assertRaisesRegex(frappe.ValidationError, "Nothing was booked"):
+				self.book(replaces=old, idempotency_key="ut-tab-3", check_out_date=d(22))
+		self.assertEqual((same["reservation"], self.alive()), (one["reservation"], [one["reservation"]]))
+
+	def test_a_trail_that_comes_round_to_itself_ends(self):
+		"""Nobody needs to sign in to leave one: the key of a booking already given up, sent again in place of the last."""
+		def too_long(*_):
+			raise AssertionError("The trail of replaced bookings was still being followed after 20 seconds")
+
+		self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, too_long))
+		self.addCleanup(signal.alarm, 0)
+		signal.alarm(20)
+		frappe.cache.delete_keys("kamra_replaced_hold:")  # names of other tests, undone with their bookings
+		a = self.book(idempotency_key="ut-round-a", replaces=self.first["status_token"])
+		b = self.book(idempotency_key="ut-round-b", replaces=a["status_token"], check_out_date=d(22))
+		again = self.book(idempotency_key="ut-round-a", replaces=b["status_token"])
+		self.assertEqual((again["reservation"], again["idempotent_replay"]), (a["reservation"], 1))
+		last = self.book(idempotency_key="ut-round-c", replaces=b["status_token"])
+		self.assertEqual(self.alive(), [last["reservation"]])
+		# a booking given back leaves no trail, and one that goes round all the same is followed once
+		trail = "kamra_replaced_hold:{}".format
+		self.assertEqual(frappe.cache.get_value(trail(a["status_token"])), b["status_token"])
+		frappe.db.set_value("Reservation", last["reservation"], "status", "Cancelled")
+		frappe.cache.set_value(trail(last["status_token"]), a["status_token"], expires_in_sec=60)
+		frappe.cache.set_value(trail(b["status_token"]), last["status_token"], expires_in_sec=60)
+		self.assertIsNone(public_api._hold_in_place_of(a["status_token"], PROP, None))
 
 	def test_a_payment_under_way_keeps_their_booking(self):
 		with patch.object(payments, "unsettled_payment", return_value={"state": "pending", "since": None}):
@@ -375,6 +445,31 @@ class TestTwoBookingsAtTheSameMoment(WebDepositCase):
 		with patch.object(api, "create_booking", side_effect=dropped_once), patch.object(frappe.db, "rollback"):
 			self.assertTrue(self.book()["reservation"])
 		self.assertEqual(len(calls), 2)
+
+	def test_one_dropped_at_its_link_gets_its_link_and_is_not_made_twice(self):
+		"""The booking is saved: the link is asked for again, and nobody can pay the one whose record was lost."""
+		self.gateway(test_mode=0, key_id="ut_key", key_secret="ut-not-a-secret")
+		real, lost = payments._record_open, []
+
+		def dropped_once(folio, link_id, *args):
+			if not lost:
+				lost.append(link_id)
+				# what it had saved goes with it, as the database does
+				frappe.db.set_value("Folio", folio.name, {"payment_link_id": None, "payment_link_url": None})
+				no_way_back()
+				raise frappe.QueryDeadlockError("1020")
+			return real(folio, link_id, *args)
+
+		links = [(f"l{n}", f"https://pay.example.test/l{n}") for n in (1, 2)]
+		with patch.object(payments, "_record_open", side_effect=dropped_once), patch.object(frappe.db, "rollback"), \
+				patch.object(localization, "create_gateway_link", side_effect=links), \
+				patch.object(localization, "cancel_gateway_link") as annulled:
+			out = self.book()
+		self.assertEqual((out["payment_url"], out["payment_error"]), (links[1][1], False))
+		self.assertEqual((lost, [c.args[-1] for c in annulled.call_args_list]), (["l1"], ["l1"]))
+		self.assertEqual(frappe.get_all("Reservation", filters={"property": PROP}, pluck="name"), [out["reservation"]])
+		self.assertEqual(frappe.get_all("Payment Link Record", filters={
+			"reservation": out["reservation"], "state": "Open"}, pluck="link_id"), ["l2"])
 
 	def test_the_property_is_locked_before_the_price_is_read(self):
 		from kamra import pricing

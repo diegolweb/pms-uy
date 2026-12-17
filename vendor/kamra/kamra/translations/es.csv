@@ -326,7 +326,7 @@ Part of a group. This checks out this room only; {0} other room(s) of the group 
 Company credit is blocked: {0},El crédito de la empresa está bloqueado: {0}
 "{0} bill(s) for this stay are not on the folio yet. Post them to the room or settle them below. They do not stop the check-out, but anything still open is not on the guest's bill.","{0} cuenta(s) de esta estadía todavía no están en el folio. Cárguelas a la habitación o liquídelas abajo. No impiden el check-out, pero lo que quede abierto no figura en la cuenta del huésped."
 "Collect {0}{1:,.2f} before departure.","Cobre {0}{1:,.2f} antes de la salida."
-"Refund {0}{1:,.2f} before departure.","Reembolse {0}{1:,.2f} antes de la salida."
+"Refund {0}{1:,.2f} before departure.","Devuelva {0}{1:,.2f} antes de la salida."
 "Still at the laundry ({0}). It can be billed once it is back: when the bag is at the desk, mark it ready, then post it to the room.","Sigue en la lavandería ({0}). Se puede facturar cuando vuelva: cuando la bolsa esté en recepción, márquela como lista y cárguela a la habitación."
 Leaving {0} night(s) early: shorten the stay before settling the bill.,Se va {0} noche(s) antes: acorte la estadía antes de liquidar la cuenta.
 "Taking or giving back money needs an open till, and your role can't open one. Ask {0} to settle the bill.","Para cobrar o devolver dinero hace falta una caja abierta, y su rol no puede abrirla. Pida a {0} que liquide la cuenta."
@@ -696,7 +696,7 @@ There's already a printer called {0}.,Ya hay una impresora llamada {0}.
 Outlet {0} is not at this property.,El punto de venta {0} no es de esta propiedad.
 No property configured for this site.,Este sitio no tiene ninguna propiedad configurada.
 Online booking is not enabled for this property.,Las reservas en línea no están activadas para esta propiedad.
-Stays longer than {0} nights: please contact the hotel.,"Para estadías de más de {0} noches, contacta al hotel."
+Stays longer than {0} nights: please contact the hotel.,"Para una estadía de más de {0} noches, escriba al hotel."
 This check-in link is not valid anymore.,Este enlace de check-in ya no es válido.
 "The ID photo must be a JPEG, PNG or WebP image.","La foto del documento debe ser una imagen JPEG, PNG o WebP."
 The ID photo is too large - please retake it.,La foto del documento es demasiado grande: vuelva a sacarla.
@@ -818,7 +818,7 @@ Part paid {0}: give a receipt for what was taken.,Pago parcial {0}: entregue un 
 Collect {0} before departure.,Cobre {0} antes de la salida.
 {0} key(s) issued.,{0} llave(s) entregada(s).
 Post {0} as {1} on the folio.,Registre {0} como {1} en el folio.
-Refund {0} before departure.,Reembolse {0} antes de la salida.
+Refund {0} before departure.,Devuelva {0} antes de la salida.
 Balances are clear: ready to check out.,Los saldos están en cero: listo para el check-out.
 OTA prepaid stay with nothing held for extras. Blocking charges to the room is safer.,Estadía prepagada de OTA sin nada retenido para extras. Es más seguro bloquear los cargos a la habitación.
 Charges to the room are allowed unless you block them.,Se permiten cargos a la habitación salvo que los bloquee.
@@ -1737,6 +1737,95 @@ Only an active stay can be made exempt or liable.,Solo una estadía activa puede
 A change of exemption needs a reason. It goes on the record.,Un cambio de exención necesita un motivo. Queda en el registro.
 One of these guests also has records at a property you don't manage. Ask an admin with access to every property to merge them.,Uno de estos huéspedes también tiene registros en una propiedad que usted no administra. Pida a un administrador con acceso a todas las propiedades que los una.
 "Type the new guest's name, or pick an existing guest.",Escriba el nombre del nuevo huésped o elija un huésped existente.
+Sign in to generate an API key.,Inicie sesión para generar una clave de API.
+No file uploaded.,No se subió ningún archivo.
+Property '{0}' already exists.,La propiedad «{0}» ya existe.
+Cannot confirm from status {0}.,No se puede confirmar una reserva en estado «{0}».
+Task not found.,No se encontró la tarea.
+File is too large - keep photos/videos under 25 MB.,El archivo es demasiado grande: las fotos y los videos deben pesar menos de 25 MB.
+That file is not attached to this task.,Ese archivo no está adjunto a esta tarea.
+Already taken by {0}.,Ya la tomó {0}.
+Housekeeping can only post Minibar or Laundry.,Limpieza solo puede cargar minibar o lavandería.
+Amount must be positive.,El importe debe ser positivo.
+No checked-in guest in that room to bill.,En esa habitación no hay ningún huésped alojado a quien cobrar.
+Folio is closed.,El folio está cerrado.
+Alcohol cannot be billed to a company folio - post it to the guest folio.,El alcohol no se puede facturar al folio de una empresa: cárguelo al folio del huésped.
+At most {0} payments at a time.,"Como máximo, {0} pagos a la vez."
+Payment {0}: a folio and a mode are needed.,Pago {0}: falta el folio o la forma de pago.
+Payment {0}: the amount must be positive.,Pago {0}: el importe debe ser positivo.
+This folio is closed - refunds need a credit note via allowance on a new folio.,"Este folio está cerrado: para devolver dinero hace falta una nota de crédito, con una bonificación en un folio nuevo."
+Only {0} was collected on this folio - can't refund more than that.,En este folio solo se cobraron {0}: no se puede devolver más que eso.
+Nothing to update.,No hay nada que actualizar.
+Charge amount must be a number.,El importe del cargo debe ser un número.
+"Charge amount must be more than zero. To reduce a bill, post an allowance or void the charge.","El importe del cargo debe ser mayor que cero. Para reducir una cuenta, registre una bonificación o anule el cargo."
+Reservation is not active.,La reserva no está activa.
+The primary guest folio can't be deleted.,El folio principal del huésped no se puede eliminar.
+This folio has charges or payments - move them to another folio first.,Este folio tiene cargos o pagos: páselos antes a otro folio.
+Pick two different profiles to merge.,Elija dos perfiles distintos para unirlos.
+No ID document on this booking.,Esta reserva no tiene documento de identidad.
+That ID document is no longer stored.,Ese documento de identidad ya no está guardado.
+Only a submitted pre-check-in can be verified.,Solo se puede verificar un pre-check-in ya enviado.
+No such occupant row on this stay.,Ese ocupante no figura en esta estadía.
+Registration law needs only the name and age of a guest under {0}; their ID and photo are not kept.,"De un huésped menor de {0} años, la ley de registro solo pide el nombre y la edad: su documento y su foto no se guardan."
+Guest not found.,No se encontró el huésped.
+This reservation is not cancelled.,Esta reserva no está cancelada.
+Reservation not found.,No se encontró la reserva.
+Event not found.,No se encontró el evento.
+Occupancy threshold must be between 0 and 100.,El umbral de ocupación debe estar entre 0 y 100.
+Premium and hurdle must not be negative.,El recargo y la tarifa mínima de venta no pueden ser negativos.
+Only active reservations can be moved.,Solo se pueden mover reservas activas.
+Only active reservations can be amended.,Solo se pueden modificar reservas activas.
+Only waitlisted reservations can be promoted.,Solo se puede confirmar desde aquí una reserva en lista de espera.
+Still no room free for those dates.,Todavía no hay ninguna habitación libre para esas fechas.
+The PIN must be 4 to 8 digits.,El PIN debe tener entre 4 y 8 dígitos.
+Your current PIN is needed to change it.,Para cambiarlo hace falta su PIN actual.
+Foreign Cash needs the currency of the notes received.,Con «Efectivo extranjero» hay que indicar la moneda de los billetes recibidos.
+Foreign currency is taken as Cash or Bank Transfer only. A card is charged in the hotel's currency.,La moneda extranjera solo se acepta en efectivo o por transferencia bancaria. La tarjeta se cobra en la moneda del hotel.
+Take a security deposit in the hotel's currency: it is refunded in that currency.,Tome el depósito de garantía en la moneda del hotel: se devuelve en esa moneda.
+Blocked by guardrail {0}: {1} is below the floor of {2}{3}.,Bloqueado por el límite de tarifas {0}: {1} está por debajo del mínimo de {2}{3}.
+Blocked by guardrail {0}: {1} is above the ceiling of {2}{3}.,Bloqueado por el límite de tarifas {0}: {1} está por encima del máximo de {2}{3}.
+"Blocked by the hurdle rate: occupancy for {0} is {1}%, so the minimum sell rate is {2} - {3} undercuts it.","Bloqueado por la tarifa mínima de venta: la ocupación del {0} es del {1}%, así que no se puede vender por menos de {2}, y {3} queda por debajo."
+Name the booking or the folio of the payment link.,Indique la reserva o el folio del enlace de pago.
+This payment link is not this booking's current link: create a new one.,Este enlace de pago ya no es el vigente de la reserva: cree uno nuevo.
+The folio is closed: this payment link can no longer be paid.,El folio está cerrado: este enlace de pago ya no se puede pagar.
+This booking is cancelled or a no-show: its payment link is not sent.,La reserva está cancelada o marcada como no presentada: su enlace de pago no se envía.
+This payment link has already been paid.,Este enlace de pago ya se pagó.
+This payment link has no address to send.,Este enlace de pago no tiene dirección para enviar.
+The guest has no email address: add one to send the link by email.,El huésped no tiene correo: agréguelo para enviar el enlace por correo.
+Name the booking.,Indique la reserva.
+This folio is not a booking's: there is no guest to email.,Este folio no es de una reserva: no hay huésped a quien escribir.
+This payment link is not this booking's.,Este enlace de pago no es de esta reserva.
+Folios belong to different stays.,Los folios son de estadías distintas.
+Group {0} has no active reservations.,El grupo {0} no tiene reservas activas.
+Both folios must be open to transfer charges.,"Para pasar cargos, los dos folios deben estar abiertos."
+Pick a different folio to split into.,Elija otro folio para recibir la parte dividida.
+Both folios must be open to split charges.,"Para dividir cargos, los dos folios deben estar abiertos."
+Charge {0} not found on {1}.,No se encontró el cargo {0} en {1}.
+A voided line and its reversal can't be split.,Una línea anulada y su contrapartida no se pueden dividir.
+A voided line and its reversal stay on the folio they were posted to.,Una línea anulada y su contrapartida se quedan en el folio donde se registraron.
+Only positive charge lines can be split.,Solo se pueden dividir cargos con importe positivo.
+Split must be between 0 and {0} (exclusive).,La parte que se divide debe ser mayor que 0 y menor que {0}.
+Give a percent or an amount to split off.,Indique el porcentaje o el importe que quiere dividir.
+"This folio is settled - post an allowance to reverse a charge, or cancel the invoice first.",Este folio está liquidado: para revertir un cargo registre una bonificación o anule antes la factura.
+A void needs a reason - it goes on the record.,Una anulación necesita un motivo: queda registrado.
+This line reverses a void and can't be voided. Post the charge again if it was right.,"Esta línea es la contrapartida de una anulación y no se puede anular. Si el cargo era correcto, regístrelo otra vez."
+This line is already voided.,Esta línea ya está anulada.
+This folio is already settled.,Este folio ya está liquidado.
+Settle the balance first - an interim invoice needs the folio fully paid.,"Liquide antes el saldo: para una factura parcial, el folio debe estar pagado por completo."
+Nothing to invoice on this folio.,En este folio no hay nada que facturar.
+Only a settled folio with an invoice can be cancelled.,Solo se puede anular la factura de un folio liquidado.
+An account invoice can't be cancelled - issue a credit note against it instead.,Una factura de cuenta corriente no se puede anular: emita una nota de crédito.
+A cancellation needs a reason - it goes on the record.,Una anulación necesita un motivo: queda registrado.
+Nothing due on this folio.,En este folio no hay nada pendiente de pago.
+Pick a range of 1 to {0} days.,Elija un período de 1 a {0} días.
+on {0},({0})
+Mon,Lun
+Tue,Mar
+Wed,Mié
+Thu,Jue
+Fri,Vie
+Sat,Sáb
+Sun,Dom
 "The old guest's ID scan could not be removed, so the guest was not changed. Try again.","No se pudo eliminar el documento escaneado del huésped anterior, así que no se cambió el huésped. Inténtelo de nuevo."
 Prices cannot be changed,No se pueden cambiar los precios
 Taking the levy off nights already billed needs the right to correct charges.,Quitar la tasa de noches ya facturadas requiere el permiso para corregir cargos.
@@ -1830,10 +1919,10 @@ The link of {0} was already paid: the price was not changed. Wait for the paymen
 Total changed from {0} to {1}.,Total cambiado de {0} a {1}.
 Reason: {0},Motivo: {0}
 Payment link of {0} annulled.,Enlace de pago de {0} anulado.
-The link of {0} was already paid: the booking was not cancelled. Wait for the payment to show on it and cancel it then.,El enlace de {0} ya se pagó: la reserva no se canceló. Espera a que el pago aparezca en ella y cancélala entonces.
-The link of {0} was already paid: give the payment back once it shows on the booking.,El enlace de {0} ya se pagó: devuelve el pago cuando aparezca en la reserva.
+The link of {0} was already paid: the booking was not cancelled. Wait for the payment to show on it and cancel it then.,El enlace de {0} ya se pagó: la reserva no se canceló. Espere a que el pago aparezca en ella y cancélela entonces.
+The link of {0} was already paid: give the payment back once it shows on the booking.,El enlace de {0} ya se pagó: devuelva el pago cuando aparezca en la reserva.
 "Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.","Ya está pagado en {0}: {1}{2:,.2f}. Queda apuntado en la cuenta al hacer el check-out."
-"{0} more than this stay costs was paid in {1}, for nights not stayed. It is not given back automatically.","En {1} sobran {0} de noches que el huésped no se queda. No se devuelven de forma automática."
+"{0} more than this stay costs was paid in {1}. It is not given back automatically.","En {1} sobran {0}: se pagó más de lo que cuesta la estadía. No se devuelven de forma automática."
 "This includes {0} still in credit on the bill of {1}: give it back only once.","Incluye {0} que figuran a favor en la cuenta de {1}: devuélvalos una sola vez."
 "The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","El huésped le pagó a {0}. Cobra {1}{2:,.2f} a la tarjeta virtual, no al huésped."
 "What was charged to the virtual card of {0} goes back to that card, not to the guest.","Lo que se cobró en la tarjeta virtual de {0} se devuelve a esa tarjeta, no al huésped."
@@ -1866,7 +1955,7 @@ To give back: {0}.,Hay que devolver: {0}.
 {0} sold booking {1} and it could not be entered: enter it by hand with that booking reference.,{0} vendió la reserva {1} y no pudo entrar: cárguela a mano con ese número de reserva.
 {0} cancelled booking {1} and it could not be cancelled here: cancel it by hand.,{0} canceló la reserva {1} y aquí no se pudo cancelar: cancélela a mano.
 {0} changed booking {1} and the change could not be entered: check the booking against the platform and correct it by hand.,{0} modificó la reserva {1} y el cambio no pudo entrar: compárela con la plataforma y corríjala a mano.
-The link of {0} was already paid: nothing was changed. Wait for the payment to show on the booking and look at it again.,El enlace de {0} ya se pagó: no se cambió nada. Espera a que el pago aparezca en la reserva y vuelve a mirarla.
+The link of {0} was already paid: nothing was changed. Wait for the payment to show on the booking and look at it again.,El enlace de {0} ya se pagó: no se cambió nada. Espere a que el pago aparezca en la reserva y vuelva a mirarla.
 The link of {0} was already paid with the amount before this change.,El enlace de {0} ya se pagó con el importe de antes de este cambio.
 The payment link of {0} could not be annulled: annul it on the booking.,El enlace de pago de {0} no se pudo anular: anúlalo en la reserva.
 The booking changed and {0} is left to pay: send a new link.,La reserva cambió y quedan por pagar {0}: manda otro enlace.
@@ -2091,3 +2180,6 @@ Revenue Manager,Responsable de ingresos,role
 System Manager,Administrador del sistema,role
 The bill of this booking is being updated: try again in a minute.,La cuenta de esta reserva se está actualizando: vuelva a intentarlo en un minuto.
 There is nothing left to charge to the virtual card.,No queda nada por cobrar a la tarjeta virtual.
+This booking no longer exists.,Esta reserva ya no existe.
+The link of {0} was already paid: give {1} back once the payment shows on the booking.,El enlace de {0} ya se pagó: devuelva {1} cuando el pago aparezca en la reserva.
+The link of {0} was already paid: wait for the payment to show on the booking.,El enlace de {0} ya se pagó: espere a que el pago aparezca en la reserva.

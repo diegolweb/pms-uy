@@ -32,14 +32,17 @@ gestiones sigan en «Off» en los ajustes del asistente).
 from __future__ import annotations
 
 import json
+import time
 from html import escape
 
 import frappe
 from frappe.utils import flt
+from kamra.lost_race import ATTEMPTS
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import confirmation, formato, texts
 from kamra_uy.notifications.texts import CAMBIO, TEXTOS
+from kamra_uy.savepoint import deshaz_hasta
 
 LINK_KINDS = ("dates", "cancel")
 LINK_LOG_TITLE = "kamra_uy: enlace para confirmar un cambio sin enviar por correo"
@@ -76,24 +79,54 @@ def on_change_applied(body: dict) -> None:
 
 
 def _guarded(fn, body: dict, title: str) -> bool:
+	"""`_once`; si la base deshizo la transacción entera (dos peticiones a la vez), otra vez, hasta ATTEMPTS: el cambio
+	ya está guardado y de este envío no quedó nada. Un WhatsApp que ya salió no sale dos veces: la vuelta siguiente, solo
+	el correo. Lo demás que la petición dejó para después de su commit sigue esperando su turno (HR-514)."""
+	body, before = dict(body or {}), frappe.flags.kamra_no_way_back
+	waiting = len(frappe.db.after_commit)
+	frappe.flags.kamra_no_way_back = False  # lo enciende lo que sale a la calle (kamra.whatsapp)
+	try:
+		for attempt in range(1, ATTEMPTS + 1):
+			try:
+				return _once(fn, body, title)
+			except frappe.QueryDeadlockError as e:
+				rest = frappe.db.after_commit.cut(0)[:waiting]
+				frappe.db.rollback()
+				for later in rest:
+					frappe.db.after_commit.add(later)
+				if frappe.flags.kamra_no_way_back:
+					body["whatsapp"] = False
+				if attempt == ATTEMPTS:
+					_log_failure(title, e, body)
+					return False
+				time.sleep(0.05 * attempt)
+	finally:
+		frappe.flags.kamra_no_way_back = frappe.flags.kamra_no_way_back or before
+
+
+def _once(fn, body: dict, title: str) -> bool:
 	"""Corre `fn(body)` en su savepoint. Si falla, se deshace TODO lo que hizo (también un correo ya encolado: así la
 	campana «no salió» que toca después `on_change_link` dice la verdad) y va al Error Log solo con su tipo (un mensaje
 	podría llevar el enlace o un correo), sin mensajes de pantalla para quien hizo la petición; False entonces."""
 	log = list(getattr(frappe.local, "message_log", None) or [])
 	frappe.db.savepoint(_SP_HOOK)
 	try:
-		fn(dict(body or {}))
+		fn(dict(body))
 	except Exception as e:
-		frappe.db.rollback(save_point=_SP_HOOK)
+		deshaz_hasta(_SP_HOOK)
 		frappe.local.message_log = log
-		try:
-			frappe.log_error(title=title, message=type(e).__name__, reference_doctype="Reservation",
-			                 reference_name=str((body or {}).get("reservation") or "")[:140] or None)
-		except Exception:
-			pass
+		_log_failure(title, e, body)
 		return False
 	frappe.db.release_savepoint(_SP_HOOK)
 	return True
+
+
+def _log_failure(title: str, error: Exception, body: dict) -> None:
+	try:
+		frappe.log_error(title=title, message=type(error).__name__, reference_doctype="Reservation",
+		                 reference_name=str(body.get("reservation") or "")[:140] or None)
+	except Exception:
+		pass
 
 
 def _bell_no_salio(body: dict) -> None:
@@ -209,7 +242,7 @@ def _queue(res, prop, to: str, subject: str, html: str, idioma: str, savepoint: 
 		if texto := confirmation.texto_si_plataforma(res, html, idioma):
 			correo.solo_texto(cola, texto)
 	except Exception as e:
-		frappe.db.rollback(save_point=savepoint)
+		deshaz_hasta(savepoint)
 		frappe.log_error(title=title, message=type(e).__name__, reference_doctype="Reservation",
 		                 reference_name=res.name)
 		return False
@@ -230,7 +263,7 @@ def _whatsapp(res, number: str, url: str, idioma: str) -> bool:
 		                         guest=res.get("guest"), reservation=res.name)
 		_hide(res.property, token, t.format(referencia=res.name, enlace=OCULTO))
 	except Exception as e:
-		frappe.db.rollback(save_point=_SP_WHATSAPP)
+		deshaz_hasta(_SP_WHATSAPP)
 		frappe.log_error(title=WHATSAPP_LOG_TITLE, message=type(e).__name__, reference_doctype="Reservation",
 		                 reference_name=res.name)
 		return False

@@ -14,6 +14,7 @@ from frappe import _
 from frappe.utils import add_days, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm, require_roles
+from kamra.panel_language import kept_lang, kept_language
 
 BANQUET_ROLES = ("Front Desk", "Revenue Manager", "Kamra Agent")
 READ_ROLES = BANQUET_ROLES + ("Finance", "Housekeeping")
@@ -136,6 +137,7 @@ def instantiate_checklists(doc) -> list[str]:
 	return created
 
 
+@kept_language()
 def notify_departments_on_confirm(doc) -> None:
 	"""Fan-out to Finance, HK, F&B (Front Desk), and sales_owner."""
 	from kamra.housekeeping import _notify_role
@@ -299,7 +301,7 @@ def send_quotation(function: str, channels: str | list | None = None):
 		email = (doc.customer_email or "").strip()
 		if not email:
 			frappe.throw(_("Customer email is required to send by email."))
-		subject = _("Quotation {0} — {1}").format(
+		subject = _("Quotation {0} — {1}", lang=kept_lang()).format(
 			doc.quote_number or doc.name,
 			doc.event_name or doc.customer_name,
 		)
@@ -322,7 +324,7 @@ def send_quotation(function: str, channels: str | list | None = None):
 				text = _(
 					"Quotation {num} for {event} on {date}: total {total}. "
 					"Please reply to confirm or request changes."
-				).format(
+				, lang=kept_lang()).format(
 					num=doc.quote_number or doc.name,
 					event=doc.event_name or doc.event_type or "your event",
 					date=doc.event_date,
@@ -487,6 +489,7 @@ def quote_no_response_alert(doc) -> dict | None:
 	}
 
 
+@kept_language()
 def maybe_email_guest_quote_chase(doc, alert: dict) -> None:
 	"""Best-effort guest email when quote_no_response fires."""
 	email = (doc.customer_email or "").strip()
@@ -585,16 +588,16 @@ def schedule_tasting(function: str, tasting_on: str, pax: int | None = None,
 		menu = _menu_lines(doc)
 		frappe.sendmail(
 			recipients=[email],
-			subject=_("Your food tasting for {0}").format(
+			subject=_("Your food tasting for {0}", lang=kept_lang()).format(
 				doc.event_name or doc.event_type or doc.name),
 			message=_(
 				"<p>Dear {name},</p><p>Your food tasting is booked for "
 				"<strong>{when}</strong> for {pax} people.</p>{menu}"
 				"<p>The calendar invite is attached. Reply to this email if "
 				"you need another time.</p>"
-			).format(name=frappe.utils.escape_html(doc.customer_name or "Guest"),
+			, lang=kept_lang()).format(name=frappe.utils.escape_html(doc.customer_name or "Guest"),
 			         when=doc.tasting_on, pax=doc.tasting_pax,
-			         menu=("<p>" + _("We will serve:") + "</p><ul>"
+			         menu=("<p>" + _("We will serve:", lang=kept_lang()) + "</p><ul>"
 			               + "".join(f"<li>{frappe.utils.escape_html(m)}</li>" for m in menu)
 			               + "</ul>") if menu else ""),
 			attachments=[{"fname": "tasting.ics", "fcontent": _ics(doc, doc.tasting_on)}],
@@ -602,7 +605,7 @@ def schedule_tasting(function: str, tasting_on: str, pax: int | None = None,
 		doc.tasting_invited_on = now_datetime()
 		emailed = True
 	doc.save(ignore_permissions=True)
-	body = _("Food tasting: {customer} on {when}, {pax} pax ({event} {date}).").format(
+	body = _("Food tasting: {customer} on {when}, {pax} pax ({event} {date}).", lang=kept_lang()).format(
 		customer=doc.customer_name, when=doc.tasting_on, pax=doc.tasting_pax,
 		event=doc.event_type or "", date=doc.event_date)
 	_staff_alert(doc.property, [doc.tasting_chef, doc.sales_owner], body)
@@ -629,8 +632,8 @@ def record_tasting(function: str, outcome: str = "Done", notes: str | None = Non
 	if (notes or "").strip():
 		doc.tasting_notes = notes.strip()[:1000]
 	doc.save(ignore_permissions=True)
-	body = _("Tasting {0} for {1}: {2}").format(
-		_(outcome, context="tasting status").lower(), doc.customer_name, doc.tasting_notes or "-")
+	body = _("Tasting {0} for {1}: {2}", lang=kept_lang()).format(
+		_(outcome, context="tasting status", lang=kept_lang()).lower(), doc.customer_name, doc.tasting_notes or "-")
 	_staff_alert(doc.property, [doc.sales_owner], body)
 	log_action("banquet_tasting_done", "Venue Booking", doc.name, doc.property,
 	           rationale=body)
@@ -696,6 +699,7 @@ def create_term_link(doc, row) -> dict:
 	        "test_mode": bool(settings.test_mode)}
 
 
+@kept_language()
 def _email_term(doc, row, url: str | None, reminder: bool) -> bool:
 	email = (doc.customer_email or "").strip()
 	if not email:
@@ -744,7 +748,7 @@ def send_payment_link(function: str, term: str, channels: str | list | None = No
 		try:
 			from kamra.agents_channels import send_outbound
 			send_outbound(doc.property, "WhatsApp", doc.customer_phone.strip(), _(
-				"{0} for your event on {1}: {2}. Pay here: {3}").format(
+				"{0} for your event on {1}: {2}. Pay here: {3}", lang=kept_lang()).format(
 				row.milestone, doc.event_date,
 				frappe.format_value(float(row.amount or 0), "Currency"), link["url"]))
 			sent.append("whatsapp")

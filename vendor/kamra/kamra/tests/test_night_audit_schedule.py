@@ -59,7 +59,7 @@ class NightAuditScheduleTestCase(AuditTestCase):
 		def only_ours(prop, business_date=None, **kw):
 			self.calls.append(prop)
 			if self.boom:
-				raise RuntimeError("boom")
+				raise self.boom if isinstance(self.boom, Exception) else RuntimeError("boom")
 			if self.result is not None:
 				return self.result
 			return real(prop, business_date, **kw)
@@ -243,6 +243,24 @@ class NightAuditScheduleTestCase(AuditTestCase):
 		self.assertEqual(alerted[0][1], ("Hotel Admin",))
 		titles = [c.kwargs.get("title") for c in self.log_error.call_args_list]
 		self.assertIn(f"Night audit failed: {PROP_A}", titles)
+
+	def test_one_lost_to_something_saved_at_the_same_moment_is_told_and_tried_again(self):
+		real, whole = frappe.db.rollback, []
+
+		def rollback(*, save_point=None):
+			if save_point == "kamra_na_run":
+				raise frappe.db.OperationalError(1305, "SAVEPOINT kamra_na_run does not exist")
+			return real(save_point=save_point) if save_point else whole.append(1)
+
+		self.boom = frappe.QueryDeadlockError("1020")
+		with patch.object(frappe.db, "rollback", side_effect=rollback):
+			self.tick("03:00")
+		self.assertTrue(whole)
+		self.assertEqual([(r.status, r.message) for r in self.logs()], [("Failed", na_mod.LOST_RACE)])
+		self.assertEqual(len([c for c in self.alert.call_args_list if c.args[0] == PROP_A]), 1)
+		self.boom = False
+		self.tick("03:15")
+		self.assertEqual((self.closed(), self.bd()), ([YESTERDAY], TODAY))
 
 	# 9 - two properties on different clocks close at their own 03:00
 	def test_properties_close_on_their_own_clock(self):

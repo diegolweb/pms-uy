@@ -864,7 +864,7 @@ export default function Today() {
             {occupied
               ? t("Occupied")
               : arriving
-                ? unpaid ? t(arriving.status) : t("Arriving")
+                ? unpaid ? t("Unpaid") : t("Arriving")
                 : blocked
                   ? t("Out of service")
                   : t(room.housekeeping_status)}

@@ -52,6 +52,7 @@ from frappe.utils import add_to_date, cint, date_diff, flt, get_datetime, getdat
 
 from kamra import assistant_conversations as ac
 from kamra.authz import act_as, require_perm
+from kamra.panel_language import kept_lang, kept_language
 
 DT = "Assistant Change Request"
 KINDS = ("arrival", "note", "dates", "cancel")
@@ -695,7 +696,7 @@ def _apply_step1(doc, data: dict, by: str) -> None:
 	else:
 		line = f"[IA {now_datetime():%d-%m}] {data['text']}"
 		values = {"special_requests": f"{res.special_requests}\n{line}" if res.special_requests else line}
-		what = _("note added")
+		what = _("note added", lang=kept_lang())
 	frappe.db.set_value("Reservation", res.name, values)
 	_log(doc, what)
 	_applied(doc, by, what)
@@ -750,7 +751,8 @@ def _refund_task(doc, amount: float, why: str) -> None:
 	if amount <= 0.005:
 		return
 	gateway = frappe.db.get_value("Payment Gateway Settings", {"property": doc.property, "enabled": 1},
-	                              "gateway") or _("the payment link")
+	                              "gateway") or _(
+		"the payment link", lang=kept_lang())
 	from kamra.notifications import in_desk_language
 	subject = in_desk_language(doc.property, lambda: _("Refund {0} by {1}: {2}").format(
 		_money(doc.property, amount), gateway, doc.reservation))
@@ -1030,8 +1032,9 @@ def approve_change(request: str, pin: str | None = None, supervisor_pin: str | N
 		fee = _cancel(doc, who, waive_fee=waive_fee)
 		doc.refund_due = round(max(0.0, paid - fee), 2)
 		_log(doc, f"cancelled, fee {fee:.2f}")
-		_refund_task(doc, flt(doc.refund_due), _("cancelled; what is left after the fee"))
-		_applied(doc, who, _("cancelled with a fee of {0}").format(_money(doc.property, fee)))
+		_refund_task(doc, flt(doc.refund_due), _("cancelled; what is left after the fee", lang=kept_lang()))
+		with kept_language():
+			_applied(doc, who, _("cancelled with a fee of {0}").format(_money(doc.property, fee)))
 		return {"state": "applied", "fee": fee}
 	code = _apply_dates(doc, who)
 	if code:
@@ -1109,7 +1112,7 @@ def undo_change(request: str) -> dict:
 	else:
 		_undo_dates(doc, snap)
 		if flt(doc.amount_due) > 0.005:
-			_refund_task(doc, flt(doc.amount_due), _("a paid change of dates was undone"))
+			_refund_task(doc, flt(doc.amount_due), _("a paid change of dates was undone", lang=kept_lang()))
 		if flt(doc.refund_due) > 0.005:
 			_bell(doc.property, lambda: _("A change with a refund was undone on {0}: the guest owes {1} again").format(
 				doc.reservation, _money(doc.property, doc.refund_due)), doc.name, module="finance")
