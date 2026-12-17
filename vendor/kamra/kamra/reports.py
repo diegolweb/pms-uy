@@ -377,9 +377,9 @@ def kpi_snapshots(property: str, from_date: str, to_date: str | None = None):
 	from frappe.utils import date_diff
 	to_date = to_date or from_date
 	if getdate(to_date) < getdate(from_date):
-		frappe.throw("to_date is before from_date.")
+		frappe.throw(frappe._("to_date is before from_date."))
 	if date_diff(to_date, from_date) + 1 > KPI_RANGE_DAYS:
-		frappe.throw(f"Ask for at most {KPI_RANGE_DAYS} days at a time.")
+		frappe.throw(frappe._("Ask for at most {0} days at a time.").format(KPI_RANGE_DAYS))
 	rows = frappe.get_all(
 		"Daily KPI Snapshot",
 		filters={"property": property,
@@ -798,7 +798,7 @@ def booking_link_sources(property: str, from_date: str | None = None,
 	to_date = str(getdate(to_date or nowdate()))
 	from_date = str(getdate(from_date or add_days(to_date, -90)))
 	if date_diff(to_date, from_date) > 366:
-		frappe.throw("Pick at most a year.")
+		frappe.throw(frappe._("Pick at most a year."))
 	rows = frappe.db.sql(
 		"""SELECT source_tag AS tag, COUNT(*) AS bookings,
 		          COALESCE(SUM(DATEDIFF(check_out_date, check_in_date)), 0) AS room_nights,
@@ -833,7 +833,7 @@ def pickup_pace(property: str, start: str | None = None, grain: str = "week") ->
 	from kamra.no_show import property_now
 
 	if grain not in ("week", "month"):
-		frappe.throw("Booking pace: grain must be week or month")
+		frappe.throw(frappe._("Booking pace: grain must be week or month"))
 	today = property_now(property).date()
 	now = now_datetime()
 	first = getdate(start) if start else today

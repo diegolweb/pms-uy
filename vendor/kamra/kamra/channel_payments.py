@@ -29,6 +29,7 @@ from frappe.utils import cint, flt, getdate
 
 from kamra.authz import assert_property_access, require_perm
 from kamra.guest_email import GUEST_EMAIL_FIELD
+from kamra.lost_race import LOST
 from kamra.reads import reads_only
 from kamra.sold_terms import kept
 
@@ -544,9 +545,9 @@ def paid_at_booking_of(names) -> dict:
 	amount}); one the user may not read is left out. Up to PAID_AT_BOOKING_MAX."""
 	names = frappe.parse_json(names) if isinstance(names, str) else names
 	if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-		frappe.throw("names must be a list of reservation names.", frappe.ValidationError)
+		frappe.throw(frappe._("names must be a list of reservation names."), frappe.ValidationError)
 	if len(names) > PAID_AT_BOOKING_MAX:
-		frappe.throw(f"At most {PAID_AT_BOOKING_MAX} reservations at a time.", frappe.ValidationError)
+		frappe.throw(frappe._("At most {0} reservations at a time.").format(PAID_AT_BOOKING_MAX), frappe.ValidationError)
 	if not names:
 		return {}
 	rows = frappe.get_list("Reservation", filters={"name": ["in", names]},
@@ -685,15 +686,44 @@ def _fee_sold(res) -> float:
 	"""What the guest's bills charge for a booking that ended, before any allowance
 	and without the tax the guest's document put on it: the platform never sold
 	that. The fee the platform itself said (FEE_SENT) is its own, all of it."""
+	return round(_untaxed_share(res) * sum(_billed(res)), 2)
+
+
+def _untaxed_share(res) -> float:
+	"""What of a fee is not the tax the guest's document put on it (_fee_sold)."""
 	from kamra.channel_manager import sent_by_platform
-	from kamra.folio import NOT_VOIDED
 	said, total = flt(sent_by_platform(res).get(FEE_SENT)), flt(res.amount_after_tax)
 	by_platform = said and abs(said - flt(res.cancellation_fee)) <= _CENT
-	own = _own_total(res) / total if total and not by_platform else 1.0
-	return round(own * flt(frappe.db.sql(
-		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+	return _own_total(res) / total if total and not by_platform else 1.0
+
+
+def _billed(res) -> tuple[float, float]:
+	"""(the fee, what the desk typed) on the guest's bills of a booking that ended,
+	before any allowance. Typed: an extra, or an advance the guest forfeited."""
+	from kamra.folio import NOT_VOIDED
+	fee, typed = frappe.db.sql(
+		"""SELECT COALESCE(SUM(IF(fc.auto_posted = 1, fc.total, 0)), 0), COALESCE(SUM(IF(fc.auto_posted = 1, 0, fc.total)), 0)
+		   FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
 		   WHERE f.reservation = %s AND f.folio_type = 'Guest' AND fc.charge_type != 'Allowance'
-		     AND """ + NOT_VOIDED, res.name)[0][0]), 2)
+		     AND """ + NOT_VOIDED, res.name)[0]
+	return flt((res.get("flags") or {}).get(FEE_TO_COME)) + flt(fee), flt(typed)
+
+
+def _fee_line(res, balance: float) -> float:
+	"""What the commission pays of the fee of a booking that ended, on a card that
+	comes without it (NET_CARD), with the bill at `balance` before it: _card_fee, no
+	more than what is left of what the platform pays for. What is over on the card
+	goes back to it, and what the guest paid here beyond their own part (their tax, the
+	extras) is theirs: neither pays any of that. 0 while nothing is charged to the card."""
+	pays = _guest_payments(res)
+	card = _card_net(res, pays)
+	if card <= _CENT:
+		return 0.0
+	fee, typed = _billed(res)
+	own = fee + typed - min(_card_gross(res), round(_untaxed_share(res) * fee, 2))
+	here = sum(flt(p.amount) for p in pays if not _is_platform_key(p.idempotency_key, res.name)) - card
+	left = flt(balance) + card_paid_over(res, pays) + max(0.0, here - own)
+	return min(_card_fee(res), max(0.0, round(left, 2)))
 
 
 def _card_holds(res) -> float:
@@ -812,6 +842,7 @@ def keep_platform_nights(res, check_in: str, check_out: str) -> None:
 # whatever the mode; a payment without it is the guest's (paid_by_the_guest)
 VIRTUAL_CARD_KEY = "virtual-card:"
 NIGHTS_CHARGED = "nights_charged"  # in Reservation.ota_sent (nights_charged)
+FEE_TO_COME = "fee_to_come"  # in a booking's flags: what marking it a no-show will change its bill by (after_no_show)
 FEE_SENT = "fee"  # in Reservation.ota_sent: the cancellation fee the platform said, as charged (api._do_cancel)
 
 
@@ -861,15 +892,22 @@ def advance_over(res) -> float:
 	or not (its cancellation letter). What a guest paid the platform of the fee
 	(platform_keeps) is paid. What was charged to the platform's virtual card beyond
 	what the card pays for (_card_holds) goes back to it whole, whatever the guest
-	owes: what their document added to the fee is theirs to pay, not the card's."""
+	owes: what their document added to the fee is theirs to pay, not the card's. Of one
+	that comes without the commission (NET_CARD), that pays its part once it was charged."""
 	paid, fee = flt(res.advance_paid), flt(res.cancellation_fee)
 	if platform_keeps(res):
 		fee -= _card_fee(res)
 	if res.get("ota_collect") == VIRTUAL_CARD:
-		card = min(paid, sum(x.card for x in paid_by_the_guest(res, _guest_payments(res))))
+		pays = _guest_payments(res)
+		charged = _card_net(res, pays) > _CENT and _nets_commission(res)
+		if charged:  # also since: the commission that pays its part is on the bill from then on
+			paid = max(paid, round(sum(flt(p.amount) for p in pays if not _is_platform_key(p.idempotency_key, res.name)), 2))
+		card = min(paid, sum(x.card for x in paid_by_the_guest(res, pays)))
 		holds = _card_holds(res)
 		if card >= holds - _CENT:
 			return round(max(0.0, card - holds) + max(0.0, paid - card - max(0.0, fee - _card_pays(res))), 2)
+		if charged:
+			fee -= _card_fee(res)
 	return max(0.0, paid - fee)
 
 
@@ -889,6 +927,24 @@ def over_on_card(res, money: dict) -> tuple[float, float]:
 	if over <= _CENT or -due >= over - _CENT:
 		return 0.0, due
 	return over, max(0.0, round(_due(res.get("status"), {**money, "held": 0.0}) + over, 2))
+
+
+def after_no_show(res, change: float, balance: float) -> dict:
+	"""{card, credit, owes} (folio.no_show_money) once `res`, still to come, is
+	marked a no-show: its bill, at `balance` now, changes by `change` (the fee, less
+	the lines of the stay that go with it). Writes nothing."""
+	balance = flt(balance) + flt(change)
+	if res.get("ota_collect") != VIRTUAL_CARD:
+		return {"card": 0.0, "credit": round(max(0.0, -balance), 2), "owes": 0.0}
+	ghost = frappe.copy_doc(res)
+	ghost.name, ghost.status = res.name, "No Show"
+	ghost.flags[FEE_TO_COME] = flt(change)
+	if _nets_commission(res):  # the line of its commission follows the fee (follow_card)
+		balance += sum(flt(p.amount) for p in platform_payment_lines(res.name))
+		balance -= _fee_line(ghost, balance)
+	card = card_paid_over(ghost, _guest_payments(ghost))
+	return {"card": card, "credit": round(max(0.0, -balance - card), 2),
+	        "owes": round(max(0.0, balance + card), 2) if card else 0.0}
 
 
 def _platform_line(res) -> float:
@@ -1018,7 +1074,7 @@ def post_platform_payment(res) -> str | None:
 	try:
 		from kamra.ledger import record_payment_ledger
 		record_payment_ledger(doc, row.as_dict())
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the transaction is gone, the payment row with it
 	except Exception:
 		from kamra.privacy import guest_traceback
@@ -1153,7 +1209,7 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 
 	A card that comes without the commission (NET_CARD) has that commission as
 	its line, with the guest in house or, once the card is charged, on the fee
-	of a stay that ended: never more than the fee leaves to pay. When the guest
+	of a stay that ended: what the platform pays of it (_fee_line). When the guest
 	paid that commission to the platform (platform_keeps) there is no card to wait
 	for, and what they paid the hotel over the rest is theirs to get back.
 
@@ -1183,10 +1239,8 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 	_lock_folios([folio, *(r.parent for r in lines)])
 	lines = platform_payment_lines(res.name)  # read again under the lock
 	if ended and not keeps:
-		# what is over on the card goes back to it: it pays nothing of the fee
-		left = flt(frappe.db.get_value("Folio", folio, "balance")) + sum(
-			flt(r.amount) for r in lines if r.parent == folio) + card_paid_over(res, _guest_payments(res))
-		target = min(target, max(0.0, round(left, 2))) if _card_charged(res) > _CENT else 0.0
+		target = _fee_line(res, flt(frappe.db.get_value("Folio", folio, "balance")) + sum(
+			flt(r.amount) for r in lines if r.parent == folio))
 	if res.ota_collect == PLATFORM and (not lines or (net and _charged_to_a_card(res))) \
 			and _hand_payments(res) > _CENT:
 		# no platform line and money on the bill beyond the advance (the kamra_uy

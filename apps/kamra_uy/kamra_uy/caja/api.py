@@ -40,7 +40,7 @@ import frappe
 from frappe.utils import add_days, cint, cstr, flt, get_fullname, getdate, nowdate
 
 from kamra.authz import ADMIN, assert_property_access, require_roles, restricted_properties
-from kamra.lost_race import ATTEMPTS, retry_lost_race, stay_property, wait_turn
+from kamra.lost_race import ATTEMPTS, LOST, retry_lost_race, stay_property, wait_turn
 from kamra.reads import reads_only
 from kamra_uy.caja import rules
 from kamra_uy.caja.rules import DOCTYPE
@@ -500,9 +500,11 @@ def _read_saved(movement) -> dict:
 	for attempt in range(1, ATTEMPTS + 1):
 		try:
 			return _movement(movement)
-		except frappe.QueryDeadlockError:
+		except LOST as e:
 			frappe.db.rollback()
 			del frappe.local.message_log[messages:]
+			if isinstance(e, frappe.QueryTimeoutError):
+				break
 			time.sleep(random.uniform(0.02, 0.08) * attempt)
 	return {**_movement(movement, heavy=False), "resident_charged": _resident_charged_of(movement),
 	        "settled": _settled(movement.name, movement.reservation, movement.currency)}
@@ -518,6 +520,8 @@ def _settle_saved(reservation: str, corrected: bool = False) -> None:
 	messages = len(frappe.local.message_log or [])
 	for attempt in range(1, ATTEMPTS + 1):
 		try:
+			if attempt > 1:
+				wait_turn(stay_property(reservation))  # detrás de quien esté saliendo o reservando, no en medio
 			# HR-490: una Cancelada o No Show no pasa por el check-out; el movimiento salda aquí su penalidad pendiente
 			res = frappe.db.get_value("Reservation", reservation, ["name", "status", "group_booking"], as_dict=True)
 			if corrected and res.group_booking:
@@ -528,18 +532,18 @@ def _settle_saved(reservation: str, corrected: bool = False) -> None:
 				saldo.pay_late(res)  # HR-508: su salida ya pasó; lo que pagó por el grupo se apunta aquí
 			frappe.db.commit()
 			return
-		except frappe.QueryDeadlockError:
+		except LOST as e:  # HR-518b: el que agotó la espera (1205) tampoco da un 500, con el movimiento ya guardado
 			frappe.db.rollback()
 			del frappe.local.message_log[messages:]
-			if attempt < ATTEMPTS:
+			if attempt < ATTEMPTS and not isinstance(e, frappe.QueryTimeoutError):
 				time.sleep(random.uniform(0.02, 0.08) * attempt)
-				wait_turn(stay_property(reservation))  # detrás de quien esté saliendo o reservando, no en medio
 				continue
 			from kamra.privacy import guest_traceback
 
 			frappe.log_error(title="kamra_uy: movimiento de caja guardado sin saldar por un choque",
 			                 message=guest_traceback(frappe.get_doc("Reservation", reservation)))
 			frappe.db.commit()
+			return
 
 
 @frappe.whitelist(methods=["POST"])

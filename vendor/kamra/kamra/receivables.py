@@ -30,6 +30,7 @@ from frappe.utils import now_datetime
 
 from kamra.authz import assert_property_access, require_perm, require_roles
 from kamra.business_date import get_business_date
+from kamra.lost_race import property_of, retry_lost_race
 
 
 def _account(account: str):
@@ -271,6 +272,7 @@ def _lines(lines) -> list[dict]:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("City Ledger Account", "settle_account")
+@retry_lost_race(turn=property_of("City Ledger Account", "account"))
 def create_ar_invoice(account: str, lines, reference: str | None = None,
                       credit_override_reason: str | None = None):
 	"""Bill a company directly, without a stay. `lines` is
@@ -366,6 +368,7 @@ def ar_invoice(folio: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("City Ledger Account", "manage_accounts")
+@retry_lost_race(turn=property_of("City Ledger Account", "account"))
 def transfer_ar_invoice(account: str, folio: str, to_account: str,
                         reason: str | None = None):
 	"""Move what is still owed on one bill to another company's account at
@@ -493,6 +496,7 @@ def post_write_off(account: str, folio: str, amount: float, text: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Hotel Admin", "Kamra Agent")
+@retry_lost_race(turn=property_of("City Ledger Account", "account"))
 def write_off_ar_bill(account: str, folio: str, amount: float,
                       reason: str = "", reason_code: str | None = None,
                       pin: str | None = None):

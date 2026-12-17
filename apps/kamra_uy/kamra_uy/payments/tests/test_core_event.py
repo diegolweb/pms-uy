@@ -84,6 +84,25 @@ class TestCoreEvent(CobrosCase):
 
 	# --- firma y propiedad --------------------------------------------------
 
+	def test_it_waits_behind_the_desk_before_it_reads_and_only_if_signed(self):
+		"""HR-518: con recepción guardando a la vez leía la reserva antes de esperar, chocaba las tres veces y core recibía
+		un 500. Lo que se asienta mientras espera (aquí, el mismo aviso) ya lo ve; y un aviso sin firma no para a nadie."""
+		_, folio = self.booking()
+		body, waited = event("payment.approved", folio), []
+
+		def behind(prop):
+			waited.append(prop)
+			if len(waited) == 1:
+				self.receive(body)
+
+		with patch.object(webhook, "wait_turn", side_effect=behind):
+			self.assertEqual(self.receive(body), {"duplicate": True})
+			self.assertEqual(waited, [PROP, PROP])
+			with self.assertRaises(frappe.PermissionError):
+				self.receive(event("payment.approved", folio), secret="not-the-secret")
+		self.assertEqual(len(waited), 2)
+		self.assertEqual(len(self.rows(folio)), 1)
+
 	def test_a_bad_signature_is_refused_and_posts_nothing(self):
 		_, folio = self.booking()
 		body = event("payment.approved", folio)

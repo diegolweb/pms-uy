@@ -19,6 +19,6 @@ class PaymentGatewaySettings(Document):
 		# paid. Cashfree signs with the secret key instead.
 		if self.enabled and self.gateway == "Razorpay" and not self.webhook_secret:
 			frappe.msgprint(
-				"Set the webhook secret (the same one entered on the gateway's "
-				"webhook): payment confirmations are rejected until it is.",
+				frappe._("Set the webhook secret (the same one entered on the gateway's "
+				"webhook): payment confirmations are rejected until it is."),
 				indicator="orange", alert=True)

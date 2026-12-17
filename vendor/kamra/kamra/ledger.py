@@ -17,7 +17,7 @@ from frappe.utils import add_days, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm, require_roles
 from kamra.business_date import get_business_date
-from kamra.lost_race import retry_lost_race, stay_property
+from kamra.lost_race import LOST, asked_property, folio_property, property_of, retry_lost_race, stay_property
 
 CHARGE_TYPE_TO_CODE = {
 	"Room": ("1000", "Room Charge", "Rooms", "Room"),
@@ -233,7 +233,7 @@ def ledger_charges(folio_doc, rows, session: str | None = None) -> None:
 			continue
 		try:
 			record_charge_ledger(folio_doc, row.as_dict(), session=session)
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the folio line included
 		except Exception:
 			from kamra.privacy import guest_traceback
@@ -792,7 +792,7 @@ def transfer_to_city_ledger(folio: str, company: str | None = None,
 	if account and frappe.db.get_value(
 			"City Ledger Account", account, ["property", "company"]) != (
 			doc.property, company):
-		frappe.throw(f"{account} is not {company}'s account at this property.")
+		frappe.throw(_("{0} is not {1}'s account at this property.").format(account, company))
 	account = account or _ar_account(doc.property, company)
 	_lock_account(account)
 	bd = get_business_date(doc.property)
@@ -1173,21 +1173,21 @@ def _allocation_plan(account: str, amount: float, allocations=None,
 		if not amt:
 			continue
 		if folio in seen:
-			frappe.throw(f"{folio} is listed twice.")
+			frappe.throw(_("{0} is listed twice.").format(folio))
 		seen.add(folio)
 		item = open_items.get(folio)
 		if not item:
-			frappe.throw(f"{folio} has nothing open on this city ledger account.")
+			frappe.throw(_("{0} has nothing open on this city ledger account.").format(folio))
 		if amt < 0:
-			frappe.throw("Allocation amounts must be positive.")
+			frappe.throw(_("Allocation amounts must be positive."))
 		if amt > item["outstanding"] + 0.005:
-			frappe.throw(f"{folio} owes {money_text(property, item['outstanding'])} - "
-			             f"can't apply {money_text(property, amt)} to it.")
+			frappe.throw(_("{0} owes {1} - can't apply {2} to it.").format(
+				folio, money_text(property, item["outstanding"]), money_text(property, amt)))
 		total += amt
 		plan.append({"folio": folio, "amount": amt})
 	if total > float(amount) + 0.005:
-		frappe.throw(f"Allocations ({money_text(property, total)}) are more than the payment "
-		             f"({money_text(property, amount)}).")
+		frappe.throw(_("Allocations ({0}) are more than the payment "
+			"({1}).").format(money_text(property, total), money_text(property, amount)))
 	return plan
 
 
@@ -1223,6 +1223,7 @@ def apply_unapplied_credit(account: str, only_folio: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("City Ledger Account", "settle_account")
+@retry_lost_race(turn=property_of("City Ledger Account", "account"))
 def city_ledger_settle(account: str, amount: float, mode: str = "Bank Transfer",
                        reference: str | None = None, allocations=None,
                        idempotency_key: str | None = None,
@@ -1253,7 +1254,7 @@ def city_ledger_settle(account: str, amount: float, mode: str = "Bank Transfer",
 	from kamra.credit import _is_agent
 	amount = round(float(amount or 0), 2)
 	if amount <= 0:
-		frappe.throw("Amount must be positive.")
+		frappe.throw(_("Amount must be positive."))
 	key = (idempotency_key or "").strip()[:140] or None
 	_lock_account(account)
 	if key:
@@ -1265,7 +1266,7 @@ def city_ledger_settle(account: str, amount: float, mode: str = "Bank Transfer",
 			return first
 	acc = frappe.get_doc("City Ledger Account", account)
 	if acc.disabled:
-		frappe.throw("This city ledger account is disabled.")
+		frappe.throw(_("This city ledger account is disabled."))
 	received = _received_on(acc.property, received_on)
 	from kamra.receivables import withholding_plan
 	held = withholding_plan(acc, withholdings)
@@ -1410,6 +1411,7 @@ def _requested_with_key(key: str) -> dict | None:
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Hotel Admin")
+@retry_lost_race(turn=property_of("Company Payment Request", "request"))
 def decide_city_ledger_payment(request: str, approve: int = 1, note: str = "",
                                pin: str | None = None):
 	"""Confirm or reject a company payment an agent recorded. Confirming
@@ -1468,6 +1470,7 @@ def decide_city_ledger_payment(request: str, approve: int = 1, note: str = "",
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Hotel Admin")
+@retry_lost_race(turn=property_of("City Ledger Entry", "payment"))
 def reverse_city_ledger_payment(payment: str, reason: str | None = None,
                                 reason_code: str | None = None, pin: str | None = None):
 	"""Undo a company payment: a bounced cheque, or money put on the wrong
@@ -1875,6 +1878,7 @@ def city_ledger_account(account: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
 def force_advance_bill(reservation: str, nights: str = "entire",
                        pin: str | None = None):
 	"""Post future room (+ meal) charges ahead of night audit.
@@ -1889,7 +1893,7 @@ def force_advance_bill(reservation: str, nights: str = "entire",
 	res = frappe.get_doc("Reservation", reservation)
 	require_cashier_pin(res.property, pin)
 	if res.status not in ("Confirmed", "Checked In", "Held", "Pending Payment"):
-		frappe.throw("Advance bill only for active reservations.")
+		frappe.throw(_("Advance bill only for active reservations."))
 	folio_name = open_folio(res)
 	folio = frappe.get_doc("Folio", folio_name)
 	ci = getdate(res.check_in_date)
@@ -1941,6 +1945,7 @@ def force_advance_bill(reservation: str, nights: str = "entire",
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def generate_proforma(folio: str, notes: str | None = None):
 	from kamra.api import folio_invoice
 	inv = folio_invoice(folio)
@@ -1963,17 +1968,18 @@ def generate_proforma(folio: str, notes: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "issue_credit_note")
+@retry_lost_race(turn=folio_property)
 def issue_credit_note(folio: str, amount: float, reason: str,
                       pin: str | None = None):
 	from kamra.authz import require_cashier_pin
 	doc = frappe.get_doc("Folio", folio)
 	require_cashier_pin(doc.property, pin)
 	if not doc.invoice_number:
-		frappe.throw("Credit notes need a closed invoice as the original.")
+		frappe.throw(_("Credit notes need a closed invoice as the original."))
 	if float(amount) <= 0:
-		frappe.throw("Amount must be positive.")
+		frappe.throw(_("Amount must be positive."))
 	if not (reason or "").strip():
-		frappe.throw("A reason is required.")
+		frappe.throw(_("A reason is required."))
 	bd = get_business_date(doc.property)
 	# Sequential CN number
 	count = frappe.db.count("Credit Note", {"property": doc.property}) + 1
@@ -2051,6 +2057,7 @@ def issue_credit_note(folio: str, amount: float, reason: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def record_folio_reprint(folio: str, document: str = "Guest Folio",
                          reason: str | None = None):
 	prop, inv = frappe.db.get_value(
@@ -2116,7 +2123,7 @@ def batch_post_charge(folios: str | list, charge_type: str, amount: float,
 	if isinstance(folios, str):
 		folios = _json.loads(folios)
 	if not folios:
-		frappe.throw("Pick at least one folio.")
+		frappe.throw(_("Pick at least one folio."))
 	from kamra.api import _refuse_opening_balance
 	_refuse_opening_balance(charge_type)
 	from kamra.authz import require_cashier_pin
@@ -2181,7 +2188,7 @@ def quick_checkout(reservation: str, pin: str | None = None):
 		"Folio", {"reservation": reservation, "folio_type": "Guest",
 		          "status": "Open"}, "name")
 	if not folio_name:
-		frappe.throw("No open guest folio.")
+		frappe.throw(_("No open guest folio."))
 	out = check_out(reservation)
 	close_folio(folio_name, pin=pin)
 	return out
@@ -2203,7 +2210,7 @@ def group_checkout(group: str, pin: str | None = None, reservations=None):
 	for r in res_names:
 		try:
 			results.append({"reservation": r, **quick_checkout(r, pin=pin)})
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the stays before this one included
 		except Exception as e:
 			results.append({"reservation": r, "error": str(e)})
@@ -2268,11 +2275,11 @@ def upsert_exchange_rate(property: str, currency: str, buy_rate: float,
 	leaves it alone."""
 	currency = (currency or "").strip().upper()
 	if len(currency) != 3 or not currency.isalpha():
-		frappe.throw("Currency must be a 3-letter ISO code, e.g. USD.")
+		frappe.throw(_("Currency must be a 3-letter ISO code, e.g. USD."))
 	if currency == home_currency(property):
-		frappe.throw(f"{currency} is this hotel's own currency.")
+		frappe.throw(_("{0} is this hotel's own currency.").format(currency))
 	if float(buy_rate or 0) <= 0 or float(sell_rate or 0) <= 0:
-		frappe.throw("Buy and sell rates must be above zero.")
+		frappe.throw(_("Buy and sell rates must be above zero."))
 	_check_near_market(property, currency, buy_rate, sell_rate)
 	bd = get_business_date(property)
 	existing = frappe.db.get_value(
@@ -2357,8 +2364,8 @@ def market_rates(home: str) -> tuple[dict, str | None]:
 			if math.isfinite(mid) and mid > 0:
 				mids[str(c).upper()] = mid
 	except Exception as e:
-		frappe.throw(f"Could not fetch exchange rates ({type(e).__name__}: {e}). "
-		             "Today's rates are unchanged; type them in on the Currency Desk.")
+		frappe.throw(_("Could not fetch exchange rates ({0}: {1}). Today's rates are "
+			"unchanged; type them in on the Currency Desk.").format(type(e).__name__, e))
 	return mids, data.get("time_last_update_utc")
 
 
@@ -2378,8 +2385,8 @@ def _fetch_rates(property: str, only_missing: bool = False) -> dict:
 	wanted = [c.upper() for c in list_setting(property, "fx_currencies")
 	          if len(c) == 3 and c.isalpha() and c.upper() != home]
 	if not wanted:
-		frappe.throw("No foreign currencies listed. Add them under Settings, "
-		             "Finance, Exchange rates.")
+		frappe.throw(_("No foreign currencies listed. Add them under Settings, "
+		             "Finance, Exchange rates."))
 	bd = get_business_date(property)
 	existing = {r.currency: r for r in frappe.get_all(
 		"Exchange Rate",
@@ -2499,8 +2506,8 @@ def currency_calculator(property: str, currency: str, fx_amount: float,
 		{"property": property, "currency": currency, "rate_date": bd, "disabled": 0},
 		["buy_rate", "sell_rate", "service_tax_pct", "max_exchange"], as_dict=True)
 	if not rate_row:
-		frappe.throw(f"No {currency} rate set for {bd}. Finance fetches "
-		             "or types today's rate on the Currency Desk first.")
+		frappe.throw(_("No {0} rate set for {1}. Finance fetches or types today's "
+			"rate on the Currency Desk first.").format(currency, bd))
 	rate = float(rate_row.buy_rate if direction == "Buy" else rate_row.sell_rate)
 	local = float(fx_amount) * rate
 	tax = local * float(rate_row.service_tax_pct or 0) / 100.0
@@ -2518,6 +2525,7 @@ def currency_calculator(property: str, currency: str, fx_amount: float,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=asked_property)
 def post_exchange(property: str, currency: str, fx_amount: float,
                   direction: str = "Buy", folio: str | None = None,
                   guest: str | None = None, pin: str | None = None):
@@ -2526,7 +2534,7 @@ def post_exchange(property: str, currency: str, fx_amount: float,
 	require_cashier_pin(property, pin)
 	calc = currency_calculator(property, currency, fx_amount, direction)
 	if calc.get("max_exchange") and float(fx_amount) > float(calc["max_exchange"]):
-		frappe.throw("Exceeds per-transaction FX limit.")
+		frappe.throw(_("Exceeds per-transaction FX limit."))
 	sess = require_open_session(property, till_only=True)
 	bd = get_business_date(property)
 	txn = frappe.get_doc({
@@ -2617,7 +2625,7 @@ def payment_rate(property: str, currency: str) -> dict:
 	business date. A rate from an earlier day is refused, not reused."""
 	currency = (currency or "").strip().upper()
 	if currency == home_currency(property):
-		frappe.throw(f"{currency} is this hotel's own currency.")
+		frappe.throw(_("{0} is this hotel's own currency.").format(currency))
 	bd = get_business_date(property)
 	row = frappe.db.get_value(
 		"Exchange Rate",
@@ -2625,8 +2633,8 @@ def payment_rate(property: str, currency: str) -> dict:
 		 "disabled": 0},
 		["buy_rate", "rate_date"], as_dict=True)
 	if not row or float(row.buy_rate or 0) <= 0:
-		frappe.throw(f"No {currency} rate set for {bd}. Finance fetches "
-		             "or types today's rate on the Currency Desk first.")
+		frappe.throw(_("No {0} rate set for {1}. Finance fetches or types today's "
+			"rate on the Currency Desk first.").format(currency, bd))
 	return {"currency": currency, "rate": float(row.buy_rate),
 	        "rate_date": str(row.rate_date)}
 
@@ -2723,7 +2731,7 @@ def require_reason(category: str, reason_code: str | None, free_text: str = "",
 	the approval, so only a supervisor may. Agents answer to the action log."""
 	ensure_default_reason_codes()
 	if not reason_code and not (free_text or "").strip():
-		frappe.throw("A reason code or reason text is required.")
+		frappe.throw(_("A reason code or reason text is required."))
 	known = reason_code and frappe.db.exists("Reason Code", reason_code)
 	if not known and frappe.db.exists("Reason Code", {
 			"category": category, "requires_supervisor": 1, "disabled": 0}):
@@ -2735,18 +2743,18 @@ def require_reason(category: str, reason_code: str | None, free_text: str = "",
 			"Reason Code", reason_code,
 			["category", "requires_supervisor", "disabled"], as_dict=True)
 		if row.disabled:
-			frappe.throw("That reason code is disabled.")
+			frappe.throw(_("That reason code is disabled."))
 		if row.category != category:
-			frappe.throw(f"Reason code is for {row.category}, not {category}.")
+			frappe.throw(_("Reason code is for {0}, not {1}.").format(row.category, category))
 		if row.requires_supervisor:
 			from kamra.authz import is_supervisor
 			if not is_supervisor():  # Folio: Approve (Role Permission Manager)
-				frappe.throw("Supervisor role required for this reason.", frappe.PermissionError)
+				frappe.throw(_("Supervisor role required for this reason."), frappe.PermissionError)
 			pin_required = not property or bool(frappe.db.get_value(
 				"Property", property, "require_cashier_pin"))
 			if pin_required:
 				if not supervisor_pin:
-					frappe.throw("SUPERVISOR_PIN_REQUIRED: this reason needs approval.")
+					frappe.throw("SUPERVISOR_PIN_REQUIRED: " + _("this reason needs approval."))
 				from kamra.authz import require_cashier_pin
 				if property:
 					require_cashier_pin(property, supervisor_pin)

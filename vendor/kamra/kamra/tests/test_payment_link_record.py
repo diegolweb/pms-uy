@@ -9,7 +9,8 @@ import frappe
 
 from frappe.utils import CallbackManager
 
-from kamra import localization, payments
+from kamra import api, localization, payments
+from kamra.lost_race import NOTHING_SAVED
 from kamra.tests.test_public_booking_payment import WebDepositCase
 
 
@@ -102,3 +103,50 @@ class TestNewLinkReplacesTheOpenOne(WebDepositCase):
 			payments.create_payment_link(self.folio_name, amount=25)
 		self.assertEqual(self.state("plr_new"), "Open")
 		self.assertEqual(frappe.db.get_value("Folio", self.folio_name, "payment_link_id"), "plr_new")
+
+	def asked(self, cmd, lost_at, error, **kwargs):
+		"""The desk asks for `cmd`, and the database drops it at `lost_at`, once. The gateway's calls, in order."""
+		calls, losses, undo = [], [error("lost")], frappe.db.rollback
+		real = frappe.get_attr(lost_at)
+
+		def loses(*a, **k):
+			if losses:
+				raise losses.pop()
+			return real(*a, **k)
+
+		gateway = frappe._dict(
+			cancel_link=lambda settings, link_id: calls.append(f"cancel {link_id}") or {},
+			create_link=lambda settings, **k: calls.append("create") or ("plr_new", "https://pay.example.test/plr_new"))
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		frappe.local.request = frappe._dict(path=f"/api/method/kamra.api.{cmd}")
+		frappe.local.form_dict = frappe._dict(cmd=f"kamra.api.{cmd}")
+		frappe.db.savepoint("ut_asked")
+		try:
+			with patch.object(localization, "_provider", return_value=gateway), patch(lost_at, loses), \
+					patch.object(frappe.db, "commit"), \
+					patch.object(frappe.db, "rollback", lambda *, save_point=None: undo(save_point=save_point or "ut_asked")):
+				getattr(api, cmd)(**kwargs)
+		finally:
+			frappe.local.request = None
+		return calls
+
+	def test_a_cancellation_lost_after_its_link_was_annulled_is_made_again(self):
+		booking = frappe.db.get_value("Folio", self.folio_name, "reservation")
+		calls = self.asked("cancel_reservation", "kamra.assistant_changes.on_link_annulled",
+		                   frappe.QueryDeadlockError, reservation=booking)
+		self.assertEqual(calls, [f"cancel {self.first}"] * 2)
+		self.assertEqual(frappe.db.get_value("Reservation", booking, "status"), "Cancelled")
+		self.assertEqual(self.state(self.first), "Annulled")
+
+	def test_a_link_that_waited_too_long_to_be_saved_leaves_none_alive_there_nor_open_here(self):
+		calls, real = [], localization.cancel_gateway_link
+		with patch.object(localization, "cancel_gateway_link",
+		                  side_effect=lambda pack, settings, link: calls.append(link) or real(pack, settings, link)), \
+				self.assertRaisesRegex(frappe.ValidationError, NOTHING_SAVED):
+			self.asked("folio_payment_link", "kamra.payments._record_open", frappe.QueryTimeoutError,
+			           folio=self.folio_name, amount=25)
+		self.assertEqual(calls, [self.first, "plr_new"])
+		self.assertEqual(self.state(self.first), "Replaced")
+		self.assertIsNone(self.state("plr_new"))
+		self.assertFalse(frappe.db.get_value("Folio", self.folio_name, "payment_link_id"))

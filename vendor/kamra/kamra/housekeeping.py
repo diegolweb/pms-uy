@@ -14,6 +14,7 @@ from frappe.utils import get_datetime, now_datetime, time_diff_in_seconds
 
 from kamra.authz import assert_property_access, require_roles
 from kamra.kamra.doctype.housekeeping_task.housekeeping_task import sla_minutes
+from kamra.lost_race import asked_property, property_of, retry_lost_race
 from kamra.panel_language import kept_lang
 
 HK_SUPERVISOR = "Housekeeping Supervisor"
@@ -156,6 +157,7 @@ def room_discrepancies(property: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Front Desk", "Housekeeping", HK_SUPERVISOR, "Hotel Admin")
+@retry_lost_race(turn=asked_property)
 def open_room_discrepancy(property: str, room: str, owner: str | None = None,
                           note: str = ""):
 	"""Open a case for a room the front office and housekeeping disagree on,
@@ -213,6 +215,7 @@ def close_room_discrepancy(case: str, reason: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_roles(HK_SUPERVISOR, "Hotel Admin")
+@retry_lost_race(turn=property_of("Housekeeping Task", "task"))
 def hk_fail_inspection(task: str, reason: str):
 	"""A supervisor fails an inspection: the room goes back to Dirty and a
 	re-clean is handed to the attendant whose clean failed. The reason is
@@ -262,7 +265,7 @@ def hk_quality(property: str, from_date: str | None = None, to_date: str | None 
 	to_date = str(getdate(to_date or nowdate()))
 	from_date = str(getdate(from_date or add_days(to_date, -30)))
 	if (getdate(to_date) - getdate(from_date)).days > 366:
-		frappe.throw("Pick at most a year.")
+		frappe.throw(frappe._("Pick at most a year."))
 	window = ("between", (f"{from_date} 00:00:00", f"{to_date} 23:59:59"))
 	room_types = dict(frappe.get_all("Room", filters={"property": property},
 	                                 fields=["name", "room_type"], as_list=True))

@@ -31,6 +31,7 @@ import frappe
 
 from kamra import savings
 from kamra.authz import require_perm
+from kamra.lost_race import once
 
 # ---------------------------------------------------------------------------
 # Inbound webhooks
@@ -238,24 +239,29 @@ def send_outbound(
 		"Channel Provider Connection", c["name"]
 	).get_password("credentials", raise_exception=False)
 
-	try:
-		res = requests.post(
-			url,
-			json={
-				"channel": channel,
-				"provider": c["provider"],
-				"to": to,
-				"body": body,
-			},
-			headers=({"Authorization": f"Bearer {credentials}"} if credentials else {}),
-			timeout=10,
-		)
-		ok = 200 <= res.status_code < 300
-	except Exception as exc:  # pragma: no cover — network is best-effort
+	def post() -> tuple[bool, str]:
+		try:
+			res = requests.post(
+				url,
+				json={
+					"channel": channel,
+					"provider": c["provider"],
+					"to": to,
+					"body": body,
+				},
+				headers=({"Authorization": f"Bearer {credentials}"} if credentials else {}),
+				timeout=10,
+			)
+			return 200 <= res.status_code < 300, ""
+		except Exception as exc:  # pragma: no cover — network is best-effort
+			return False, str(exc) or type(exc).__name__
+
+	ok, error = once(("outbound", property, channel, to), post)
+	if error:
 		savings.log_action(
 			action_type=f"{channel.lower()}.outbound_error",
 			property=property,
-			rationale=f"Outbound failed via {c['provider']}: {exc}",
+			rationale=f"Outbound failed via {c['provider']}: {error}",
 			agent_name=agent_name,
 			autonomy="Full",
 			channel=channel,

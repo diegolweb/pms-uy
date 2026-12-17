@@ -11,6 +11,7 @@ from decimal import Decimal
 
 import frappe
 from frappe.utils import getdate
+from kamra.lost_race import LOST
 
 from kamra_uy.fiscal import connector, forfeit, model, texts
 
@@ -25,7 +26,7 @@ def _safe(title: str, fn, *args):
 	frappe.db.savepoint(sp)
 	try:
 		return fn(*args)
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la base ya deshizo la transacción entera, y lo que se guardaba con ella
 	except Exception:
 		frappe.db.rollback(save_point=sp)
@@ -189,7 +190,7 @@ def on_company_validate(doc, method=None):
 	if not rut or (before and (before.get("gstin") or "").strip() == rut) or not only_uruguay():
 		return
 	if not model.valid_rut(re.sub(r"[\s.\-/]", "", rut)):
-		frappe.throw(texts.BAD_RUT.format(rut=rut))
+		frappe.throw(texts.desk_text(texts.BAD_RUT).format(rut=rut))
 
 
 def on_company_update(doc, method=None):

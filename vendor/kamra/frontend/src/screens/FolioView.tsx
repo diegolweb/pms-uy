@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, ArrowRightLeft, Check, Copy, Download, Link2, Printer, Trash2, X } from "lucide-react"
-import { invoiceFileName, printAs } from "../lib/invoiceFile"
+import { invoiceFileName, printAs, usePrinting } from "../lib/invoiceFile"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { subscribeRealtime } from "../lib/realtime"
@@ -21,7 +21,7 @@ import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { cur, locale, taxLabel, useLocale } from "../lib/money"
 import { chargeTypes } from "../lib/deskPanel"
-import { useT, t as translate, useUILanguage } from "../lib/i18n"
+import { useT, useTIn, t as translate } from "../lib/i18n"
 import {
   Card,
   CardContent,
@@ -30,7 +30,8 @@ import {
 } from "../components/ui/card"
 import { CardNetworkPicker } from "../components/CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
-import { shownDate, shownStamp } from "../lib/shownDates"
+import { listDate, listStamp } from "../lib/localDates"
+import { shownDate } from "../lib/shownDates"
 import VirtualCardCheck, { isCardMode, paymentKeyFor, virtualCardMode } from "../components/VirtualCardCheck"
 
 
@@ -38,6 +39,8 @@ const inr = (n: unknown) =>
   fmtAmount(n ?? 0)
 
 interface InvoiceData {
+  /** the bill is printed in: the booking's, else the hotel's */
+  language?: string
   /** the open bill of a guest in house, as it will stand at check-out; null for any other */
   at_checkout?: { due: number; credit: number } | null
   /** the payments money can still go back against */
@@ -159,6 +162,8 @@ interface InvoiceData {
     date: string
     amount_in_words: string
     footer: string | null
+    /** the same three in the desk's language; the ones above, in the guest's */
+    screen?: { title: string; amount_in_words: string; footer: string | null }
     invoice_footer?: string | null
     /** null when the country has no per-line service code */
     service_code_label: string | null
@@ -275,10 +280,9 @@ const isEmptyFolio = (s: SiblingFolio) =>
 /** One labelled fact on the printed bill - label and value stay on the
  *  same line so the header block reads as a form, not a paragraph. */
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
-  useUILanguage()
   return (
     <div className="flex gap-2">
-      <dt className="w-24 shrink-0 text-zinc-500">{translate(label)}</dt>
+      <dt className="w-24 shrink-0 text-zinc-500">{label}</dt>
       <dd className="min-w-0">{children}</dd>
     </div>
   )
@@ -321,10 +325,15 @@ function VerifyTaxId({ taxId, name }: { taxId: string; name: string }) {
 }
 
 export default function FolioView() {
-  const { t, tn } = useT()
+  const desk = useT()
+  const { t, tn } = desk
   const { name } = useParams()
   const navigate = useNavigate()
   const [data, setData] = useState<InvoiceData | null>(null)
+  // the bill: the desk works on it in its own language, the guest reads the paper in theirs
+  const paper = useTIn(data?.language)
+  const printing = usePrinting()
+  const { t: g, tn: gn, lang } = printing ? paper : desk
   const [siblings, setSiblings] = useState<SiblingFolio[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -598,11 +607,11 @@ export default function FolioView() {
     return () => { live = false; clearTimeout(timer) }
   }, [refundAskKey])
 
-  if (!data)
+  if (!data || !paper.ready)
     return <p className="py-10 text-center text-sm text-zinc-400">{t("Loading…")}</p>
 
   const { folio, property, stay, gst_summary } = data
-  const doc = data.document
+  const doc = printing ? data.document : data.document && { ...data.document, ...data.document.screen }
   // a saved PDF is named after who the bill is made out to and its date
   const fileName = invoiceFileName(data.bill_to?.name ?? data.guest?.name ?? folio.guest_name, doc?.date)
   const printCopy = () => {
@@ -1111,7 +1120,7 @@ export default function FolioView() {
       })()}
 
       {/* printable document */}
-      <Card className="print:border-0 print:shadow-none">
+      <Card lang={lang} className="print:border-0 print:shadow-none">
         <CardContent className="py-6">
           <div className="mb-4 flex items-center justify-center gap-3">
             <span
@@ -1122,7 +1131,7 @@ export default function FolioView() {
                   : "border border-dashed border-amber-400 bg-amber-50 text-amber-700")
               }
             >
-              {translate(doc?.title) ?? (folio.invoice_number ? t("Invoice") : t("Provisional Bill"))}
+              {doc?.title ? g(doc.title) : (folio.invoice_number ? g("Invoice") : g("Provisional Bill"))}
               {doc?.title_local && (
                 <>
                   <span aria-hidden className="mx-2 opacity-50">·</span>
@@ -1157,7 +1166,7 @@ export default function FolioView() {
                 <p className="text-sm text-zinc-500">
                   {property.gstin && (
                     <>
-                      {translate(property.tax_id_label ?? "Tax ID")}:{" "}
+                      {g(property.tax_id_label ?? "Tax ID")}:{" "}
                       <span className="font-medium">{property.gstin}</span>{" "}
                       ·{" "}
                     </>
@@ -1171,28 +1180,28 @@ export default function FolioView() {
                 {doc?.number ?? folio.invoice_number ?? folio.name}
               </p>
               <p className="text-sm text-zinc-500">
-                {shownDate(doc?.date)}
+                {listDate(doc?.date, lang)}
               </p>
               {property.place_of_supply && (
                 <p className="mt-1 text-xs text-zinc-500">
-                  {t("Place of supply")}: {property.place_of_supply}
+                  {g("Place of supply")}: {property.place_of_supply}
                 </p>
               )}
               {!doc?.is_final && (
                 <p className="mt-1 max-w-52 text-xs text-amber-700">
-                  {t("Not a tax invoice yet - the number is issued when the folio is settled.")}
+                  {g("Not a tax invoice yet - the number is issued when the folio is settled.")}
                 </p>
               )}
-              <Badge tone={open ? "amber" : "green"}>{t(folio.status)}</Badge>
+              <Badge tone={open ? "amber" : "green"}>{g(folio.status)}</Badge>
             </div>
           </div>
 
           {data.bill_to && (
             <div className="mb-4 rounded-lg bg-zinc-50 px-4 py-2.5 text-sm">
-              <span className="text-zinc-500">{t("Bill to")}: </span>
+              <span className="text-zinc-500">{g("Bill to")}: </span>
               <span className="font-medium">{data.bill_to.name}</span>
               {data.bill_to.gstin && (
-                <span className="text-zinc-500">{" · "}{translate(property.tax_id_label ?? "Tax ID")}{" "}{data.bill_to.gstin}</span>
+                <span className="text-zinc-500">{" · "}{g(property.tax_id_label ?? "Tax ID")}{" "}{data.bill_to.gstin}</span>
               )}
               {data.bill_to.gstin && loc.integrations.verify_tax_id && (
                 <VerifyTaxId taxId={data.bill_to.gstin} name={data.bill_to.name} />
@@ -1203,7 +1212,7 @@ export default function FolioView() {
               many people, on what plan, and for a foreign guest their
               nationality (the same field the police report needs). */}
           <dl className="mb-6 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-            <Fact label={t("Guest")}>
+            <Fact label={g("Guest")}>
               <span className="font-medium">
                 {data.guest?.name ?? folio.guest_name}
               </span>
@@ -1212,7 +1221,7 @@ export default function FolioView() {
               )}
             </Fact>
             {stay.reservation && (<>
-            <Fact label={t("Room")}>
+            <Fact label={g("Room")}>
               {stay.room ? stay.room.split("-").pop() : "-"}
               {stay.room_type && (
                 <span className="text-zinc-500">
@@ -1221,10 +1230,10 @@ export default function FolioView() {
                 </span>
               )}
             </Fact>
-            <Fact label={t("Stay")}>
-              {shownDate(stay.check_in)} → {shownDate(stay.check_out)} · {tn(stay.nights, "{n} night", "{n} nights")}
+            <Fact label={g("Stay")}>
+              {listDate(stay.check_in, lang)} → {listDate(stay.check_out, lang)} · {gn(stay.nights, "{n} night", "{n} nights")}
             </Fact>
-            <Fact label={t("Pax / plan")}>
+            <Fact label={g("Pax / plan")}>
               {stay.pax || stay.adults || "-"}
               {stay.children ? ` (${stay.adults}+${stay.children})` : ""}
               {stay.meal_plan && (
@@ -1235,17 +1244,18 @@ export default function FolioView() {
               )}
             </Fact>
             {(stay.arrival || stay.departure) && (
-              <Fact label={t("In / out")}>
-                {shownStamp(stay.arrival) || "-"}
+              <Fact label={g("In / out")}>
+                {listStamp(stay.arrival, lang) || "-"}
                 {" → "}
-                {shownStamp(stay.departure) || "-"}
+                {listStamp(stay.departure, lang) || "-"}
               </Fact>
             )}
             </>)}
             {data.guest?.guest_id && (
-              <Fact label={t("Nationality")}>
+              <Fact label={g("Nationality")}>
                 <EditableNationality
                   guestId={data.guest.guest_id}
+                  lang={lang}
                   value={data.guest.nationality}
                   onSaved={(nationality) =>
                     setData((d) =>
@@ -1261,7 +1271,7 @@ export default function FolioView() {
               </Fact>
             )}
             {data.guest?.address && (
-              <Fact label={t("Address")}>{data.guest.address}</Fact>
+              <Fact label={g("Address")}>{data.guest.address}</Fact>
             )}
           </dl>
 
@@ -1428,17 +1438,17 @@ export default function FolioView() {
                       {open && (
                         <th className="w-6 py-2 pr-2 print:hidden" aria-label={t("Select")} />
                       )}
-                      <th className="py-2 pr-3">{t("Date")}</th>
-                      <th className="py-2 pr-3">{t("Item")}</th>
+                      <th className="py-2 pr-3">{g("Date")}</th>
+                      <th className="py-2 pr-3">{g("Item")}</th>
                       {doc?.service_code_label && (
                         <th className="hidden py-2 pr-3 print:table-cell">
                           {doc.service_code_label}
                         </th>
                       )}
-                      <th className="py-2 pr-3 text-right">{t("Amount {cur}", { cur: cur() })}</th>
+                      <th className="py-2 pr-3 text-right">{g("Amount {cur}", { cur: cur() })}</th>
                       {taxed && <th className="py-2 pr-3 text-right">{taxLabel()} %</th>}
                       {taxed && <th className="py-2 pr-3 text-right">{taxLabel()} {cur()}</th>}
-                      <th className="py-2 text-right">{t("Total {cur}", { cur: cur() })}</th>
+                      <th className="py-2 text-right">{g("Total {cur}", { cur: cur() })}</th>
                       {editable && (
                         <th className="sticky right-0 bg-white py-2 pl-3 print:hidden" aria-label={t("Actions")} />
                       )}
@@ -1469,15 +1479,15 @@ export default function FolioView() {
                               />}
                             </td>
                           )}
-                          <td className="py-2 pr-3 text-zinc-500">{shownDate(c.posting_date)}</td>
+                          <td className="py-2 pr-3 text-zinc-500">{listDate(c.posting_date, lang)}</td>
                           <td className="py-2 pr-3">
                             {/* on the guest's bill an allowance reads as a discount */}
-                            <span className="font-medium">{translate(c.charge_type === "Allowance" ? "Discount" : c.charge_type)}</span>
+                            <span className="font-medium">{g(c.charge_type === "Allowance" ? "Discount" : c.charge_type)}</span>
                             {c.description && (
                               <span className="text-zinc-500"> - {c.description}</span>
                             )}
                             {voided && (
-                              <span className="ml-1 rounded bg-zinc-100 px-1 text-xs text-zinc-500">{t("Voided")}</span>
+                              <span className="ml-1 rounded bg-zinc-100 px-1 text-xs text-zinc-500">{g("Voided")}</span>
                             )}
                             {c.allowance_serial && (
                               <Link to={`/allowance-voucher/${encodeURIComponent(c.allowance_serial)}`}
@@ -1577,16 +1587,16 @@ export default function FolioView() {
           {(data.summary_by_head?.length ?? 0) > 1 && (
             <div className="mb-6 break-inside-avoid rounded-xl bg-zinc-50 px-4 py-3">
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                {t("Summary")}
+                {g("Summary")}
               </h3>
               <table className="w-full text-sm">
                 <tbody>
                   {data.summary_by_head.map((h) => (
                     <tr key={h.head}>
                       <td className="py-1">
-                        {translate(h.head)}
+                        {g(h.head)}
                         <span className="ml-1.5 text-xs text-zinc-400">
-                          {tn(h.lines, "{n} line", "{n} lines")}
+                          {gn(h.lines, "{n} line", "{n} lines")}
                         </span>
                       </td>
                       <td className="py-1 text-right text-zinc-500">
@@ -1610,7 +1620,7 @@ export default function FolioView() {
           <div className="mb-6 grid gap-6 sm:grid-cols-2">
             {taxed ? <div>
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                {t("{tax} summary", { tax: taxLabel() })}
+                {g("{tax} summary", { tax: taxLabel() })}
               </h3>
               <table className="w-full text-sm">
                 <tbody className="divide-y divide-zinc-100">
@@ -1624,7 +1634,7 @@ export default function FolioView() {
                     <tr key={r.rate}>
                       <td className="py-1.5 pr-3">{r.rate}%</td>
                       <td className="py-1.5 pr-3 text-right text-zinc-500">
-                        {t("taxable {cur}{amount}", { cur: "", amount: withCur(inr(r.taxable)) })}
+                        {g("taxable {cur}{amount}", { cur: "", amount: withCur(inr(r.taxable)) })}
                       </td>
                       <td className="py-1.5 text-right">
                         {r.parts
@@ -1638,7 +1648,7 @@ export default function FolioView() {
             </div> : <div />}
             <div className="space-y-1.5 text-sm sm:text-right">
               <p className="text-zinc-500">
-                {t("Charges")}: <span className="text-zinc-900">{withCur(inr(folio.charges_total))}</span>
+                {g("Charges")}: <span className="text-zinc-900">{withCur(inr(folio.charges_total))}</span>
               </p>
               {taxed && (
                 <p className="text-zinc-500">
@@ -1646,7 +1656,7 @@ export default function FolioView() {
                 </p>
               )}
               <p className="text-lg font-semibold">
-                {t("Grand total")}: {withCur(inr(folio.grand_total))}
+                {g("Grand total")}: {withCur(inr(folio.grand_total))}
               </p>
               {doc?.amount_in_words && (
                 <p className="text-xs italic text-zinc-500">
@@ -1665,29 +1675,29 @@ export default function FolioView() {
               )}
               {shown && (
                 <p className="text-xs text-zinc-600">
-                  {t("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.", {
+                  {g("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.", {
                     cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
-                    rate: shown.rate, date: shownDate(shown.rate_date), home: shown.home_currency,
+                    rate: shown.rate, date: listDate(shown.rate_date, lang), home: shown.home_currency,
                   })}
                 </p>
               )}
               {data.statutory && (
                 <div className="flex items-center justify-end gap-3 pt-2">
                   <div className="text-right text-[10px] leading-tight text-zinc-400">
-                    <p>{translate("ZATCA · ICV ")}{data.statutory.icv}</p>
+                    <p>{g("ZATCA · ICV ")}{data.statutory.icv}</p>
                     <p className="font-mono">{data.statutory.uuid}</p>
                   </div>
                   <img
                     src={data.statutory.qr_image}
-                    alt={t("E-invoice QR code")}
+                    alt={g("E-invoice QR code")}
                     className="size-28 shrink-0"
                   />
                 </div>
               )}
               <p className="text-zinc-500">
-                {t("Paid")}: {withCur(inr(folio.payments_total))} ·{" "}
+                {g("Paid")}: {withCur(inr(folio.payments_total))} ·{" "}
                 {/* paid more than charged so far: that money is the guest's advance */}
-                {folio.balance < 0 ? t("Advance") : t("Balance")}:{" "}
+                {folio.balance < 0 ? g("Advance") : g("Balance")}:{" "}
                 <span
                   className={
                     folio.balance > 0
@@ -1709,7 +1719,7 @@ export default function FolioView() {
           {folio.payments.length > 0 && (
             <div className="text-sm">
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                {t("Payments")}
+                {g("Payments")}
               </h3>
               <ul className="divide-y divide-zinc-100">
                 {folio.payments.map((p, i) => {
@@ -1724,13 +1734,13 @@ export default function FolioView() {
                   <Fragment key={i}>
                   <li className="flex justify-between py-1.5">
                     <span>
-                      {shownDate(p.posting_date)} · {translate(p.mode)}
+                      {listDate(p.posting_date, lang)} · {g(p.mode)}
                       {p.payment_kind && p.payment_kind !== "Payment" && (
                         <span className={"ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-semibold " +
                           (p.payment_kind === "Refund" ? "bg-rose-50 text-rose-600"
                             : p.payment_kind === "Security Deposit" ? "bg-violet-50 text-violet-700"
                               : "bg-sky-50 text-sky-700")}>
-                          {t(p.payment_kind)}
+                          {g(p.payment_kind)}
                         </span>
                       )}
                       {p.reference && (
@@ -1790,7 +1800,7 @@ export default function FolioView() {
                 <p role="status" className="mt-1 text-xs text-emerald-700 print:hidden">{gwNote}</p>
               )}
               {refund ? (
-                <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2">
+                <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2 print:hidden">
                   <input className={`${inputCls} w-24`} type="number" placeholder={translate(cur())}
                     value={refund.amount} onChange={(e) => setRefund({ ...refund, amount: e.target.value })} />
                   {(toRefund.length > 1 || refund.row) && (
@@ -1801,14 +1811,14 @@ export default function FolioView() {
                       }}>
                       {toRefund.map((p) => (
                         <option key={p.row} value={p.row}>
-                          {shownDate(p.posting_date)} · {translate(p.mode)} · {withCur(inr(p.left))}
+                          {shownDate(p.posting_date)} · {t(p.mode)} · {withCur(inr(p.left))}
                         </option>
                       ))}
                     </select>
                   )}
                   <select className={inputCls} value={refund.mode}
                     onChange={(e) => setRefund({ ...refund, mode: e.target.value })}>
-                    {PAY_MODES.map((m) => <option key={m} value={m}>{translate(m)}</option>)}
+                    {PAY_MODES.map((m) => <option key={m} value={m}>{t(m)}</option>)}
                   </select>
                   {refundCurrencies.length > 0 && (
                     <select className={inputCls} value={refundIn} aria-label={t("Currency you give back")}
@@ -1841,7 +1851,7 @@ export default function FolioView() {
               ) : (credit > 0 || cardOver) && (
                 /* only money the guest is owed goes back; a guest who still
                    owes settles first (the server refuses it too) */
-                <button className="mt-1 text-xs font-medium text-rose-600 hover:underline"
+                <button className="mt-1 text-xs font-medium text-rose-600 hover:underline print:hidden"
                   onClick={() => setRefund({
                     amount: String(credit), mode: "Cash", reason: "", row: "", currency: "",
                     ...(toRefund.length ? against(cardOver ?? toRefund[toRefund.length - 1]) : {}),
@@ -1858,10 +1868,10 @@ export default function FolioView() {
                 {/* the pack words the footer for its country (GST Act in
                     India, ZATCA simplified invoice in Saudi Arabia…) */}
                 {doc?.footer
-                  ? t(doc.footer)
-                  : t("This is a computer-generated invoice.")}
+                  ? g(doc.footer)
+                  : g("This is a computer-generated invoice.")}
                 {property.gstin && property.tax_note
-                  ? ` ${t(property.tax_note)}`
+                  ? ` ${g(property.tax_note)}`
                   : ""}
                 {/* the hotel's own lines - CIN, bank details - as typed */}
                 {doc?.invoice_footer && (
@@ -1872,9 +1882,9 @@ export default function FolioView() {
               </p>
               <div className="text-center">
                 <div className="mb-1 h-8 w-40 border-b border-zinc-300" />
-                {t("For {name}", { name: property.legal_name || property.name })}
+                {g("For {name}", { name: property.legal_name || property.name })}
                 <br />
-                {t("Authorised signatory")}
+                {g("Authorised signatory")}
               </div>
             </div>
           )}

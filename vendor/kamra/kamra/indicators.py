@@ -32,7 +32,7 @@ def _bounds(period: str) -> tuple[date, date]:
 	try:
 		start = datetime.strptime(period + "-01", "%Y-%m-%d").date()
 	except (TypeError, ValueError):
-		frappe.throw("period must be YYYY-MM")
+		frappe.throw(frappe._("period must be YYYY-MM"))
 	nxt = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
 	return start, nxt
 
@@ -182,7 +182,7 @@ def save_month_inputs(property: str, period: str, inputs: str | dict) -> dict:
 		try:
 			inputs = json.loads(inputs)
 		except ValueError:
-			frappe.throw("inputs must be JSON")
+			frappe.throw(frappe._("inputs must be JSON"))
 	end = max(min(nxt, property_now(property).date()), start)
 	table = im.channel_table(_rows(property, start, end, nxt), start, end,
 	                         channel_commission_pcts(), None)

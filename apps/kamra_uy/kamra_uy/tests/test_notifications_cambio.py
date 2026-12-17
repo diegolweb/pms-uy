@@ -226,19 +226,15 @@ class TestCambio(AuditTestCase):
 	def test_hr514_un_choque_no_pierde_el_enlace_ni_manda_el_whatsapp_dos_veces(self):
 		"""La base deshace la transacción entera, con sus puntos de vuelta: una vez al encolar el correo; otra, con el
 		WhatsApp ya en la calle."""
-		from kamra.lost_race import no_way_back
-
 		deshace, encola, oculta = frappe.db.rollback, frappe.sendmail, cambio._hide
 		request, waiting = self.propose("dates", **self.dates()), lambda: None
-
-		def sale(conn, payload):
-			no_way_back()  # como kamra.whatsapp._post_graph
-			return self._graph(conn, payload)
 
 		for donde in ("correo", "whatsapp"):
 			with self.subTest(donde=donde):
 				self.graph.clear()
 				antes, choques = len(self.mails()), []
+				en_la_conversacion = {"reservation": self.res, "direction": "Outbound", "status": "Sent"}
+				anotados = frappe.db.count("WhatsApp Message", en_la_conversacion)
 
 				def choca(*args, _de_verdad, choques=choques, **kwargs):
 					if not choques:
@@ -251,11 +247,13 @@ class TestCambio(AuditTestCase):
 				que = (patch.object(frappe, "sendmail", partial(choca, _de_verdad=encola)) if donde == "correo" else
 				       patch.object(cambio, "_hide", partial(choca, _de_verdad=oculta)))
 				frappe.db.after_commit.add(waiting)
-				with (que, patch.object(whatsapp, "_post_graph", side_effect=sale), patch.object(frappe.db, "commit"),
+				with (que, patch.object(whatsapp, "_post_graph", side_effect=self._graph), patch.object(frappe.db, "commit"),
 				      patch.object(frappe.db, "rollback",
 				                   lambda *, save_point=None: deshace(save_point=save_point or "ut_hr514"))):
 					cambio.on_change_link(self.body(request))
 				self.assertEqual((choques, len(self.mails()) - antes, len(self.graph)), ([1], 1, 1))
+				# el que salió queda en la conversación de recepción, aunque chocara después de salir (HR-522)
+				self.assertEqual(frappe.db.count("WhatsApp Message", en_la_conversacion), anotados + 1)
 				self.assertNotIn(cambio.BELL_NO_SALIO.format(self.res), self.bells())
 				self.assertIn(waiting, frappe.db.after_commit.cut(0))  # lo que esperaba detrás sigue en la cola
 

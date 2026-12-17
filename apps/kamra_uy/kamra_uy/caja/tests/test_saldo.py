@@ -1088,6 +1088,19 @@ class TestSaldoGroup(AuditTestCase):
 		self.assertEqual([self.asked(b), self.asked(b)], [220, 220])
 		self.assertEqual(sum(amount for _bill, amount in self.lines()), 153)
 
+	def test_a_movement_saved_while_its_settling_waited_too_long_is_not_an_error(self):  # HR-518b
+		"""El 1205 al saldar: el movimiento ya está guardado, así que ni error ni otra espera; lo recoge la salida siguiente."""
+		a, b = self.rooms(link=100)
+		mov = self.pays(a, 220, says="No")
+		self.leaves(a)
+		self.pays(b, 33)
+		with patch.object(frappe.db, "rollback"), patch.object(
+				saldo, "give_back", side_effect=frappe.QueryTimeoutError("UT 1205")) as settles:
+			api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "Sí"}))
+		self.assertEqual(settles.call_count, 1)
+		self.assertEqual(frappe.db.get_value("UY Cash Movement", mov["name"], "includes_paid"), "Sí")
+		self.assertEqual(self.asked(b), 220)
+
 	@staticmethod
 	def next_try(one, res):
 		if isinstance(one, Exception):

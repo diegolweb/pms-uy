@@ -6,17 +6,19 @@ import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { useLocale } from "../lib/money"
 import { amt, mixedCurrency, moneyOf, tripMoney } from "../lib/tripMoney"
-import { useT } from "../lib/i18n"
-import { shownDate } from "../lib/shownDates"
+import { useT, useTIn } from "../lib/i18n"
+import { listDate } from "../lib/localDates"
 import type { Itinerary } from "./CRS"
 
 /** Printable confirmation for a whole trip: one reference, every stay in
- * date order with its own hotel, booking number and price. */
+ * date order with its own hotel, booking number and price. In the guest's
+ * language; the buttons, in the desk's. */
 
 export default function TripConfirmation() {
   const { t } = useT()
   const { name } = useParams()
   const [d, setD] = useState<Itinerary | null>(null)
+  const { t: g, lang, ready } = useTIn(d?.language)
   const [error, setError] = useState<string | null>(null)
   useLocale() // which currency is the desk's own: other stays are printed with their code
 
@@ -27,7 +29,7 @@ export default function TripConfirmation() {
   }, [name])
 
   if (error) return <p className="py-10 text-center text-rose-600">{t(error)}</p>
-  if (!d) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
+  if (!d || !ready) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
   const { live } = tripMoney(d.legs)
   const mixed = mixedCurrency(d.legs)
 
@@ -42,14 +44,14 @@ export default function TripConfirmation() {
         </Button>
       </div>
 
-      <div className="rounded-xl border border-zinc-200 bg-white p-8 print:border-0">
+      <div lang={lang} className="rounded-xl border border-zinc-200 bg-white p-8 print:border-0">
         <div className="mb-6 flex items-start justify-between border-b border-zinc-300 pb-4">
           <div>
-            <p className="text-sm font-semibold">{t("TRIP CONFIRMATION")}</p>
+            <p className="text-sm font-semibold">{g("TRIP CONFIRMATION")}</p>
             <p className="text-xs text-zinc-500">{d.guest_name}{d.phone && <> · {d.phone}</>}</p>
           </div>
           <div className="text-right">
-            <p className="text-xs text-zinc-500">{t("Your reference")}</p>
+            <p className="text-xs text-zinc-500">{g("Your reference")}</p>
             <p className="text-lg font-bold text-brand-700">{d.name}</p>
           </div>
         </div>
@@ -66,10 +68,10 @@ export default function TripConfirmation() {
                   </span>
                 </div>
                 <p className="text-zinc-600">
-                  {shownDate(l.check_in_date)} → {shownDate(l.check_out_date)} · {l.room_type_name} · {t("Booking {ref}", { ref: l.reservation })}
+                  {listDate(l.check_in_date, lang)} → {listDate(l.check_out_date, lang)} · {l.room_type_name} · {g("Booking {ref}", { ref: l.reservation })}
                 </p>
                 {l.status === "Cancelled" && (
-                  <p className="text-xs text-rose-700">{t("Cancelled {ref}", { ref: l.cancellation_number ?? "" })}</p>
+                  <p className="text-xs text-rose-700">{g("Cancelled {ref}", { ref: l.cancellation_number ?? "" })}</p>
                 )}
               </div>
             </li>
@@ -80,28 +82,28 @@ export default function TripConfirmation() {
           {d.total != null ? (
             <>
               <div className="flex justify-between font-medium">
-                <span>{t("Trip total (taxes included)")}</span><span>{amt(d.total, live, mixed)}</span>
+                <span>{g("Trip total (taxes included)")}</span><span>{amt(d.total, live, mixed)}</span>
               </div>
               {(d.advance_required ?? 0) > 0 && (
                 <div className="flex justify-between text-zinc-500">
-                  <span>{t("Advance required")}</span><span>{amt(d.advance_required, live, mixed)}</span>
+                  <span>{g("Advance required")}</span><span>{amt(d.advance_required, live, mixed)}</span>
                 </div>
               )}
               <div className="flex justify-between text-zinc-500">
-                <span>{t("Advance paid")}</span><span>{amt(d.advance_paid, live, mixed)}</span>
+                <span>{g("Advance paid")}</span><span>{amt(d.advance_paid, live, mixed)}</span>
               </div>
               {(d.advance_due ?? 0) > 0 && (
                 <div className="flex justify-between font-medium">
-                  <span>{t("Advance still due")}</span><span>{amt(d.advance_due, live, mixed)}</span>
+                  <span>{g("Advance still due")}</span><span>{amt(d.advance_due, live, mixed)}</span>
                 </div>
               )}
             </>
           ) : (
-            <p className="text-zinc-500">{t("Each stay is billed in its own currency")}</p>
+            <p className="text-zinc-500">{g("Each stay is billed in its own currency")}</p>
           )}
         </div>
         <p className="mt-4 text-xs text-zinc-500">
-          {t("Each hotel bills its own stay and issues its own invoice. Its own cancellation terms apply.")}
+          {g("Each hotel bills its own stay and issues its own invoice. Its own cancellation terms apply.")}
         </p>
       </div>
     </div>

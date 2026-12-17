@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react"
+import { flushSync } from "react-dom"
+
 /** A browser names a printed or saved PDF after the page title, so the bill
  *  is printed under "<customer> - <DD-MM-YYYY>" (e.g. "Rajesh Kumar -
  *  27-11-2026.pdf") instead of the app's own title. */
@@ -21,4 +24,22 @@ export function printAs(title: string) {
   window.addEventListener("afterprint", restore)
   document.title = title
   window.print()
+}
+
+/** True while the page is being printed or saved as a PDF, however it was asked
+ *  for (a button, Ctrl+P). The browser takes the page as it is when
+ *  `beforeprint` returns, so the change is painted before that. */
+export function usePrinting() {
+  const [printing, setPrinting] = useState(false)
+  useEffect(() => {
+    const start = () => flushSync(() => setPrinting(true))
+    const end = () => setPrinting(false)
+    window.addEventListener("beforeprint", start)
+    window.addEventListener("afterprint", end)
+    return () => {
+      window.removeEventListener("beforeprint", start)
+      window.removeEventListener("afterprint", end)
+    }
+  }, [])
+  return printing
 }

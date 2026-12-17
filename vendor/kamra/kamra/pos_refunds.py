@@ -227,7 +227,7 @@ def _own_till(property: str, outlet: str) -> str | None:
 
 	session = _pick_session(_open_session_names(property, frappe.session.user), outlet)
 	if not session and tills_required(property):
-		frappe.throw("NO_OPEN_SESSION: open your till under Finance → Cashier first.")
+		frappe.throw("NO_OPEN_SESSION: " + _("open your till under Finance → Cashier first."))
 	return session
 
 

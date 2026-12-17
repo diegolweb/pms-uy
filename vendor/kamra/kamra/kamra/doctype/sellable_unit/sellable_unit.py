@@ -9,7 +9,7 @@ class SellableUnit(Document):
 	def validate(self):
 		self.unit_name = (self.unit_name or "").strip()
 		if not self.unit_name:
-			frappe.throw("Unit Name is required.")
+			frappe.throw(frappe._("Unit Name is required."))
 		if not self.competition_group:
 			# Default: whole-property units compete within the property;
 			# individual units compete within their room type.
@@ -19,7 +19,7 @@ class SellableUnit(Document):
 				self.competition_group = f"{self.property}::{self.room_type}"
 		if self.unit_kind == "individual" and not self.physical_rooms:
 			frappe.throw(
-				"Individual sellable units need at least one physical Room."
+				frappe._("Individual sellable units need at least one physical Room.")
 			)
 		if self.unit_kind == "composite" and len(self.physical_rooms or []) < 2:
-			frappe.throw("Composite sellable units need at least two Rooms.")
+			frappe.throw(frappe._("Composite sellable units need at least two Rooms."))

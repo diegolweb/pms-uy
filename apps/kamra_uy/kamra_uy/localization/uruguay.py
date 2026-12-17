@@ -111,6 +111,11 @@ NOTICE_LANGUAGES = ["es", "pt", "en"]
 INVOICE_TITLE = "Detalle de cuenta"
 INVOICE_FOOTER = ("Este documento no es un comprobante fiscal. El comprobante fiscal electrónico (CFE) se emite por "
                   "separado.")
+# el título y el pie, en los otros idiomas del huésped: translations/*.csv; el total en letras, aquí
+_WORDS = {
+	"pt": ("menos ", "com", "pt_BR", {"UYU": "pesos uruguaios", "USD": "dólares americanos"}),
+	"en": ("minus ", "and", "en", {"UYU": "Uruguayan pesos", "USD": "US dollars"}),
+}
 CURRENCY_SYMBOLS = {"UYU": "$", "USD": "US$"}
 BCU_LOOKBACK_DAYS = 10
 FX_FALLBACK = "Today's rates are unchanged; type them in on the Currency Desk."
@@ -183,15 +188,24 @@ def locale(prop_doc) -> dict:
 	}
 
 
-def amount_in_words(prop_doc, amount) -> str:
-	"""El total de la cuenta en letras. Un total negativo es real y la cuenta lo dice tal cual, con «menos» delante:
+def amount_in_words(prop_doc, amount, language: str = "es") -> str:
+	"""El total de la cuenta en letras, en el idioma del huésped (HR-518b: en pt e inglés, con su mismo orden). Un total negativo es real y la cuenta lo dice tal cual, con «menos» delante:
 	un folio con solo el descuento del cupón asentado al reservar y el depósito, antes de la llegada o tras cancelar,
 	suma menos que cero (HR-405: la vista del folio se quedaba sin abrir). Nada se redondea a cero ni se inventa; un
 	importe que no es un número sigue sin escribirse. Ningún comprobante fiscal (CFE) usa estas letras: solo el
 	«Detalle de cuenta», que no es un comprobante fiscal."""
 	value = Decimal(str(amount or 0))
 	negative = value.is_finite() and value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) < 0
-	words = words_es.amount_in_words(abs(value), _currency(prop_doc))
+	currency = _currency(prop_doc)
+	if language in _WORDS:
+		minus, joined, cardinals, names = _WORDS[language]
+		if currency in names:
+			from num2words import num2words
+
+			whole, cents = divmod(int((abs(value) * 100).to_integral_value(ROUND_HALF_UP)), 100)
+			spelled = num2words(whole, lang=cardinals).replace(",", "")
+			return f"{minus if negative else ''}{names[currency]} {spelled} {joined} {cents:02d}/100"
+	words = words_es.amount_in_words(abs(value), currency)
 	return f"menos {words}" if negative else words
 
 

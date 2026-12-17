@@ -289,17 +289,18 @@ def desk_language(property: str) -> str:
 		frappe.get_cached_doc("Property", property))
 
 
-def amount_in_words(pack, prop_doc, amount) -> str:
-	"""The invoice's amount in words. The pack's own speller if it has one;
-	else num2words in the bill's language; else Kamra's English speller."""
+def amount_in_words(pack, prop_doc, amount, language: str | None = None) -> str:
+	"""The invoice's amount in words, in `language` or the bills' (invoice_language).
+	The pack's own speller if it has one (told the language if it asks for it);
+	else num2words; else Kamra's English speller."""
 	fn = getattr(pack, "amount_in_words", None)
 	if fn:
-		return fn(prop_doc, amount)
+		return fn(prop_doc, amount, **({"language": language} if language and _takes(fn, "language") else {}))
 	from kamra.localization.words import amount_in_words as spell
 	from kamra.localization.words import amount_in_words_in
 
 	currency = pack.locale(prop_doc).get("currency") or ""
-	return (amount_in_words_in(amount, currency, invoice_language(prop_doc))
+	return (amount_in_words_in(amount, currency, language or invoice_language(prop_doc))
 	        or spell(amount, currency, indian=False))
 
 
@@ -759,7 +760,7 @@ def cancel_gateway_link(pack, settings, link_id: str) -> dict:
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "cancel_link", None):
 		frappe.throw(frappe._("This gateway cannot annul payment links."))
-	no_way_back()
+	# no no_way_back: annulled twice, put off twice or asked twice, a link stands as after the first time
 	return provider.cancel_link(settings, link_id)
 
 
@@ -769,7 +770,6 @@ def extend_gateway_link(pack, settings, link_id: str, expires_at) -> bool:
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "extend_link", None):
 		return False
-	no_way_back()
 	provider.extend_link(settings, link_id, expires_at)
 	return True
 
@@ -789,7 +789,6 @@ def gateway_link_status(pack, settings, link_id: str) -> dict | None:
 	provider = _provider(pack, settings.gateway)
 	if not getattr(provider, "link_status", None):
 		return None
-	no_way_back()
 	return provider.link_status(settings, link_id)
 
 

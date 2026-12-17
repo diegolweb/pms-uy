@@ -42,10 +42,10 @@ def _options(doctype: str, property: str, code_f: str, name_f: str) -> list[dict
 
 def _describe(rows: list[dict]) -> str:
 	return "; ".join(
-		f"{r.title or r.code} (code {r.code}, id {r.name})" if r.code
+		frappe._("{0} (code {1}, id {2})").format(r.title or r.code, r.code, r.name) if r.code
 		else f"{r.title} (id {r.name})"
 		for r in rows
-	) or "none configured"
+	) or frappe._("none configured")
 
 
 def resolve(doctype: str, property: str, value: str | None,
@@ -60,7 +60,7 @@ def resolve(doctype: str, property: str, value: str | None,
 	raw = str(value or "").strip()
 	if not raw:
 		if required:
-			frappe.throw(f"A {label} is required.", frappe.ValidationError)
+			frappe.throw(frappe._("A {0} is required.").format(frappe._(label)), frappe.ValidationError)
 		return None
 
 	# 1. exact ID, scoped to the property (an ID stays valid even if the
@@ -78,18 +78,19 @@ def resolve(doctype: str, property: str, value: str | None,
 			return hits[0].name
 		if len(hits) > 1:
 			frappe.throw(
-				f'"{raw}" matches more than one {label} {what} at {property}: '
-				f"{_describe(hits)}. Pass the id instead.",
+				frappe._('"{0}" matches more than one {1} {2} at {3}: {4}. Pass the id instead.').format(
+					raw, frappe._(label), frappe._(what), property, _describe(hits)),
 				frappe.ValidationError,
 			)
 
 	if owner:
-		problem = f'{label.capitalize()} "{raw}" belongs to another property, not {property}.'
+		problem = frappe._('{0} "{1}" belongs to another property, not {2}.').format(
+			frappe._(label).capitalize(), raw, property)
 	else:
-		problem = f'Unknown {label} "{raw}" at {property}.'
+		problem = frappe._('Unknown {0} "{1}" at {2}.').format(frappe._(label), raw, property)
 	frappe.throw(
-		f"{problem} Valid {label}s: {_describe(rows)}. "
-		"Pass the id, the code, or the exact name.",
+		frappe._("{0} Valid {1}s: {2}. Pass the id, the code, or the exact name.").format(
+			problem, frappe._(label), _describe(rows)),
 		frappe.ValidationError,
 	)
 	return None  # unreachable: frappe.throw raises

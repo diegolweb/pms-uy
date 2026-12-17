@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import frappe
 from frappe.utils import flt, getdate, now_datetime
+from kamra.lost_race import LOST
 
 from kamra_uy.notifications import cancelada, confirmation, formato, texts
 
@@ -47,7 +48,7 @@ def send_to_the_hotel(res, before) -> bool:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		frappe.logger("kamra_uy").warning(f"copia al hotel del cambio sin enviar: la Property no tiene correo ({res.name})")
 		return False
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la base ya deshizo la transacción entera, y el cambio con ella
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)

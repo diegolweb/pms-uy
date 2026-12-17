@@ -42,5 +42,5 @@ def provider_for(name: str):
 			mapping.update(hooked)
 	target = mapping.get(name)
 	if not target:
-		frappe.throw(f"No channel-manager provider registered for {name}.")
+		frappe.throw(frappe._("No channel-manager provider registered for {0}.").format(name))
 	return importlib.import_module(target)

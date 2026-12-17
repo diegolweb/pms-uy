@@ -52,6 +52,7 @@ from frappe.utils import add_to_date, cint, date_diff, flt, get_datetime, getdat
 
 from kamra import assistant_conversations as ac
 from kamra.authz import act_as, require_perm
+from kamra.lost_race import property_of, retry_lost_race
 from kamra.panel_language import kept_lang, kept_language
 
 DT = "Assistant Change Request"
@@ -1012,6 +1013,7 @@ def change_detail(request: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays", scope={"request": DT})
+@retry_lost_race(turn=property_of(DT, "request"))
 def approve_change(request: str, pin: str | None = None, supervisor_pin: str | None = None,
                    reason_code: str | None = None, waive_fee: int = 0) -> dict:
 	"""A request waiting for a person: new dates with money back are applied
@@ -1093,6 +1095,7 @@ def _refundable_payment(folio: str, amount: float) -> str | None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays", scope={"request": DT})
+@retry_lost_race(turn=property_of(DT, "request"))
 def undo_change(request: str) -> dict:
 	"""Put the booking back as it was before an applied change: the dates
 	with their nightly rates and totals (if the rooms are still free and no

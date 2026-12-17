@@ -1090,6 +1090,9 @@ System Manager,Administrador do sistema,role
 The bill of this booking is being updated: try again in a minute.,A conta desta reserva está sendo atualizada: tente de novo em um minuto.
 There is nothing left to charge to the virtual card.,Não há mais nada a cobrar no cartão virtual.
 The booking system was busy. Nothing was booked; please try again.,O sistema de reservas estava ocupado. Nada foi reservado; tente de novo.
+"The keys were already made, but the system was busy and nothing else was saved.","As chaves já foram feitas, mas o sistema estava ocupado e nada mais foi salvo."
+"The message already went out, but the system was busy and nothing else was saved.","A mensagem já saiu, mas o sistema estava ocupado e nada mais foi salvo."
+The system was busy. Nothing was saved; please try again.,O sistema estava ocupado. Nada foi salvo; tente de novo.
 Try again,Tentar de novo
 This booking no longer exists.,Esta reserva não existe mais.
 The link of {0} was already paid: give {1} back once the payment shows on the booking.,O link de {0} já foi pago: devolva {1} quando o pagamento aparecer na reserva.
@@ -1160,6 +1163,7 @@ Pick the other guests' bills to share with.,Escolha as contas dos outros hósped
 Pick the charges to share.,Escolha as cobranças a dividir.
 Choose Refund or Keep as forfeited deposit.,Escolha Reembolso ou Reter como adiantamento perdido.
 This no-show has no credit on its folio.,Este não comparecimento não tem saldo a favor no fólio.
+What is over was charged to the platform's virtual card: it goes back to that card.,O que sobra foi cobrado no cartão virtual da plataforma: devolve-se a esse cartão.
 Give each other bill a share above 0%; together under 100%.,"Dê a cada uma das outras contas uma parte acima de 0%; no total, menos de 100%."
 Only charges above zero can be shared.,Só é possível dividir cobranças maiores que zero.
 Give a reason for acknowledging the blocking checks.,Informe um motivo para reconhecer as verificações que bloqueiam.
@@ -1212,3 +1216,246 @@ No {0} rooms are free for these dates.,Não há quartos {0} livres nestas datas.
 and,e
 Collect {0} before departure.,Cobre {0} antes da saída.
 Refund {0} before departure.,Devolva {0} antes da saída.
+Unknown currency {0}.,Moeda desconhecida: {0}.
+Unknown inventory_topology '{0}',inventory_topology desconhecido: «{0}».
+Unknown room type code {0},Código de tipo de quarto desconhecido: {0}.
+"Status must be In Progress, Done or Verified.","O status deve ser Em andamento, Feita ou Verificada."
+Status must be one of {0},O status deve ser um destes: {0}.
+Opening balances are posted by the go-live import only (Go-live import screen).,Os saldos iniciais só são lançados pela importação inicial (tela «Importação de entrada em operação»).
+Rate adjustments are posted by Kamra when a stay's rate changes. Post an allowance to give money back.,"Os ajustes de tarifa são lançados pelo Kamra quando a tarifa de uma estadia muda. Para devolver dinheiro, lance um abatimento."
+"kind must be Payment, Advance or Security Deposit.","kind deve ser Payment, Advance ou Security Deposit."
+Give at least one payment.,Informe pelo menos um pagamento.
+kind must be 'id' or 'photo'.,kind deve ser «id» ou «photo».
+kind must be 'id' or 'address'.,kind deve ser «id» ou «address».
+Invalid status. Use one of {0},Status inválido. Use um destes: {0}.
+user is required.,Falta indicar o usuário.
+"No API key — paste one, or save Settings first.",Falta a chave de API: cole uma ou salve antes as configurações.
+"That looks like an Anthropic / Claude API key. This chat uses OpenAI-compatible Chat Completions only. Use Connect Claude (MCP) on Kamra Agent, or put Claude behind OpenRouter.",Essa parece ser uma chave de API da Anthropic / Claude. Este chat só funciona com serviços compatíveis com a OpenAI (Chat Completions). Use «Conectar o Claude» (MCP) no Agente Kamra ou use o Claude pelo OpenRouter.
+Your role doesn't include this action.,Sua função não permite esta ação.
+The AI assistant is not enabled for this property - an admin can switch it on under Settings.,O assistente de IA não está ativado nesta propriedade: um administrador pode ativá-lo em Configurações.
+The AI assistant is not enabled for this property.,O assistente de IA não está ativado nesta propriedade.
+That conversation isn't yours.,Essa conversa não é sua.
+You don't have access to {0}.,Você não tem acesso a {0}.
+You don't have access to this guest.,Você não tem acesso a este hóspede.
+"this money action needs your cashier PIN. Unlock with your PIN on the Kamra screen, then ask again.",esta ação com dinheiro precisa de seu PIN de caixa. Desbloqueie com seu PIN na tela do Kamra e peça novamente.
+pick the supervisor who approves this.,escolha o supervisor que aprova.
+{0} has no access to {1}.,{0} não tem acesso a {1}.
+{0} has no cashier PIN yet. They set one the first time a money action asks for it.,{0} ainda não tem PIN de caixa. O PIN é criado na primeira vez que uma ação com dinheiro o pedir.
+the supervisor enters their PIN.,o supervisor deve digitar o PIN dele.
+"set your cashier PIN first (ask for it on this screen), then retry.",primeiro crie seu PIN de caixa (peça-o nesta tela) e tente novamente.
+your PIN was reset by an admin - enroll a new PIN first.,um administrador redefiniu seu PIN: crie antes um novo.
+too many wrong attempts - try again later.,muitas tentativas erradas: tente novamente mais tarde.
+too many wrong attempts - locked for {0} minutes.,muitas tentativas erradas: bloqueado por {0} minutos.
+this action needs your cashier PIN.,esta ação precisa de seu PIN de caixa.
+this reason needs approval.,este motivo precisa de aprovação.
+Wrong cashier PIN.,O PIN de caixa está incorreto.
+Needs a System / site administrator (IT).,Isto precisa ser feito por um administrador do sistema (TI).
+Listing not found.,Acomodação não encontrada.
+Pick a range of {0} days or less.,Escolha um período de {0} dias ou menos.
+open your till under Finance → Cashier first.,abra primeiro seu caixa em Finanças → Caixa.
+That terminal is not at this property.,Esse terminal não é desta propriedade.
+That terminal is switched off.,Esse terminal está desativado.
+{0} is already open under {1}. Ask them (or a manager) to close it first.,{0} já está aberto em nome de {1}. Peça a essa pessoa (ou a um gerente) que o feche primeiro.
+This session is already closed.,Esta sessão de caixa já está fechada.
+Only the owning cashier (or Finance / the night auditor) can close this till.,"Este caixa só pode ser fechado pelo próprio operador, por Finanças ou pelo auditor noturno."
+That cash office is not available at this property.,Esse caixa central não está disponível nesta propriedade.
+{0} is not a cash office.,{0} não é um caixa central.
+That is not a cash office.,Esse não é um caixa central.
+Payee and reason are required.,O beneficiário e o motivo são obrigatórios.
+Imprest cannot be negative.,O fundo fixo não pode ser negativo.
+Unknown property: {0},Propriedade desconhecida: {0}
+Give the till a name.,Dê um nome ao caixa.
+Unknown kind of till.,Tipo de caixa desconhecido.
+That outlet is not at this property.,Esse ponto de venda não é desta propriedade.
+That printer is not at this property.,Essa impressora não é desta propriedade.
+That printer is set to print KOTs only. Turn on 'Prints Bills' on it first.,Essa impressora só imprime comandas. Ative antes nela a impressão de contas.
+There's already a till called {0}.,Já existe um caixa chamado {0}.
+That till is not at this property.,Esse caixa não é desta propriedade.
+Close the open session on this till before switching it off.,Feche a sessão aberta deste caixa antes de desativá-lo.
+That is more than the safe holds.,É mais do que há no cofre.
+This transfer is not waiting to be received.,Esta entrega de dinheiro não está pendente de recebimento.
+Someone other than the person who dropped the cash must receive it.,O dinheiro precisa ser recebido por uma pessoa diferente de quem o entregou.
+This till has nothing waiting for review.,Este caixa não tem nada pendente de revisão.
+Someone other than the cashier has to approve the variance.,A diferença de caixa precisa ser aprovada por uma pessoa diferente do operador do caixa.
+No room mappings yet - map your room types to the provider's room/rate ids first.,Ainda não há mapeamentos de quartos: primeiro mapeie seus tipos de quarto para os ids de quarto e de tarifa do provedor.
+{0} rejected the push: {1},{0} rejeitou o envio: {1}
+{0} does not support mapping import.,{0} não permite importar o mapeamento de quartos.
+names must be a list of reservation names.,names deve ser uma lista de números de reserva.
+At most {0} reservations at a time.,"No máximo, {0} reservas por vez."
+No channel-manager provider registered for {0}.,Não há nenhum gerenciador de canais registrado para {0}.
+Pick at most a year.,Escolha no máximo um ano.
+period must be YYYY-MM,"O período deve ser um mês, como 2026-10."
+inputs must be JSON,inputs deve ser JSON.
+Changing the API endpoint needs the configure permission.,Para alterar o endereço da API é preciso a permissão de configurar.
+Set the {0}: inbound bookings from {1} are rejected until it is configured.,"Configure {0}: até lá, as reservas que chegam de {1} são rejeitadas."
+API username and API key,o usuário e a chave da API
+webhook secret,o segredo do webhook
+Another active {0} connection already exists for {1}: {2}. Deactivate it first.,Já existe outra conexão de {0} ativa para {1}: {2}. Desative-a primeiro.
+Set the Meta App Secret: inbound WhatsApp messages are rejected until it is configured.,"Configure o «App Secret» da Meta: até lá, as mensagens de WhatsApp que chegam são rejeitadas."
+Set the webhook secret (the same one entered on the gateway's webhook): payment confirmations are rejected until it is.,"Configure o segredo do webhook (o mesmo informado no webhook do gateway): até lá, as confirmações de pagamento são rejeitadas."
+Folio is closed — settle the order directly.,O fólio está fechado: cobre a conta diretamente.
+Waiving a deposit requires a reason.,Para dispensar um depósito é preciso um motivo.
+Withheld status needs a withheld amount.,Para marcá-lo como retido é preciso o valor retido.
+Deposit amounts cannot be negative.,Os valores do depósito não podem ser negativos.
+Unit Name is required.,O nome da unidade é obrigatório.
+Individual sellable units need at least one physical Room.,Uma unidade individual precisa de pelo menos um quarto físico.
+Composite sellable units need at least two Rooms.,Uma unidade composta precisa de pelo menos dois quartos.
+{0} is not {1}'s account at this property.,{0} não é a conta de {1} nesta propriedade.
+{0} is listed twice.,{0} está duas vezes na lista.
+{0} has nothing open on this city ledger account.,{0} não tem nada pendente nesta conta a receber.
+Allocation amounts must be positive.,Os valores a aplicar devem ser positivos.
+{0} owes {1} - can't apply {2} to it.,{0} deve {1}: não é possível aplicar {2}.
+Allocations ({0}) are more than the payment ({1}).,O valor aplicado ({0}) é maior que o pagamento ({1}).
+This city ledger account is disabled.,Esta conta a receber está desativada.
+Advance bill only for active reservations.,Só é possível faturar antecipadamente uma reserva ativa.
+Credit notes need a closed invoice as the original.,Uma nota de crédito precisa de uma fatura já fechada como original.
+Pick at least one folio.,Escolha pelo menos um fólio.
+No open guest folio.,Não há nenhum fólio de hóspede aberto.
+"Currency must be a 3-letter ISO code, e.g. USD.","A moeda deve ser um código ISO de 3 letras, por exemplo USD."
+{0} is this hotel's own currency.,{0} é a própria moeda deste hotel.
+Buy and sell rates must be above zero.,As cotações de compra e de venda devem ser maiores que zero.
+Could not fetch exchange rates ({0}: {1}). Today's rates are unchanged; type them in on the Currency Desk.,Não foi possível obter as cotações de câmbio ({0}: {1}). As de hoje não mudaram: digite-as em «Balcão de Moeda».
+"No foreign currencies listed. Add them under Settings, Finance, Exchange rates.","Não há moedas estrangeiras na lista. Adicione-as em Configurações, Finanças, Cotações de câmbio."
+No {0} rate set for {1}. Finance fetches or types today's rate on the Currency Desk first.,"Não há cotação de {0} para {1}. Antes, Finanças precisa obter ou digitar a de hoje em «Balcão de Moeda»."
+Exceeds per-transaction FX limit.,Ultrapassa o limite por operação de câmbio.
+A reason code or reason text is required.,É preciso um código de motivo ou escrever o motivo.
+That reason code is disabled.,Esse código de motivo está desativado.
+"Reason code is for {0}, not {1}.","Esse código de motivo é para {0}, não para {1}."
+This property does not accept pets.,Esta acomodação não aceita animais de estimação.
+Voucher '{0}' does not exist.,O cupom «{0}» não existe.
+Voucher {0} is no longer active.,O cupom {0} não está mais ativo.
+Voucher {0} starts on {1}.,O cupom {0} vale a partir de {1}.
+Voucher {0} expired on {1}.,O cupom {0} venceu em {1}.
+Voucher {0} has been fully redeemed.,O cupom {0} já esgotou seus usos.
+Voucher {0} needs a stay of at least {1} nights.,O cupom {0} exige uma estadia de pelo menos {1} noites.
+Unknown consent source {0}.,Origem do consentimento desconhecida: {0}.
+to_date is before from_date.,A data final é anterior à data inicial.
+Ask for at most {0} days at a time.,Peça no máximo {0} dias por vez.
+Booking pace: grain must be week or month,Ritmo de reservas: escolha por semana ou por mês.
+No WhatsApp payment template configured for this property. Set it on the Meta Business connection.,Esta propriedade não tem um modelo de WhatsApp para pagamentos. Configure-o na conexão da Meta Business.
+A {0} is required.,Falta indicar o {0}.
+"""{0}"" matches more than one {1} {2} at {3}: {4}. Pass the id instead.",«{0}» corresponde a mais de um {1} pelo {2} em {3}: {4}. Informe o id.
+"{0} ""{1}"" belongs to another property, not {2}.","{0} «{1}»: é de outra propriedade, não de {2}."
+"Unknown {0} ""{1}"" at {2}.",Não há nenhum {0} «{1}» em {2}.
+"{0} Valid {1}s: {2}. Pass the id, the code, or the exact name.","{0} Opções de {1}: {2}. Informe o id, o código ou o nome exato."
+"{0} (code {1}, id {2})","{0} (código {1}, id {2})"
+none configured,nenhuma configurada
+room type,tipo de quarto
+meal plan,plano de refeições
+rate plan,plano tarifário
+code,código
+name,nome
+early check-in,check-in antecipado
+late checkout,check-out tardio
+Ask for the guest's name and a government ID.,Peça o nome do hóspede e um documento oficial.
+No fixed deposit %: take an advance amount the guest agrees.,Sem % fixo a pagar na reserva: cobre o valor que o hóspede aceitar.
+"Review {0} open folio(s). Total charges {1}, paid {2}.","Revise {0} fólio(s) aberto(s). Total de cobranças {1}, pago {2}."
+No restaurant or minibar charges on this stay.,Não há cobranças de restaurante nem de frigobar nesta estadia.
+Confirm guest name and arrival before cancelling.,Confirme o nome do hóspede e a chegada antes de cancelar.
+Pick a free room for tonight before collecting.,Escolha um quarto livre para esta noite antes de cobrar.
+property and key are required to create an SOP.,property e key são obrigatórios para criar um procedimento (SOP).
+Cancelling {0} · arrival {1}.,Cancelando {0} · chegada {1}.
+"Verify ID for {0}, capture on the GRC after check-in if needed.","Verifique o documento de {0}; se for preciso, registre-o na ficha de registro depois do check-in."
+Confirm tonight's rate and meal plan before collecting.,Confirme a tarifa desta noite e o plano de refeições antes de cobrar.
+Standard {0} · agreed {1} for {2}.,Padrão {0} · combinado {1} para {2}.
+Confirm {0} in restaurant / minibar charges with the guest.,Confirme com o hóspede {0} em cobranças de restaurante / frigobar.
+No discount or voucher lines on the folio.,Não há linhas de desconto nem de cupom no fólio.
+Confirm you are cancelling {0}.,Confirme que está cancelando {0}.
+{0} day(s) before arrival: inside the fee window. Estimated fee {1} ({2}).,{0} dia(s) antes da chegada: dentro do prazo com taxa. Taxa estimada {1} ({2}).
+{0} day(s) before arrival: outside the fee window (or no fee). Cancellation is free.,{0} dia(s) antes da chegada: fora do prazo com taxa (ou sem taxa). O cancelamento é gratuito.
+Tell the guest cancellation is free under the policy.,"Diga ao hóspede que, pela política, o cancelamento é gratuito."
+Pick a cancellation reason before confirming.,Escolha um motivo de cancelamento antes de confirmar.
+Confirm only when the guest agrees. They get a cancellation number and a printable letter.,Confirme só quando o hóspede estiver de acordo. Ele recebe um número de cancelamento e uma carta para imprimir.
+Policy deposit {0} ({1}% of stay). Still due {2}.,Pagamento pela política {0} ({1}% da estadia). Falta {2}.
+Expected deposit {0}. Still due {1}.,Pagamento esperado {0}. Falta {1}.
+Deposit secured ({0} received).,Pagamento da reserva coberto ({0} recebidos).
+Deposit not open for collection on this booking.,O pagamento desta reserva não está habilitado para cobrança.
+Confirm the payment link reached the guest.,Confirme que o link de pagamento chegou ao hóspede.
+Property standard is {0}. Pick the agreed time for {1}.,O padrão da propriedade é {0}. Escolha o horário combinado para {1}.
+Confirm the agreed time for {0}.,Confirme o horário combinado para {0}.
+Damage / withhold of {0} is already on the bill: confirm with the guest.,A cobrança por danos / retenção de {0} já está na conta: confirme com o hóspede.
+Deposit is fully applied or refunded: nothing left to withhold.,O depósito já foi todo aplicado ou reembolsado: não há mais nada a reter.
+No security deposit on this stay. Note any damage as a Misc charge before settling.,Não há depósito de segurança nesta estadia. Lance qualquer dano como cobrança de Diversos antes de fechar a conta.
+"Fee of {0} will be WAIVED: manager call, logged on the stay. Tell the guest cancellation is free.","A taxa de {0} será DISPENSADA: decisão do gerente, registrada na estadia. Diga ao hóspede que o cancelamento é gratuito."
+Room {0} is Dirty: warn the guest before handing keys.,O quarto {0} está Sujo: avise o hóspede antes de entregar as chaves.
+Confirm with the guest: {0}.,Confirme com o hóspede: {0}.
+"Enter the amount to collect, then confirm the walk-in.",Digite o valor a cobrar e depois confirme o cliente sem reserva.
+Payment link already sent: follow up or record a desk payment of {0}.,O link de pagamento já foi enviado: acompanhe ou registre um pagamento na recepção de {0}.
+Confirm the guest has a receipt / link confirmation for {0}.,Confirme que o hóspede tem um recibo / a confirmação do link de {0}.
+"After collecting, give a receipt or confirm the link.","Depois de cobrar, entregue um recibo ou confirme o link."
+Deposit is secured: remaining stay balance settles at check-in / check-out.,"O pagamento da reserva está coberto: o saldo restante da estadia, se houver, é pago no check-in / check-out."
+"Fee waived (free {0}). Confirm with the guest, then save.",Taxa dispensada ({0} grátis). Confirme com o hóspede e depois salve.
+Agree a fee amount with the guest (or waive).,Combine com o hóspede o valor da taxa (ou dispense-a).
+"Save as waived: no folio charge, stay time still updates.",Salvar como dispensada: sem cobrança no fólio; o horário da estadia é atualizado mesmo assim.
+Security deposit {0} is held ({1} refundable). Check the room; withhold damage or refund.,Há um depósito de segurança de {0} retido ({1} reembolsável). Confira o quarto; retenha por danos ou reembolse.
+Confirm discount / voucher / allowance lines totaling {0}.,Confirme as linhas de desconto / cupom / abatimento no total de {0}.
+Guest pays the bill (no company on this stay).,O hóspede paga a conta (não há empresa nesta estadia).
+Explain the {0} cancellation fee ({1}) before they confirm.,Explique a taxa de cancelamento de {0} ({1}) antes que o hóspede confirme.
+Reason on file: {0}.,Motivo registrado: {0}.
+Room {0} selected.,Quarto {0} selecionado.
+"Collecting {0} now, then check in and hand keys.",Cobrando {0} agora; depois faça o check-in e entregue as chaves.
+Collect {0} at the desk or send a payment link.,Cobre {0} na recepção ou envie um link de pagamento.
+Still due {0} before arrival (or at check-in). Tell the guest clearly.,Faltam {0} antes da chegada (ou no check-in). Diga isso claramente ao hóspede.
+Agreed fee {0} for {1}. Confirm with the guest before posting.,Taxa combinada de {0} por {1}. Confirme com o hóspede antes de lançá-la.
+{0} existing {1} line(s) totaling {2}: avoid a duplicate unless intentional.,"{0} linha(s) de {1} já lançada(s), no total de {2}: evite duplicar, a não ser que seja de propósito."
+Bill-to for {0}: {1}. Alcohol always bills the guest.,"Cobrar de, para {0}: {1}. Bebidas alcoólicas são sempre cobradas do hóspede."
+Collect {0} (or note company billing) before handing keys.,Cobre {0} (ou anote a cobrança da empresa) antes de entregar as chaves.
+Hand over keys for room {0}. {1},Entregue as chaves do quarto {0}. {1}
+"Welcome, please let us know if you need anything.",Boas-vindas! Avise-nos se precisar de algo.
+Part paid {0}: give a receipt for what was taken.,Pagamento parcial {0}: entregue um recibo do que foi cobrado.
+"Quote free, half night ({0}), or full night ({1}) for {2}.","Ofereça grátis, meia diária ({0}) ou diária completa ({1}) para {2}."
+"Corporate stay for {0}, confirm which charges the company pays.",Estadia corporativa de {0}: confirme quais cobranças a empresa paga.
+Post {0} as {1} on the folio.,Lance {0} como {1} no fólio.
+Balances are clear: ready to check out.,Os saldos estão zerados: pronto para o check-out.
+"{0} can move to the city ledger (company has credit). Confirm, then check out.",{0} pode passar para contas a receber (a empresa tem crédito). Confirme e depois faça o check-out.
+Wish farewell and return the remaining deposit of {0}.,"Despeça-se e devolva o restante do depósito, {0}."
+Past date not allowed,Data passada não permitida
+{0} {1} is before the business date ({2}). Only Finance or Hotel Admin can use a past date.,{0} {1} é anterior à data contábil ({2}). Só Finanças ou um administrador do hotel podem usar uma data passada.
+Give the counted cash or the count by note.,Informe o dinheiro contado ou a contagem por cédula.
+Count whole notes and coins of a positive value.,"Conte cédulas e moedas inteiras, de valor positivo."
+Each note count needs a value and a number.,Cada linha da contagem precisa de um valor e de uma quantidade.
+{0} is not a note or coin here. Count in: {1}.,{0} não é uma cédula nem uma moeda daqui. Conte em: {1}.
+"The count by note adds up to {0}, not {1}.","A contagem por cédula soma {0}, não {1}."
+Contact from {0} could not be saved on the guest profile and is kept here: {1},Contato recebido de {0} que não pôde ser salvo no perfil do hóspede; fica aqui: {1}
+Check-in,Check-in
+Check-out,Check-out
+Adults,Adultos
+Children,Crianças
+Room type,Tipo de quarto
+Total,Total
+"This is switched off in Settings, Housekeeping.","Isto está desativado em Configurações, Governança."
+That room is not at this property.,Esse quarto não é desta propriedade.
+This room already has an open case.,Este quarto já tem um caso aberto.
+The front office and housekeeping agree on this room now.,A recepção e a governança já concordam sobre este quarto.
+This case is already closed.,Este caso já está fechado.
+Say what was found - it closes the case on the record.,Informe o que foi encontrado: isso fecha o caso e fica registrado.
+Only an open inspection can be failed.,Só é possível reprovar uma inspeção aberta.
+Say what failed - the attendant sees it on the re-clean.,Informe o que falhou: quem for limpar de novo verá isso.
+Re-clean: inspection failed - {0},Limpar de novo: inspeção reprovada - {0}
+{0} is not offered for this property's country. Available: {1}.,{0} não é oferecido no país desta propriedade. Disponíveis: {1}.
+none,nenhum
+"This bill is not settled. Take payment at the outlet, charge it to an in-house guest's room, or mark it NC with an authorization before closing it.","Esta conta não está paga. Cobre no ponto de venda, lance no quarto de um hóspede hospedado ou marque como cortesia (NC) com uma autorização antes de fechá-la."
+this bill,esta conta
+A paid bill needs its payment mode.,Uma conta paga precisa da forma de pagamento.
+An NC (complimentary) bill needs who authorized it before it can close.,"Para fechar uma conta de cortesia (NC), falta indicar quem a autorizou."
+{0} has no checked-in guest to post to. Take payment at the outlet to close it.,{0} não tem hóspede com check-in em quem lançar. Cobre no ponto de venda para fechá-la.
+The start date is after the end date.,A data inicial é posterior à data final.
+This bill changed while it was being moved to the company's account. Try again.,Esta conta mudou enquanto passava para a conta da empresa. Tente novamente.
+"A credit note or adjustment already changed this bill on the company's account, so the checkout can't be undone. Finance can correct it on the account.","Uma nota de crédito ou um ajuste já alterou esta conta na conta da empresa, então o check-out não pode ser desfeito. Finanças pode corrigir na conta."
+Recorded for Finance to confirm. It does not change the account until a Finance user confirms it with their PIN.,Registrado para Finanças confirmar. A conta só muda quando um usuário de Finanças confirmar com o PIN.
+An AI agent can't confirm a company payment. Ask Finance.,Um agente de IA não pode confirmar um pagamento de empresa. Peça a Finanças.
+An AI agent can't reverse a company payment. Ask Finance.,Um agente de IA não pode estornar um pagamento de empresa. Peça a Finanças.
+This payment was already reversed.,Este pagamento já foi estornado.
+An AI agent can't put a bill in dispute. Ask Finance.,Um agente de IA não pode marcar uma conta em disputa. Peça a Finanças.
+Say what the company disputes - it shows on the bill.,Informe o que a empresa contesta: aparece na conta.
+You recorded this payment; another Finance user confirms it.,Você registrou este pagamento; outro usuário de Finanças precisa confirmá-lo.
+Say why the payment is rejected - it goes on the record.,Informe por que o pagamento é rejeitado: fica registrado.
+Unknown ledger {0}.,Livro desconhecido: {0}.
+The received date can't be after the business date ({0}).,A data de recebimento não pode ser posterior à data contábil ({0}).
+This payment was already {0}.,Este pagamento já está {0}.
+{0} is not a company payment.,{0} não é um pagamento de empresa.
+{0} is not billed on this account.,{0} não está faturada nesta conta.
+This payment was already recorded on {0}.,Este pagamento já foi registrado em {0}.
+"The company has already paid part of this bill (or money it paid ahead was applied), so the checkout can't be undone. Finance can correct it on the account.","A empresa já pagou parte desta conta (ou foi aplicado dinheiro que ela pagou adiantado), então o check-out não pode ser desfeito. Finanças pode corrigir na conta."
+{0}: {1} - {2} Credit control blocks this {3}. Finance or a Hotel Admin can override it with a reason.,{0}: {1} - {2} O controle de crédito bloqueia esta {3}. Finanças ou um administrador do hotel podem liberar com um motivo.
+"These dishes have no price: {0}. Set a price on the menu, or confirm they are free.",Estes pratos estão sem preço: {0}. Defina um preço no cardápio ou confirme que são gratuitos.

@@ -35,6 +35,7 @@ import frappe
 from frappe import _
 
 from kamra.authz import require_perm
+from kamra.lost_race import once, retry_lost_race
 from kamra.panel_language import kept_lang, kept_language
 
 # latest with a published changelog on 2026-12-01; v19.0 expired 2026-05-21
@@ -152,8 +153,6 @@ def _post_graph(conn, payload: dict) -> tuple[bool, str]:
 	token = conn.get_password("credentials", raise_exception=False)
 	if not (token and conn.external_account_id):
 		return False, "connection missing token or phone number ID"
-	from kamra.lost_race import no_way_back
-	no_way_back()
 	try:
 		res = requests.post(
 			f"{GRAPH_BASE}/{conn.external_account_id}/messages",
@@ -378,7 +377,7 @@ def send_text(property: str, to: str, body: str, *,
 		return {"sent": False, "reason": "no_meta_connection"}
 	payload = {"messaging_product": "whatsapp", **_recipient(to),
 	           "type": "text", "text": {"body": body[:4000]}}
-	ok, detail = _post_graph(conn, payload)
+	ok, detail = once(("whatsapp", property, to), lambda: _post_graph(conn, payload))
 	_log(property, conn, "Outbound", to, conn.phone_number, "Text", body,
 	     guest=guest, reservation=reservation,
 	     status="Sent" if ok else "Failed",
@@ -412,7 +411,7 @@ def send_template(property: str, to: str, template: str, args: list, *,
 			}] if args else [],
 		},
 	}
-	ok, detail = _post_graph(conn, payload)
+	ok, detail = once(("whatsapp", property, to), lambda: _post_graph(conn, payload))
 	_log(property, conn, "Outbound", to, conn.phone_number, "Template",
 	     " · ".join(str(a) for a in args), template_name=template,
 	     guest=guest, reservation=reservation,
@@ -556,11 +555,11 @@ def send_payment_request(reservation: str, amount, note: str = "") -> dict:
 	res = frappe.get_doc("Reservation", reservation)
 	conn = _conn(res.property)
 	if not conn or not conn.get("tpl_payment_request"):
-		frappe.throw("No WhatsApp payment template configured for this "
-		             "property. Set it on the Meta Business connection.")
+		frappe.throw(_("No WhatsApp payment template configured for this "
+		             "property. Set it on the Meta Business connection."))
 	phone = frappe.db.get_value("Guest", res.guest, "phone")
 	if not phone:
-		frappe.throw("This guest has no phone number on file.")
+		frappe.throw(_("This guest has no phone number on file."))
 	# the guest is never asked for what the platform's virtual card pays
 	from kamra.api import _guest_link_amount, stay_due
 	_guest_link_amount(res.name, stay_due(res.name), frappe.utils.flt(amount))
@@ -1074,12 +1073,13 @@ def media_file(property: str, message: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("WhatsApp Message", "reply_messages")
+@retry_lost_race
 def reply(property: str, number: str, text: str):
 	"""Desk reply: free text inside the guest's 24-hour window; past it, the
 	connection's follow-up template (tpl_followup: guest name, the reply)
 	when it has one."""
 	if not (text or "").strip():
-		frappe.throw("Nothing to send.")
+		frappe.throw(_("Nothing to send."))
 	guest = _caller(number, property)[0]
 	conn = _conn(property)
 	if conn and conn.get("tpl_followup") and not _window_open(property, number):

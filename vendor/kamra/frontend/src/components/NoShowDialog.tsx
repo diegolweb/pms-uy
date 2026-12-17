@@ -2,8 +2,10 @@
     (eod_mark_no_show). The confirm shows what the policy posts first (the
     same numbers no_show_preview computes from the posting code), then, if
     the guest paid more than the fee, offers to refund the rest or keep it
-    as a forfeited deposit (settle_no_show_credit). "Decide later" leaves
-    it on the audit pack's list for the morning. */
+    as a forfeited deposit (settle_no_show_credit). What the platform's
+    virtual card paid over is not the guest's: it goes back to that card,
+    and what the guest still owes is said apart. "Decide later" leaves it on
+    the audit pack's list for the morning. */
 
 import { useEffect, useState } from "react"
 import { X } from "lucide-react"
@@ -24,7 +26,18 @@ interface Preview {
   fee_total: number
   paid: number
   credit_after: number
+  /** to give back to the platform's virtual card, and what the guest owes then */
+  card_after: number
+  owes_after: number
+  channel: string | null
   credit_default: CreditAction
+}
+
+/** What is over once it is marked, by whose it is (kamra.folio.no_show_money). */
+interface Over {
+  card: number
+  credit: number
+  owes: number
 }
 
 type CreditAction = "Refund" | "Keep as forfeited deposit"
@@ -42,7 +55,7 @@ export default function NoShowDialog(props: {
   const { payment_modes } = useLocale()
   const [pre, setPre] = useState<Preview | null>(null)
   const [reason, setReason] = useState("")
-  const [credit, setCredit] = useState(0)
+  const [over, setOver] = useState<Over | null>(null)
   const [action, setAction] = useState<CreditAction>("Refund")
   const [creditReason, setCreditReason] = useState("")
   const [mode, setMode] = useState("Cash")
@@ -72,11 +85,11 @@ export default function NoShowDialog(props: {
 
   const mark = () =>
     run(async () => {
-      const out = await call<{ credit: number }>("kamra.night_audit.eod_mark_no_show", {
+      const out = await call<Over>("kamra.night_audit.eod_mark_no_show", {
         reservation: props.reservation,
         reason: reason.trim() || undefined,
       })
-      if (out.credit > 0) setCredit(out.credit)
+      if (out.credit > 0 || out.card > 0) setOver(out)
       else props.onDone()
     })
 
@@ -85,9 +98,9 @@ export default function NoShowDialog(props: {
       await withPin((pin) =>
         call("kamra.night_audit.settle_no_show_credit", {
           reservation: props.reservation,
-          action,
+          action: credit > 0 ? action : "Refund",
           reason: creditReason.trim(),
-          mode: action === "Refund" ? mode : undefined,
+          mode: credit > 0 && action === "Refund" ? mode : undefined,
           pin,
         }),
       )
@@ -104,7 +117,10 @@ export default function NoShowDialog(props: {
         ? t("No fee: waived for this booking ({why}).", { why: pre.fee_reason })
         : t("No fee: the property's no-show policy charges nothing.")
 
-  const close = credit > 0 ? props.onDone : props.onClose
+  const credit = over?.credit ?? 0
+  const card = over?.card ?? 0
+  const channel = pre?.channel || t("The OTA")
+  const close = over ? props.onDone : props.onClose
   // Escape closes this dialog alone, never the booking under it: not while it
   // saves, nor once a field or a choice has been touched
   const { touched, touchProps } = useTouched()
@@ -119,7 +135,7 @@ export default function NoShowDialog(props: {
         <header className="flex items-start justify-between gap-3 border-b border-zinc-200 px-5 py-4">
           <div>
             <h2 className="text-lg font-semibold text-zinc-900">
-              {credit > 0 ? t("Guest is in credit") : t("Mark no-show")}
+              {credit > 0 ? t("Guest is in credit") : over ? t("Refund to the virtual card") : t("Mark no-show")}
             </h2>
             {pre && <p className="text-sm text-zinc-500">{pre.guest_name}</p>}
           </div>
@@ -128,8 +144,19 @@ export default function NoShowDialog(props: {
           </Button>
         </header>
         <div className="space-y-3 px-5 py-4 text-sm">
-          {credit > 0 ? (
+          {over ? (
             <>
+              {card > 0 && (
+                <p className="text-zinc-700">
+                  {t("Charged to {channel}'s virtual card beyond the fee: {amount}. Refund it to that card and record it here.", {
+                    channel, amount: fmtMoney(card),
+                  })}
+                </p>
+              )}
+              {over.owes > 0 && (
+                <p className="font-medium text-zinc-900">{t("The guest owes {amount}", { amount: fmtMoney(over.owes) })}</p>
+              )}
+              {credit > 0 && (<>
               <p className="text-zinc-700">
                 {t("{amount} paid beyond the no-show fee is still on the folio.", { amount: fmtMoney(credit) })}
               </p>
@@ -152,6 +179,7 @@ export default function NoShowDialog(props: {
                   </select>
                 </label>
               )}
+              </>)}
               <label className="block">
                 <span className="mb-1 block text-zinc-500">{t("Reason (required, goes on the record)")}</span>
                 <input className={inputCls} value={creditReason} onChange={(e) => setCreditReason(e.target.value)} />
@@ -161,7 +189,15 @@ export default function NoShowDialog(props: {
             <>
               <p className="text-zinc-700">{feeLine}</p>
               <p className="text-zinc-700">
-                {pre.paid > 0
+                {pre.card_after > 0
+                  ? [
+                      t("Paid {paid}. To refund to {channel}'s virtual card: {card}.", {
+                        paid: fmtMoney(pre.paid), channel, card: fmtMoney(pre.card_after),
+                      }),
+                      pre.credit_after > 0 && t("To refund or keep next, the guest's: {left}.", { left: fmtMoney(pre.credit_after) }),
+                      pre.owes_after > 0 && `${t("The guest owes {amount}", { amount: fmtMoney(pre.owes_after) })}.`,
+                    ].filter(Boolean).join(" ")
+                  : pre.paid > 0
                   ? pre.credit_after > 0
                     ? t("Paid {paid}. The fee comes out of it; {left} stays as credit, to refund or keep next.", {
                         paid: fmtMoney(pre.paid), left: fmtMoney(pre.credit_after),
@@ -179,13 +215,16 @@ export default function NoShowDialog(props: {
           {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-rose-700">{error}</p>}
         </div>
         <footer className="flex justify-end gap-2 border-t border-zinc-100 px-5 py-3">
-          {credit > 0 ? (
+          {over ? (
             <>
               <Button variant="outline" disabled={busy} onClick={props.onDone}>{t("Decide later")}</Button>
               <Button disabled={busy || !creditReason.trim()} onClick={() => void settle()}>
-                {action === "Refund"
-                  ? t("Refund {amount}", { amount: fmtMoney(credit) })
-                  : t("Keep {amount}", { amount: fmtMoney(credit) })}
+                {[
+                  card > 0 && t("Refund {amount} to the card", { amount: fmtMoney(card) }),
+                  credit > 0 && (action === "Refund"
+                    ? t("Refund {amount}", { amount: fmtMoney(credit) })
+                    : t("Keep {amount}", { amount: fmtMoney(credit) })),
+                ].filter(Boolean).join(" · ")}
               </Button>
             </>
           ) : (

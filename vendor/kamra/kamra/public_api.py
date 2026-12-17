@@ -14,7 +14,7 @@ from frappe.utils import cint, date_diff
 from kamra.authz import act_as
 from kamra.booking_slugs import resolve_public_slug, slugify
 from kamra.install import AGENT_EMAIL
-from kamra.lost_race import NOTHING_BOOKED, no_way_back, retry_lost_race
+from kamra.lost_race import LOST, NOTHING_BOOKED, no_way_back, retry_lost_race
 from kamra.token_limit import rate_limit_token
 
 # What one anonymous request may ask for, whatever the property sells: the work grows with each of them, and a booking
@@ -340,7 +340,7 @@ def default_property():
 	any_property = frappe.get_all("Property", pluck="name", limit=1)
 	if any_property:
 		return any_property[0]
-	frappe.throw("No property configured for this site.")
+	frappe.throw(frappe._("No property configured for this site."))
 	raise  # frappe.throw always raises; CodeQL does not treat it as noreturn
 
 
@@ -746,6 +746,7 @@ def _save_id_image(guest: str, data_url: str,
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=60, seconds=3600)
+@retry_lost_race(turn=lambda token, *a, **k: _res_by_token(token).property)
 def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
                       email: str = "", nationality: str = "",
                       address_line: str = "", city: str = "",
@@ -1405,7 +1406,7 @@ def _ask_about_the_hold(replaces: str, property: str, key: str | None) -> tuple:
 	with act_as(GUEST_AGENT):
 		try:
 			free = may_replace_hold(held)
-		except frappe.QueryDeadlockError:
+		except LOST:
 			# all it asked the gateway was how the links stand and to annul them: asked again, the answer is the same
 			frappe.flags.kamra_no_way_back = False
 			raise
@@ -1755,6 +1756,7 @@ def change_view(token: str) -> dict:
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=20, seconds=3600)
+@retry_lost_race
 def change_confirm(token: str, seen_total=None, return_url: str = "") -> dict:
 	"""The holder confirms (once). Re-priced now: a total other than
 	seen_total comes back as price_changed with the new preview and nothing
@@ -1827,7 +1829,7 @@ def hosting_enquiry(full_name: str, email: str, phone: str = "",
 	``hosting_enquiry_retention_months`` (default 24) unless status is Won.
 	"""
 	if not (full_name or "").strip() or not (email or "").strip():
-		frappe.throw("Name and email are required.")
+		frappe.throw(frappe._("Name and email are required."))
 	doc = frappe.get_doc({
 		"doctype": "Hosting Enquiry",
 		"full_name": full_name.strip()[:140],

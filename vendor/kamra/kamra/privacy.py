@@ -278,7 +278,7 @@ def set_marketing_consent(guest: str, consent, source: str, property: str | None
 	"""The only writer of Guest.marketing_consent. Records when and how, and
 	logs the change. Returns False when nothing changed."""
 	if source not in CONSENT_CHANNEL:
-		frappe.throw(f"Unknown consent source {source}.")
+		frappe.throw(_("Unknown consent source {0}.").format(source))
 	consent = 1 if cint(consent) else 0
 	if cint(frappe.db.get_value("Guest", guest, "marketing_consent")) == consent:
 		return False

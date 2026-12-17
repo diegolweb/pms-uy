@@ -288,8 +288,9 @@ export default function Assistant() {
         choices: [{ label: translate("Another food order"), goto: "order" }, startOver()],
       })
     } catch (e) {
-      const reason = serverError(e)
-      const free = !c.order.allow_zero && /no price/i.test(reason)
+      const msg = serverError(e)
+      const reason = msg.replace(/^NO_PRICE:\s*/, "")
+      const free = !c.order.allow_zero && msg.startsWith("NO_PRICE:")
       push({
         role: "assistant",
         content: free

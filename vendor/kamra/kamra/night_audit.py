@@ -48,6 +48,7 @@ from frappe import _
 from frappe.utils import cint, flt, formatdate, getdate, now_datetime
 
 from kamra.authz import require_perm, require_roles
+from kamra.lost_race import asked_property, property_of, retry_lost_race, stay_property
 from kamra.panel_language import kept_lang
 from kamra.reservation_state import UNSECURED_STATUSES
 
@@ -1171,6 +1172,7 @@ def _no_shows_for_pack(property: str, bd: str) -> list[dict]:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Night Audit Run", "run_audit", scope={"audit": "Night Audit Run"})
+@retry_lost_race(turn=property_of("Night Audit Run", "audit"))
 def rebuild_audit_pack(audit: str):
 	"""Rebuild and save the printable audit pack for a completed run.
 	Use when the automatic night left has_pack false, or to refresh the
@@ -1898,6 +1900,7 @@ def _eod_state(property: str, audit: str | None = None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Night Audit Run", "run_audit")
+@retry_lost_race(turn=asked_property)
 def eod_session(property: str, audit: str | None = None):
 	"""Open (or resume) End of Day for the property's current business date:
 	the draft run that keeps the wizard's progress, every pre-check and
@@ -1912,6 +1915,7 @@ def eod_session(property: str, audit: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Night Audit Run", "run_audit")
+@retry_lost_race(turn=asked_property)
 def eod_progress(property: str, step: int | None = None,
                  status: str | None = None, key: str | None = None,
                  notes: str | None = None):
@@ -1954,6 +1958,7 @@ def eod_progress(property: str, step: int | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Night Audit Run", "run_audit")
+@retry_lost_race(turn=asked_property)
 def eod_acknowledge(property: str, key: str, reason: str):
 	"""Acknowledge a blocking check with a reason so End of Day can go on.
 	Who and when are recorded on the run and in the Activity log."""
@@ -2018,8 +2023,10 @@ def no_show_preview(reservation: str):
 	Today, the reservation and End of Day: the fee the policy posts (pre-tax
 	and with tax, the same numbers apply_no_show posts) or why there is none,
 	what is already paid, and the credit left for the guest afterwards with
-	the property's default for it (refund or keep)."""
+	the property's default for it (refund or keep). On a stay the platform's
+	virtual card pays, what goes back to that card is apart (`card_after`)."""
 	from kamra import no_show
+	from kamra.channel_payments import after_no_show
 	from kamra.folio import fee_total, policy_fee, stay_lines
 	res, _bd = _no_show_target(reservation)
 	pol = no_show.policy_for(res, no_show.policy(res.property))
@@ -2030,7 +2037,8 @@ def no_show_preview(reservation: str):
 		"Folio", {"reservation": res.name, "folio_type": "Guest",
 		          "status": ("!=", "Closed")}, ["name", "balance"]) or (None, 0)
 	# the voucher, cleaning and pet lines go with the stay (void_stay_lines)
-	balance = flt(balance) - sum(flt(x.total) for x in stay_lines(res.name) if x.folio == folio)
+	lines = sum(flt(x.total) for x in stay_lines(res.name) if x.folio == folio)
+	after = after_no_show(res, charged - lines, balance)
 	paid = flt(frappe.db.sql(
 		"""SELECT COALESCE(SUM(fp.amount), 0) FROM `tabFolio Payment` fp
 		   JOIN `tabFolio` f ON fp.parent = f.name
@@ -2042,20 +2050,24 @@ def no_show_preview(reservation: str):
 		"fee": d.fee, "fee_reason": d.reason, "fee_basis": pol.charge,
 		"fee_amount": fee, "fee_total": charged,
 		"paid": paid,
-		"credit_after": flt(max(0.0, -(balance + charged)), 2),
+		# what goes back to the platform's virtual card, and what the guest owes then
+		"credit_after": after["credit"], "card_after": after["card"], "owes_after": after["owes"],
+		"channel": res.get("channel"),
 		"credit_default": _credit_default(res.property),
 	}
 
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "check_in_out")
+@retry_lost_race(turn=stay_property)
 def eod_mark_no_show(reservation: str, reason: str | None = None):
 	"""Mark an arrival that did not come a No Show now - from Today, the
 	reservation or End of Day - with the property's no-show fee policy
 	applied exactly as the audit applies it (fee posted on the business
 	date, or waived for an OTA booking). The room is free at once: the
 	channels get a push and open desk screens refresh. `credit` is what the
-	guest paid beyond the fee; settle it with settle_no_show_credit."""
+	guest paid beyond the fee and `card` what the platform's virtual card did
+	(folio.no_show_money); settle both with settle_no_show_credit."""
 	from kamra import no_show
 	from kamra.folio import apply_no_show
 	from kamra.savings import log_action
@@ -2075,6 +2087,7 @@ def eod_mark_no_show(reservation: str, reason: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Front Desk", "Finance", "Hotel Admin", "Kamra Agent")
+@retry_lost_race(turn=stay_property)
 def settle_no_show_credit(reservation: str, action: str, reason: str,
                           mode: str | None = None, pin: str | None = None):
 	"""A no-show paid more than its fee: refund the rest to the guest (the
@@ -2086,20 +2099,33 @@ def settle_no_show_credit(reservation: str, action: str, reason: str,
 
 
 def no_show_credits(property: str) -> list[dict]:
-	"""No Shows whose guest folio still holds money for the guest - a refund
-	or a forfeit decision for the morning (audit pack)."""
+	"""No Shows whose guest folio still holds money to give back - a refund
+	or a forfeit decision for the morning (audit pack). What the platform's
+	virtual card paid over goes back to it whole (folio.no_show_money)."""
+	from kamra.channel_payments import _over_on_cards
+	from kamra.folio import no_show_money
 	rows = frappe.db.sql(
-		"""SELECT r.name, r.guest_name, r.check_in_date, -f.balance AS credit
+		"""SELECT r.name, r.guest_name, r.check_in_date
 		   FROM `tabReservation` r
 		   JOIN `tabFolio` f ON f.reservation = r.name AND f.folio_type = 'Guest'
 		   WHERE r.property = %s AND r.status = 'No Show'
 		     AND f.status != 'Closed' AND f.balance < -0.01
 		   ORDER BY r.check_in_date, r.name LIMIT %s""",
 		(property, MAX_ITEMS), as_dict=True)
-	default = _credit_default(property)
-	return [{"reservation": r.name, "guest_name": r.guest_name,
-	         "check_in_date": str(r.check_in_date), "credit": flt(r.credit, 2),
-	         "default": default} for r in rows]
+	# the guest may owe as much as is over on the card, and the bill be at zero
+	more = _over_on_cards(property, {r.name for r in rows})
+	if more:
+		rows += frappe.get_all("Reservation", filters={"name": ("in", list(more)), "status": "No Show"},
+		                       fields=["name", "guest_name", "check_in_date"], order_by="check_in_date, name",
+		                       limit=MAX_ITEMS)
+	default, out = _credit_default(property), []
+	for r in rows[:MAX_ITEMS]:
+		money = no_show_money(r.name)
+		out.append({"reservation": r.name, "guest_name": r.guest_name,
+		            "check_in_date": str(r.check_in_date),
+		            "credit": flt(money["card"] + money["credit"], 2), "card": money["card"],
+		            "default": default if money["credit"] else "Refund"})
+	return out
 
 
 @frappe.whitelist()

@@ -558,6 +558,7 @@ function AiAssistantCard({
   const [testing, setTesting] = useState(false)
   const [state, setState] = useState<"idle" | "saved" | string>("idle")
   const [testMsg, setTestMsg] = useState<string | null>(null)
+  const [testOk, setTestOk] = useState(false)
 
   useEffect(() => {
     call<{ presets: AiPreset[] }>("kamra.assistant.provider_presets")
@@ -643,6 +644,7 @@ function AiAssistantCard({
   async function test() {
     setTesting(true)
     setTestMsg(null)
+    setTestOk(false)
     try {
       const r = await call<{
         ok: boolean
@@ -657,6 +659,7 @@ function AiAssistantCard({
         api_key: apiKey || undefined,
       })
       if (r.ok) {
+        setTestOk(true)
         setTestMsg(
           t("Connected ({ms} ms) - {reply}", {
             ms: r.latency_ms ?? "?",
@@ -818,7 +821,7 @@ function AiAssistantCard({
         {testMsg && (
           <p
             className={
-              testMsg.startsWith("Connected") || testMsg.includes("Connected")
+              testOk
                 ? "text-sm text-emerald-700"
                 : "text-sm text-rose-600"
             }

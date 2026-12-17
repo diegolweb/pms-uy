@@ -44,6 +44,7 @@ from frappe import _
 from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 
 from kamra.authz import require_perm
+from kamra.lost_race import retry_lost_race
 from kamra.panel_language import kept_language
 
 DT = "Assistant Conversation"
@@ -868,6 +869,7 @@ def suggest(property: str, channel: str, conversation: str, text: str, meta=None
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "assistant_api")
+@retry_lost_race
 def send(property: str, channel: str, conversation: str, text: str, meta=None,
          idempotency_key: str = "", change_request: str = "") -> dict:
 	"""Send the reply through the channel, marked as the assistant's. Only
@@ -1159,6 +1161,7 @@ def _current_draft(property: str, channel: str, conversation: str, draft_id: str
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "reply_messages")
+@retry_lost_race
 def send_draft(property: str, channel: str, conversation: str, draft_id: str, text: str,
                drop_change: int = 0) -> dict:
 	"""Send the draft (as edited) through the channel like the reply box,

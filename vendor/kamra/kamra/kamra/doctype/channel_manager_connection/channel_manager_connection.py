@@ -30,7 +30,7 @@ class ChannelManagerConnection(Document):
 			if not self.is_new() and not self.flags.ignore_permissions and \
 					not frappe.has_permission(self.doctype, "configure",
 					                          ignore_share_permissions=True):
-				frappe.throw("Changing the API endpoint needs the configure permission.",
+				frappe.throw(_("Changing the API endpoint needs the configure permission."),
 				             frappe.PermissionError)
 			from kamra.webhooks import validate_target_url
 			self.endpoint = validate_target_url(self.endpoint)
@@ -44,12 +44,12 @@ class ChannelManagerConnection(Document):
 		# them - say so up front instead of letting bookings silently bounce.
 		if self.provider == "AioSell":
 			missing = not (self.api_username and self.api_key)
-			what = "API username and API key"
+			what = _("API username and API key")
 		else:
 			missing = not self.webhook_secret
-			what = "webhook secret"
+			what = _("webhook secret")
 		if missing:
 			frappe.msgprint(
-				f"Set the {what}: inbound bookings from {self.provider} are "
-				"rejected until it is configured.",
+				_("Set the {0}: inbound bookings from {1} are rejected until it is "
+				  "configured.").format(what, self.provider),
 				indicator="orange", alert=True)

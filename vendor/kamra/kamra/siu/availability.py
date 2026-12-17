@@ -444,7 +444,7 @@ def available_rooms_via_siu(
 
 def _assert_dates(check_in_date: str, check_out_date: str):
 	if date_diff(check_out_date, check_in_date) < 0:
-		frappe.throw("Check-out cannot be before check-in.")
+		frappe.throw(frappe._("Check-out cannot be before check-in."))
 
 
 def _nights(check_in_date: str, check_out_date: str) -> list[str]:

@@ -4,13 +4,16 @@ import { Link, useParams } from "react-router-dom"
 import { call } from "../lib/api"
 import { Button } from "../components/ui/button"
 import { fmtAmount, withCur } from "../lib/money"
-import { t as translate, useUILanguage } from "../lib/i18n"
-import { shownDate, shownStamp } from "../lib/shownDates"
+import { useT, useTIn } from "../lib/i18n"
+import { listDate, listStamp } from "../lib/localDates"
 
 /** Printable cancellation confirmation - the guest's proof, with the
- * cancellation number front and center. */
+ * cancellation number front and center. In the guest's language, as the mail
+ * is; the buttons around it, in the desk's. */
 
 interface Letter {
+  /** the booking's language, else the hotel's */
+  language: string
   property: {
     property_name: string
     logo_url: string | null
@@ -39,9 +42,10 @@ const inr = (n: number) =>
   fmtAmount(n)
 
 export default function CancellationLetter() {
-  useUILanguage()
+  const { t } = useT()
   const { name } = useParams()
   const [d, setD] = useState<Letter | null>(null)
+  const { t: translate, lang, ready } = useTIn(d?.language)
 
   useEffect(() => {
     if (name)
@@ -50,7 +54,7 @@ export default function CancellationLetter() {
       )
   }, [name])
 
-  if (!d) return <p className="py-10 text-center text-zinc-400">{translate("Loading…")}</p>
+  if (!d || !ready) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
 
   const r = d.reservation
 
@@ -61,12 +65,12 @@ export default function CancellationLetter() {
           to="/reservations"
           className="inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-800"
         >
-          <ArrowLeft className="size-4" aria-hidden />{translate(" Reservations")}</Link>
+          <ArrowLeft className="size-4" aria-hidden />{t(" Reservations")}</Link>
         <Button onClick={() => window.print()}>
-          <Printer className="size-4" aria-hidden />{translate(" Print letter")}</Button>
+          <Printer className="size-4" aria-hidden />{t(" Print letter")}</Button>
       </div>
 
-      <div className="rounded-xl border border-zinc-200 bg-white p-8 print:border-0">
+      <div lang={lang} className="rounded-xl border border-zinc-200 bg-white p-8 print:border-0">
         <div className="mb-6 flex items-start justify-between border-b border-zinc-300 pb-4">
           <div>
             <h1 className="text-lg font-bold">{d.property.property_name}</h1>
@@ -82,7 +86,7 @@ export default function CancellationLetter() {
               {r.cancellation_number}
             </p>
             <p className="text-xs text-zinc-500">
-              {shownStamp(r.cancelled_on)}
+              {listStamp(r.cancelled_on, lang)}
             </p>
           </div>
         </div>
@@ -91,7 +95,7 @@ export default function CancellationLetter() {
           <br />
           <br />{translate("This confirms that your reservation")}{" "}
           <span className="font-medium">{r.name}</span> - {r.room_type},{" "}
-          {shownDate(r.check_in_date)}{translate(" to ")}{shownDate(r.check_out_date)} ({r.nights === 1 ? translate("{n} night", { n: 1 }) : translate("{n} nights", { n: r.nights })}{translate(") - has been cancelled")}{r.cancellation_reason
+          {listDate(r.check_in_date, lang)}{translate(" to ")}{listDate(r.check_out_date, lang)} ({r.nights === 1 ? translate("{n} night", { n: 1 }) : translate("{n} nights", { n: r.nights })}{translate(") - has been cancelled")}{r.cancellation_reason
             ? ` (${translate(r.cancellation_reason).toLowerCase()})`
             : ""}
           .

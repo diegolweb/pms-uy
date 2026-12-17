@@ -46,11 +46,14 @@ LINKS_PATH = "/v1/payments/links"
 CARD_TIMEOUT = 70
 
 
-def _client(settings, timeout: float = DEFAULT_TIMEOUT) -> CoreClient:
+def _client(settings, timeout: float = DEFAULT_TIMEOUT, *, only_asks: bool = False) -> CoreClient:
+	"""`only_asks`: preguntar por un enlace, anularlo o alargarlo, que dos veces deja lo mismo que una: la petición que la
+	base deshaga después puede repetirse (HR-522)."""
 	key = settings.get_password("key_secret", raise_exception=False)
 	if not settings.get("key_id") or not key:
 		raise CoreError(None, "not_configured", texts.SETTINGS_INCOMPLETE)
-	no_way_back()  # lo que se le pida a core ya no se deshace: esa petición no se repite sola (HR-502)
+	if not only_asks:
+		no_way_back()  # lo que se le pida a core ya no se deshace: esa petición no se repite sola (HR-502)
 	return CoreClient(core_base_url(), key, timeout=timeout)
 
 
@@ -152,7 +155,7 @@ def _link_path(link_id: str, tail: str = "") -> str:
 
 def link_card(settings, link_id: str) -> dict:
 	"""El enlace tal como lo tiene core (`GET /v1/payments/links/{id}`), con `card: {public_key} | null` (HR-221)."""
-	return _client(settings).get(_link_path(link_id))
+	return _client(settings, only_asks=True).get(_link_path(link_id))
 
 
 def cancel_link(settings, link_id: str) -> dict:
@@ -162,7 +165,7 @@ def cancel_link(settings, link_id: str) -> dict:
 	from kamra.payments import LinkAlreadyPaid
 
 	try:
-		return _client(settings).post(_link_path(link_id, "/cancel"), {}, str(uuid.uuid4()))
+		return _client(settings, only_asks=True).post(_link_path(link_id, "/cancel"), {}, str(uuid.uuid4()))
 	except CoreError as e:
 		if e.status == 409 and e.code == "link_paid":
 			frappe.throw(texts.LINK_ALREADY_PAID, exc=LinkAlreadyPaid)
@@ -173,7 +176,7 @@ def extend_link(settings, link_id: str, expires_at) -> None:
 	"""El enlace se manda ahora y vale hasta `expires_at` (`POST …/extend`, HR-456): su plazo cuenta desde el envío."""
 	body = {"expires_at": _aware(expires_at).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
 	try:
-		_client(settings).post(_link_path(link_id, "/extend"), body, str(uuid.uuid4()))
+		_client(settings, only_asks=True).post(_link_path(link_id, "/extend"), body, str(uuid.uuid4()))
 	except CoreError as e:
 		_throw(e, texts.UNAVAILABLE)
 

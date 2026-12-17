@@ -1181,8 +1181,8 @@ function NewInvoice(props: { acc: Account; onClose: () => void; onCreated: (invo
       props.onCreated(out.invoice_number)
     } catch (e) {
       const msg = serverError(e)
-      if (/credit control blocks/i.test(msg)) setNeedsOverride(true)
-      setErr(msg)
+      if (msg.includes("CREDIT_BLOCKED")) setNeedsOverride(true)
+      setErr(msg.replace(/^CREDIT_BLOCKED:\s*/, ""))
     } finally {
       setBusy(false)
     }

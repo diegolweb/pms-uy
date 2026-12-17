@@ -65,7 +65,7 @@ def require_it_admin(fn):
 	def guarded(*args, **kwargs):
 		if not set(IT_ADMIN) & set(frappe.get_roles()):
 			frappe.throw(
-				"Needs a System / site administrator (IT).", frappe.PermissionError)
+				_("Needs a System / site administrator (IT)."), frappe.PermissionError)
 		return fn(*args, **kwargs)
 
 	return guarded
@@ -220,7 +220,7 @@ def assert_property_access(property: str | None):
 	"""Refuse a call aimed at a property the user isn't permitted for."""
 	allowed = restricted_properties()
 	if property and allowed is not None and property not in allowed:
-		frappe.throw(f"You don't have access to {property}.",
+		frappe.throw(_("You don't have access to {0}.").format(property),
 		             frappe.PermissionError)
 
 
@@ -244,7 +244,7 @@ def assert_guest_access(guest: str | None):
 	props = set(frappe.get_all("Reservation", filters={"guest": guest},
 	                           pluck="property", distinct=True))
 	if props and not props & allowed:
-		frappe.throw("You don't have access to this guest.",
+		frappe.throw(_("You don't have access to this guest."),
 		             frappe.PermissionError)
 
 
@@ -666,8 +666,8 @@ def require_cashier_pin(property: str, pin=None):
 		return
 	if getattr(frappe.flags, "kamra_agent_call", False):
 		# a PIN is never typed to an AI; the human unlocks on screen
-		frappe.throw("PIN_REQUIRED: this money action needs your cashier PIN. "
-		             "Unlock with your PIN on the Kamra screen, then ask again.")
+		frappe.throw("PIN_REQUIRED: " + _("this money action needs your cashier PIN. Unlock with your "
+			"PIN on the Kamra screen, then ask again."))
 	_check_user_pin(user, pin, property)
 	frappe.cache.set_value(cache_key, 1, expires_in_sec=lock_minutes * 60)
 
@@ -757,7 +757,7 @@ def verify_supervisor(property: str, supervisor: str | None, pin,
 	entry. Returns the approving user."""
 	supervisor = (supervisor or "").strip()
 	if not supervisor or not frappe.db.exists("User", supervisor):
-		frappe.throw("SUPERVISOR_REQUIRED: pick the supervisor who approves this.",
+		frappe.throw("SUPERVISOR_REQUIRED: " + _("pick the supervisor who approves this."),
 		             frappe.PermissionError)
 	if not frappe.db.get_value("User", supervisor, "enabled") or \
 			not is_supervisor(supervisor, perm):
@@ -765,13 +765,13 @@ def verify_supervisor(property: str, supervisor: str | None, pin,
 			supervisor, role_names(supervisor_roles(perm))), frappe.PermissionError)
 	allowed = restricted_properties(supervisor)
 	if property and allowed is not None and property not in allowed:
-		frappe.throw(f"{supervisor} has no access to {property}.",
+		frappe.throw(_("{0} has no access to {1}.").format(supervisor, property),
 		             frappe.PermissionError)
 	if not frappe.db.exists("Cashier PIN", supervisor):
-		frappe.throw(f"PIN_NOT_SET: {supervisor} has no cashier PIN yet. They "
-		             "set one the first time a money action asks for it.")
+		frappe.throw("PIN_NOT_SET: " + _("{0} has no cashier PIN yet. They set one the first time a "
+			"money action asks for it.").format(supervisor))
 	if not pin:
-		frappe.throw("SUPERVISOR_PIN_REQUIRED: the supervisor enters their PIN.")
+		frappe.throw("SUPERVISOR_PIN_REQUIRED: " + _("the supervisor enters their PIN."))
 	_check_user_pin(supervisor, pin, property)
 	return supervisor
 
@@ -791,16 +791,14 @@ def _check_user_pin(user: str, pin, property: str | None):
 	max_attempts, lock_minutes = _pin_policy(property)
 	fails_key = _pin_fails_key(user)
 	if not frappe.db.exists("Cashier PIN", user):
-		frappe.throw("PIN_NOT_SET: set your cashier PIN first (ask for it on "
-		             "this screen), then retry.")
+		frappe.throw("PIN_NOT_SET: " + _("set your cashier PIN first (ask for it on this screen), then retry."))
 	doc = frappe.get_doc("Cashier PIN", user)
 	if doc.get("must_reset"):
-		frappe.throw("PIN_MUST_RESET: your PIN was reset by an admin - "
-		             "enroll a new PIN first.")
+		frappe.throw("PIN_MUST_RESET: " + _("your PIN was reset by an admin - enroll a new PIN first."))
 	if _pin_locked(doc) or cint(frappe.cache.get_value(fails_key)) >= max_attempts:
-		frappe.throw("PIN_LOCKED: too many wrong attempts - try again later.")
+		frappe.throw("PIN_LOCKED: " + _("too many wrong attempts - try again later."))
 	if not pin:
-		frappe.throw("PIN_REQUIRED: this action needs your cashier PIN.")
+		frappe.throw("PIN_REQUIRED: " + _("this action needs your cashier PIN."))
 	from frappe.utils.password import get_decrypted_password
 	stored = get_decrypted_password("Cashier PIN", user, "pin",
 	                                raise_exception=False)
@@ -808,9 +806,8 @@ def _check_user_pin(user: str, pin, property: str | None):
 		attempts = cint(frappe.cache.get_value(fails_key)) + 1
 		frappe.cache.set_value(fails_key, attempts, expires_in_sec=lock_minutes * 60)
 		if attempts >= max_attempts:
-			frappe.throw("PIN_LOCKED: too many wrong attempts - locked for "
-			             f"{lock_minutes} minutes.")
-		frappe.throw("Wrong cashier PIN.")
+			frappe.throw("PIN_LOCKED: " + _("too many wrong attempts - locked for {0} minutes.").format(lock_minutes))
+		frappe.throw(_("Wrong cashier PIN."))
 	# success
 	frappe.cache.delete_value(fails_key)
 	if doc.pin_attempts or doc.locked_until:

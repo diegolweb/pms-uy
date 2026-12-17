@@ -762,7 +762,7 @@ export default function ReservationDetail({
           deposit={payDeposit}
           guestPhone={d.guest?.phone}
           virtualCard={d.collection?.collector === "Virtual card" ? d.collection.channel || translate("The OTA") : null}
-          settled={d.status === "Checked Out" && payDeposit.paid > 0 && Number(money.due ?? 0) <= 0
+          settled={["Checked Out", "Cancelled", "No Show"].includes(d.status) && payDeposit.paid > 0 && Number(money.due ?? 0) <= 0
             && !(Number(money.group_owes ?? 0) > 0) && !money.covered_by?.reservation}
           paymentReceipt
           actions={cashDesk ? <CashMovementButtons reservation={name} onChanged={() => { refresh(); reload() }} /> : undefined}

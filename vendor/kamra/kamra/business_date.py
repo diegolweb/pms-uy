@@ -107,7 +107,7 @@ def report_range_end(start, end=None) -> str:
 	end = str(end or start)
 	span = date_diff(end, start)
 	if span < 0:
-		frappe.throw("The end date is before the start date.")
+		frappe.throw(_("The end date is before the start date."))
 	if span >= MAX_REPORT_DAYS:
-		frappe.throw(f"Pick a range of {MAX_REPORT_DAYS} days or less.")
+		frappe.throw(_("Pick a range of {0} days or less.").format(MAX_REPORT_DAYS))
 	return end

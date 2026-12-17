@@ -64,7 +64,7 @@ def resolve_public_slug(slug: str) -> dict:
 	"""Resolve a /stay/:slug path to property + listing or site scope."""
 	slug = (slug or "").strip().lower()
 	if not slug:
-		frappe.throw("Listing not found.", frappe.DoesNotExistError)
+		frappe.throw(frappe._("Listing not found."), frappe.DoesNotExistError)
 
 	rt = frappe.db.get_value(
 		"Room Type",
@@ -77,7 +77,7 @@ def resolve_public_slug(slug: str) -> dict:
 			"Property", rt.property, ["name", "booking_engine_enabled"], as_dict=True,
 		)
 		if not prop or not prop.booking_engine_enabled:
-			frappe.throw("Listing not found.", frappe.DoesNotExistError)
+			frappe.throw(frappe._("Listing not found."), frappe.DoesNotExistError)
 		return {
 			"kind": "listing",
 			"property": rt.property,
@@ -101,7 +101,7 @@ def resolve_public_slug(slug: str) -> dict:
 			"Property", site[0].property, ["name", "booking_engine_enabled"], as_dict=True,
 		)
 		if not prop or not prop.booking_engine_enabled:
-			frappe.throw("Listing not found.", frappe.DoesNotExistError)
+			frappe.throw(frappe._("Listing not found."), frappe.DoesNotExistError)
 		return {
 			"kind": "site",
 			"property": site[0].property,
@@ -115,7 +115,7 @@ def resolve_public_slug(slug: str) -> dict:
 		return {"kind": "property", "property": prop_name,
 		        "property_slug": slug}
 
-	frappe.throw("Listing not found.", frappe.DoesNotExistError)
+	frappe.throw(frappe._("Listing not found."), frappe.DoesNotExistError)
 	raise  # frappe.throw always raises; CodeQL does not treat it as noreturn
 
 

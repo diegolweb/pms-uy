@@ -29,7 +29,7 @@ from frappe.utils import cint, flt, now_datetime, nowdate
 
 from kamra.authz import require_perm
 from kamra.guest_documents import id_status, used_stays_count
-from kamra.lost_race import no_way_back
+from kamra.lost_race import ONLY_KEYS, once, retry_lost_race, stay_property
 from kamra.panel_language import kept_lang
 from kamra.reads import reads_only
 
@@ -475,14 +475,20 @@ def _call_adapter(adapter, res, count: int) -> dict:
 		valid_from=str(now_datetime().replace(microsecond=0)),
 		valid_to=f"{res.check_out_date} {out_time}:00",
 		key_count=count, guest_name=res.guest_name)
-	try:
-		no_way_back()
-		result = adapter.issue_key(req)
-	except Exception:
+
+	def make() -> tuple[bool, object]:
+		try:
+			result = adapter.issue_key(req)
+			return bool(result.ok), result
+		except Exception:
+			from kamra.privacy import guest_traceback
+			return False, guest_traceback(res)
+
+	# a request made again after a lost race gets the keys it already made
+	_made, result = once(("keys", adapter.key, res.name, res.room, count), make, only=ONLY_KEYS)
+	if isinstance(result, str):
 		# a connector must not break check-in; the desk sees the message
-		from kamra.privacy import guest_traceback
-		frappe.log_error(title=f"Door lock {adapter.key} issue_key failed",
-		                 message=guest_traceback(res))
+		frappe.log_error(title=f"Door lock {adapter.key} issue_key failed", message=result)
 		return {"ok": False, "adapter": adapter.key, "manual": False,
 		        "message": _("The lock system did not answer. Make the keys at the encoder.")}
 	from kamra.savings import log_action
@@ -655,6 +661,7 @@ def check_in_readiness(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def complete_checkin_step(reservation: str, step: str, note: str | None = None):
 	"""The desk marks a step done (a confirm-only step, or the review of
 	what the guest sent online). Refused while what the step stands for is
@@ -674,6 +681,7 @@ def complete_checkin_step(reservation: str, step: str, note: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def skip_checkin_step(reservation: str, step: str, reason: str | None = None):
 	"""Skip a step to finish later. Only the room cannot be skipped."""
 	from kamra.sop import CHECKIN_ALWAYS_REQUIRED
@@ -690,6 +698,7 @@ def skip_checkin_step(reservation: str, step: str, reason: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def save_guest_details(reservation: str, phone: str | None = None,
                        email: str | None = None, id_type: str | None = None,
                        id_number: str | None = None,
@@ -774,6 +783,7 @@ def save_guest_details(reservation: str, phone: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def price_by_document(reservation: str):
 	"""Where the tax goes by the guest's document, the booking's price with the
 	one the hotel has now, before "Who pays" (kamra.localization): what was said
@@ -803,6 +813,7 @@ def _follow_new_total(reservation: str, was) -> None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def confirm_billing(reservation: str, payer: str, note: str | None = None):
 	"""The desk confirms who pays (OTA, guest, company, group)."""
 	res = _res(reservation)
@@ -819,6 +830,7 @@ def confirm_billing(reservation: str, payer: str, note: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def assign_checkin_room(reservation: str, room: str | None = None):
 	"""Keep the assigned room, or put the guest in another free room of
 	the booked type. Upgrades and downgrades (a different type, maybe a
@@ -848,6 +860,7 @@ def assign_checkin_room(reservation: str, room: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def sign_registration_card(reservation: str, signature: str | None = None,
                            on_paper: int = 0):
 	"""The guest signs the registration card on screen (stored like the
@@ -872,6 +885,7 @@ def sign_registration_card(reservation: str, signature: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def issue_keys(reservation: str, key_count: int = 1,
                key_cards: str | None = None):
 	"""Record the keys handed to the guest, and who handed them. With a
@@ -920,6 +934,7 @@ def _request_tax_rate(res, charge_type: str) -> float:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "guided_check_in")
+@retry_lost_race(turn=stay_property)
 def log_checkin_requests(reservation: str, requests=None, note: str | None = None,
                          prices=None):
 	"""Quick requests at check-in become service tickets (one each); a free
@@ -977,6 +992,7 @@ def log_checkin_requests(reservation: str, requests=None, note: str | None = Non
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "set_room_charges")
+@retry_lost_race(turn=stay_property)
 def set_room_charges(reservation: str, allowed: int = 1, reason: str | None = None):
 	"""May the guest charge outlets, laundry and minibar to the room? POS,
 	laundry and minibar postings check this flag. Changeable later in the

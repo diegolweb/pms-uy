@@ -32,6 +32,7 @@ from kamra.kamra.doctype.channel_manager_connection.channel_manager_connection i
 	missing_property_id,
 	no_property_id_message,
 )
+from kamra.lost_race import LOST
 from kamra.over_paid import bell_if_over
 from kamra.panel_language import kept_lang, speaking
 from kamra.privacy import _scrub_guest  # HR-76's scrubber, shared with every Error Log
@@ -288,7 +289,7 @@ def push_ari(connection: str, days: int | None = None):
 	one call per kind, through the same cap and retries (kamra.channel_ari)."""
 	conn = frappe.get_doc("Channel Manager Connection", connection)
 	if not conn.active:
-		frappe.throw("This connection is not active.")
+		frappe.throw(_("This connection is not active."))
 	from kamra import channel_ari
 	if channel_ari.uses_outbox(connection):
 		channel_ari.queue_full_sync(conn)
@@ -296,8 +297,8 @@ def push_ari(connection: str, days: int | None = None):
 	snapshot = ari_snapshot(conn.property, connection,
 	                        int(days or conn.sync_days or 90))
 	if not snapshot:
-		frappe.throw("No room mappings yet - map your room types to the "
-		             "provider's room/rate ids first.")
+		frappe.throw(_("No room mappings yet - map your room types to the "
+		             "provider's room/rate ids first."))
 	ok, detail = provider_for(conn.provider).push_ari(conn, snapshot)
 	frappe.db.set_value("Channel Manager Connection", connection, {
 		"last_push": frappe.utils.now_datetime(),
@@ -310,7 +311,7 @@ def push_ari(connection: str, days: int | None = None):
 	                     f"- {detail[:160]}",
 	           channel="API")
 	if not ok:
-		frappe.throw(f"{conn.provider} rejected the push: {detail}")
+		frappe.throw(_("{0} rejected the push: {1}").format(conn.provider, detail))
 	return {"ok": True, "detail": detail}
 
 
@@ -352,7 +353,7 @@ def enqueue_property_push(property: str | None, outbox: bool = True) -> None:
 			return
 		frappe.enqueue("kamra.channel_manager.push_all_ari", queue="long",
 		               enqueue_after_commit=True, property=property)
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the whole transaction is gone, the change that moved it included
 	except Exception:
 		frappe.log_error(title="enqueue_property_push failed",
@@ -2054,7 +2055,7 @@ def import_room_mappings(connection: str, dry_run: int = 0):
 	conn = frappe.get_doc("Channel Manager Connection", connection)
 	provider = provider_for(conn.provider)
 	if not hasattr(provider, "fetch_property_details"):
-		frappe.throw(f"{conn.provider} does not support mapping import.")
+		frappe.throw(_("{0} does not support mapping import.").format(conn.provider))
 	if missing_property_id(conn):
 		frappe.throw(no_property_id_message())
 	details = provider.fetch_property_details(conn)

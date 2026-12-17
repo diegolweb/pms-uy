@@ -3,22 +3,105 @@
 MariaDB drops the whole transaction of one of two requests that meet (1020 "Record has changed since last read",
 1213 a deadlock); Frappe raises both as QueryDeadlockError. Nothing of it was written, so it can start over - unless it
 already asked something of somebody outside (a gateway, a fiscal service, a lock system), which no rollback undoes.
+
+One that waited for another longer than the database lets it (1205, QueryTimeoutError; 50 s) is not made again: whoever
+asked has waited enough. The database drops only the statement that waited, so what came before it is undone here.
 """
 
 import random
 import time
+from collections import Counter
+from contextlib import contextmanager
 from functools import wraps
 
 import frappe
 
 ATTEMPTS = 3
+LOST = (frappe.QueryDeadlockError, frappe.QueryTimeoutError)
 NOTHING_BOOKED = "The booking system was busy. Nothing was booked; please try again."
+NOTHING_SAVED = "The system was busy. Nothing was saved; please try again."
+ONLY_SENT = "The message already went out, but the system was busy and nothing else was saved."
+ONLY_KEYS = "The keys were already made, but the system was busy and nothing else was saved."
 
 
 def no_way_back() -> None:
 	"""Call it right before asking anything of somebody outside, or before a commit that must not be repeated: from here
 	on a lost transaction is an error, never a second go."""
 	frappe.flags.kamra_no_way_back = True
+
+
+@contextmanager
+def can_go_again():
+	"""What is asked of somebody outside meanwhile can be asked again in another go: it leaves nothing there (a list that
+	is read), or `once` remembers it. A no_way_back() on the way to it does not count."""
+	before = frappe.flags.kamra_no_way_back
+	try:
+		yield
+	finally:
+		frappe.flags.kamra_no_way_back = before
+
+
+def once(key: tuple, ask, only: str = ONLY_SENT):
+	"""What somebody outside answers to something that must not go out twice (a message to a guest, a key): `ask` gives
+	(whether it went, the rest of its answer) and never raises. Another go of the same request gets that answer and asks
+	nothing, so what Kamra keeps of it is written again. `key`: what is asked and to whom; the second time in one go, it
+	is another one. `only`: what whoever asked reads if it went and every go was lost. Where nobody makes a second go,
+	there is no way back from it."""
+	goes = frappe.flags.kamra_goes
+	if goes is None:
+		no_way_back()
+		return ask()
+	goes.asked[key] += 1
+	nth = (key, goes.asked[key])
+	if nth not in goes.answers:
+		with can_go_again():
+			goes.answers[nth] = ask()
+		if goes.answers[nth][0]:
+			goes.only = only
+	return goes.answers[nth]
+
+
+def if_lost(fn) -> None:
+	"""`fn` writes what stays true outside though this go is lost: it runs only when no other go comes."""
+	if frappe.flags.kamra_goes is not None:
+		frappe.flags.kamra_goes.if_lost.append(fn)
+
+
+@contextmanager
+def several_goes():
+	"""For whoever makes something again: what `once` and `if_lost` remember meanwhile. start(goes) at the start of each."""
+	before = frappe.flags.kamra_goes
+	goes = frappe.flags.kamra_goes = frappe._dict(answers={}, asked=Counter(), if_lost=[])
+	try:
+		yield goes
+	finally:
+		frappe.flags.kamra_goes = before
+
+
+def start(goes) -> None:
+	goes.asked.clear()
+	goes.if_lost.clear()
+
+
+def went_out(goes) -> bool:
+	return any(answer[0] for answer in goes.answers.values())
+
+
+def _keep_what_stays(goes) -> None:
+	"""The last go is lost and rolled back: what if_lost was told. Whoever asked has waited enough, so it waits little; if
+	it cannot either, it stays as it was."""
+	if not goes.if_lost:
+		return
+	wait = frappe.db.sql("select @@innodb_lock_wait_timeout")[0][0]
+	frappe.db.sql("set session innodb_lock_wait_timeout = 3")
+	try:
+		for fn in list(goes.if_lost):
+			fn()
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the request was lost and ends in an error; this is already so outside
+	except Exception:
+		frappe.db.rollback()
+	finally:
+		frappe.db.sql("set session innodb_lock_wait_timeout = %s", (wait,))
 
 
 def wait_turn(property: str | None) -> None:
@@ -47,7 +130,16 @@ def asked_property(property: str, *args, **kwargs) -> str:
 	return property
 
 
-def retry_lost_race(fn=None, *, entry_only: bool = True, refusal: str | None = None, turn=None):
+def property_of(doctype: str, arg: str):
+	"""For `turn`: the property of the `doctype` record that the first argument of the endpoint, `arg`, names."""
+	def asked(*args, **kwargs) -> str | None:
+		name = args[0] if args else kwargs.get(arg)
+		return frappe.db.get_value(doctype, name, "property") if name and isinstance(name, str) else None
+	return asked
+
+
+def retry_lost_race(fn=None, *, entry_only: bool = True, refusal: str | None = None, turn=None,
+                    asks_again: bool = False):
 	"""Run `fn` again, twice at most and after a short wait, when the database dropped its transaction. Only that error,
 	and never past no_way_back() or a commit.
 
@@ -55,38 +147,81 @@ def retry_lost_race(fn=None, *, entry_only: bool = True, refusal: str | None = N
 	rollback would take what that one had written or locked. False is for an endpoint that commits part of its work and
 	says itself when there is no way back (public_api.book).
 
-	refusal: what whoever asked reads when every go was lost and nothing of it was kept.
+	refusal: what whoever asked reads when every go was lost, or one waited too long, and nothing of it was kept. An endpoint that runs whole
+	(entry_only) always has one: NOTHING_SAVED if it names no other.
 
-	turn: from what `fn` was asked, the property each go waits for first (wait_turn)."""
+	A go whose loss somebody inside caught and walked past is lost too: what was written before it is gone, and only the
+	rest would be kept (_whole).
+
+	turn: from what `fn` was asked, the property each go waits for first (wait_turn).
+
+	asks_again: for an endpoint that asks the gateway for a new payment link: one that went with what was lost and nobody
+	saw is annulled (payments.create_payment_link) and asked for again. What it saved by itself (a commit) is still not
+	done again. With no `turn`: nobody waits for the gateway's answer.
+
+	A message that went out (once) is why one that waited too long does have another go: "nothing was saved" would have it
+	sent twice."""
 	if fn is None:
-		return lambda f: retry_lost_race(f, entry_only=entry_only, refusal=refusal, turn=turn)
+		return lambda f: retry_lost_race(f, entry_only=entry_only, refusal=refusal, turn=turn,
+		                                 asks_again=asks_again)
 
 	@wraps(fn)
 	def wrapper(*args, **kwargs):
 		if frappe.flags.kamra_retrying or (entry_only and not _is_the_request(fn)):
 			return fn(*args, **kwargs)
+		says = refusal or (NOTHING_SAVED if entry_only else None)
 		messages = len(frappe.local.message_log or [])
-		frappe.flags.kamra_retrying = True
+		frappe.flags.kamra_retrying, waited = True, False
 		try:
-			for attempt in range(1, ATTEMPTS + 1):
-				frappe.flags.kamra_no_way_back = False
-				try:
-					if turn:
-						wait_turn(turn(*args, **kwargs))
-					if entry_only:
-						frappe.db.after_commit.add(no_way_back)
-					return fn(*args, **kwargs)
-				except frappe.QueryDeadlockError:
-					if frappe.flags.kamra_no_way_back or (attempt == ATTEMPTS and not refusal):
-						raise
-					frappe.db.rollback()
-					del frappe.local.message_log[messages:]  # what the lost attempt had to say
-					if attempt == ATTEMPTS:
-						frappe.throw(frappe._(refusal), title=frappe._("Try again"))
-					time.sleep(random.uniform(0.02, 0.08) * attempt)
+			with several_goes() as goes:
+				for attempt in range(1, ATTEMPTS + 1):
+					frappe.flags.kamra_no_way_back, saved = False, []
+					start(goes)
+					try:
+						if turn:
+							wait_turn(turn(*args, **kwargs))
+						if entry_only:
+							frappe.db.after_commit.add(no_way_back)
+							frappe.db.after_commit.add(lambda saved=saved: saved.append(1))
+							return _whole(fn, args, kwargs)
+						return fn(*args, **kwargs)
+					except LOST as e:
+						sent = went_out(goes)
+						too_long = isinstance(e, frappe.QueryTimeoutError)
+						last = attempt == ATTEMPTS or (too_long and (waited or not sent))
+						waited = waited or too_long
+						stuck = bool(saved or (frappe.flags.kamra_no_way_back and not asks_again))
+						frappe.db.rollback()
+						if last or stuck:
+							_keep_what_stays(goes)
+						if stuck or (last and not says):
+							raise
+						del frappe.local.message_log[messages:]  # what the lost attempt had to say
+						if last:
+							frappe.throw(frappe._(goes.only if sent else says),
+							             title=None if sent else frappe._("Try again"))
+						time.sleep(random.uniform(0.02, 0.08) * attempt)
 		finally:
 			frappe.flags.kamra_retrying = False
 	return wrapper
+
+
+def _whole(fn, args, kwargs):
+	"""What `fn` answers, sure that the transaction it ends with is the one it started: a savepoint goes with a transaction
+	the database drops. One that committed or rolled back by itself knows what it keeps."""
+	its_own = []
+	frappe.db.savepoint("kamra_one_go")
+	frappe.db.after_commit.add(lambda: its_own.append("commit"))
+	frappe.db.after_rollback.add(lambda: its_own.append("rollback"))
+	out = fn(*args, **kwargs)
+	if not its_own:
+		try:
+			frappe.db.release_savepoint("kamra_one_go")
+		except frappe.db.OperationalError as e:
+			if e.args[0] != 1305:  # the savepoint does not exist
+				raise
+			raise frappe.QueryDeadlockError("part of it was lost on the way") from e
+	return out
 
 
 def _is_the_request(fn) -> bool:

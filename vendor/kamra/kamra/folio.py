@@ -2309,7 +2309,7 @@ def apply_no_show(res, pol, decision, business_date) -> dict:
 	left = bell_if_group_left(res, before)
 	if left:
 		ns["warning"] = left
-	ns["credit"] = no_show_credit(res.name)
+	ns.update(no_show_money(res.name))
 	return ns
 
 
@@ -2327,6 +2327,21 @@ def no_show_credit(reservation: str) -> float:
 	return round(max(0.0, -float(row or 0)), 2)
 
 
+def no_show_money(reservation: str) -> dict:
+	"""What a No Show's open guest folio holds beyond the fee, by whose it is, as the
+	booking's page says it: `card`, charged to the platform's virtual card beyond what
+	it pays for, goes back to that card whole, whatever the guest owes; `credit`, the
+	guest's own; `owes`, what the guest still owes then (channel_payments.over_on_card)."""
+	from kamra.api import _stay_balance
+	from kamra.channel_payments import _guest_payments, card_paid_over, over_on_card
+	res = frappe.get_doc("Reservation", reservation)
+	credit, card = no_show_credit(res.name), card_paid_over(res, _guest_payments(res))
+	if card <= 0.01:
+		return {"card": 0.0, "credit": credit, "owes": 0.0}
+	return {"card": card, "credit": round(max(0.0, credit - card), 2),
+	        "owes": max(0.0, over_on_card(res, _stay_balance(res.name))[1])}
+
+
 def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None,
                           pin: str | None = None) -> dict:
 	"""Refund a no-show's credit to the guest, or keep it as a forfeited
@@ -2334,7 +2349,9 @@ def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None
 	the folio settles at zero). Either way the advance first leaves the
 	Deposit ledger for the Guest ledger, as post_policy_fee does, so the
 	refund or the forfeit charge clears the Guest ledger and nothing is left
-	shown as held."""
+	shown as held. What is over on the platform's virtual card (no_show_money)
+	is not the guest's: it goes back to that card first, against its own payment,
+	and `action` and `mode` are only for what is left."""
 	if res.status != "No Show":
 		frappe.throw(frappe._("Only a No Show's credit is settled here (this one is {0}).")
 		             .format(frappe._(res.status, context="reservation status").lower()))
@@ -2342,9 +2359,12 @@ def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None
 		frappe.throw(frappe._("Choose Refund or Keep as forfeited deposit."))
 	if not (reason or "").strip():
 		frappe.throw(frappe._("A reason is required."))
-	credit = no_show_credit(res.name)
-	if credit <= 0:
+	money = no_show_money(res.name)
+	credit, card = money["credit"], money["card"]
+	if credit <= 0 and card <= 0:
 		frappe.throw(frappe._("This no-show has no credit on its folio."))
+	if credit <= 0 and action != "Refund":
+		frappe.throw(frappe._("What is over was charged to the platform's virtual card: it goes back to that card."))
 	folio = frappe.db.get_value(
 		"Folio", {"reservation": res.name, "folio_type": "Guest",
 		          "status": ("!=", "Closed")}, "name")
@@ -2352,11 +2372,20 @@ def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None
 	from kamra.ledger import transfer_advances_to_guest
 	bd = str(get_business_date(res.property))
 	transfer_advances_to_guest(res.name, business_date=bd)
-	if action == "Refund":
-		from kamra.api import _refund_folio_payment
-		_refund_folio_payment(folio, credit, mode or "Cash",
-		                      f"No-show credit refund: {reason.strip()}", pin=pin)
-	else:
+	from kamra.api import _refund_folio_payment
+	said, theirs = f"No-show credit refund: {reason.strip()}", []
+	if card > 0:
+		from kamra.channel_payments import paid_by_the_guest
+		from kamra.checkout import _refund_sources, _set_against
+		doc = frappe.get_doc("Folio", folio)
+		theirs, cards = _refund_sources(res, doc, paid_by_the_guest(res, doc.payments))
+		for r in _set_against(card, cards, {"mode": "Card"}):
+			_refund_folio_payment(folio, r["amount"], r["mode"], said, pin=pin, refund_of=r.get("payment_row"))
+	if credit > 0 and action == "Refund":
+		rows = _set_against(credit, theirs, {}) if theirs else [{"amount": credit}]
+		for r in rows:  # by the means the desk says, against what the guest paid
+			_refund_folio_payment(folio, r["amount"], mode or "Cash", said, pin=pin, refund_of=r.get("payment_row"))
+	elif credit > 0:
 		from kamra.api import _pin_guard, _post_folio_charge
 		_pin_guard(folio, pin)
 		gst = Decimal(str(_room_gst(res)))
@@ -2371,10 +2400,12 @@ def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None
 	from kamra.localization import money_text
 	from kamra.savings import log_action
 	log_action("no_show_credit", "Reservation", res.name, res.property,
-	           rationale=f"{res.name} no-show credit {money_text(res.property, credit)}: "
-	                     f"{action.lower()} - {reason.strip()[:100]}")
-	return {"reservation": res.name, "action": action, "amount": credit,
-	        "credit": no_show_credit(res.name)}
+	           rationale=f"{res.name} no-show credit {money_text(res.property, credit or card)}: "
+	                     f"{action.lower()} - {reason.strip()[:100]}"
+	                     + (f" ({money_text(res.property, card)} back to the virtual card)" if card else ""))
+	left = no_show_money(res.name)
+	return {"reservation": res.name, "action": action, "amount": round(credit + card, 2),
+	        "credit": left["credit"], "card": left["card"], "owes": left["owes"]}
 
 
 def audit_clock(property: str):

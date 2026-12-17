@@ -39,6 +39,7 @@ from frappe.utils import flt, getdate
 
 from kamra_uy.booking import bloqueo
 from kamra_uy.fiscal import agency, connector, model
+from kamra_uy.fiscal.texts import desk_text
 from kamra_uy.notifications import confirmation
 from kamra_uy.pure import uy_tax
 from kamra_uy.savepoint import deshaz_hasta
@@ -79,12 +80,31 @@ NOTE_COPY = ("IVA: falta la foto del documento del huésped, que es lo que permi
              "cobrar: {amount}. Se quita sola al subir la foto.")
 # lo declarado, como lo lee recepción en la nota (el valor guardado no cambió con D-HR-74)
 DECLARED_TEXT = {uy_tax.RESIDENT: "documento uruguayo", uy_tax.NON_RESIDENT: "documento extranjero"}
-# HR-304 y HR-346: el check-in de una propiedad de Uruguay no se hace sin el país del documento (nunca se supone)
-CHECK_IN_NEEDS = ("Antes del check-in, indique si el documento del huésped es uruguayo y, si no, de qué país es: de eso "
-                  "depende el IVA de la factura.")
-UNKNOWN_COUNTRY = "No se reconoce el país «{country}»: elíjalo de la lista."
-AT_HOME_DECLARED = ("El huésped ya está en el hotel: indique el país del documento en el check-in, no en la "
-                    "reserva.")
+# HR-304 y HR-346: el check-in de una propiedad de Uruguay no se hace sin el país del documento (nunca se supone).
+# HR-519: estos avisos salen en el idioma del panel de quien lo lee (desk_text).
+CHECK_IN_NEEDS = {
+	"es": "Antes del check-in, indique si el documento del huésped es uruguayo y, si no, de qué país es: de eso "
+	      "depende el IVA de la factura.",
+	"pt": "Antes do check-in, informe se o documento do hóspede é uruguaio e, se não for, de que país é: disso "
+	      "depende o IVA da fatura.",
+	"en": "Before check-in, say whether the guest's document is Uruguayan and, if not, which country it is from: the VAT "
+	      "on the invoice depends on it.",
+}
+UNKNOWN_COUNTRY = {
+	"es": "No se reconoce el país «{country}»: elíjalo de la lista.",
+	"pt": "O país «{country}» não foi reconhecido: escolha-o na lista.",
+	"en": "The country «{country}» is not recognised: choose it from the list.",
+}
+AT_HOME_DECLARED = {
+	"es": "El huésped ya está en el hotel: indique el país del documento en el check-in, no en la reserva.",
+	"pt": "O hóspede já está no hotel: informe o país do documento no check-in, não na reserva.",
+	"en": "The guest is already in house: give the country of the document at check-in, not on the booking.",
+}
+NOT_ASKED = {
+	"es": "Esta propiedad no pregunta la residencia.",
+	"pt": "Esta propriedade não pergunta a residência.",
+	"en": "This property does not ask for the residence.",
+}
 COLLECT_WORD = "a cobrar"
 REFUND_WORD = "a devolver"
 
@@ -419,9 +439,9 @@ def declare(reservation: str, resident: bool) -> None:
 	doc = frappe.get_doc("Reservation", reservation)
 	frappe.has_permission("Reservation", "handle_stays", throw=True)
 	if not applies(doc.property):
-		frappe.throw("Esta propiedad no pregunta la residencia.")
+		frappe.throw(desk_text(NOT_ASKED))
 	if doc.status in AT_HOME:
-		frappe.throw(AT_HOME_DECLARED)
+		frappe.throw(desk_text(AT_HOME_DECLARED))
 	doc.set(FIELD, uy_tax.RESIDENT if resident else uy_tax.NON_RESIDENT)
 	doc.save(ignore_permissions=True)  # HR-470: recepción no escribe la tabla; la función ya miró el permiso
 
@@ -543,7 +563,7 @@ def save_country(guest: str, country: str) -> None:
 	name = frappe.db.exists("Country", value) or (
 		frappe.db.get_value("Country", {"code": value.lower()}, "name") if len(value) == 2 else None)
 	if not name:
-		frappe.throw(UNKNOWN_COUNTRY.format(country=value))
+		frappe.throw(desk_text(UNKNOWN_COUNTRY).format(country=value))
 	doc = frappe.get_doc("Guest", guest)
 	nationality = doc.nationality or model.DEMONYM_OF.get(connector._iso(name))  # sin escribir, la del documento (HR-458)
 	if doc.get("uy_document_country") != name or doc.nationality != nationality:
@@ -560,4 +580,4 @@ def require_at_check_in(doc, method=None) -> None:
 	if before is not None and before.status == "Checked In":
 		return
 	if document_country(doc) is None:
-		frappe.throw(CHECK_IN_NEEDS, exc=ResidenceRequiredError)
+		frappe.throw(desk_text(CHECK_IN_NEEDS), exc=ResidenceRequiredError)

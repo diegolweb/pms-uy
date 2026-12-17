@@ -37,6 +37,7 @@ from frappe import _
 from frappe.utils import getdate, now_datetime, nowdate
 
 from kamra.authz import assert_property_access, require_perm
+from kamra.lost_race import can_go_again, retry_lost_race
 from kamra.panel_language import kept_lang
 
 OTA_DT = "Channel Message Thread"
@@ -303,6 +304,7 @@ def _text(text: str | None) -> str:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(OTA_DT, PERM)
+@retry_lost_race
 def start_ota(property: str, reservation: str, text: str) -> dict:
 	"""Write to the guest on their platform: into the booking's thread if it
 	has one, else Channex opens one with this message. {"thread"}."""
@@ -311,7 +313,8 @@ def start_ota(property: str, reservation: str, text: str) -> dict:
 	from kamra.channels import channex
 	text = _text(text)
 	ctx = _context(property, reservation)
-	ota = _ota(ctx)
+	with can_go_again():  # it may read Channex's list of conversations
+		ota = _ota(ctx)
 	if not ota["available"]:
 		frappe.throw(ota["reason"])
 	if ota["thread"]:
@@ -352,6 +355,7 @@ def start_ota(property: str, reservation: str, text: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(WA_DT, PERM)
+@retry_lost_race
 def start_whatsapp(property: str, text: str, reservation: str | None = None, guest: str | None = None) -> dict:
 	"""Write to the guest on WhatsApp: free text inside their 24-hour window;
 	past it, the conversation-start template about their booking. Without

@@ -16,7 +16,7 @@ from frappe.utils import add_days, cint, flt, formatdate, get_datetime, getdate,
 from kamra.authz import act_as, assert_property_access, require_it_admin, require_perm, require_roles
 from kamra.day_use import hhmm
 from kamra.install import AGENT_EMAIL
-from kamra.lost_race import NOTHING_BOOKED, asked_property, folio_property, retry_lost_race, stay_property
+from kamra.lost_race import LOST, NOTHING_BOOKED, asked_property, folio_property, property_of, retry_lost_race, stay_property
 from kamra.over_paid import bell_if_over
 from kamra.panel_language import kept_lang, kept_language
 from kamra.reads import reads_only
@@ -418,7 +418,7 @@ def _apply_country_defaults(p: dict):
 		p["currency"] = cur
 		frappe.db.set_value("Currency", cur, "enabled", 1)
 	elif p.get("currency"):
-		frappe.throw(f"Unknown currency {p['currency']}.")
+		frappe.throw(_("Unknown currency {0}.").format(p["currency"]))
 	if not p.get("timezone") and getattr(pack, "DEFAULT_TIMEZONE", None):
 		p["timezone"] = pack.DEFAULT_TIMEZONE
 	# a flat-VAT pack's rate seeds the property rate, which otherwise
@@ -461,7 +461,7 @@ def setup_property(payload):
 	# Inventory topology: rooms (hotel / multi-unit) or whole_property (entire place).
 	topology = (payload.get("inventory_topology") or "rooms").strip()
 	if topology not in ("rooms", "whole_property"):
-		frappe.throw(f"Unknown inventory_topology '{topology}'")
+		frappe.throw(_("Unknown inventory_topology '{0}'").format(topology))
 
 	if frappe.db.exists("Property", p["property_name"]):
 		frappe.throw(_("Property '{0}' already exists.").format(p["property_name"]))
@@ -558,7 +558,7 @@ def setup_property(payload):
 	for spec in payload.get("rooms", []):
 		rt_name = rt_by_code.get(spec["room_type_code"])
 		if not rt_name:
-			frappe.throw(f"Unknown room type code {spec['room_type_code']}")
+			frappe.throw(_("Unknown room type code {0}").format(spec["room_type_code"]))
 		for num in spec["numbers"]:
 			num = str(num).strip()
 			frappe.get_doc({
@@ -705,14 +705,17 @@ def _stay_money(res):
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
 def registration_card(reservation: str):
-	"""Everything the printed GRC (guest registration card) needs."""
+	"""Everything the printed GRC (guest registration card) needs, and the language of
+	the guest who signs it."""
 	from kamra.channel_manager import printable_requests
 	from kamra.channel_payments import paid_at_booking
 	from kamra.checkin import _records
+	from kamra.guest_contact import _language
 	res = frappe.get_doc("Reservation", reservation)
 	guest = frappe.get_doc("Guest", res.guest)
 	prop = frappe.get_doc("Property", res.property)
 	return {
+		"language": _language(res, prop.get("booking_language")),
 		"property": {
 			"property_name": prop.property_name,
 			"logo_url": prop.get("logo_url"),
@@ -1090,7 +1093,7 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
-@retry_lost_race
+@retry_lost_race(asks_again=True)
 def deposit_payment_link(reservation: str, amount: float | None = None):
 	"""A payment link for the booking deposit - the deposit still due by
 	default (on the booking page's policy: _deposit_terms), or any amount
@@ -1163,6 +1166,7 @@ def security_deposit(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
 def collect_security_deposit(reservation: str, amount: float,
                              mode: str = "Cash", reference: str | None = None,
                              pin: str | None = None,
@@ -1181,6 +1185,7 @@ def collect_security_deposit(reservation: str, amount: float,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def waive_security_deposit(reservation: str, reason: str):
 	"""Waive the property's security deposit for this stay (reason required).
 	Refused once money has been taken - refund it instead."""
@@ -1190,6 +1195,7 @@ def waive_security_deposit(reservation: str, reason: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Security Deposit", "refund_deposit")
+@retry_lost_race(turn=stay_property)
 def withhold_security_deposit(reservation: str, amount: float, reason: str,
                               evidence: str | None = None,
                               pin: str | None = None):
@@ -1202,6 +1208,7 @@ def withhold_security_deposit(reservation: str, amount: float, reason: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Security Deposit", "refund_deposit")
+@retry_lost_race(turn=stay_property)
 def refund_security_deposit(reservation: str, amount: float | None = None,
                             mode: str | None = None, note: str | None = None,
                             pin: str | None = None):
@@ -1213,6 +1220,7 @@ def refund_security_deposit(reservation: str, amount: float | None = None,
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def release_access_instructions(reservation: str, force: int = 0):
 	from kamra.access import release_access
 	return release_access(reservation, force=int(force or 0))
@@ -1220,6 +1228,7 @@ def release_access_instructions(reservation: str, force: int = 0):
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def confirm_pending_reservation(reservation: str):
 	"""Mark Held / Pending Payment / Requested as Confirmed (host or payment)."""
 	res = frappe.get_doc("Reservation", reservation)
@@ -1258,6 +1267,7 @@ def _bill_at_checkout(folio) -> dict | None:
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(asks_again=True)
 def folio_payment_link(folio: str, amount: float | None = None):
 	"""A payment link for the folio: its balance by default, or the amount
 	the desk enters. A link still open on the folio is replaced by it."""
@@ -1357,6 +1367,7 @@ def _link_status_reader():
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(asks_again=True)
 def payment_link_sent(link_id: str) -> dict:
 	"""The desk copied a payment link, or opened WhatsApp with it, to send it to
 	the guest: the link's time, and the booking's if it waits for that payment,
@@ -1372,6 +1383,7 @@ def payment_link_sent(link_id: str) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(asks_again=True)
 def annul_payment_link(link_id: str) -> dict:
 	"""Annul a payment link the guest has not paid: the gateway stops taking
 	money on it and whoever opens it is told it is no longer valid."""
@@ -1496,6 +1508,7 @@ def hk_queue(property: str):
 
 @frappe.whitelist()
 @require_perm("Housekeeping Task", "do_housekeeping")
+@retry_lost_race(turn=property_of("Housekeeping Task", "task"))
 def hk_update_task(task: str, status: str, expected: str | None = None):
 	"""Start or complete a housekeeping task from the phone.
 
@@ -1509,7 +1522,7 @@ def hk_update_task(task: str, status: str, expected: str | None = None):
 	an inspection or anyone's clean - is a supervisor's call, the same rule
 	set_housekeeping_status applies to Inspected / Ready."""
 	if status not in ("In Progress", "Done", "Verified"):
-		frappe.throw("Status must be In Progress, Done or Verified.")
+		frappe.throw(_("Status must be In Progress, Done or Verified."))
 	doc = frappe.get_doc("Housekeeping Task", task)
 	number = frappe.db.get_value("Room", doc.room, "room_number") or doc.room
 	_offline_conflict(f"{_(doc.task_type)} · {_('Room {0}').format(number)}", expected, doc.status, status,
@@ -1653,6 +1666,7 @@ def hk_staff(property: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Housekeeping Task", "do_housekeeping")
+@retry_lost_race(turn=property_of("Housekeeping Task", "task"))
 def hk_assign_task(task: str, user: str):
 	"""A supervisor hands a task to a specific housekeeper (awaits accept).
 	Attendants take work from the pool with hk_claim_task; handing a task to
@@ -1678,6 +1692,7 @@ def hk_assign_task(task: str, user: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Housekeeping Task", "do_housekeeping")
+@retry_lost_race(turn=property_of("Housekeeping Task", "task"))
 def hk_claim_task(task: str):
 	"""A housekeeper takes an unassigned task from the pool for themselves."""
 	doc = frappe.get_doc("Housekeeping Task", task)
@@ -1691,6 +1706,7 @@ def hk_claim_task(task: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Housekeeping Task", "do_housekeeping")
+@retry_lost_race(turn=property_of("Housekeeping Task", "task"))
 def hk_accept_task(task: str):
 	"""The assigned housekeeper accepts the task handed to them."""
 	doc = frappe.get_doc("Housekeeping Task", task)
@@ -1703,6 +1719,7 @@ def hk_accept_task(task: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Housekeeping Task", "do_housekeeping")
+@retry_lost_race(turn=property_of("Housekeeping Task", "task"))
 def hk_reject_task(task: str, reason: str = ""):
 	"""Decline a task - it drops back into the pool for someone else,
 	keeping the reason on record."""
@@ -1720,6 +1737,7 @@ def hk_reject_task(task: str, reason: str = ""):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Room", "update_rooms")
+@retry_lost_race(turn=asked_property)
 def hk_log_item(property: str, item_description: str, condition: str = "Found",
                 room: str | None = None):
 	"""A floor housekeeper logs a lost/found/missing/damaged item from the
@@ -1743,6 +1761,7 @@ def hk_log_item(property: str, item_description: str, condition: str = "Found",
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Room", "update_rooms")
+@retry_lost_race(turn=property_of("Room", "room"))
 def hk_post_consumable(room: str, charge_type: str, description: str,
                        amount: float):
 	"""Housekeeping posts what they find in the room - minibar consumption or
@@ -1858,7 +1877,7 @@ def tickets_list(property: str, show_closed: int = 0):
 def advance_ticket(ticket: str, status: str, resolution_note: str | None = None):
 	allowed = {"In Progress", "Resolved", "Closed", "Cancelled"}
 	if status not in allowed:
-		frappe.throw(f"Status must be one of {sorted(allowed)}")
+		frappe.throw(_("Status must be one of {0}").format(sorted(allowed)))
 	doc = frappe.get_doc("Service Ticket", ticket)
 	doc.status = status
 	if resolution_note:
@@ -1887,7 +1906,7 @@ def get_folio(reservation: str):
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
-@retry_lost_race
+@retry_lost_race(turn=folio_property)
 def add_folio_charge(folio: str, charge_type: str, description: str,
                      amount: float, gst_rate: float = 0,
                      posting_date: str | None = None, is_alcohol: int = 0,
@@ -1914,11 +1933,11 @@ def _refuse_opening_balance(charge_type: str):
 	"""An opening balance is carried over by the go-live import only - a
 	hand-posted one would look like an old-system balance to the audit."""
 	if charge_type == "Opening Balance":
-		frappe.throw("Opening balances are posted by the go-live import "
-		             "only (Go-live import screen).")
+		frappe.throw(_("Opening balances are posted by the go-live import "
+		             "only (Go-live import screen)."))
 	if charge_type == "Rate Adjustment":
-		frappe.throw("Rate adjustments are posted by Kamra when a stay's rate "
-		             "changes. Post an allowance to give money back.")
+		frappe.throw(_("Rate adjustments are posted by Kamra when a stay's rate "
+		             "changes. Post an allowance to give money back."))
 
 
 def _post_folio_charge(folio: str, charge_type: str, description: str,
@@ -1966,7 +1985,7 @@ def _post_folio_charge(folio: str, charge_type: str, description: str,
 	charge = doc.charges[-1]
 	try:
 		record_charge_ledger(doc, charge.as_dict())
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the whole transaction is gone, the folio line included
 	except Exception:
 		from kamra.privacy import guest_traceback
@@ -2024,7 +2043,7 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 	machine slip (Visa, RuPay, ...) and optionally the last 4 digits. Kept on
 	the payment and the till entry so collections can be split by network."""
 	if kind not in ("Payment", "Advance", "Security Deposit"):
-		frappe.throw("kind must be Payment, Advance or Security Deposit.")
+		frappe.throw(_("kind must be Payment, Advance or Security Deposit."))
 	if float(amount) <= 0:
 		frappe.throw(_("Amount must be positive."))
 	_pin_guard(folio, pin)
@@ -2118,7 +2137,7 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 	try:
 		from kamra.ledger import record_payment_ledger
 		record_payment_ledger(doc, pay.as_dict(), session=sess)
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the whole transaction is gone, this payment included
 	except Exception:
 		from kamra.privacy import guest_traceback
@@ -2186,9 +2205,17 @@ def _pay_held_booking(reservation: str, amount: float, fx: dict | None = None) -
 MAX_SPLIT_LINES = 20
 
 
+def _first_folio_property(payments=None, *args, **kwargs) -> str | None:
+	"""Whose turn a payment split in parts waits for: its parts are of one guest, so of one hotel."""
+	try:
+		return folio_property((json.loads(payments) if isinstance(payments, str) else payments)[0]["folio"])
+	except (ValueError, TypeError, LookupError):
+		return None  # not a list of payments: add_folio_payments says so
+
+
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
-@retry_lost_race
+@retry_lost_race(turn=_first_folio_property)
 def add_folio_payments(payments, pin: str | None = None):
 	"""Record several payments in one request: one guest settling a bill
 	part by cash, part by card, part by UPI.
@@ -2202,7 +2229,7 @@ def add_folio_payments(payments, pin: str | None = None):
 	if isinstance(payments, str):
 		payments = json.loads(payments)
 	if not isinstance(payments, list) or not payments:
-		frappe.throw("Give at least one payment.")
+		frappe.throw(_("Give at least one payment."))
 	if len(payments) > MAX_SPLIT_LINES:
 		frappe.throw(_("At most {0} payments at a time.").format(MAX_SPLIT_LINES))
 	for i, row in enumerate(payments, 1):
@@ -2237,7 +2264,7 @@ def add_folio_payments(payments, pin: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
-@retry_lost_race
+@retry_lost_race(turn=folio_property)
 def refund_folio_payment(folio: str, amount: float | None = None,
                          mode: str | None = None, reason: str = "",
                          pin: str | None = None,
@@ -2532,7 +2559,7 @@ def _refund_folio_payment(folio: str, amount: float, mode: str, reason: str,
 		try:
 			from kamra.ledger import record_payment_ledger
 			record_payment_ledger(doc, pay.as_dict(), session=sess, ledger=ledger)
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the refund included
 		except Exception:
 			from kamra.privacy import guest_traceback
@@ -2588,6 +2615,7 @@ def _prearrival_advance_refund_ledger(doc) -> str | None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def set_actual_times(reservation: str, actual_check_in: str | None = None,
                      actual_check_out: str | None = None):
 	"""Correct the recorded arrival/departure moments - early check-ins
@@ -2676,6 +2704,7 @@ def _hotel_charge_gst(property: str, charge_type: str, description: str,
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def void_folio_charge(folio: str, charge_row: str, reason: str = "",
                       pin: str | None = None,
                       reason_code: str | None = None,
@@ -2711,6 +2740,7 @@ _UNCORRECTABLE = ("Room", "Room Levy", "Rate Adjustment", "Allowance",
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Front Desk", "Kamra Agent")
 @bell_if_over("folio")
+@retry_lost_race(turn=folio_property)
 def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
                          amount: float | None = None,
                          gst_rate: float | None = None,
@@ -2820,6 +2850,7 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
 def post_stay_charge(reservation: str, charge_type: str, description: str,
                      amount: float, gst_rate: float = 0, is_alcohol: int = 0):
 	"""Post a charge to a stay letting the billing rules pick the folio -
@@ -2909,6 +2940,7 @@ def split_names(names) -> list[str]:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def add_occupant_names(reservation: str, names):
 	"""Add the other people staying to the stay's occupant register by name
 	(at booking, before anyone's ID is seen). Names already on the register
@@ -2932,6 +2964,7 @@ def add_occupant_names(reservation: str, names):
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def update_occupants(reservation: str, occupants):
 	"""Replace the stay's occupant register.
 	occupants = [{full_name, age, gender, nationality, id_type, id_number, phone,
@@ -3074,6 +3107,7 @@ def _occupant_times(o: dict, existing, in_house_now) -> dict:
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
 def split_folio(reservation: str, folio_type: str = "Extra"):
 	from kamra.folio import split_folio as _split
 	return {"folio": _split(reservation, folio_type)}
@@ -3081,6 +3115,7 @@ def split_folio(reservation: str, folio_type: str = "Extra"):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def delete_folio(folio: str):
 	"""Remove an empty split/extra folio created by mistake.
 
@@ -3102,6 +3137,7 @@ def delete_folio(folio: str):
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=property_of("Folio", "from_folio"))
 def transfer_folio_charge(from_folio: str, charge_row: str, to_folio: str):
 	from kamra.folio import transfer_charge
 	transfer_charge(from_folio, charge_row, to_folio)
@@ -3113,6 +3149,7 @@ def transfer_folio_charge(from_folio: str, charge_row: str, to_folio: str):
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=property_of("Folio", "from_folio"))
 def transfer_folio_charges(from_folio: str, charge_rows, to_folio: str | None = None,
                            to_company: int = 0, to_reservation: str | None = None,
                            reason: str | None = None,
@@ -3182,6 +3219,7 @@ def transfer_folio_charges(from_folio: str, charge_rows, to_folio: str | None = 
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=property_of("Folio", "from_folio"))
 def split_folio_charge(from_folio: str, charge_row: str, to_folio: str,
                        percent: float | None = None,
                        amount: float | None = None):
@@ -3200,6 +3238,7 @@ def split_folio_charge(from_folio: str, charge_row: str, to_folio: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
 def open_guest_bills(reservation: str, names=None):
 	"""A separate bill for each guest sharing the room: one Extra folio per
 	other occupant (or per name given), invoiced in that guest's name. The
@@ -3218,6 +3257,7 @@ def open_guest_bills(reservation: str, names=None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=property_of("Folio", "from_folio"))
 def share_folio_charges(from_folio: str, charge_rows, to_folios,
                         shares=None):
 	"""Share charge lines (room nights) between the guests' bills: evenly,
@@ -3237,6 +3277,7 @@ def share_folio_charges(from_folio: str, charge_rows, to_folios,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
 def change_stay_company(reservation: str, reason: str,
                         company: str | None = None, move: str = "rules",
                         override_reason: str | None = None):
@@ -3412,6 +3453,7 @@ def reservation_folios(reservation: str):
 
 @frappe.whitelist()
 @require_perm("Group Booking", "bill_group")
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def group_master_folio(group_booking: str):
 	"""Get-or-create the group's consolidated company folio."""
 	from kamra.folio import open_group_folio
@@ -3441,6 +3483,7 @@ def group_folios(group_booking: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "manage_group")
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def set_group_master(group_booking: str, reservation: str):
 	"""Make this room the group's main room: its guest pays for the group.
 	An open group bill moves with it (re-anchored to the new main room), and the
@@ -3474,6 +3517,7 @@ def set_group_master(group_booking: str, reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "plan_stays")
+@retry_lost_race(turn=stay_property)
 def set_pays_own_charges(reservation: str, value: int = 1):
 	"""Opt a group room out of the main room's bill (or back in). Affects new
 	charges only; move lines already posted with transfer_folio_charges."""
@@ -3514,6 +3558,7 @@ def _company_part_of_bill(folio: str | None) -> float:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "bill_group")
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def settle_group_bill(group_booking: str, mode: str | None = None,
                       amount: float | None = None, to_city_ledger: int = 0,
                       reference: str | None = None, pin: str | None = None,
@@ -3606,6 +3651,7 @@ def close_folio(folio: str, pin: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def post_allowance(folio: str, amount: float, reason: str = "",
                    gst_rate: float = 0, pin: str | None = None,
                    reason_code: str | None = None):
@@ -3770,6 +3816,7 @@ def _cap_discount_to_open_balance(doc, lines: list[dict]) -> list[dict]:
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Front Desk", "Kamra Agent")
+@retry_lost_race(turn=folio_property)
 def post_discount(folio: str, value: float = 0, kind: str = "Percent",
                   basis: str = "Stay", reason: str = "",
                   reason_code: str | None = None, pin: str | None = None,
@@ -3955,6 +4002,7 @@ def _post_allowance(folio: str, amount: float, text: str, gst_rate,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "handle_allowances")
+@retry_lost_race(turn=property_of("Allowance Request", "allowance_request"))
 def decide_allowance(allowance_request: str, approve: int = 1,
                      note: str = "", pin: str | None = None,
                      supervisor: str | None = None,
@@ -4093,6 +4141,9 @@ def allowance_voucher(allowance_request: str):
 		"Folio Charge", {"parent": req.folio, "allowance_serial": req.serial},
 		["amount", "gst_amount", "total"], as_dict=True) or {}
 	from frappe.utils import get_fullname
+
+	from kamra.guest_contact import _language
+	from kamra.localization import invoice_language
 	approver_roles = frappe.get_roles(req.decided_by) if req.decided_by else []
 	role = next((r for r in _allowance_approver_roles(req.property)
 	             + ("System Manager",) if r in approver_roles), None)
@@ -4105,6 +4156,8 @@ def allowance_voucher(allowance_request: str):
 			                                 prop.state, prop.pincode) if p),
 			"phone": prop.phone,
 		},
+		"language": _language(frappe.get_doc("Reservation", req.reservation) if req.reservation else None,
+		                      invoice_language(prop)),
 		"name": req.name, "serial": req.serial,
 		"posted_on": str(req.decided_on or req.modified),
 		"folio": req.folio,
@@ -4144,6 +4197,7 @@ def allowance_approvers(property: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def part_settle_folio(folio: str, pin: str | None = None):
 	"""Interim invoice mid-stay: freeze the paid folio, open a fresh one."""
 	_pin_guard(folio, pin)
@@ -4153,6 +4207,7 @@ def part_settle_folio(folio: str, pin: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(turn=folio_property)
 def cancel_invoice(folio: str, reason: str, pin: str | None = None):
 	"""Void an invoice into the register and reopen the folio for correction."""
 	_pin_guard(folio, pin)
@@ -4196,9 +4251,13 @@ def folio_invoice(folio: str):
 	- `allocations`: company payments that cleared this bill: payment,
 	  account, posting_date, reference, amount
 	- `folio`, `bill_to`, `guest`, `stay`, `property`, `document`
+	- `language`: the one it is printed in: the booking's, else the bills'.
+	  `document` has its title, amount in words and footer in it;
+	  `document.screen`, the same three in the panel's, when a panel asks
 	"""
 	from kamra import localization as loc
 	from kamra.channel_payments import _guest_payments, card_due, card_paid_over, is_virtual_card_payment
+	from kamra.guest_contact import _language
 
 	doc = frappe.get_doc("Folio", folio)
 	prop = frappe.get_doc("Property", doc.property)
@@ -4206,6 +4265,7 @@ def folio_invoice(folio: str):
 	res = frappe.get_doc("Reservation", doc.reservation) if doc.reservation else None
 	pack = loc.pack_for(doc.property)
 	_loc_ctx = pack.invoice_context(prop)
+	language = _language(res, loc.invoice_language(prop))
 
 	# B2B: corporate bookings carry the buyer's GSTIN on the invoice.
 	# A group master folio bills to the GROUP's company.
@@ -4281,7 +4341,20 @@ def folio_invoice(folio: str):
 		"gl_code": p.get("gl_code"), "refund_of": p.get("refund_of"),
 	} for p in doc.payments]
 	over = card_paid_over(res, _guest_payments(res)) if res and doc.folio_type == "Guest" else 0.0
+
+	def worded(lang: str) -> dict:
+		return {
+			# a bill before settlement is provisional and must say so - the
+			# invoice number only exists once the folio closes
+			"title": (statutory or {}).get("title") or (
+				_(loc.invoice_title(pack), lang=lang) if settled else _("Provisional Bill", lang=lang)),
+			"amount_in_words": loc.amount_in_words(
+				pack, prop, doc.grand_total, lang.replace("_", "-").split("-")[0].lower()),
+			"footer": _(_loc_ctx["footer"], lang=lang) if _loc_ctx.get("footer") else None,
+		}
+
 	return {
+		"language": language,
 		"folio": doc.as_dict(),
 		"lines": lines,
 		"payments": payments,
@@ -4304,16 +4377,12 @@ def folio_invoice(folio: str):
 		# the desk's card, not the printed block above
 		"fiscal_documents": loc.folio_fiscal_documents(pack, doc.name),
 		"document": {
-			# a bill before settlement is provisional and must say so - the
-			# invoice number only exists once the folio closes
-			"title": (statutory or {}).get("title") or (
-				_(loc.invoice_title(pack), lang=kept_lang()) if settled else _("Provisional Bill", lang=kept_lang())),
+			**worded(language),
+			**({"screen": worded(frappe.local.lang)} if kept_lang() else {}),
 			"title_local": (statutory or {}).get("title_ar"),
 			"is_final": settled,
 			"number": doc.invoice_number or doc.name,
 			"date": str(doc.closed_on or "")[:10] or nowdate(),
-			"amount_in_words": loc.amount_in_words(pack, prop, doc.grand_total),
-			"footer": _loc_ctx.get("footer"),
 			# the hotel's own lines under the statutory one - CIN, bank
 			# details for a transfer
 			"invoice_footer": prop.get("invoice_footer"),
@@ -4775,6 +4844,7 @@ def drop_old_guest_scan(res) -> tuple[bool, bool]:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def change_booking_guest(reservation: str, guest: str | None = None,
                          guest_name: str | None = None, phone: str | None = None,
                          reason: str | None = None,
@@ -5602,6 +5672,7 @@ def stay_instructions(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def add_stay_instruction(reservation: str, department: str, instruction: str):
 	"""Add an instruction to a stay for one department. Written as its own
 	child row so it never re-saves (and re-validates) the whole booking."""
@@ -5859,6 +5930,7 @@ def reservation_detail(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Front Desk", "Hotel Admin")
+@retry_lost_race(turn=stay_property)
 def declare_residence(reservation: str, tax_resident=None):
 	"""Where the guest lives, said before check-in (a phone booking, or one
 	from an OTA), where the property's country taxes by it: tax_resident "1"
@@ -5883,6 +5955,7 @@ def declare_residence(reservation: str, tax_resident=None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race
 def upload_id_document(reservation: str, data: str):
 	"""Capture the guest's ID at the counter, when they never uploaded one.
 
@@ -5937,6 +6010,7 @@ def id_document_image(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def save_special_requests(reservation: str, special_requests: str | None = None):
 	"""The note of what the guest asked for, written on the booking's panel."""
 	doc = frappe.get_doc("Reservation", reservation)
@@ -5947,6 +6021,7 @@ def save_special_requests(reservation: str, special_requests: str | None = None)
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def verify_precheckin(reservation: str):
 	"""The desk has held the document against the human and agrees.
 
@@ -6318,7 +6393,7 @@ def upload_occupant_id(reservation: str, row: str, image: str, kind: str = "id")
 	from kamra.id_documents import _decode, _sanitise
 
 	if kind not in ("id", "photo"):
-		frappe.throw("kind must be 'id' or 'photo'.")
+		frappe.throw(_("kind must be 'id' or 'photo'."))
 	res = frappe.get_doc("Reservation", reservation)
 	match = [o for o in (res.get("occupants") or []) if o.name == row]
 	if not match:
@@ -6373,7 +6448,7 @@ def upload_guest_document(guest: str, kind: str, image: str):
 	the GRC - walk-ins, or a newer copy over last visit's. kind is 'id'
 	or 'address'; stored privately, one current copy per slot."""
 	if kind not in ("id", "address"):
-		frappe.throw("kind must be 'id' or 'address'.")
+		frappe.throw(_("kind must be 'id' or 'address'."))
 	if not frappe.db.exists("Guest", guest):
 		frappe.throw(_("Guest not found."))
 	field = "id_file" if kind == "id" else "address_proof_file"
@@ -6679,14 +6754,17 @@ def cancel_reservation(reservation: str, reason: str = "Guest request",
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
 def cancellation_letter(reservation: str):
-	"""Everything the printable cancellation confirmation needs."""
+	"""Everything the printable cancellation confirmation needs, and the language to
+	print it in."""
 	res = frappe.get_doc("Reservation", reservation)
 	if res.status != "Cancelled":
 		frappe.throw(_("This reservation is not cancelled."))
 	prop = frappe.get_doc("Property", res.property)
 	guest = frappe.get_doc("Guest", res.guest)
 	from kamra.channel_payments import advance_over
+	from kamra.guest_contact import _language
 	return {
+		"language": _language(res, prop.get("booking_language")),  # the guest's, as the mail
 		"property": {
 			"property_name": prop.property_name,
 			"logo_url": prop.get("logo_url"),
@@ -7093,6 +7171,7 @@ def delete_reservation(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_roles("Front Desk")
+@retry_lost_race(turn=stay_property)
 def reverse_check_in(reservation: str, reason: str, pin: str | None = None):
 	"""Undo a check-in made by mistake (wrong guest, wrong room), the same
 	business day and before anything else is posted or paid. The stay goes
@@ -7170,6 +7249,7 @@ def _revoke_stay_keys(doc, rooms: list[str]) -> dict | None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "reinstate_checkout")
+@retry_lost_race(turn=stay_property)
 def reinstate_checkout(reservation: str, reason: str, pin: str | None = None):
 	"""Undo a checkout made by mistake, the same business day: before the
 	night audit runs. Each bill closed at checkout has its invoice
@@ -7356,6 +7436,7 @@ def _is_room_supervisor() -> bool:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Room", "update_rooms")
+@retry_lost_race(turn=property_of("Room", "room"))
 def set_housekeeping_status(room: str, status: str, expected: str | None = None):
 	"""Change a room's housekeeping status - role, property and DocPerm
 	checked (#99): an attendant can mark Clean / Dirty, only a supervisor
@@ -7365,7 +7446,7 @@ def set_housekeeping_status(room: str, status: str, expected: str | None = None)
 	queued offline, #228): refused if the room's status moved on since."""
 	allowed = {"Clean", "Dirty", "Inspected", "Ready", "Out of Order"}
 	if status not in allowed:
-		frappe.throw(f"Invalid status. Use one of {sorted(allowed)}")
+		frappe.throw(_("Invalid status. Use one of {0}").format(sorted(allowed)))
 	r = frappe.db.get_value("Room", room, ["property", "housekeeping_status", "room_number"],
 	                        as_dict=True)
 	if not r:
@@ -7693,6 +7774,7 @@ def tape_chart(property: str, start_date: str | None = None, days: int = 14):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race
 def send_precheckin_link(reservation: str, channel: str = "WhatsApp"):
 	"""Send the guest their self check-in link (mints a token if needed). Sends
 	over a connected channel when there is one; otherwise returns the link for
@@ -7705,7 +7787,9 @@ def send_precheckin_link(reservation: str, channel: str = "WhatsApp"):
 	if not res:
 		frappe.throw(_("Reservation not found."))
 	if not res.precheckin_token:
-		res.precheckin_token = frappe.generate_hash(length=32)
+		# the same one if the request is made again: the guest may already have it
+		res.precheckin_token = frappe.flags.setdefault(
+			f"kamra_precheckin_{reservation}", frappe.generate_hash(length=32))
 		frappe.db.set_value("Reservation", reservation, "precheckin_token",
 		                    res.precheckin_token)
 
@@ -7721,6 +7805,8 @@ def send_precheckin_link(reservation: str, channel: str = "WhatsApp"):
 			                    f"Hi {res.guest_name}, check in early and skip the "
 			                    f"front-desk queue for your stay: {link}")
 			sent = bool(out and out.get("sent"))
+		except LOST:
+			raise  # it may have gone out: never told as not sent
 		except Exception:
 			sent = False  # no live channel; fall back to returning the link
 
@@ -7738,6 +7824,7 @@ def send_precheckin_link(reservation: str, channel: str = "WhatsApp"):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def set_stay_times(reservation: str, eta: str | None = None,
                    etd: str | None = None):
 	"""Set the planned arrival (ETA) and departure (ETD) times for any stay.
@@ -7766,6 +7853,7 @@ def set_stay_times(reservation: str, eta: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def set_day_use_times(reservation: str, from_time: str, to_time: str):
 	"""Set planned check-in/out times for a day-use booking (drives the hourly
 	tape view)."""
@@ -8053,7 +8141,7 @@ def venue_calendar(property: str, start_date: str | None = None, days: int = 14)
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
-@retry_lost_race
+@retry_lost_race(turn=stay_property)
 def move_reservation(reservation: str, new_room: str,
                      reason: str | None = None, confirm_price: int = 0,
                      rate_mode: str = "destination",
@@ -8367,6 +8455,7 @@ def stay_prices_preview(reservation: str, night_prices=None) -> dict:
 
 @frappe.whitelist()
 @require_perm("Reservation", "plan_stays")
+@retry_lost_race(turn=stay_property)
 def set_stay_prices(reservation: str, night_prices=None, expected_total=None) -> dict:
 	"""Change the price of some nights of a confirmed or in-house booking
 	([{date, price}], tax included when the property's rates include tax, as
@@ -8686,6 +8775,7 @@ def stay_total_preview(reservation: str, total=None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "plan_stays")
+@retry_lost_race(turn=stay_property)
 def set_stay_total(reservation: str, total=None, seen_total=None, reason: str | None = None) -> dict:
 	"""Set what the guest pays for a booking that has not checked in (`total`,
 	tax included), whoever priced it: the desk, the booking page or a platform
@@ -9102,7 +9192,7 @@ def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
-@retry_lost_race
+@retry_lost_race(turn=stay_property)
 def amend_stay(reservation: str, check_in_date: str, check_out_date: str,
                confirm_price: int = 0):
 	"""Extend / shorten a stay; the overlap guard validates the new window.
@@ -9171,6 +9261,7 @@ def _amend_dates(doc, check_in_date: str, check_out_date: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def set_levy_exempt(reservation: str, exempt: int, reason: str = "", dry_run: int = 0):
 	"""Mark an existing stay exempt from the room levy (city tax), or lift it,
 	after booking. The stay is re-quoted without / with the levy, and the levy
@@ -9216,6 +9307,7 @@ def set_levy_exempt(reservation: str, exempt: int, reason: str = "", dry_run: in
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "correct_charges")
+@retry_lost_race(turn=stay_property)
 def correct_charged_nights(reservation: str, reason: str | None = None,
                            pin: str | None = None,
                            supervisor: str | None = None, dry_run: int = 0):
@@ -9275,6 +9367,7 @@ def correct_charged_nights(reservation: str, reason: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def set_late_arrival(reservation: str, late_arrival: int = 1,
                      eta: str | None = None):
 	"""Flag (or unflag) a confirmed arrival as arriving late, optionally with
@@ -10405,6 +10498,7 @@ def waitlist(property: str):
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def promote_waitlist(reservation: str):
 	"""Promote a waitlisted stay to Confirmed when a room is free for its
 	dates. Assigns the first free room; the overlap guard validates it."""
@@ -10456,7 +10550,7 @@ def waitlist_ready(property: str):
 
 @frappe.whitelist()
 @require_perm("Group Booking", "book_group")
-@retry_lost_race(refusal=NOTHING_BOOKED)
+@retry_lost_race(turn=asked_property, refusal=NOTHING_BOOKED)
 def create_group_booking(property: str, group_name: str, check_in_date: str,
                          check_out_date: str, rooms: str | list,
                          guest_name: str, phone: str | None = None,
@@ -10582,8 +10676,8 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 			created.append(res["reservation"])
 			if main is None and i >= int(master_index or 0):
 				main = res["reservation"]
-		except frappe.QueryDeadlockError:
-			raise  # the whole transaction is gone, the group and the rooms before this one included
+		except LOST:
+			raise  # the group and the rooms before this one go with it
 		except Exception as e:
 			skipped.append({"room_type": spec["room_type"], "reason": str(e)})
 
@@ -10660,7 +10754,7 @@ def rooming_list_template(property: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
-@retry_lost_race(refusal=NOTHING_BOOKED)
+@retry_lost_race(turn=asked_property, refusal=NOTHING_BOOKED)
 def create_group_with_rooming_list(property: str, group_name: str,
                                    check_in_date: str, check_out_date: str,
                                    blocks, guests=None,
@@ -10809,8 +10903,8 @@ def create_group_with_rooming_list(property: str, group_name: str,
 				children=cint(gst.get("children")),
 				booking_type="Corporate" if company else "Group",
 				company=company, group_booking=group.name, source="Manual")
-		except frappe.QueryDeadlockError:
-			raise  # the whole transaction is gone, the group and the rooms before this one included
+		except LOST:
+			raise  # the group and the rooms before this one go with it
 		except Exception as e:
 			frappe.db.rollback(save_point=sp)
 			frappe.clear_messages()
@@ -11037,6 +11131,7 @@ def room_blocks(property: str, active_only: int = 1):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Room Block", "manage_blocks")
+@retry_lost_race(turn=asked_property)
 def create_room_block(property: str, room: str, from_date: str,
                       to_date: str, reason: str = "House Use",
                       note: str | None = None):
@@ -11061,6 +11156,7 @@ def create_room_block(property: str, room: str, from_date: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Room Block", "manage_blocks", scope={"name": "Room Block"})
+@retry_lost_race(turn=property_of("Room Block", "name"))
 def release_room_block(name: str):
 	"""Free a held room before its end date (the room returns to sale)."""
 	doc = frappe.get_doc("Room Block", name)
@@ -11121,7 +11217,7 @@ def set_cashier_pin(pin: str, current_pin: str | None = None):
 def reset_cashier_pin(user: str):
 	"""Admin reset: wipe the user's PIN and force re-enrollment."""
 	if not user:
-		frappe.throw("user is required.")
+		frappe.throw(_("user is required."))
 	if frappe.db.exists("Cashier PIN", user):
 		frappe.delete_doc("Cashier PIN", user, ignore_permissions=True,
 		                  force=True)
@@ -11530,7 +11626,7 @@ def _each_room(rows: list, fn) -> dict:
 		frappe.db.savepoint(sp)
 		try:
 			results.append({"reservation": r.name, **(fn(r) or {})})
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the rooms before this one included
 		except Exception as e:
 			frappe.db.rollback(save_point=sp)
@@ -11573,6 +11669,7 @@ def bulk_stays(action: str, reservations, reason: str = "Guest request"):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def set_rooming_names(group_booking: str, names):
 	"""Name the rooms of a group from the rooming list.
 	`names` = [{"reservation": ..., "guest_name": ..., "phone": ...}, ...].
@@ -11628,7 +11725,7 @@ def _assign_free_room(reservation: str) -> str | None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
-@retry_lost_race
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def group_assign_rooms(group_booking: str, reservations=None):
 	"""Give every confirmed room of the group that has no room number a
 	free room of its type (the picked ones, or all)."""
@@ -11647,7 +11744,7 @@ def group_assign_rooms(group_booking: str, reservations=None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
-@retry_lost_race
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def group_cancel(group_booking: str, reservations=None,
                  reason: str = "Guest request", waive_fee: int = 0):
 	"""Cancel the group's confirmed rooms (the picked ones, or all), each
@@ -11673,7 +11770,7 @@ def group_cancel(group_booking: str, reservations=None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
-@retry_lost_race
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def group_amend_dates(group_booking: str, check_in_date: str,
                       check_out_date: str, reservations=None,
                       confirm_price: int = 0):
@@ -11763,7 +11860,7 @@ def group_amend_dates(group_booking: str, check_in_date: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
-@retry_lost_race
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def group_check_in(group_booking: str, reservations=None):
 	"""Check in a group's arrivals in one go. Rooms still unassigned get
 	the same suggestion the tape chart makes; then each stay goes through
@@ -11803,7 +11900,7 @@ def group_check_in(group_booking: str, reservations=None):
 		frappe.db.savepoint(sp)
 		try:
 			out = check_in(a.name)
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the rooms before this one included
 		except Exception as e:
 			frappe.db.rollback(save_point=sp)
@@ -11836,6 +11933,7 @@ def group_check_in(group_booking: str, reservations=None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "manage_group")
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"))
 def save_group_blocks(group_booking: str, blocks, cutoff_date: str | None = None,
                       status: str | None = None, attrition_pct: float | None = None,
                       deposit_due: float | None = None):
@@ -11894,6 +11992,7 @@ def save_group_blocks(group_booking: str, blocks, cutoff_date: str | None = None
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Group Booking", "book_group")
+@retry_lost_race(turn=property_of("Group Booking", "group_booking"), refusal=NOTHING_BOOKED)
 def pickup_group_room(group_booking: str, room_type: str, guest_name: str,
                       phone: str | None = None, adults: int = 2,
                       children: int = 0, idempotency_key: str | None = None):
@@ -11922,6 +12021,7 @@ def pickup_group_room(group_booking: str, room_type: str, guest_name: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Venue Booking", "manage_functions")
+@retry_lost_race(turn=asked_property)
 def create_group_block(property: str, group_name: str, check_in_date: str,
                        check_out_date: str, blocks,
                        company: str | None = None,

@@ -20,12 +20,12 @@ class ChannelProviderConnection(Document):
 			)
 			if existing:
 				frappe.throw(
-					f"Another active {self.channel} connection already exists "
-					f"for {self.property}: {existing[0]}. Deactivate it first."
+					frappe._("Another active {0} connection already exists for {1}: {2}. "
+						"Deactivate it first.").format(self.channel, self.property, existing[0])
 				)
 			if (self.channel == "WhatsApp" and self.provider == "Meta Business"
 					and not self.get("app_secret")):
 				frappe.msgprint(
-					"Set the Meta App Secret: inbound WhatsApp messages are "
-					"rejected until it is configured.",
+					frappe._("Set the Meta App Secret: inbound WhatsApp messages are "
+					"rejected until it is configured."),
 					indicator="orange", alert=True)

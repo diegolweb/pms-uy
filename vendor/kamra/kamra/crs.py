@@ -436,6 +436,8 @@ def get_itinerary(itinerary: str):
 	status, price, advance paid and deposit still due, plus the combined
 	total (live legs) - what the combined confirmation prints."""
 	from kamra.api import _deposit_state
+	from kamra.guest_contact import _language
+	from kamra.localization import invoice_language
 	from kamra.reservation_state import LIVE_STATUSES
 
 	itn = _itinerary(itinerary)
@@ -458,7 +460,11 @@ def get_itinerary(itinerary: str):
 	live = [leg for leg in legs if leg["status"] in LIVE_STATUSES]
 	guest = frappe.db.get_value("Guest", itn.guest,
 	                            ["full_name", "phone", "email"], as_dict=True)
+	first = (live or legs or [None])[0]
 	return {
+		# the guest's, to print the confirmation in: the first stay's, else its hotel's
+		"language": _language(frappe.get_doc("Reservation", first["reservation"]), invoice_language(
+			frappe.get_cached_doc("Property", first["property"]))) if first else None,
 		"name": itn.name, "guest": itn.guest,
 		"guest_name": guest.full_name if guest else itn.guest_name,
 		"phone": guest.phone if guest else None,

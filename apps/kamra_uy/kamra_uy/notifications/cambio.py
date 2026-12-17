@@ -37,7 +37,7 @@ from html import escape
 
 import frappe
 from frappe.utils import flt
-from kamra.lost_race import ATTEMPTS
+from kamra.lost_race import ATTEMPTS, LOST, no_way_back, several_goes, start, went_out
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import confirmation, formato, texts
@@ -80,28 +80,31 @@ def on_change_applied(body: dict) -> None:
 
 def _guarded(fn, body: dict, title: str) -> bool:
 	"""`_once`; si la base deshizo la transacción entera (dos peticiones a la vez), otra vez, hasta ATTEMPTS: el cambio
-	ya está guardado y de este envío no quedó nada. Un WhatsApp que ya salió no sale dos veces: la vuelta siguiente, solo
-	el correo. Lo demás que la petición dejó para después de su commit sigue esperando su turno (HR-514)."""
-	body, before = dict(body or {}), frappe.flags.kamra_no_way_back
+	ya está guardado y de este envío no quedó nada. Un WhatsApp que ya salió no sale dos veces: la vuelta siguiente lo da
+	por enviado y lo anota en la conversación (kamra.lost_race.once; HR-522). Quien esperó demasiado por otra petición
+	tiene una vuelta más. Lo demás que la petición dejó para después de su commit sigue esperando su turno (HR-514)."""
+	body, waited = dict(body or {}), False
 	waiting = len(frappe.db.after_commit)
-	frappe.flags.kamra_no_way_back = False  # lo enciende lo que sale a la calle (kamra.whatsapp)
-	try:
-		for attempt in range(1, ATTEMPTS + 1):
-			try:
-				return _once(fn, body, title)
-			except frappe.QueryDeadlockError as e:
-				rest = frappe.db.after_commit.cut(0)[:waiting]
-				frappe.db.rollback()
-				for later in rest:
-					frappe.db.after_commit.add(later)
-				if frappe.flags.kamra_no_way_back:
-					body["whatsapp"] = False
-				if attempt == ATTEMPTS:
-					_log_failure(title, e, body)
-					return False
-				time.sleep(0.05 * attempt)
-	finally:
-		frappe.flags.kamra_no_way_back = frappe.flags.kamra_no_way_back or before
+	with several_goes() as goes:
+		try:
+			for attempt in range(1, ATTEMPTS + 1):
+				start(goes)
+				try:
+					return _once(fn, body, title)
+				except LOST as e:
+					rest = frappe.db.after_commit.cut(0)[:waiting]
+					frappe.db.rollback()
+					for later in rest:
+						frappe.db.after_commit.add(later)
+					too_long = isinstance(e, frappe.QueryTimeoutError)
+					if attempt == ATTEMPTS or (too_long and waited):
+						_log_failure(title, e, body)
+						return False
+					waited = waited or too_long
+					time.sleep(0.05 * attempt)
+		finally:
+			if went_out(goes):
+				no_way_back()  # la petición que lo pidió tampoco se repite
 
 
 def _once(fn, body: dict, title: str) -> bool:

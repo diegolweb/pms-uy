@@ -354,6 +354,9 @@ The stays on this trip are in different currencies. Take the advance on each sta
 Enter the advance amount.,Ingrese el importe del pago.
 Each stay in an itinerary is at least one night.,Cada estadía de un itinerario dura al menos una noche.
 The booking system was busy. Nothing was booked; please try again.,El sistema de reservas estaba ocupado. No se reservó nada; inténtelo de nuevo.
+"The keys were already made, but the system was busy and nothing else was saved.","Las llaves ya se hicieron, pero el sistema estaba ocupado y no se guardó nada más."
+"The message already went out, but the system was busy and nothing else was saved.","El mensaje ya salió, pero el sistema estaba ocupado y no se guardó nada más."
+The system was busy. Nothing was saved; please try again.,El sistema estaba ocupado. No se guardó nada; inténtelo de nuevo.
 This booking already belongs to another trip.,Esta reserva ya pertenece a otro viaje.
 Enter the guest's name.,Ingrese el nombre del huésped.
 These dates conflict with another stay on this trip.,Estas fechas se superponen con otra estadía de este viaje.
@@ -521,7 +524,7 @@ Rate must be positive.,La tarifa debe ser positiva.
 Item name is required.,El nombre del artículo es obligatorio.
 The CSV needs a header row and at least one rate.,El CSV necesita una fila de encabezado y al menos una tarifa.
 Couldn't find the item / service / rate columns.,No se encontraron las columnas de artículo / servicio / tarifa.
-Count at least one item.,Cuenta al menos una prenda.
+Count at least one item.,Cuente al menos una prenda.
 This laundry order is closed.,Este pedido de lavandería está cerrado.
 Nothing was collected on this order.,No se retiró nada de este pedido.
 A cancellation reason is required.,El motivo de cancelación es obligatorio.
@@ -1149,9 +1152,9 @@ Monthly bill,Factura mensual
 No such account.,No existe esa cuenta.
 Paid this month,Pagado este mes
 Payments this month,Pagos de este mes
-"Pick a month, like 2026-10.","Elige un mes, por ejemplo 2026-10."
+"Pick a month, like 2026-10.","Elija un mes, por ejemplo 2026-10."
 Taxable value,Base imponible
-"Your bill for {0} is attached: {1} billed, {2} due.","Adjuntamos tu factura de {0}: {1} facturado, {2} pendiente."
+"Your bill for {0} is attached: {1} billed, {2} due.","Adjuntamos su factura de {0}: {1} facturado, {2} pendiente."
 Reason,Motivo
 Cashier,Cajero
 KOT,Comanda (KOT)
@@ -1297,6 +1300,7 @@ Confirm or reject it from the company account.,Confírmelo o rechácelo desde la
 What was proposed can't change. Reject it and record it again.,Lo propuesto no puede cambiar. Rechácelo y vuelva a registrarlo.
 Only a No Show's credit is settled here (this one is {0}).,Aquí solo se liquida el saldo a favor de un no presentado (esta reserva está {0}).
 This no-show has no credit on its folio.,Este no presentado no tiene saldo a favor en su folio.
+What is over was charged to the platform's virtual card: it goes back to that card.,Lo que sobra se cobró a la tarjeta virtual de la plataforma: se devuelve a esa tarjeta.
 Choose Refund or Keep as forfeited deposit.,Elija Reembolso o Retener sin devolver.
 Room type {0} does not belong to this property.,El tipo de habitación {0} no pertenece a esta propiedad.
 Enter the first and last room number as whole numbers.,Ingrese el primer y el último número de habitación como números enteros.
@@ -1557,7 +1561,7 @@ New message from {0}: {1},Mensaje nuevo de {0}: {1}
 Guest from {0},Huésped de {0}
 Nothing to send.,No hay nada que enviar.
 {0} did not accept the message: {1},{0} no aceptó el mensaje: {1}
-Channex is busy; try again in a minute.,Channex está ocupado; prueba de nuevo en un minuto.
+Channex is busy; try again in a minute.,Channex está ocupado; pruebe de nuevo en un minuto.
 Could not read the conversation from Channex: {0},No se pudo leer la conversación desde Channex: {0}
 This property has no active Channex connection.,Esta propiedad no tiene una conexión activa con Channex.
 Conversation not found.,No se encontró la conversación.
@@ -1590,34 +1594,34 @@ Meta gave no access token for the signup code.,Meta no dio un token de acceso pa
 "Expected one phone number on the WhatsApp Business account, found {0}.",Se esperaba un número de teléfono en la cuenta de WhatsApp Business y hay {0}.
 The connection has no WhatsApp Business Account ID.,La conexión no tiene el ID de la cuenta de WhatsApp Business.
 Connect WhatsApp Business app,Conectar la app WhatsApp Business
-Choose the property: add ?property= and its name to the address.,Elige el alojamiento: añade ?property= y su nombre a la dirección.
-"Connect the number the hotel already uses in the WhatsApp Business app: the desk keeps answering from the phone, and Kamra answers too.",Conecta el número que el hotel ya usa en la app WhatsApp Business: recepción sigue contestando desde el móvil y Kamra también contesta.
-"Keep the phone with the WhatsApp Business app at hand, and accept sharing the chat history when Meta asks.",Ten a mano el móvil con la app WhatsApp Business y acepta compartir el historial de chats cuando Meta lo pida.
+Choose the property: add ?property= and its name to the address.,Elija el alojamiento: añada ?property= y su nombre a la dirección.
+"Connect the number the hotel already uses in the WhatsApp Business app: the desk keeps answering from the phone, and Kamra answers too.",Conecte el número que el hotel ya usa en la app WhatsApp Business: recepción sigue contestando desde el móvil y Kamra también contesta.
+"Keep the phone with the WhatsApp Business app at hand, and accept sharing the chat history when Meta asks.",Tenga a mano el móvil con la app WhatsApp Business y acepte compartir el historial de chats cuando Meta lo pida.
 Connecting the number…,Conectando el número…
 Connected: {0}. Kamra has asked Meta for the chat history.,Conectado: {0}. Kamra ya le pidió a Meta el historial de chats.
 This page only connects a number that is already in the WhatsApp Business app,Esta página solo conecta un número que ya está en la app WhatsApp Business
 Signup cancelled at: {0},Alta cancelada en: {0}
-Meta did not give a code. Try again.,Meta no dio un código. Vuelve a intentarlo.
+Meta did not give a code. Try again.,Meta no dio un código. Vuelva a intentarlo.
 Could not connect: {0},No se pudo conectar: {0}
-Meta does not allow writing to this number: the test number only writes to the numbers on its list. Add it in Meta or use the hotel's real number.,Meta no deja escribir a este número: el número de prueba solo escribe a los números de su lista. Añádelo en Meta o usa el número real del hotel.
+Meta does not allow writing to this number: the test number only writes to the numbers on its list. Add it in Meta or use the hotel's real number.,Meta no deja escribir a este número: el número de prueba solo escribe a los números de su lista. Añádalo en Meta o use el número real del hotel.
 More than 24 hours have passed since the guest last wrote: WhatsApp only allows a template until they write again.,Pasaron más de 24 horas desde el último mensaje del huésped: WhatsApp solo deja mandar una plantilla hasta que vuelva a escribir.
 WhatsApp could not deliver it: the number may not have WhatsApp or may use an old version.,WhatsApp no pudo entregarlo: puede que el número no tenga WhatsApp o use una versión antigua.
-WhatsApp is limiting this number's messages for spam: wait before writing again.,WhatsApp está limitando los mensajes de este número por spam: espera antes de volver a escribir.
+WhatsApp is limiting this number's messages for spam: wait before writing again.,WhatsApp está limitando los mensajes de este número por spam: espere antes de volver a escribir.
 Meta held back this marketing message so as not to overload the user.,Meta retuvo este mensaje de marketing para no saturar al usuario.
-Too many messages to the same number in a short time: wait a moment.,Demasiados mensajes al mismo número en poco tiempo: espera un momento.
-There is a problem with the WhatsApp payment method: check it in Meta.,Hay un problema con el método de pago de WhatsApp: revísalo en Meta.
-The WhatsApp access permission has expired: reconnect WhatsApp in Kamra.,El permiso de acceso a WhatsApp caducó: vuelve a conectar WhatsApp en Kamra.
+Too many messages to the same number in a short time: wait a moment.,Demasiados mensajes al mismo número en poco tiempo: espere un momento.
+There is a problem with the WhatsApp payment method: check it in Meta.,Hay un problema con el método de pago de WhatsApp: revíselo en Meta.
+The WhatsApp access permission has expired: reconnect WhatsApp in Kamra.,El permiso de acceso a WhatsApp caducó: vuelva a conectar WhatsApp en Kamra.
 WhatsApp rejected the request (a value is not valid).,WhatsApp rechazó la petición (un dato no es válido).
 WhatsApp did not accept the message (code {0}).,WhatsApp no aceptó el mensaje (código {0}).
 WhatsApp did not accept the message (HTTP {0}).,WhatsApp no aceptó el mensaje (HTTP {0}).
-Could not reach WhatsApp. Try again in a moment.,No se pudo conectar con WhatsApp. Prueba de nuevo en un momento.
+Could not reach WhatsApp. Try again in a moment.,No se pudo conectar con WhatsApp. Pruebe de nuevo en un momento.
 WhatsApp did not accept the message: {0},WhatsApp no aceptó el mensaje: {0}
-The audio is no longer on WhatsApp: listen to it on the phone.,El audio ya no está en WhatsApp: escúchalo en el móvil.
-The audio is over 16 MB: listen to it on the phone.,El audio pasa de 16 MB: escúchalo en el móvil.
+The audio is no longer on WhatsApp: listen to it on the phone.,El audio ya no está en WhatsApp: escúchelo en el móvil.
+The audio is over 16 MB: listen to it on the phone.,El audio pasa de 16 MB: escúchelo en el móvil.
 Audio not found.,No se encontró el audio.
 the assistant is missing information,a la IA le falta información
 Unknown language: {0},Idioma desconocido: {0}
-Could not reach Channex. Try again in a moment.,No se pudo conectar con Channex. Prueba de nuevo en un momento.
+Could not reach Channex. Try again in a moment.,No se pudo conectar con Channex. Pruebe de nuevo en un momento.
 Via {0},Vía {0}
 "Inquiry, not booked yet","Consulta, aún sin reserva"
 the link went to the booking's email,el enlace salió al email de la reserva
@@ -1628,9 +1632,9 @@ This booking is not paid yet: cancelling it is free.,Esta reserva todavía no es
 Change request not found.,No se encontró la solicitud de cambio.
 That change request is no longer open.,Esa solicitud de cambio ya no está abierta.
 Changes of this kind are off for this conversation.,Este tipo de cambio está apagado para esta conversación.
-This change needs the desk: send it as a draft.,Este cambio necesita a recepción: mándalo como borrador.
+This change needs the desk: send it as a draft.,Este cambio necesita a recepción: mándelo como borrador.
 The conversation is no longer linked to that booking.,La conversación ya no está vinculada a esa reserva.
-The price changed since it was proposed: propose it again.,El precio cambió desde que se propuso: vuelve a proponerlo.
+The price changed since it was proposed: propose it again.,El precio cambió desde que se propuso: vuelva a proponerlo.
 nothing was sent ({0}),no se envió nada ({0})
 Refund {0} by {1}: {2},Devolver {0} por {1}: {2}
 Free cancellation up to {0} days before arrival; after that the hotel's cancellation fee applies. Refunds go back by the same means of payment.,Cancelación sin costo hasta {0} días antes de la llegada; después se aplica el cargo de cancelación del hotel. Las devoluciones vuelven por el mismo medio de pago.
@@ -1646,7 +1650,7 @@ A change the guest confirmed could not be applied on {0}: {1},No se pudo aplicar
 "New dates up to {0} days before arrival, if there are rooms. The nights you keep keep their price and new nights are at today's price. If the total goes up you pay the difference before the change; if it goes down, the hotel refunds the difference.","Cambio de fechas hasta {0} días antes de la llegada, si hay lugar. Las noches que mantienes conservan su precio y las nuevas van al precio de hoy. Si el total sube, pagas la diferencia antes del cambio; si baja, el hotel te devuelve la diferencia."
 The guest says they did not ask for a change on {0},El huésped dice que no pidió un cambio en {0}
 paid when the change was no longer waiting for it,pagado cuando el cambio ya no lo esperaba
-No payment on this booking's folio covers the refund: refund it from the folio.,Ningún pago del folio de esta reserva cubre la devolución: devuélvela desde el folio.
+No payment on this booking's folio covers the refund: refund it from the folio.,Ningún pago del folio de esta reserva cubre la devolución: devuélvala desde el folio.
 a paid change of dates was undone,se deshizo un cambio de fechas pagado
 The old dates are no longer free.,Las fechas anteriores ya no están libres.
 Unknown change: {0},Cambio desconocido: {0}
@@ -1658,9 +1662,9 @@ A note has 1 to {0} characters.,Una nota tiene de 1 a {0} caracteres.
 Dates must be YYYY-MM-DD.,Las fechas tienen que ser AAAA-MM-DD.
 Cancellation with a fee to decide on {0},Cancelación con cargo para decidir en {0}
 A change with a refund was undone on {0}: the guest owes {1} again,Se deshizo un cambio con devolución en {0}: el huésped vuelve a deber {1}
-The booking changed since the guest confirmed ({0}): nothing was charged or cancelled. Handle it from the booking.,La reserva cambió desde que el huésped confirmó ({0}): no se cobró ni se canceló nada. Atiéndelo desde la reserva.
-The change this draft carries expired after {0} hours: send the draft without it or ask the assistant again.,El cambio de este borrador caducó a las {0} horas: envía el borrador sin él o pídeselo otra vez al asistente.
-Complete this draft before sending it: the assistant was missing information.,Completa este borrador antes de enviarlo: a la IA le faltaba información.
+The booking changed since the guest confirmed ({0}): nothing was charged or cancelled. Handle it from the booking.,La reserva cambió desde que el huésped confirmó ({0}): no se cobró ni se canceló nada. Atiéndalo desde la reserva.
+The change this draft carries expired after {0} hours: send the draft without it or ask the assistant again.,El cambio de este borrador caducó a las {0} horas: envíe el borrador sin él o pídaselo otra vez al asistente.
+Complete this draft before sending it: the assistant was missing information.,Complete este borrador antes de enviarlo: a la IA le faltaba información.
 A price cannot be below zero.,El precio no puede ser menor que cero.
 {0} has no buying unit.,{0} no tiene unidad de compra.
 A buying unit must hold more than zero {0}.,Una unidad de compra debe contener más de cero {0}.
@@ -1924,7 +1928,7 @@ The link of {0} was already paid: give the payment back once it shows on the boo
 "Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.","Ya está pagado en {0}: {1}{2:,.2f}. Queda apuntado en la cuenta al hacer el check-out."
 "{0} more than this stay costs was paid in {1}. It is not given back automatically.","En {1} sobran {0}: se pagó más de lo que cuesta la estadía. No se devuelven de forma automática."
 "This includes {0} still in credit on the bill of {1}: give it back only once.","Incluye {0} que figuran a favor en la cuenta de {1}: devuélvalos una sola vez."
-"The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","El huésped le pagó a {0}. Cobra {1}{2:,.2f} a la tarjeta virtual, no al huésped."
+"The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","El huésped le pagó a {0}. Cobre {1}{2:,.2f} a la tarjeta virtual, no al huésped."
 "What was charged to the virtual card of {0} goes back to that card, not to the guest.","Lo que se cobró en la tarjeta virtual de {0} se devuelve a esa tarjeta, no al huésped."
 {0} changed this booking: the total set by hand ({1}) is no longer valid; it is now {2}.,{0} modificó esta reserva: el total puesto a mano ({1}) ya no vale; ahora es {2}.
 {0} cancelled this booking and the guest is in house: the stay goes on. Talk to the guest and settle it with the platform.,{0} canceló esta reserva y el huésped está alojado: la estadía sigue. Hable con el huésped y resuélvalo con la plataforma.
@@ -1957,21 +1961,21 @@ To give back: {0}.,Hay que devolver: {0}.
 {0} changed booking {1} and the change could not be entered: check the booking against the platform and correct it by hand.,{0} modificó la reserva {1} y el cambio no pudo entrar: compárela con la plataforma y corríjala a mano.
 The link of {0} was already paid: nothing was changed. Wait for the payment to show on the booking and look at it again.,El enlace de {0} ya se pagó: no se cambió nada. Espere a que el pago aparezca en la reserva y vuelva a mirarla.
 The link of {0} was already paid with the amount before this change.,El enlace de {0} ya se pagó con el importe de antes de este cambio.
-The payment link of {0} could not be annulled: annul it on the booking.,El enlace de pago de {0} no se pudo anular: anúlalo en la reserva.
-The booking changed and {0} is left to pay: send a new link.,La reserva cambió y quedan por pagar {0}: manda otro enlace.
+The payment link of {0} could not be annulled: annul it on the booking.,El enlace de pago de {0} no se pudo anular: anúlelo en la reserva.
+The booking changed and {0} is left to pay: send a new link.,La reserva cambió y quedan por pagar {0}: mande otro enlace.
 Released: the guest went back and made another booking instead of paying this one.,Liberada: el huésped volvió atrás e hizo otra reserva en lugar de pagar esta.
 "The guest's payment is being processed: the room is kept until it is settled, at most until {0}.","El pago del huésped está en proceso: la habitación se guarda hasta que se resuelva, como mucho hasta el {0}."
 Released: the guest's payment was not approved in time. Its payment link was annulled.,Reserva cancelada: el pago del huésped no se aprobó a tiempo. Su enlace de pago quedó anulado.
 Only {0} is left to pay on this booking.,En esta reserva solo quedan por pagar {0}.
 A payment for this booking is already being processed.,Ya hay un pago de esta reserva en proceso.
-"The guest already paid online, but the payment has not reached the booking. The room is kept: do not charge the guest again and tell the manager.","El huésped ya pagó en línea, pero el pago no llegó a la reserva. La habitación se guarda: no le cobres otra vez y avisa a administración."
-"The arrival date has passed and the booking is still unpaid, with no payment link: it is holding the room. Confirm it or cancel it: it is not cancelled on its own.","La fecha de llegada ya pasó y la reserva sigue sin pagar y sin enlace de pago: ocupa la habitación. Confírmala o cancélala: sola no se cancela."
-"The guest has no payment link to pay with. Send it, or confirm or cancel the booking: it is not cancelled on its own.","El huésped no tiene un enlace para pagar. Mándaselo, o confirma o cancela la reserva: sola no se cancela."
-"The payment link sent to this {0} guest expired unpaid. The booking stays as it is: send another link, or sort it out on the platform.","El enlace de pago de este huésped de {0} venció sin pagar. La reserva sigue igual: manda otro enlace o resuélvelo en la plataforma."
+"The guest already paid online, but the payment has not reached the booking. The room is kept: do not charge the guest again and tell the manager.","El huésped ya pagó en línea, pero el pago no llegó a la reserva. La habitación se guarda: no le cobre otra vez y avise a administración."
+"The arrival date has passed and the booking is still unpaid, with no payment link: it is holding the room. Confirm it or cancel it: it is not cancelled on its own.",La fecha de llegada ya pasó y la reserva sigue sin pagar y sin enlace de pago: ocupa la habitación. Confírmela o cancélela: sola no se cancela.
+"The guest has no payment link to pay with. Send it, or confirm or cancel the booking: it is not cancelled on its own.","El huésped no tiene un enlace para pagar. Mándeselo, o confirme o cancele la reserva: sola no se cancela."
+"The payment link sent to this {0} guest expired unpaid. The booking stays as it is: send another link, or sort it out on the platform.",El enlace de pago de este huésped de {0} venció sin pagar. La reserva sigue igual: mande otro enlace o resuélvalo en la plataforma.
 "The link is valid for {0} hours.","El enlace vale {0} horas."
-"This payment link has expired: create a new one.","Este enlace de pago venció: crea uno nuevo."
+This payment link has expired: create a new one.,Este enlace de pago venció: cree uno nuevo.
 "New booking - {0}, {1}","Reserva nueva - {0}, {1}"
-"NO ROOM - {0} sold a booking to {1}, {2}, and there is no room left: find one, or settle it with the platform.","SIN HABITACIÓN - {0} vendió una reserva a {1}, {2}, y no queda lugar: búscale habitación o arréglalo con la plataforma."
+"NO ROOM - {0} sold a booking to {1}, {2}, and there is no room left: find one, or settle it with the platform.","SIN HABITACIÓN - {0} vendió una reserva a {1}, {2}, y no queda lugar: búsquele habitación o arréglelo con la plataforma."
 "To review - {0} sold a booking to {1}, {2}: it is in Booking requests.","Para revisar - {0} vendió una reserva a {1}, {2}: está en Solicitudes de reserva."
 {0} changed the booking of {1}: {2},{0} cambió la reserva de {1}: {2}
 "dates {0} (before, {1})","fechas {0} (antes, {1})"
@@ -2095,7 +2099,7 @@ a platform,una plataforma
 This booking is part of a group: it cannot be deleted.,Esta reserva es de un grupo: no se puede eliminar.
 This booking has payments or charges: it cannot be deleted.,Esta reserva tiene pagos o cargos: no se puede eliminar.
 This booking has an invoice or a receipt: it cannot be deleted.,Esta reserva tiene una factura o un recibo: no se puede eliminar.
-This booking has a live payment link: void it before deleting the booking.,Esta reserva tiene un enlace de pago activo: anúlalo antes de eliminarla.
+This booking has a live payment link: void it before deleting the booking.,Esta reserva tiene un enlace de pago activo: anúlelo antes de eliminarla.
 This booking has {0} linked to it: it cannot be deleted.,Esta reserva tiene {0} asociado: no se puede eliminar.
 Cancelled Invoice,Factura anulada
 Cashier Transaction,Movimiento del cajero
@@ -2105,7 +2109,7 @@ Exchange Transaction,Cambio de moneda
 External POS Charge,Cargo de punto de venta externo
 Folio Reprint,Reimpresión del folio
 Proforma Folio,Folio proforma
-Mercado Pago still has a payment of this booking open: wait until it settles.,Mercado Pago todavía tiene un pago de esta reserva sin cerrar: espera a que se cierre.
+Mercado Pago still has a payment of this booking open: wait until it settles.,Mercado Pago todavía tiene un pago de esta reserva sin cerrar: espere a que se cierre.
 Could not check this booking's payment link with Mercado Pago. Try again in a moment.,No se pudo comprobar con Mercado Pago el enlace de pago de esta reserva. Vuelva a intentarlo en un momento.
 {0} {1} not found,No se encontró {0} {1}
 Cancelled,Cancelada,reservation status
@@ -2183,3 +2187,127 @@ There is nothing left to charge to the virtual card.,No queda nada por cobrar a 
 This booking no longer exists.,Esta reserva ya no existe.
 The link of {0} was already paid: give {1} back once the payment shows on the booking.,El enlace de {0} ya se pagó: devuelva {1} cuando el pago aparezca en la reserva.
 The link of {0} was already paid: wait for the payment to show on the booking.,El enlace de {0} ya se pagó: espere a que el pago aparezca en la reserva.
+Unknown currency {0}.,Moneda desconocida: {0}.
+Unknown inventory_topology '{0}',inventory_topology desconocido: «{0}».
+Unknown room type code {0},Código de tipo de habitación desconocido: {0}.
+"Status must be In Progress, Done or Verified.","El estado debe ser En curso, Hecha o Verificada."
+Status must be one of {0},El estado debe ser uno de estos: {0}.
+Opening balances are posted by the go-live import only (Go-live import screen).,Los saldos iniciales solo se registran con la importación inicial (pantalla «Importación inicial»).
+Rate adjustments are posted by Kamra when a stay's rate changes. Post an allowance to give money back.,"Los ajustes de tarifa los registra Kamra cuando cambia la tarifa de una estadía. Para devolver dinero, registre una bonificación."
+"kind must be Payment, Advance or Security Deposit.","kind debe ser Payment, Advance o Security Deposit."
+Give at least one payment.,Indique al menos un pago.
+kind must be 'id' or 'photo'.,kind debe ser «id» o «photo».
+kind must be 'id' or 'address'.,kind debe ser «id» o «address».
+Invalid status. Use one of {0},Estado no válido. Use uno de estos: {0}.
+user is required.,Falta indicar el usuario.
+"No API key — paste one, or save Settings first.",Falta la clave de API: pegue una o guarde antes la configuración.
+"That looks like an Anthropic / Claude API key. This chat uses OpenAI-compatible Chat Completions only. Use Connect Claude (MCP) on Kamra Agent, or put Claude behind OpenRouter.",Esa parece una clave de API de Anthropic / Claude. Este chat solo funciona con servicios compatibles con OpenAI (Chat Completions). Use «Conectar Claude» (MCP) en Agente Kamra o use Claude a través de OpenRouter.
+Your role doesn't include this action.,Su rol no permite esta acción.
+The AI assistant is not enabled for this property - an admin can switch it on under Settings.,El asistente de IA no está activado en esta propiedad: un administrador puede activarlo en Configuración.
+The AI assistant is not enabled for this property.,El asistente de IA no está activado en esta propiedad.
+That conversation isn't yours.,Esa conversación no es suya.
+You don't have access to this guest.,No tiene acceso a este huésped.
+"this money action needs your cashier PIN. Unlock with your PIN on the Kamra screen, then ask again.",esta acción con dinero necesita su PIN de cajero. Desbloquéela con su PIN en la pantalla de Kamra y vuelva a pedirla.
+pick the supervisor who approves this.,elija el supervisor que lo aprueba.
+{0} has no access to {1}.,{0} no tiene acceso a {1}.
+{0} has no cashier PIN yet. They set one the first time a money action asks for it.,{0} todavía no tiene PIN de cajero. Lo crea la primera vez que una acción con dinero se lo pida.
+the supervisor enters their PIN.,el supervisor debe ingresar su PIN.
+"set your cashier PIN first (ask for it on this screen), then retry.",primero cree su PIN de cajero (pídalo en esta pantalla) y vuelva a intentarlo.
+your PIN was reset by an admin - enroll a new PIN first.,un administrador restableció su PIN: cree antes uno nuevo.
+too many wrong attempts - try again later.,demasiados intentos fallidos: vuelva a intentarlo más tarde.
+too many wrong attempts - locked for {0} minutes.,demasiados intentos fallidos: bloqueado durante {0} minutos.
+this action needs your cashier PIN.,esta acción necesita su PIN de cajero.
+this reason needs approval.,este motivo necesita aprobación.
+Wrong cashier PIN.,El PIN de cajero no es correcto.
+Needs a System / site administrator (IT).,Esto lo tiene que hacer un administrador del sistema (informática).
+Listing not found.,No se encontró el alojamiento.
+Pick a range of {0} days or less.,Elija un período de {0} días o menos.
+open your till under Finance → Cashier first.,abra primero su caja en Finanzas → Cajero.
+That terminal is switched off.,Esa terminal está desactivada.
+{0} is already open under {1}. Ask them (or a manager) to close it first.,{0} ya está abierta a nombre de {1}. Pídale a esa persona (o a un gerente) que la cierre primero.
+This session is already closed.,Esta sesión de caja ya está cerrada.
+Only the owning cashier (or Finance / the night auditor) can close this till.,"Esta caja solo la puede cerrar su cajero, Finanzas o el auditor nocturno."
+That cash office is not available at this property.,Esa caja central no está disponible en esta propiedad.
+{0} is not a cash office.,{0} no es una caja central.
+That is not a cash office.,Esa no es una caja central.
+Payee and reason are required.,El beneficiario y el motivo son obligatorios.
+Imprest cannot be negative.,El fondo fijo no puede ser negativo.
+Give the till a name.,Póngale un nombre a la caja.
+Unknown kind of till.,Tipo de caja desconocido.
+That printer is set to print KOTs only. Turn on 'Prints Bills' on it first.,Esa impresora solo imprime comandas. Active antes en ella la impresión de cuentas.
+There's already a till called {0}.,Ya hay una caja llamada {0}.
+That till is not at this property.,Esa caja no es de esta propiedad.
+Close the open session on this till before switching it off.,Cierre la sesión abierta de esta caja antes de desactivarla.
+That is more than the safe holds.,Es más de lo que hay en la caja fuerte.
+This transfer is not waiting to be received.,Esta entrega de efectivo no está pendiente de recibir.
+Someone other than the person who dropped the cash must receive it.,El efectivo lo tiene que recibir una persona distinta de la que lo entregó.
+This till has nothing waiting for review.,Esta caja no tiene nada pendiente de revisar.
+Someone other than the cashier has to approve the variance.,La diferencia de caja la tiene que aprobar una persona distinta del cajero.
+No room mappings yet - map your room types to the provider's room/rate ids first.,Todavía no hay asociaciones de habitaciones: primero asocie sus tipos de habitación a los ids de habitación y de tarifa del proveedor.
+{0} rejected the push: {1},{0} rechazó el envío: {1}
+{0} does not support mapping import.,{0} no permite importar la correspondencia de habitaciones.
+names must be a list of reservation names.,names debe ser una lista de números de reserva.
+At most {0} reservations at a time.,"Como máximo, {0} reservas a la vez."
+No channel-manager provider registered for {0}.,No hay ningún gestor de canales registrado para {0}.
+Pick at most a year.,Elija un año como máximo.
+period must be YYYY-MM,"El período debe ser un mes, como 2026-10."
+inputs must be JSON,inputs debe ser JSON.
+Changing the API endpoint needs the configure permission.,Para cambiar la dirección de la API hace falta el permiso de configurar.
+Set the {0}: inbound bookings from {1} are rejected until it is configured.,Configure {0}: hasta entonces se rechazan las reservas que llegan de {1}.
+API username and API key,el usuario y la clave de la API
+webhook secret,el secreto del webhook
+Another active {0} connection already exists for {1}: {2}. Deactivate it first.,Ya hay otra conexión de {0} activa para {1}: {2}. Desactívela primero.
+Set the Meta App Secret: inbound WhatsApp messages are rejected until it is configured.,Configure el «App Secret» de Meta: hasta entonces se rechazan los mensajes de WhatsApp que llegan.
+Set the webhook secret (the same one entered on the gateway's webhook): payment confirmations are rejected until it is.,Configure el secreto del webhook (el mismo que puso en el webhook de la pasarela): hasta entonces se rechazan las confirmaciones de pago.
+Folio is closed — settle the order directly.,El folio está cerrado: cobre la cuenta directamente.
+Waiving a deposit requires a reason.,Para exonerar un depósito hace falta un motivo.
+Withheld status needs a withheld amount.,Para marcarlo como retenido hace falta el importe retenido.
+Deposit amounts cannot be negative.,Los importes del depósito no pueden ser negativos.
+Unit Name is required.,El nombre de la unidad es obligatorio.
+Individual sellable units need at least one physical Room.,Una unidad individual necesita al menos una habitación física.
+Composite sellable units need at least two Rooms.,Una unidad compuesta necesita al menos dos habitaciones.
+{0} is not {1}'s account at this property.,{0} no es la cuenta de {1} en esta propiedad.
+{0} is listed twice.,{0} está dos veces en la lista.
+{0} has nothing open on this city ledger account.,{0} no tiene nada pendiente en esta cuenta por cobrar.
+Allocation amounts must be positive.,Los importes a aplicar deben ser positivos.
+{0} owes {1} - can't apply {2} to it.,{0} debe {1}: no se le pueden aplicar {2}.
+Allocations ({0}) are more than the payment ({1}).,Lo aplicado ({0}) es más que el pago ({1}).
+This city ledger account is disabled.,Esta cuenta por cobrar está desactivada.
+Advance bill only for active reservations.,Solo se puede facturar por adelantado una reserva activa.
+Credit notes need a closed invoice as the original.,Una nota de crédito necesita una factura ya cerrada como original.
+Pick at least one folio.,Elija al menos un folio.
+No open guest folio.,No hay ningún folio de huésped abierto.
+"Currency must be a 3-letter ISO code, e.g. USD.","La moneda debe ser un código ISO de 3 letras, por ejemplo USD."
+{0} is this hotel's own currency.,{0} es la moneda propia de este hotel.
+Buy and sell rates must be above zero.,Los tipos de compra y de venta deben ser mayores que cero.
+Could not fetch exchange rates ({0}: {1}). Today's rates are unchanged; type them in on the Currency Desk.,No se pudieron obtener los tipos de cambio ({0}: {1}). Los de hoy no cambiaron: escríbalos en «Cambio de moneda».
+"No foreign currencies listed. Add them under Settings, Finance, Exchange rates.","No hay monedas extranjeras en la lista. Agréguelas en Configuración, Finanzas, Tipos de cambio."
+No {0} rate set for {1}. Finance fetches or types today's rate on the Currency Desk first.,"No hay tipo de cambio de {0} para el {1}. Antes, Finanzas tiene que obtener o escribir el de hoy en «Cambio de moneda»."
+Exceeds per-transaction FX limit.,Supera el límite por operación de cambio de moneda.
+A reason code or reason text is required.,Hace falta un código de motivo o escribir el motivo.
+That reason code is disabled.,Ese código de motivo está desactivado.
+"Reason code is for {0}, not {1}.","Ese código de motivo es para {0}, no para {1}."
+This property does not accept pets.,Este alojamiento no acepta mascotas.
+Voucher '{0}' does not exist.,El cupón «{0}» no existe.
+Voucher {0} is no longer active.,El cupón {0} ya no está activo.
+Voucher {0} starts on {1}.,El cupón {0} vale a partir del {1}.
+Voucher {0} expired on {1}.,El cupón {0} venció el {1}.
+Voucher {0} has been fully redeemed.,El cupón {0} ya agotó sus usos.
+Voucher {0} needs a stay of at least {1} nights.,El cupón {0} necesita una estadía de al menos {1} noches.
+Unknown consent source {0}.,Origen del consentimiento desconocido: {0}.
+to_date is before from_date.,La fecha de fin es anterior a la de inicio.
+Ask for at most {0} days at a time.,Pida como máximo {0} días a la vez.
+Booking pace: grain must be week or month,Ritmo de reservas: elija por semana o por mes.
+No WhatsApp payment template configured for this property. Set it on the Meta Business connection.,Esta propiedad no tiene una plantilla de WhatsApp para pagos. Configúrela en la conexión de Meta Business.
+A {0} is required.,Falta indicar el {0}.
+"""{0}"" matches more than one {1} {2} at {3}: {4}. Pass the id instead.",«{0}» coincide con más de un {1} por su {2} en {3}: {4}. Indique el id.
+"{0} ""{1}"" belongs to another property, not {2}.","{0} «{1}»: es de otra propiedad, no de {2}."
+"Unknown {0} ""{1}"" at {2}.",No hay ningún {0} «{1}» en {2}.
+"{0} Valid {1}s: {2}. Pass the id, the code, or the exact name.","{0} Opciones de {1}: {2}. Indique el id, el código o el nombre exacto."
+"{0} (code {1}, id {2})","{0} (código {1}, id {2})"
+none configured,ninguna configurada
+room type,tipo de habitación
+meal plan,plan de comidas
+rate plan,plan tarifario
+code,código
+name,nombre

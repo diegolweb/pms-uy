@@ -22,6 +22,7 @@ from __future__ import annotations
 import frappe
 from frappe.utils import flt
 
+from kamra.lost_race import LOST
 from kamra.panel_language import kept_language
 
 WAITING = ("Held", "Pending Payment")
@@ -156,11 +157,16 @@ def deposit_state(res) -> dict:
 	is on the room's own folio; `own_due`, the part of `due` that is not the main
 	room's to pay, is what is asked of this guest at the desk (checkin._deposit).
 	When the platform's virtual card pays the stay, also how a payment opens
-	(_with_card)."""
+	(_with_card). A booking cancelled or a no-show secures nothing any more: `due`
+	is only what it owes, as its bill says (channel_payments.over_on_card)."""
 	from kamra.api import _deposit_state, _stay_balances
+	from kamra.channel_payments import ENDED, over_on_card
 	from kamra.folio import paid_by_group
 	from kamra.pricing import advance_amount
 	state = _deposit_state(res)
+	if res.status in ENDED:
+		owes = _stay_balances([res.name]).get(res.name) or {}
+		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
 	if not res.get("group_booking") or not paid_by_group(res):
 		return _with_card(res, state)
 	state = _of_the_group(res, state)
@@ -325,7 +331,7 @@ def _annul_links(rooms: list) -> None:
 				give_back = True
 				text = frappe._("The guest also paid the link of {0}, and the group's bill already covers this "
 				                "room: give one of the two back.").format(amount)
-			except frappe.QueryDeadlockError:
+			except LOST:
 				raise  # the whole transaction is gone, the payment included
 			except Exception:
 				text = frappe._("The payment link of {0} could not be annulled: annul it on the "

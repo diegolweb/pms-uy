@@ -14,6 +14,7 @@ can be layered on top, but the hotel is never blocked on a model being up."""
 import frappe
 
 from kamra.authz import require_perm
+from kamra.lost_race import asked_property, retry_lost_race
 
 # free-text preference cues -> how they score a candidate room
 _VIEW_WORDS = ("view", "lake", "sea", "ocean", "pool", "garden", "city",
@@ -231,6 +232,7 @@ def _connecting_pairs(arrivals, free_for, taken: set[str]) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "plan_stays")
+@retry_lost_race(turn=asked_property)
 def apply_allocation(property: str, assignments):
 	"""Assign the proposed rooms - run by a person from the tape chart, or by
 	an AI client on their behalf. Every pair is checked again before it is

@@ -13,8 +13,8 @@ class SecurityDeposit(Document):
 		refunded = float(self.refunded_amount or 0)
 		self.balance = max(0.0, col - withheld - refunded)
 		if self.status == "Waived" and not (self.reason or "").strip():
-			frappe.throw("Waiving a deposit requires a reason.")
+			frappe.throw(frappe._("Waiving a deposit requires a reason."))
 		if self.status == "Withheld" and withheld <= 0:
-			frappe.throw("Withheld status needs a withheld amount.")
+			frappe.throw(frappe._("Withheld status needs a withheld amount."))
 		if req < 0 or col < 0 or withheld < 0 or refunded < 0:
-			frappe.throw("Deposit amounts cannot be negative.")
+			frappe.throw(frappe._("Deposit amounts cannot be negative."))

@@ -893,12 +893,12 @@ def test_connection(property: str, base_url: str | None = None,
 	key = (api_key or "").strip() or (
 		s.get_password("api_key", raise_exception=False) if s else None)
 	if not key:
-		frappe.throw("No API key — paste one, or save Settings first.")
+		frappe.throw(frappe._("No API key — paste one, or save Settings first."))
 	if key.lower().startswith("sk-ant-"):
 		frappe.throw(
-			"That looks like an Anthropic / Claude API key. This chat uses "
+			frappe._("That looks like an Anthropic / Claude API key. This chat uses "
 			"OpenAI-compatible Chat Completions only. Use Connect Claude "
-			"(MCP) on Kamra Agent, or put Claude behind OpenRouter.")
+			"(MCP) on Kamra Agent, or put Claude behind OpenRouter."))
 
 	base = (base_url or (s.base_url if s else None)
 	        or "https://api.openai.com/v1").rstrip("/")
@@ -1240,7 +1240,7 @@ def confirm_action(property: str, proposal: str) -> dict:
 	if not frappe.cache.delete(frappe.cache.make_key(key)):
 		frappe.throw(frappe._("This is no longer waiting. Ask for it again."))  # a double tap
 	if not _tool_allowed(kept["tool"]):
-		frappe.throw("Your role doesn't include this action.", frappe.PermissionError)
+		frappe.throw(frappe._("Your role doesn't include this action."), frappe.PermissionError)
 	frappe.local.kamra_chat_refs = []
 	try:
 		_execute_tool(kept["tool"], kept["args"], property)
@@ -1259,7 +1259,7 @@ def _run_tool(name: str, args: dict, property: str):
 def _tool_args(name: str, args: dict, property: str) -> dict:
 	"""Whether this person may use the tool, and its arguments ready to run."""
 	if not _tool_allowed(name):
-		frappe.throw("Your role doesn't include this action.",
+		frappe.throw(frappe._("Your role doesn't include this action."),
 		             frappe.PermissionError)
 	params, inject = TOOLS[name][2:4]
 	clean = {k: v for k, v in args.items()
@@ -1334,8 +1334,8 @@ def ask(property: str, messages, lang: str | None = None):
 	show what actually happened."""
 	s = _settings(property)
 	if not (s and s.enabled):
-		frappe.throw("The AI assistant is not enabled for this property - "
-		             "an admin can switch it on under Settings.")
+		frappe.throw(frappe._("The AI assistant is not enabled for this property - "
+		             "an admin can switch it on under Settings."))
 	api_key = s.get_password("api_key", raise_exception=False)
 	if not api_key:
 		frappe.throw("No API key configured. Add your provider's key under "
@@ -1409,7 +1409,7 @@ def ask_stream(property: str, messages, lang: str | None = None):
 
 	s = _settings(property)
 	if not (s and s.enabled):
-		frappe.throw("The AI assistant is not enabled for this property.")
+		frappe.throw(frappe._("The AI assistant is not enabled for this property."))
 	api_key = s.get_password("api_key", raise_exception=False)
 	if not api_key:
 		frappe.throw("No API key configured - Settings → AI assistant.")
@@ -1577,7 +1577,7 @@ def help_ask(property: str, messages):
 
 	s = _settings(property)
 	if not (s and s.enabled):
-		frappe.throw("The AI assistant is not enabled for this property.")
+		frappe.throw(frappe._("The AI assistant is not enabled for this property."))
 	api_key = s.get_password("api_key", raise_exception=False)
 	if not api_key:
 		frappe.throw("No API key configured - Settings → AI assistant.")
@@ -1637,9 +1637,9 @@ CONVO_ROLES = ("Front Desk", "Finance", "Revenue Manager", "Hotel Admin",
 def _own_convo(name):
 	owner = frappe.db.get_value("Copilot Conversation", name, "owner")
 	if owner is None:
-		frappe.throw("Conversation not found.")
+		frappe.throw(frappe._("Conversation not found."))
 	if owner != frappe.session.user and "System Manager" not in frappe.get_roles():
-		frappe.throw("That conversation isn't yours.", frappe.PermissionError)
+		frappe.throw(frappe._("That conversation isn't yours."), frappe.PermissionError)
 
 
 @frappe.whitelist()

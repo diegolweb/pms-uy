@@ -32,6 +32,7 @@ from frappe import _
 from frappe.utils import cint, get_datetime, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
+from kamra.lost_race import retry_lost_race
 from kamra.panel_language import kept_language
 
 DT = "Channel Message Thread"
@@ -805,6 +806,7 @@ def thread(property: str, thread: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm(DT, "reply_messages", scope=_SCOPE)
+@retry_lost_race
 def reply(property: str, thread: str, text: str):
 	"""Answer the guest: the text goes to the thread in Channex, and from
 	there to the guest on their platform."""

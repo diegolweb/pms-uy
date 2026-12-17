@@ -1,6 +1,16 @@
 """Textos del conector fiscal (HR-28). Los que ve un huésped o recepción están aprobados: el fundador aprobó todos los
 textos el 22-11 (D-HR-48, HR-282; README.md, «Textos aprobados»). Los de las notas de crédito salen en el CFE."""
 
+from kamra_uy.pure.contact import language
+
+
+def desk_text(texts: dict) -> str:
+	"""El aviso en el idioma del panel de quien lo lee (frappe.local.lang, el que usa Kamra para los suyos)."""
+	import frappe
+
+	return texts[language(frappe.local.lang)]
+
+
 # líneas del CFE (las ve el huésped en el comprobante)
 NIGHT = "Alojamiento {date} · {room_type}"
 EXTRA_GUESTS = "Huéspedes adicionales {date}"
@@ -43,7 +53,11 @@ NUMBER_MISSING = ("Falta el número del documento del huésped: escríbalo en el
 WAITING_FOR_THE_DESK = (RESIDENCE_MISSING, NUMBER_MISSING)
 REDONE = "Se volvió a hacer con los datos corregidos."
 # HR-460: la ficha de la empresa no guarda un RUT mal escrito (antes la factura salía a nombre del huésped, sin aviso)
-BAD_RUT = ("El RUT {rut} no es válido: revise los 12 números. Si la empresa no es uruguaya, deje el RUT vacío.")
+BAD_RUT = {
+	"es": "El RUT {rut} no es válido: revise los 12 números. Si la empresa no es uruguaya, deje el RUT vacío.",
+	"pt": "O RUT {rut} não é válido: confira os 12 números. Se a empresa não for uruguaia, deixe o RUT vazio.",
+	"en": "The RUT {rut} is not valid: check its 12 digits. If the company is not Uruguayan, leave the RUT empty.",
+}
 COPY_MISSING = ("Falta la copia del documento del huésped: sin ella no corresponde el IVA 0 de no residente.")
 POSTED_AT_OTHER_RATE = "El folio tiene {count} cargos con otro IVA que el del CFE: revíselos con Finanzas."
 

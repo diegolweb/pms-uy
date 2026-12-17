@@ -15,7 +15,7 @@ from frappe.utils import now_datetime
 from kamra.authz import is_agent_identity, require_perm
 from kamra.business_date import ensure_business_date, get_business_date
 from kamra.business_date import report_range_end as _range_end
-from kamra.lost_race import retry_lost_race
+from kamra.lost_race import asked_property, property_of, retry_lost_race
 from kamra.settings import get_setting
 
 CASH_MODES = ("Cash",)
@@ -139,7 +139,7 @@ def require_open_session(property: str, outlet: str | None = None,
 		if not till_only and not tills_required(property):
 			return None
 		frappe.throw(
-			"NO_OPEN_SESSION: open your till under Finance → Cashier first.",
+			"NO_OPEN_SESSION: " + frappe._("open your till under Finance → Cashier first."),
 		)
 	return sess
 
@@ -331,6 +331,7 @@ def _session_view(name: str) -> dict[str, Any]:
 
 @frappe.whitelist()
 @require_perm("Cashier Session", "operate_till")
+@retry_lost_race(turn=asked_property)
 def open_session(property: str, opening_float: float | None = None,
                  terminal: str | None = None, cashier_terminal: str | None = None):
 	"""Open the caller's till for the current business date.
@@ -348,9 +349,9 @@ def open_session(property: str, opening_float: float | None = None,
 			["name", "property", "disabled", "outlet", "default_float", "terminal_name"],
 			as_dict=True)
 		if not term or term.property != property:
-			frappe.throw("That terminal is not at this property.")
+			frappe.throw(frappe._("That terminal is not at this property."))
 		if term.disabled:
-			frappe.throw("That terminal is switched off.")
+			frappe.throw(frappe._("That terminal is switched off."))
 		# The second opener waits here, then the locking read sees the session
 		# the first one inserted.
 		frappe.db.get_value("Cashier Terminal", term.name, "name", for_update=True)
@@ -363,8 +364,8 @@ def open_session(property: str, opening_float: float | None = None,
 		if taken:
 			if taken.user == user:
 				return session_as_dict(taken.name)
-			frappe.throw(f"{term.terminal_name} is already open under {taken.user}. "
-			             "Ask them (or a manager) to close it first.")
+			frappe.throw(frappe._("{0} is already open under {1}. Ask them (or a manager) to "
+				"close it first.").format(term.terminal_name, taken.user))
 	else:
 		cashier_name = ensure_cashier(property, user)
 		frappe.db.get_value("Cashier", cashier_name, "name", for_update=True)
@@ -443,6 +444,7 @@ def my_till(property: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "view_tills")
+@retry_lost_race(turn=property_of("Cashier Session", "session"))
 def close_session(session: str, counted_cash: float | None = None,
                   notes: str | None = None, pin: str | None = None,
                   cash_count=None):
@@ -451,12 +453,12 @@ def close_session(session: str, counted_cash: float | None = None,
 	up to counted_cash, and fills it when counted_cash is left out."""
 	doc = frappe.get_doc("Cashier Session", session)
 	if doc.status != "Open":
-		frappe.throw("This session is already closed.")
+		frappe.throw(frappe._("This session is already closed."))
 	if doc.user != frappe.session.user and not (
 			set(frappe.get_roles()) & {"Hotel Admin", "System Manager",
 			                           "Administrator", "Finance",
 			                           "Night Auditor"}):
-		frappe.throw("Only the owning cashier (or Finance / the night auditor) can close this till.")
+		frappe.throw(frappe._("Only the owning cashier (or Finance / the night auditor) can close this till."))
 	from kamra.authz import require_cashier_pin
 	require_cashier_pin(doc.property, pin)
 	count = cash_count_rows(doc.property, cash_count)
@@ -566,14 +568,14 @@ def _sync_shift_handover(sess) -> None:
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
-@retry_lost_race
+@retry_lost_race(turn=asked_property)
 def post_paid_out(property: str, amount: float, reason: str,
                   payee: str | None = None, pin: str | None = None):
 	"""Cash leaving the drawer (vendor / guest paid-out)."""
 	if float(amount) <= 0:
-		frappe.throw("Amount must be positive.")
+		frappe.throw(frappe._("Amount must be positive."))
 	if not (reason or "").strip():
-		frappe.throw("A reason is required.")
+		frappe.throw(frappe._("A reason is required."))
 	from kamra.authz import require_cashier_pin
 	require_cashier_pin(property, pin)
 	sess = require_open_session(property, till_only=True)
@@ -588,7 +590,7 @@ def post_paid_out(property: str, amount: float, reason: str,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
-@retry_lost_race
+@retry_lost_race(turn=asked_property)
 def cash_drop(property: str, amount: float, location: str | None = None,
               pin: str | None = None, to_terminal: str | None = None):
 	"""Move cash from the till to a drop safe / general cashier.
@@ -597,7 +599,7 @@ def cash_drop(property: str, amount: float, location: str | None = None,
 	transfer the cash office confirms when the money arrives. Without it the
 	drop is just recorded against `location`, as before."""
 	if float(amount) <= 0:
-		frappe.throw("Amount must be positive.")
+		frappe.throw(frappe._("Amount must be positive."))
 	from kamra.authz import require_cashier_pin
 	require_cashier_pin(property, pin)
 	office = None
@@ -606,9 +608,9 @@ def cash_drop(property: str, amount: float, location: str | None = None,
 		                             ["name", "property", "kind", "terminal_name", "disabled"],
 		                             as_dict=True)
 		if not office or office.property != property or office.disabled:
-			frappe.throw("That cash office is not available at this property.")
+			frappe.throw(frappe._("That cash office is not available at this property."))
 		if office.kind != "Cash Office":
-			frappe.throw(f"{office.terminal_name} is not a cash office.")
+			frappe.throw(frappe._("{0} is not a cash office.").format(office.terminal_name))
 	sess = require_open_session(property, till_only=True)
 	where = office.terminal_name if office else (location or "safe")
 	record_cashier_txn(
@@ -632,13 +634,13 @@ def cash_drop(property: str, amount: float, location: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
-@retry_lost_race
+@retry_lost_race(turn=asked_property)
 def post_petty_cash(property: str, amount: float, payee: str, category: str,
                     reason: str, pin: str | None = None):
 	if float(amount) <= 0:
-		frappe.throw("Amount must be positive.")
+		frappe.throw(frappe._("Amount must be positive."))
 	if not (payee or "").strip() or not (reason or "").strip():
-		frappe.throw("Payee and reason are required.")
+		frappe.throw(frappe._("Payee and reason are required."))
 	from kamra.authz import assert_property_access, require_cashier_pin
 	assert_property_access(property)
 	require_cashier_pin(property, pin)
@@ -719,9 +721,9 @@ def set_petty_cash_float(property: str, amount: float):
 	from kamra.authz import assert_property_access
 	assert_property_access(property)
 	if float(amount) < 0:
-		frappe.throw("Imprest cannot be negative.")
+		frappe.throw(frappe._("Imprest cannot be negative."))
 	if not frappe.db.exists("Property", property):
-		frappe.throw(f"Unknown property: {property}")
+		frappe.throw(frappe._("Unknown property: {0}").format(property))
 	frappe.db.set_value("Property", property, "petty_cash_float", float(amount))
 	return {"property": property, "imprest": float(amount)}
 
@@ -975,33 +977,33 @@ def save_terminal(property: str, terminal_name: str, kind: str = "Front Desk",
 	assert_property_access(property)
 	terminal_name = (terminal_name or "").strip()
 	if not terminal_name:
-		frappe.throw("Give the till a name.")
+		frappe.throw(frappe._("Give the till a name."))
 	if kind not in TERMINAL_KINDS:
-		frappe.throw("Unknown kind of till.")
+		frappe.throw(frappe._("Unknown kind of till."))
 	if outlet and frappe.db.get_value("POS Outlet", outlet, "property") != property:
-		frappe.throw("That outlet is not at this property.")
+		frappe.throw(frappe._("That outlet is not at this property."))
 	if bill_printer:
 		bp = frappe.db.get_value("Kitchen Printer", bill_printer,
 		                         ["property", "prints_bills"], as_dict=True)
 		if not bp or bp.property != property:
-			frappe.throw("That printer is not at this property.")
+			frappe.throw(frappe._("That printer is not at this property."))
 		if not bp.prints_bills:
-			frappe.throw("That printer is set to print KOTs only. Turn on "
-			             "'Prints Bills' on it first.")
+			frappe.throw(frappe._("That printer is set to print KOTs only. Turn on "
+			             "'Prints Bills' on it first."))
 	taken = frappe.db.get_value("Cashier Terminal",
 	                            {"property": property, "terminal_name": terminal_name})
 	if taken and taken != name:
-		frappe.throw(f"There's already a till called {terminal_name}.")
+		frappe.throw(frappe._("There's already a till called {0}.").format(terminal_name))
 	fields = {"terminal_name": terminal_name, "kind": kind, "outlet": outlet or None,
 	          "bill_printer": bill_printer or None,
 	          "default_float": float(default_float or 0), "disabled": 1 if int(disabled or 0) else 0}
 	if name:
 		doc = frappe.get_doc("Cashier Terminal", name)
 		if doc.property != property:
-			frappe.throw("That till is not at this property.")
+			frappe.throw(frappe._("That till is not at this property."))
 		if fields["disabled"] and frappe.db.exists(
 				"Cashier Session", {"cashier_terminal": name, "status": "Open"}):
-			frappe.throw("Close the open session on this till before switching it off.")
+			frappe.throw(frappe._("Close the open session on this till before switching it off."))
 		doc.update(fields)
 		doc.save(ignore_permissions=True)
 	else:
@@ -1122,7 +1124,7 @@ def assert_transfer_keeps_safe_solvent(doc) -> None:
 		current = _safe_balance(terminal, for_update=True)["balance"]
 		resulting = current - saved + effect
 		if resulting < -_MONEY_TOLERANCE:
-			frappe.throw("That is more than the safe holds.")
+			frappe.throw(frappe._("That is more than the safe holds."))
 
 
 @frappe.whitelist()
@@ -1168,17 +1170,18 @@ def tills_board(property: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "operate_till")
+@retry_lost_race(turn=property_of("Cash Transfer", "transfer"))
 def receive_transfer(transfer: str, pin: str | None = None):
 	"""The cash office confirms a drop arrived."""
 	t = frappe.get_doc("Cash Transfer", transfer)
 	from kamra.authz import assert_property_access, require_cashier_pin
 	assert_property_access(t.property)
 	if t.kind != "Drop" or t.status != "Pending":
-		frappe.throw("This transfer is not waiting to be received.")
+		frappe.throw(frappe._("This transfer is not waiting to be received."))
 	require_cashier_pin(t.property, pin)
 	if t.requested_by == frappe.session.user and not (
 			set(frappe.get_roles()) & {"Hotel Admin", "System Manager", "Finance"}):
-		frappe.throw("Someone other than the person who dropped the cash must receive it.")
+		frappe.throw(frappe._("Someone other than the person who dropped the cash must receive it."))
 	t.status = "Received"
 	t.received_by = frappe.session.user
 	t.received_at = now_datetime()
@@ -1188,23 +1191,24 @@ def receive_transfer(transfer: str, pin: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "manage_cash_office")
+@retry_lost_race(turn=property_of("Cashier Terminal", "cash_office"))
 def bank_deposit(cash_office: str, amount: float, notes: str | None = None,
                  pin: str | None = None):
 	"""Cash leaves the safe for the bank."""
 	office = frappe.db.get_value("Cashier Terminal", cash_office,
 	                             ["name", "property", "kind"], as_dict=True)
 	if not office or office.kind != "Cash Office":
-		frappe.throw("That is not a cash office.")
+		frappe.throw(frappe._("That is not a cash office."))
 	from kamra.authz import assert_property_access, require_cashier_pin
 	assert_property_access(office.property)
 	require_cashier_pin(office.property, pin)
 	amt = float(amount)
 	if amt <= 0:
-		frappe.throw("Amount must be positive.")
+		frappe.throw(frappe._("Amount must be positive."))
 	# Serialise on the safe, then read the balance the lock waited for.
 	_lock_cash_office(office.name)
 	if amt > _safe_balance(office.name, for_update=True)["balance"] + _MONEY_TOLERANCE:
-		frappe.throw("That is more than the safe holds.")
+		frappe.throw(frappe._("That is more than the safe holds."))
 	now = now_datetime()
 	doc = frappe.get_doc({
 		"doctype": "Cash Transfer", "property": office.property, "kind": "Bank Deposit",
@@ -1218,16 +1222,17 @@ def bank_deposit(cash_office: str, amount: float, notes: str | None = None,
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Cashier Session", "manage_cash_office")
+@retry_lost_race(turn=property_of("Cashier Session", "session"))
 def approve_variance(session: str, note: str | None = None):
 	"""A manager signs off a till that closed over or short."""
 	doc = frappe.get_doc("Cashier Session", session)
 	from kamra.authz import assert_property_access
 	assert_property_access(doc.property)
 	if doc.variance_status != "Needs Review":
-		frappe.throw("This till has nothing waiting for review.")
+		frappe.throw(frappe._("This till has nothing waiting for review."))
 	if doc.user == frappe.session.user and "Hotel Admin" not in frappe.get_roles() \
 	   and frappe.session.user != "Administrator":
-		frappe.throw("Someone other than the cashier has to approve the variance.")
+		frappe.throw(frappe._("Someone other than the cashier has to approve the variance."))
 	doc.variance_status = "Approved"
 	doc.variance_approved_by = frappe.session.user
 	if note:

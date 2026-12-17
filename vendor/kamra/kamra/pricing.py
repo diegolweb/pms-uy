@@ -28,7 +28,7 @@ def pet_charge_amount(prop, pets: int, nights: int) -> Decimal:
 	if not pets:
 		return Decimal(0)
 	if not cint(prop.get("pets_allowed")):
-		frappe.throw("This property does not accept pets.")
+		frappe.throw(_("This property does not accept pets."))
 	amount = _dec(prop.get("pet_charge")) * pets
 	if (prop.get("pet_charge_basis") or "Per stay") == "Per night":
 		amount *= max(cint(nights), 1)
@@ -967,26 +967,25 @@ def validate_voucher(property: str, voucher_code: str, nights: int,
 		{"property": property, "voucher_code": voucher_code.strip().upper()},
 	)
 	if not name:
-		frappe.throw(f"Voucher '{voucher_code}' does not exist.")
+		frappe.throw(_("Voucher '{0}' does not exist.").format(voucher_code))
 	v = frappe.get_doc("Discount Voucher", name)
 	if check_limits:
 		today = getdate(nowdate())
 		if v.disabled:
-			frappe.throw(f"Voucher {v.voucher_code} is no longer active.")
+			frappe.throw(_("Voucher {0} is no longer active.").format(v.voucher_code))
 		if v.valid_from and getdate(v.valid_from) > today:
-			frappe.throw(f"Voucher {v.voucher_code} starts on {v.valid_from}.")
+			frappe.throw(_("Voucher {0} starts on {1}.").format(v.voucher_code, v.valid_from))
 		if v.valid_to and getdate(v.valid_to) < today:
-			frappe.throw(f"Voucher {v.voucher_code} expired on {v.valid_to}.")
+			frappe.throw(_("Voucher {0} expired on {1}.").format(v.voucher_code, v.valid_to))
 		used = v.times_used or 0
 		held = frappe.flags.kamra_held_voucher
 		if held and v.name == held:
 			used -= 1  # the use of the guest's own unpaid booking (public_api.search_stay, held_token)
 		if v.max_uses and used >= v.max_uses:
-			frappe.throw(f"Voucher {v.voucher_code} has been fully redeemed.")
+			frappe.throw(_("Voucher {0} has been fully redeemed.").format(v.voucher_code))
 	if check_nights and nights < (v.min_nights or 1):
 		frappe.throw(
-			f"Voucher {v.voucher_code} needs a stay of at least "
-			f"{v.min_nights} nights."
+			_("Voucher {0} needs a stay of at least {1} nights.").format(v.voucher_code, v.min_nights)
 		)
 	return v
 
@@ -1004,10 +1003,10 @@ def consume_voucher_use(voucher: str) -> None:
 		   FROM `tabDiscount Voucher` WHERE name = %s FOR UPDATE""",
 		voucher)
 	if not row:
-		frappe.throw(f"Voucher '{voucher}' does not exist.")
+		frappe.throw(_("Voucher '{0}' does not exist.").format(voucher))
 	code, max_uses, times_used = row[0][0], int(row[0][1] or 0), int(row[0][2] or 0)
 	if max_uses and times_used >= max_uses:
-		frappe.throw(f"Voucher {code} has been fully redeemed.")
+		frappe.throw(_("Voucher {0} has been fully redeemed.").format(code))
 	frappe.db.sql(
 		"""UPDATE `tabDiscount Voucher`
 		   SET times_used = COALESCE(times_used, 0) + 1
@@ -1305,7 +1304,7 @@ def quote(
 	nights = date_diff(check_out_date, check_in_date)
 	day_use = nights == 0
 	if nights < 0:
-		frappe.throw("Check-out cannot be before check-in.")
+		frappe.throw(_("Check-out cannot be before check-in."))
 	# the desk, the booking engine and agents all quote here; the channel
 	# sync and stays already on the books pass False
 	if check_restrictions:

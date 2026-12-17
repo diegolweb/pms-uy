@@ -83,6 +83,8 @@ interface ItineraryLeg extends QuotedLeg {
 }
 export interface Itinerary {
   name: string
+  /** its confirmation is printed in: the first stay's, else its hotel's */
+  language?: string | null
   guest_name: string
   phone: string | null
   email: string | null

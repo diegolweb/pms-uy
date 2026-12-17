@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react"
 import { saveGuestProfile } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { Button } from "./ui/button"
-import { t as translate, useUILanguage } from "../lib/i18n"
+import { t as translate, useTIn } from "../lib/i18n"
 import { nationalityName, normalizeNationality } from "../lib/nationalities"
 import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
@@ -18,8 +18,10 @@ export default function EditableNationality(props: {
   onSaved?: (nationality: string) => void
   /** inline: folio fact row; row: GRC label/value layout */
   variant?: "inline" | "row"
+  /** the card's, when it is not the desk's (useTIn) */
+  lang?: string
 }) {
-  const lang = useUILanguage()
+  const { lang, t } = useTIn(props.lang)
   const listId = useId()
   const variant = props.variant ?? "inline"
   const displayed = nationalityName(props.value, lang) || "-"
@@ -96,7 +98,7 @@ export default function EditableNationality(props: {
   if (variant === "row") {
     return (
       <div className="flex border-b border-zinc-200 py-1.5 text-sm">
-        <span className="w-40 shrink-0 text-zinc-500">{translate("Nationality")}</span>
+        <span className="w-40 shrink-0 text-zinc-500">{t("Nationality")}</span>
         {editor}
       </div>
     )

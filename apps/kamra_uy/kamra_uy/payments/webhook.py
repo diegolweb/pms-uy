@@ -17,6 +17,7 @@ import time
 
 import frappe
 from frappe.utils import now_datetime
+from kamra.lost_race import wait_turn
 
 from kamra_uy.payments import payer, texts
 from kamra_uy.payments.mercadopago import GATEWAY, refund_settled
@@ -75,9 +76,12 @@ def receive(payload: bytes, headers: dict) -> dict:
 		frappe.throw("Invalid webhook signature", frappe.PermissionError)
 	if headers.get("x-hr-event-id") != event["event_id"]:
 		frappe.throw("The event id does not match the signed event", frappe.PermissionError)
+	prop = settings.property
+	# HR-518: con la firma ya buena, detrás de quien esté reservando o cobrando: con la reserva leída antes, chocaba con
+	# recepción las tres veces y el pago no se asentaba hasta el reenvío
+	wait_turn(prop)
 	if frappe.db.exists(EVENT_DOCTYPE, event["event_id"]):
 		return {"duplicate": True}
-	prop = settings.property
 	folio_property = frappe.db.get_value("Folio", event["folio"], "property")
 	if folio_property and folio_property != prop:
 		frappe.throw("This event belongs to another property", frappe.PermissionError)

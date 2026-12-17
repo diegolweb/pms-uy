@@ -67,7 +67,7 @@ from frappe.utils import flt, get_datetime, getdate, now_datetime
 
 from kamra.authz import assert_property_access, require_perm
 from kamra.channel_payments import VIRTUAL_CARD, VIRTUAL_CARD_KEY, card_due, follow_card
-from kamra.lost_race import retry_lost_race, stay_property
+from kamra.lost_race import LOST, retry_lost_race, stay_property
 from kamra_uy.caja.rules import DOCTYPE, FROM_KAMRA, NO, YES
 
 KEY = "caja:"
@@ -483,7 +483,7 @@ def on_reservation_update(doc, method=None) -> None:
 	frappe.db.savepoint("caja_group")
 	try:
 		pay_late(doc)
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la transacción ya no está: se repite la salida entera
 	except Exception:
 		from kamra.privacy import guest_traceback
@@ -545,7 +545,7 @@ def _settle_folio(folio: str, movement, company_part: float = 0.0, card: float |
 		from kamra.ledger import record_payment_ledger
 
 		record_payment_ledger(doc, row.as_dict())
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la transacción ya no está, y la línea con ella
 	except Exception:
 		from kamra.privacy import guest_traceback
@@ -607,7 +607,7 @@ def before_check_out(reservation: str) -> list[dict]:
 	try:
 		said = _settle_early(res) if early else []
 		return said + _left_over(res, movements)
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la transacción ya no está: se repite la salida entera
 	except Exception:
 		from kamra.privacy import guest_traceback

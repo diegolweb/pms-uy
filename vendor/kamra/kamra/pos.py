@@ -924,7 +924,8 @@ def _refuse_zero_price(lines, allow_zero) -> None:
 	        if float(l.get("rate") or 0) == 0]
 	free = [n for n in free if n]
 	if free:
-		frappe.throw(_("These dishes have no price: {0}. Set a price on the menu, or confirm they are free.")
+		# the code lets the till and the assistant ask whether they are free
+		frappe.throw("NO_PRICE: " + _("These dishes have no price: {0}. Set a price on the menu, or confirm they are free.")
 		             .format(", ".join(free)))
 
 

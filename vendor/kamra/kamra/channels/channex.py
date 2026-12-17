@@ -238,10 +238,26 @@ def fetch_thread_messages(conn, thread_id: str, limit: int = MESSAGE_PAGE_LIMIT)
 	return sorted(rows, key=lambda item: str((item.get("attributes") or {}).get("inserted_at") or ""))
 
 
+def _post_message(conn, path: str, text: str) -> dict:
+	"""The guest gets it once: a request made again after a lost race gets the answer of the first go (lost_race.once). By
+	its text and not its path: the booking with no thread on the first go may have one by the second."""
+	from kamra.lost_race import once
+
+	def post() -> tuple[bool, dict | ChannexError]:
+		try:
+			return True, _messages_request(conn, "POST", path, payload={"message": {"message": text}})
+		except ChannexError as exc:
+			return False, exc
+
+	sent, answer = once(("channex", conn.name, text), post)
+	if not sent:
+		raise answer
+	return answer
+
+
 def send_thread_message(conn, thread_id: str, text: str) -> dict:
 	"""Post a text into the thread: the created message's attributes (with id)."""
-	body = _messages_request(conn, "POST", f"{_thread_path(thread_id)}/messages",
-	                         payload={"message": {"message": text}})
+	body = _post_message(conn, f"{_thread_path(thread_id)}/messages", text)
 	return _attributes(body.get("data") or {})
 
 
@@ -252,8 +268,7 @@ def send_booking_message(conn, booking_id: str, text: str) -> dict:
 	bid = str(booking_id or "")
 	if not bid or not all(c.isalnum() or c == "-" for c in bid):
 		raise ValueError("Not a Channex booking id.")
-	body = _messages_request(conn, "POST", f"bookings/{bid}/messages",
-	                         payload={"message": {"message": text}})
+	body = _post_message(conn, f"bookings/{bid}/messages", text)
 	data = body.get("data") or {}
 	return {**_attributes(data), "thread_id": _related_id(data, "message_thread")}
 

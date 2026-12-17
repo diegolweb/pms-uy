@@ -29,6 +29,7 @@ from html import escape
 
 import frappe
 from kamra.authz import require_perm
+from kamra.lost_race import retry_lost_race
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import cola, confirmation, formato, texts
@@ -40,6 +41,7 @@ PENDIENTE = "pending"  # el estado de core de un enlace que todavía cobra (serv
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Folio", "bill")
+@retry_lost_race(asks_again=True)  # HR-518: a core solo se le pregunta por el enlace y se alarga; el correo va en la cola
 def email_payment_link(link_id: str, reservation: str | None = None, folio: str | None = None) -> dict:
 	"""`kamra.api.email_payment_link` con la marca: UN correo al huésped de la reserva con ESE enlace."""
 	from kamra import api

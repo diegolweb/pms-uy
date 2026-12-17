@@ -27,7 +27,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
-from kamra.lost_race import ATTEMPTS, stay_property, wait_turn
+from kamra.lost_race import ATTEMPTS, LOST, stay_property, wait_turn
 from kamra.panel_language import kept_lang
 from kamra.reads import short_wait, trial, undo_to
 
@@ -417,14 +417,16 @@ def checkout_context(reservation: str) -> dict:
 	nothing_written = not frappe.db.transaction_writes
 	for attempt in range(1, ATTEMPTS + 1):
 		try:
+			if attempt > 1:
+				wait_turn(stay_property(reservation))  # behind whoever is checking out or booking, not in between
 			return _checkout_context(reservation)
-		except frappe.QueryDeadlockError:
+		except LOST as e:
 			if not nothing_written:
 				raise
 			frappe.db.rollback()
+			if isinstance(e, frappe.QueryTimeoutError):
+				break  # it waited as long as the database lets it
 			short_wait(attempt)
-			if attempt < ATTEMPTS:
-				wait_turn(stay_property(reservation))  # behind whoever is checking out or booking, not in between
 	frappe.throw(_("The bill of this booking is being updated: try again in a minute."))
 
 
@@ -490,7 +492,7 @@ def _checkout_context(reservation: str) -> dict:
 			frappe.db.savepoint("kamra_checkout_nights")
 			try:
 				post_remaining_nights(res)
-			except frappe.QueryDeadlockError:
+			except LOST:
 				raise  # not the folio's fault: try the whole context again
 			except Exception as e:
 				undo_to("kamra_checkout_nights", writes)

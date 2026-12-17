@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from kamra.authz import require_perm, require_roles
+from kamra.lost_race import LOST, if_lost
 from kamra.over_paid import bell_if_over
 from kamra.panel_language import kept_lang, kept_language
 
@@ -113,8 +114,8 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 		           minutes_saved=4,
 		           rationale=f"{purpose} link {currency} {amount:,.0f} for {guest.full_name}",
 		           channel="API")
-	except frappe.QueryDeadlockError:
-		# the database dropped the whole transaction: no record of the link is left and nobody has seen it
+	except LOST:
+		# no record of the link is left, or will be once this is undone, and nobody has seen it
 		if not settings.test_mode:
 			_cancel_unseen_link(pack, settings, link_id)
 		raise
@@ -289,7 +290,18 @@ def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False,
 			except LinkAlreadyPaid:
 				_paid_per_gateway(row.name)
 				raise
-	row.db_set({"state": state, "annulled_by": frappe.session.user,
+		# it no longer charges there, whatever comes of this request here
+		user = frappe.session.user
+		if_lost(lambda: _annulled(frappe.get_doc(RECORD, name), state, keep_hold, outdated, user))
+	_annulled(row, state, keep_hold, outdated, frappe.session.user)
+	return row.as_dict()
+
+
+def _annulled(row, state: str, keep_hold: bool, outdated: bool, user: str) -> None:
+	link_id = row.link_id
+	if row.state != "Open":
+		return
+	row.db_set({"state": state, "annulled_by": user,
 	            "annulled_at": now_datetime(), "outdated": int(outdated)}, update_modified=False)
 	if frappe.db.get_value("Folio", row.folio, "payment_link_id") == link_id:
 		frappe.db.set_value("Folio", row.folio, {
@@ -299,7 +311,6 @@ def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False,
 		_wait_for_a_new_link(row)
 	from kamra.assistant_changes import on_link_annulled
 	on_link_annulled(link_id, state)
-	return row.as_dict()
 
 
 def _site_time(instant):
@@ -475,7 +486,7 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 			lines.append(lambda a=link["amount"]: frappe._(
 				"The link of {0} was already paid with the amount before this change.").format(shown(a)))
 			continue
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the change of the total included
 		except Exception:
 			if refuse:
@@ -552,7 +563,7 @@ def annul_links_of_cancelled(res, refuse_paid: bool = True) -> None:
 			give_back = True
 			lines.append(frappe._("The link of {0} was already paid: give the payment back once it shows on "
 			                      "the booking.", lang=kept_lang()).format(shown))
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone, the cancellation included
 		except Exception:
 			frappe.clear_last_message()
@@ -822,7 +833,7 @@ def settle_payment_link(folio_name: str, link_id: str, amount: float,
 	try:
 		from kamra.ledger import record_payment_ledger
 		record_payment_ledger(folio, folio.payments[-1].as_dict())
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the transaction is gone, the payment row with it
 	except Exception:
 		from kamra.privacy import guest_traceback
@@ -975,7 +986,7 @@ def record_gateway_refund(folio_name: str, reference: str, amount: float,
 	try:
 		from kamra.ledger import record_payment_ledger
 		record_payment_ledger(doc, doc.payments[-1].as_dict(), ledger=ledger)
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the transaction is gone, the refund row with it
 	except Exception:
 		from kamra.privacy import guest_traceback

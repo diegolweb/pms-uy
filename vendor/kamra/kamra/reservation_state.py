@@ -398,6 +398,7 @@ def _annul_links_of_lapsed(row, now) -> bool:
 	import frappe
 	from frappe.utils import add_to_date, get_datetime
 
+	from kamra.lost_race import LOST
 	from kamra.payments import RECORD, LinkAlreadyPaid, annul_link
 	folios = frappe.get_all("Folio", filters={"reservation": row.name, "folio_type": "Guest"}, pluck="name")
 	links = frappe.get_all(RECORD, filters={"folio": ("in", folios), "state": "Open"},
@@ -408,7 +409,7 @@ def _annul_links_of_lapsed(row, now) -> bool:
 		except LinkAlreadyPaid:
 			frappe.clear_last_message()
 			return False
-		except frappe.QueryDeadlockError:
+		except LOST:
 			raise  # the whole transaction is gone: the link is annulled there and still open here
 		except Exception:
 			frappe.clear_last_message()

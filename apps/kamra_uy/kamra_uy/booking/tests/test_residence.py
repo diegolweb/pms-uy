@@ -20,6 +20,7 @@ from kamra.tests.audit_fixtures import (TODAY, AuditTestCase, d, make_guest, mak
 
 from kamra_uy.booking import residence
 from kamra_uy.fiscal import connector
+from kamra_uy.fiscal.texts import desk_text
 from kamra_uy.pure import turismo, uy_tax
 
 PROP = "UT Residencia UY"
@@ -559,7 +560,13 @@ class TestResidenceAtTheDesk(AuditTestCase):
 		for fields in ({}, {residence.FIELD: uy_tax.NON_RESIDENT}, {residence.FIELD: uy_tax.RESIDENT}):
 			with self.assertRaises(residence.ResidenceRequiredError) as cm:
 				self.check_in(make_guest("UT Sin País", id_type="Passport", residence_country="Uruguay"), **fields)
-			self.assertEqual(str(cm.exception), residence.CHECK_IN_NEEDS)
+			self.assertEqual(str(cm.exception), desk_text(residence.CHECK_IN_NEEDS))
+
+	def test_el_aviso_sale_en_el_idioma_del_panel(self):  # HR-519
+		for lang, said in (("pt", "Antes do check-in"), ("es", "Antes del check-in"), ("es-UY", "Antes del check-in")):
+			with self.subTest(lang), patch.object(frappe.local, "lang", lang), \
+					self.assertRaisesRegex(residence.ResidenceRequiredError, said):
+				self.check_in(make_guest("UT Sin País", id_type="Passport"))
 
 	def test_con_el_pais_del_documento_o_una_cedula_si(self):
 		self.assertEqual(self.check_in(make_guest("UT Con País", id_type="Passport",

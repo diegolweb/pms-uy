@@ -178,7 +178,7 @@ class POSOrder(Document):
 			"Folio",
 			target_folio(res, "Food & Beverage", is_alcohol=has_alcohol))
 		if folio.status == "Closed":
-			frappe.throw("Folio is closed — settle the order directly.")
+			frappe.throw(_("Folio is closed — settle the order directly."))
 		# the outlet's own rate, 0 included (the field defaults new outlets to 5;
 		# `or 5` here charged tax at a 0% outlet)
 		gst = frappe.db.get_value("POS Outlet", self.outlet, "gst_rate")

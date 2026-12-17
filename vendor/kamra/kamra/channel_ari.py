@@ -47,6 +47,7 @@ from kamra.kamra.doctype.channel_manager_connection.channel_manager_connection i
 	missing_property_id,
 	no_property_id_message,
 )
+from kamra.lost_race import LOST
 
 # The days Channex keeps, today included. It answers "success" to a later one
 # and drops it, so none is sent nor recorded as sent: it goes out, with its
@@ -542,7 +543,7 @@ def enqueue_ari_change(property: str, date_from=None, date_to=None, kinds: str =
 			if name:
 				names.append(name)
 		return names
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the whole transaction is gone, the change that moved it included
 	except Exception as exc:
 		frappe.log_error(title="Channex ARI enqueue",
@@ -1060,7 +1061,7 @@ def on_ari_source_change(doc, method=None) -> None:
 		for spec in _sources(doc, method):
 			if spec[0]:
 				enqueue_ari_change(spec[0], spec[1], spec[2], kinds=spec[3], reason=f"{doc.doctype} {doc.name}")
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # the whole transaction is gone, the change that moved it included
 	except Exception as exc:
 		frappe.log_error(title="Channex ARI enqueue",

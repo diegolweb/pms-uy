@@ -1,6 +1,6 @@
-import { useCallback, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { LANGS, getLang, offeredLangs, type LangDef } from "./dir"
-import { dictionaryFor } from "./locales"
+import { dictionaryFor, ensureDictionary } from "./locales"
 
 export type Vars = Record<string, string | number>
 
@@ -82,6 +82,24 @@ export function useT() {
     [t],
   )
   return { lang, t, tn: tnBound }
+}
+
+/** The translators of one language whatever the screen's: what is printed for a
+ * guest is read by them, not by the desk. The screen's own while `language` is
+ * not said or not one of ours; `ready` once its dictionary is in memory. */
+export function useTIn(language?: string | null) {
+  const desk = useUILanguage()
+  const lang = LANGS.find((l) => l.code === language || serverLang(l.code) === language)?.code ?? desk
+  const [loaded, setLoaded] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    const done = () => { if (live) setLoaded(lang) }
+    ensureDictionary(lang).then(done, done)
+    return () => { live = false }
+  }, [lang])
+  const t = (s: string, vars?: Vars) => interpolate(translated(s, lang), vars)
+  const tn = (n: number, one: string, other: string, vars?: Vars) => t(pluralForm(n, one, other), { n, ...vars })
+  return { lang, t, tn, ready: loaded === lang }
 }
 
 /** The language code the server knows. Frappe ships Simplified Chinese as

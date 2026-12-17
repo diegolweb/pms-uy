@@ -129,6 +129,59 @@ class GuestContactTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 				gc.start_ota(self.property, other, "Hola")
 		self.assertEqual(fake.calls, [])
 
+	def test_a_race_lost_after_the_message_went_out_sends_it_once_and_keeps_it_in_the_conversation(self):  # HR-522
+		"""The first message opens a thread, and the minute's pull takes it in before the second go; then, a reply in it.
+		Each loses once, with the message already at the guest's platform."""
+		res, tid = self.stay(ota="BookingCom"), f"th-new-{self.tag}"
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		undo, steps_back, sent = frappe.db.rollback, ac.staff_replied, []
+
+		def channex_answers(method, url, **kw):
+			if method == "GET":  # the list of conversations, read on the way to the first message
+				return MagicMock(status_code=200, headers={}, json=lambda: {"data": []})
+			sent.append(url)
+			at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+			return MagicMock(status_code=200, headers={}, json=lambda: {"data": {
+				"type": "message", "id": f"msg-{len(sent)}",
+				"attributes": {"message": kw["json"]["message"]["message"], "sender": "property", "inserted_at": at},
+				"relationships": {"message_thread": {"data": {"type": "message_thread", "id": tid}}}}})
+
+		for cmd, ask in (
+				("kamra.guest_contact.start_ota", lambda: gc.start_ota(self.property, res, "Buenas tardes")),
+				("kamra.channel_messages.reply", lambda: cmsg.reply(self.property, tid, "Buenas tardes"))):
+			with self.subTest(cmd=cmd):
+				sent.clear()
+				lost = []
+
+				def loses_once(*args, lost=lost, **kwargs):
+					if lost:
+						return steps_back(*args, **kwargs)
+					lost.append(1)
+					undo(save_point="ut_hr522")
+					if not frappe.db.exists(cmsg.DT, tid):
+						frappe.get_doc({"doctype": cmsg.DT, "thread_id": tid, "property": self.property,
+							"connection": self.conn.name, "provider": "BookingCom", "reservation": res,
+							"message_count": 1, "notified_count": 1, "last_sender": "guest"}).insert(ignore_permissions=True)
+					frappe.db.savepoint("ut_hr522")
+					raise frappe.QueryDeadlockError("1213")
+
+				frappe.db.savepoint("ut_hr522")
+				frappe.local.request = frappe._dict(path=f"/api/method/{cmd}")
+				frappe.local.form_dict = frappe._dict(cmd=cmd)
+				with patch("requests.request", side_effect=channex_answers), \
+						patch.object(ac, "staff_replied", side_effect=loses_once), \
+						patch.object(frappe.db, "rollback",
+						             lambda *, save_point=None: undo(save_point=save_point or "ut_hr522")):
+					ask()
+				self.assertEqual((lost, len(sent)), ([1], 1))
+				row = frappe.db.get_value(cmsg.DT, tid, ["last_sender", "answered_guest_at"], as_dict=True)
+				self.assertEqual((row.last_sender, bool(row.answered_guest_at)), ("property", True))
+				conv = frappe.db.get_value(ac.DT, ac.row_name(self.property, "ota", tid), "*", as_dict=True)
+				self.assertEqual(ac.effective_state(conv), "paused")
+				frappe.db.set_value(cmsg.DT, tid, {"last_sender": "guest", "answered_guest_at": None})
+				frappe.db.delete(ac.DT, {"name": conv.name})
+
 	# --- (2) WhatsApp: the template only past the window, and nothing without one
 
 	def test_whatsapp_uses_the_template_only_past_the_window_and_never_without_one(self):

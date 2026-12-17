@@ -9,14 +9,15 @@ import { Button } from "../components/ui/button"
 import { chargesTax, likelyNationality, taxLabel, useLocale, fmtAmount, withCur } from "../lib/money"
 import { nationalityName } from "../lib/nationalities"
 import { serverError } from "../lib/resource"
-import { useT, t as translate, useUILanguage } from "../lib/i18n"
+import { useT, useTIn, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { otaPlatform } from "../lib/otaPlatform"
-import { shownDate, shownStamp } from "../lib/shownDates"
+import { listDate, listStamp } from "../lib/localDates"
 import RoomChangeDialog from "../components/RoomChangeDialog"
 
 
-/** Printable Guest Registration Card (GRC) - sign at check-in. */
+/** Printable Guest Registration Card (GRC) - sign at check-in. The card, in the
+ *  language of the guest who signs it; the desk's tools around it, in the desk's. */
 
 interface Occupant {
   row?: string | null
@@ -34,6 +35,8 @@ interface Occupant {
 }
 
 interface Grc {
+  /** the booking's language, else the hotel's */
+  language: string
   property: {
     property_name: string
     logo_url: string | null
@@ -108,10 +111,9 @@ const inr = (n: number) =>
   fmtAmount(n)
 
 function Row(props: { label: string; value?: string | null }) {
-  useUILanguage()
   return (
     <div className="flex border-b border-zinc-200 py-1.5 text-sm">
-      <span className="w-40 shrink-0 text-zinc-500">{translate(props.label)}</span>
+      <span className="w-40 shrink-0 text-zinc-500">{props.label}</span>
       <span className="min-w-0 break-words font-medium">{props.value || "-"}</span>
     </div>
   )
@@ -369,6 +371,8 @@ function ActualTimeRow(props: {
   reservation: string
   field: "actual_check_in" | "actual_check_out"
   value?: string | null
+  /** the card's */
+  lang: string
   onSaved: () => void
 }) {
   useUILanguage()
@@ -377,11 +381,11 @@ function ActualTimeRow(props: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const shown = props.value
-    ? shownStamp(props.value)
+    ? listStamp(props.value, props.lang)
     : "-"
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 py-1.5 text-sm">
-      <span className="w-40 shrink-0 text-zinc-500">{translate(props.label)}</span>
+      <span className="w-40 shrink-0 text-zinc-500">{props.label}</span>
       {editing ? (
         <span className="flex min-w-0 flex-wrap items-center justify-end gap-1 print:hidden">
           <input
@@ -533,9 +537,10 @@ function ReadIdButton({ guest, idType, idTypes, onDone }: {
 
 export default function RegistrationCard() {
   const { name } = useParams()
-  const { t, tn, lang } = useT()
+  const { t } = useT()
   const loc = useLocale()
   const [d, setD] = useState<Grc | null>(null)
+  const { t: g, tn: gn, lang, ready } = useTIn(d?.language) // the card's
   const [error, setError] = useState<string | null>(null)
   const [changingRoom, setChangingRoom] = useState(false)
   const [uploading, setUploading] = useState<string | null>(null)
@@ -558,12 +563,12 @@ export default function RegistrationCard() {
         {translate(error)}
       </div>
     )
-  if (!d) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
+  if (!d || !ready) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
 
   const r = d.reservation
   const roomLabel = r.room_number
     ? `${r.room_number} · ${r.room_type_name ?? r.room_type}`
-    : t("Unassigned")
+    : g("Unassigned")
   const canMove = r.status === "Confirmed" || r.status === "Checked In"
   const rd = d.readiness
   const checks: { ok: boolean; label: string; hint?: string }[] = rd
@@ -644,7 +649,7 @@ export default function RegistrationCard() {
 
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
         {/* ── the printable card ─────────────────────────────── */}
-        <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none">
+        <div lang={lang} className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none">
           <div className="mb-5 flex items-start justify-between gap-4 border-b border-zinc-300 pb-4">
             <div className="flex items-start gap-3">
               {d.property.logo_url && (
@@ -656,7 +661,7 @@ export default function RegistrationCard() {
                 <p className="text-xs text-zinc-500">
                   {d.property.gstin && (
                     <>
-                      {translate(d.property.tax_id_label ?? "Tax ID")} {d.property.gstin} ·{" "}
+                      {g(d.property.tax_id_label ?? "Tax ID")} {d.property.gstin} ·{" "}
                     </>
                   )}
                   {d.property.phone}
@@ -664,42 +669,43 @@ export default function RegistrationCard() {
               </div>
             </div>
             <div className="text-right">
-              <p className="text-sm font-semibold tracking-wide">{t("GUEST REGISTRATION CARD")}</p>
+              <p className="text-sm font-semibold tracking-wide">{g("GUEST REGISTRATION CARD")}</p>
               <p className="font-mono text-xs text-zinc-500">{r.name}</p>
             </div>
           </div>
 
           <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
             <section>
-              <h2 className={sectionCls}>{t("Guest")}</h2>
-              <Row label={t("Name")} value={d.guest.full_name} />
-              <Row label={t("Phone")} value={d.guest.phone} />
-              <Row label={t("Email")} value={d.guest.email} />
+              <h2 className={sectionCls}>{g("Guest")}</h2>
+              <Row label={g("Name")} value={d.guest.full_name} />
+              <Row label={g("Phone")} value={d.guest.phone} />
+              <Row label={g("Email")} value={d.guest.email} />
               {d.guest.guest_id ? (
                 <EditableNationality
                   guestId={d.guest.guest_id}
                   value={d.guest.nationality}
                   variant="row"
+                  lang={lang}
                   onSaved={(nationality) =>
                     setD((prev) => (prev ? { ...prev, guest: { ...prev.guest, nationality } } : prev))
                   }
                 />
               ) : (
-                <Row label={t("Nationality")} value={nationalityName(d.guest.nationality, lang)} />
+                <Row label={g("Nationality")} value={nationalityName(d.guest.nationality, lang)} />
               )}
               <Row
-                label={t("ID")}
-                value={d.guest.id_type ? `${t(d.guest.id_type)} · ${d.guest.id_number ?? ""}` : null}
+                label={g("ID")}
+                value={d.guest.id_type ? `${g(d.guest.id_type)} · ${d.guest.id_number ?? ""}` : null}
               />
-              <Row label={t("Address")} value={d.guest.address} />
-              {r.company && <Row label={t("Company")} value={r.company} />}
-              {r.booked_by_name && <Row label={t("Booked by")} value={r.booked_by_name} />}
+              <Row label={g("Address")} value={d.guest.address} />
+              {r.company && <Row label={g("Company")} value={r.company} />}
+              {r.booked_by_name && <Row label={g("Booked by")} value={r.booked_by_name} />}
             </section>
 
             <section>
-              <h2 className={sectionCls}>{t("Stay")}</h2>
+              <h2 className={sectionCls}>{g("Stay")}</h2>
               <div className="flex items-center border-b border-zinc-200 py-1.5 text-sm">
-                <span className="w-40 shrink-0 text-zinc-500">{t("Room")}</span>
+                <span className="w-40 shrink-0 text-zinc-500">{g("Room")}</span>
                 <span className="font-semibold">{roomLabel}</span>
                 {canMove && (
                   <button
@@ -711,33 +717,33 @@ export default function RegistrationCard() {
                   </button>
                 )}
               </div>
-              <Row label={t("Check-in")} value={`${shownDate(r.check_in_date)} (${(r.planned_check_in_time || d.property.checkin_time).slice(0, 5)})`} />
-              <Row label={t("Check-out")} value={`${shownDate(r.check_out_date)} (${(r.planned_check_out_time || d.property.checkout_time).slice(0, 5)})`} />
-              <ActualTimeRow label={t("Actual check-in")} reservation={r.name}
-                field="actual_check_in" value={r.actual_check_in} onSaved={load} />
-              <ActualTimeRow label={t("Actual check-out")} reservation={r.name}
-                field="actual_check_out" value={r.actual_check_out} onSaved={load} />
-              <Row label={t("Nights")} value={String(r.nights)} />
+              <Row label={g("Check-in")} value={`${listDate(r.check_in_date, lang)} (${(r.planned_check_in_time || d.property.checkin_time).slice(0, 5)})`} />
+              <Row label={g("Check-out")} value={`${listDate(r.check_out_date, lang)} (${(r.planned_check_out_time || d.property.checkout_time).slice(0, 5)})`} />
+              <ActualTimeRow label={g("Actual check-in")} reservation={r.name}
+                field="actual_check_in" value={r.actual_check_in} lang={lang} onSaved={load} />
+              <ActualTimeRow label={g("Actual check-out")} reservation={r.name}
+                field="actual_check_out" value={r.actual_check_out} lang={lang} onSaved={load} />
+              <Row label={g("Nights")} value={String(r.nights)} />
               <Row
-                label={t("Guests")}
+                label={g("Guests")}
                 value={
-                  tn(r.adults, "{n} adult", "{n} adults") +
-                  (r.children ? ` + ${t("{n} child", { n: r.children })}` : "")
+                  gn(r.adults, "{n} adult", "{n} adults") +
+                  (r.children ? ` + ${g("{n} child", { n: r.children })}` : "")
                 }
               />
               <Row
-                label={t("Stay total")}
+                label={g("Stay total")}
                 value={withCur(inr(r.rate_total)) +
-                  (chargesTax() ? ` (${t("incl. {tax}", { tax: d.tax_label ?? taxLabel() })})` : "")}
+                  (chargesTax() ? ` (${g("incl. {tax}", { tax: d.tax_label ?? taxLabel() })})` : "")}
               />
-              <Row label={t("Advance paid")} value={withCur(inr(r.advance_paid))} />
-              <Row label={t("Source")} value={otaPlatform(r.source, r.channel) ?? translate(r.source)} />
+              <Row label={g("Advance paid")} value={withCur(inr(r.advance_paid))} />
+              <Row label={g("Source")} value={otaPlatform(r.source, r.channel) ?? g(r.source)} />
             </section>
           </div>
 
           {r.special_requests && (
             <p className="mt-4 rounded-lg bg-zinc-50 px-3 py-2 text-sm print:bg-transparent print:px-0">
-              <span className="text-zinc-500">{t("Requests")}: </span>
+              <span className="text-zinc-500">{g("Requests")}: </span>
               {r.special_requests}
             </p>
           )}
@@ -747,15 +753,15 @@ export default function RegistrationCard() {
             <div className="mt-5 grid grid-cols-2 gap-4">
               {(
                 [
-                  ["id", t("ID document"), d.guest.id_file],
-                  ["address", t("Address proof"), d.guest.address_proof_file],
+                  ["id", g("ID document"), d.guest.id_file],
+                  ["address", g("Address proof"), d.guest.address_proof_file],
                 ] as const
               ).map(([kind, label, url]) =>
                 url ? (
                   <figure key={kind}>
-                    <figcaption className={sectionCls}>{translate(label)}</figcaption>
+                    <figcaption className={sectionCls}>{label}</figcaption>
                     <a href={url} target="_blank" rel="noreferrer">
-                      <img src={url} alt={translate(label)} className="max-h-32 rounded-lg border border-zinc-200 object-contain" />
+                      <img src={url} alt={label} className="max-h-32 rounded-lg border border-zinc-200 object-contain" />
                     </a>
                   </figure>
                 ) : null,
@@ -764,16 +770,16 @@ export default function RegistrationCard() {
           )}
 
           <section className="mt-5">
-            <h2 className={sectionCls}>{t("Occupants")}</h2>
+            <h2 className={sectionCls}>{g("Occupants")}</h2>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-zinc-300 text-left text-[11px] uppercase tracking-wider text-zinc-400">
-                  <th className="py-1 pe-3 font-medium">{t("Name")}</th>
-                  <th className="py-1 pe-3 font-medium">{t("Age")}</th>
-                  <th className="py-1 pe-3 font-medium">{t("Gender")}</th>
-                  <th className="py-1 pe-3 font-medium">{t("Nationality")}</th>
-                  <th className="py-1 pe-3 font-medium">{t("ID")}</th>
-                  <th className="py-1 font-medium">{t("Arrived")}</th>
+                  <th className="py-1 pe-3 font-medium">{g("Name")}</th>
+                  <th className="py-1 pe-3 font-medium">{g("Age")}</th>
+                  <th className="py-1 pe-3 font-medium">{g("Gender")}</th>
+                  <th className="py-1 pe-3 font-medium">{g("Nationality")}</th>
+                  <th className="py-1 pe-3 font-medium">{g("ID")}</th>
+                  <th className="py-1 font-medium">{g("Arrived")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -781,12 +787,12 @@ export default function RegistrationCard() {
                   <tr key={i} className="border-b border-zinc-200">
                     <td className="py-1.5 pe-3 font-medium">{o.full_name}</td>
                     <td className="py-1.5 pe-3">{o.age ?? "-"}</td>
-                    <td className="py-1.5 pe-3">{o.gender ? t(o.gender) : "-"}</td>
+                    <td className="py-1.5 pe-3">{o.gender ? g(o.gender) : "-"}</td>
                     <td className="py-1.5 pe-3">{nationalityName(o.nationality, lang) || "-"}</td>
-                    <td className="py-1.5 pe-3">{o.id_type ? `${t(o.id_type)} · ${o.id_number ?? ""}` : "-"}</td>
+                    <td className="py-1.5 pe-3">{o.id_type ? `${g(o.id_type)} · ${o.id_number ?? ""}` : "-"}</td>
                     <td className="py-1.5 tabular-nums">
-                      {o.arrived_at ? shownStamp(o.arrived_at) : "-"}
-                      {o.left_at && <span className="block text-xs text-zinc-500">{t("Left {time}", { time: shownStamp(o.left_at) })}</span>}
+                      {o.arrived_at ? listStamp(o.arrived_at, lang) : "-"}
+                      {o.left_at && <span className="block text-xs text-zinc-500">{g("Left {time}", { time: listStamp(o.left_at, lang) })}</span>}
                     </td>
                   </tr>
                 ))}
@@ -801,24 +807,24 @@ export default function RegistrationCard() {
           </section>
 
           <p className="mt-6 text-[11px] leading-relaxed text-zinc-500">
-            {t("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.")}
+            {g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.")}
           </p>
 
           <div className="mt-8 grid grid-cols-2 gap-8">
             <div className="text-center text-xs text-zinc-500">
               <div className="flex h-16 items-end justify-center">
                 {d.signature && (
-                  <img src={d.signature} alt={t("Guest signature")} className="max-h-16 object-contain" />
+                  <img src={d.signature} alt={g("Guest signature")} className="max-h-16 object-contain" />
                 )}
               </div>
               <div className="border-t border-zinc-400 pt-1">
-                {t("Guest signature")}
-                {d.signature && <span className="block text-[10px] text-zinc-400">{d.signed_at_desk ? t("signed at the front desk") : t("signed online at pre-check-in")}</span>}
+                {g("Guest signature")}
+                {d.signature && <span className="block text-[10px] text-zinc-400">{d.signed_at_desk ? g("signed at the front desk") : g("signed online at pre-check-in")}</span>}
               </div>
             </div>
             <div className="text-center text-xs text-zinc-500">
               <div className="h-16" />
-              <div className="border-t border-zinc-400 pt-1">{t("Front desk (name & sign)")}</div>
+              <div className="border-t border-zinc-400 pt-1">{g("Front desk (name & sign)")}</div>
             </div>
           </div>
         </div>

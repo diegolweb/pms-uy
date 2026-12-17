@@ -336,6 +336,16 @@ class TestConfirmationMail(CobrosCase):
 		self.assertTrue(confirmation.went_to(res, GUEST_MAIL.upper()))
 		self.assertFalse(confirmation.went_to(res, "otro-ut@example.com"))
 
+	def test_hr522_si_se_agota_la_espera_al_guardar_el_correo_nadie_lee_que_todo_quedo_hecho(self):
+		"""Quien llega sin reserva la tenía, y pagada, pero su correo no salía y nadie lo sabía: ahora la petición entera se
+		deshace y recepción lee que no se guardó nada (kamra.lost_race)."""
+		res = frappe.get_doc("Reservation", self.book("es")["reservation"])
+		with (patch.object(confirmation, "encolar", side_effect=frappe.QueryTimeoutError("1205")),
+		      self.assertRaises(frappe.QueryTimeoutError)):
+			confirmation.send(res)
+		self.assertTrue(confirmation.send(res))  # al volver a pulsar, sale
+		self.assertEqual(len(self.mails(res.name)), 1)
+
 	def test_spanish_and_english_bookings_get_their_own_language(self):
 		for lang, check_in in (("es", 20), ("en", 30)):
 			with self.subTest(lang=lang):

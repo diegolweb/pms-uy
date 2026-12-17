@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 from frappe.utils import flt, get_datetime, get_system_timezone, now_datetime
+from kamra.lost_race import LOST
 
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import confirmation, formato, texts
@@ -114,7 +115,7 @@ def send(res) -> bool:
 		frappe.db.rollback(save_point=_SAVEPOINT)
 		confirmation.avisa_correo_no_valido(res)
 		return False
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la base ya deshizo la transacción entera, y la cancelación con ella
 	except Exception as e:
 		frappe.db.rollback(save_point=_SAVEPOINT)
@@ -206,7 +207,7 @@ def send_to_the_hotel(res) -> bool:
 		frappe.logger("kamra_uy").warning(f"copia al hotel de la cancelación sin enviar: la Property no tiene correo "
 		                                  f"({res.name})")
 		return False
-	except frappe.QueryDeadlockError:
+	except LOST:
 		raise  # la base ya deshizo la transacción entera, y la cancelación con ella
 	except Exception as e:
 		frappe.db.rollback(save_point=_HOTEL_SAVEPOINT)

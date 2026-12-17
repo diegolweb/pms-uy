@@ -20,6 +20,7 @@ from frappe import _
 from frappe.utils import getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
+from kamra.lost_race import retry_lost_race, stay_property
 from kamra.panel_language import kept_language
 
 # an existing cancellation reason, so reports and the cancellation letter
@@ -106,6 +107,7 @@ def _load_request(reservation: str):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def accept_booking_request(reservation: str, room: str | None = None):
 	"""Accept a Request-to-Book stay: confirm it and take the inventory,
 	assigning a free room of its type (or `room`). Every booking rule runs
@@ -194,6 +196,7 @@ def accept_booking_request(reservation: str, room: str | None = None):
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Reservation", "handle_stays")
+@retry_lost_race(turn=stay_property)
 def decline_booking_request(reservation: str, reason: str):
 	"""Decline a Request-to-Book stay with a reason (required). The stay is
 	cancelled with no cancellation fee - a request was never confirmed - and

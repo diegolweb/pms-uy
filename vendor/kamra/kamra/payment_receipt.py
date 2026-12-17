@@ -78,7 +78,7 @@ def _last_guest_payment(res) -> str | None:
 
 def _booking(reservation: str | None):
 	if not reservation:
-		frappe.throw("Name the booking.")
+		frappe.throw(frappe._("Name the booking."))
 	res = frappe.get_doc("Reservation", reservation)
 	assert_property_access(res.property)
 	return res

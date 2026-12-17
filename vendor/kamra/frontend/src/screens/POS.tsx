@@ -534,7 +534,7 @@ export default function POS() {
   async function act(fn: () => Promise<unknown>) {
     setBusy(true); setError(null)
     try { await fn(); loadOpen(); refreshStock() }
-    catch (e) { setError(serverError(e)) }
+    catch (e) { setError(serverError(e).replace(/^NO_PRICE:\s*/, "")) }
     finally { setBusy(false) }
   }
 
@@ -647,7 +647,7 @@ export default function POS() {
       return await run(false)
     } catch (e) {
       const msg = serverError(e)
-      if (/no price/i.test(msg) && window.confirm(msg)) return run(true)
+      if (msg.startsWith("NO_PRICE:") && window.confirm(msg.replace(/^NO_PRICE:\s*/, ""))) return run(true)
       throw e
     }
   }

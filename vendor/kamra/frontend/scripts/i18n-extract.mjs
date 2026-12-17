@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Extract English UI strings from t() and its translate()/translateUI() aliases into catalog.csv.
+ * Extract English UI strings from t() and its translate()/translateUI() aliases (g(): the card of a guest, useTIn) into catalog.csv.
  * Merges every locale under src/i18n/locales, so a translation survives a rebuild and
  * a newly added language only needs its own locales/<code>.json.
  *
@@ -52,11 +52,11 @@ for (const [code] of COLUMNS) {
 
 const keys = new Map()
 const tCall =
-  /\b(?:t|translate|translateUI)\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g
+  /\b(?:t|g|translate|translateUI)\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g
 
 // tn(count, "{n} child", "{n} children"): both forms are keys
 const tnCall =
-  /\btn\([^,()]*(?:\([^()]*\))?[^,()]*,\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(["'`])((?:\\.|(?!\3)[^\\])*)\3/g
+  /\b(?:tn|gn)\([^,()]*(?:\([^()]*\))?[^,()]*,\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1\s*,\s*(["'`])((?:\\.|(?!\3)[^\\])*)\3/g
 
 function add(key, source) {
   if (!key || !/[A-Za-z]/.test(key)) return
