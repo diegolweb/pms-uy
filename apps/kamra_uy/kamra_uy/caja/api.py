@@ -4,6 +4,8 @@ El contrato está pinado en el kickoff de Caja Mayor (§4 y su añadido del 13-1
 (HR-485), el recibo (HR-489) y el saldado del folio (HR-490) lo leen tal cual.
 
 - `movement_for_reservation` (GET, RES): `{movement: Movement | null, defaults: {...}}`.
+- `paid_before` (GET, RES): en una habitación de un grupo, lo cobrado antes en Kamra y si el monto parece incluirlo
+  (HR-512); la respuesta de recepción se guarda en `includes_paid`.
 - `save_movement` (POST, RES; manual, ADMIN): crea o cambia; uno por reserva, también con dos clics a la vez.
 - `delete_movement` (POST, ADMIN): solo un manual que nunca tuvo factura.
 - `movement_properties` (GET, ADMIN): los hoteles que admite un manual, `[{name, property_name}]` (L39-1).
@@ -35,10 +37,11 @@ import time
 from functools import wraps
 
 import frappe
-from frappe.utils import add_days, cint, cstr, flt, get_fullname, getdate
+from frappe.utils import add_days, cint, cstr, flt, get_fullname, getdate, nowdate
 
 from kamra.authz import ADMIN, assert_property_access, require_roles, restricted_properties
 from kamra.lost_race import ATTEMPTS, retry_lost_race
+from kamra.reads import reads_only
 from kamra_uy.caja import rules
 from kamra_uy.caja.rules import DOCTYPE
 
@@ -52,7 +55,7 @@ MAX_PAGE = 500
 NO_DELETE_FISCAL = "Un movimiento con un intento de factura no se borra: se guarda su rastro fiscal."
 # lo que una persona escribe en el formulario; lo demás (factura, banderas, autor) lo pone el sistema
 EDITABLE = ("movement_date", "amount", "currency", "description", "payment_method", "reference", "collection_date",
-            "resident")
+            "resident", "includes_paid")
 FISCAL = ("amount", "currency", "resident")  # D-SC-8: lo que la factura emitida fija
 MONEY_FIELDS = ("amount", "invoice_amount", "invoice_credited")
 LIKE_FIELDS = ("m.name", "m.reservation", "m.guest_name", "m.description", "m.reference", "m.payment_method")
@@ -208,6 +211,7 @@ def _movement(doc, *, heavy: bool = True) -> dict:
 		"reference": doc.reference or None,
 		"collection_date": _date(doc.collection_date),
 		"resident": doc.resident or None,
+		"includes_paid": doc.includes_paid or None,
 		"resident_charged": _resident_charged_of(doc) if heavy else None,
 		"invoice": invoice,
 		"invoice_mismatch": bool(cint(doc.invoice_mismatch)),
@@ -285,6 +289,7 @@ def _defaults(res) -> dict:
 
 @frappe.whitelist(methods=READ_METHODS)
 @caja_roles(*RES)
+@reads_only
 def movement_for_reservation(reservation: str):
 	"""El movimiento de la reserva (o `null`) y lo que el formulario precarga si no lo hay (añadido del 13-12)."""
 	if not frappe.db.exists("Reservation", reservation):
@@ -292,6 +297,24 @@ def movement_for_reservation(reservation: str):
 	res = frappe.get_doc("Reservation", reservation)
 	name = frappe.db.get_value(DOCTYPE, {"reservation": reservation})
 	return {"movement": _movement(frappe.get_doc(DOCTYPE, name)) if name else None, "defaults": _defaults(res)}
+
+
+@frappe.whitelist(methods=READ_METHODS)
+@caja_roles(*RES)
+@reads_only
+def paid_before(reservation: str, amount=None, currency=None, movement_date=None, collection_date=None):
+	"""HR-512: en una habitación de un grupo, lo que se cobró en Kamra antes de este movimiento y si el monto parece incluirlo
+	(`{paid, currency, includes: "Sí" | "No" | null}`); `null` si no hay nada que preguntar."""
+	from kamra_uy.caja import saldo
+
+	res = frappe.db.get_value("Reservation", reservation, ["name", "property", "status", "group_booking"], as_dict=True)
+	if not res:
+		frappe.throw(rules.NO_RESERVATION.format(name=reservation), frappe.DoesNotExistError)
+	values = _clean({"amount": amount or "0", "currency": currency, "movement_date": movement_date or nowdate(),
+	                 "collection_date": collection_date})
+	asked = saldo.asks_includes(res, values)
+	return asked and {"paid": _money(asked["paid"]), "includes": asked["includes"],
+	                  "currency": frappe.get_cached_value("Property", res.property, "currency")}
 
 
 # --- guardar y borrar ---------------------------------------------------------------------------------------------
@@ -333,7 +356,7 @@ def _clean(values: dict) -> dict:
 			if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
 				frappe.throw(rules.BAD_DATE.format(value=value))
 		choices = {"currency": rules.CURRENCIES, "payment_method": rules.PAYMENT_METHODS,
-		           "resident": rules.RESIDENT}.get(field)
+		           "resident": rules.RESIDENT, "includes_paid": rules.INCLUDES_PAID}.get(field)
 		if choices and value and value not in choices:
 			frappe.throw(rules.BAD_FIELD.format(field=field, value=value))
 		out[field] = value or None

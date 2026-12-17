@@ -5,12 +5,14 @@ nuevo tras saldar → otra línea con `:2`; (4) con `refund_due` → nada; (5) l
 (6) antes de la llegada → nada, y una No Show salda su penalidad al guardar el movimiento; (7) ni recibo ni correo;
 (8) sin movimiento → nada; (9) el día de la salida, la última noche sin publicar se publica y se salda, y el freno pasa;
 (10) R2-4, con `auto_check_out = 1`: con movimiento, el check-out automático salda y la saca; sin él, como siempre (se
-queda alojada, para recepción). `TestSaldoGroup` (HR-508): lo que una habitación paga por las demás de su grupo."""
+queda alojada, para recepción). `TestSaldoGroup` (HR-508 y HR-510): lo que una habitación paga por las demás de su
+grupo, y lo que se le pide a la última."""
 
 from __future__ import annotations
 
 import inspect
 import json
+from contextlib import contextmanager
 from datetime import datetime, time
 from unittest.mock import patch
 
@@ -331,6 +333,48 @@ class TestSaldo(AuditTestCase):
 				ctx = checkout_context(res.name)
 				self.assertEqual((ctx["collect"], ctx["refunds"]), ([], []))
 
+	def test_a_platform_s_guest_who_leaves_on_the_day_it_came_is_not_asked_again(self):  # HR-511
+		from kamra import api as kamra_api
+		from kamra.checkout import checkout_context
+
+		# la estancia que cobra la plataforma sale entera y va a su tarjeta; la que se paga en el hotel, se acorta
+		cases = (("ota", "0", "EN", [("plataforma", 50.0), ("tarjeta", 200.0)]),
+		         ("ota", "1", "ER", [("plataforma", 50.0), ("tarjeta", 200.0), ("huésped", 25.0)]),
+		         ("property", "0", "XN", None), ("property", "1", "XR", None))
+		for collect, resident, name, paid in cases:
+			with self.subTest(name):
+				res, folio = self.sold_by("Despegar", resident, name, collect=collect)
+				self.movement(res, amount=250)
+				self.settle(res)
+				if collect == "property":
+					kamra_api.early_departure(res.name, "UT se va antes", "None")
+					self.settle(res)
+				before = self.paid(folio)
+				ctx = checkout_context(res.name)
+				self.assertEqual((ctx["collect"], ctx["refunds"], ctx["virtual_card"]), ([], [], None))
+				self.assertEqual(self.paid(folio), before)
+				frappe.set_user(DESK_USER)
+				try:
+					kamra_api.check_out(res.name)
+				finally:
+					frappe.set_user("Administrator")
+				self.assertEqual(self.balance(folio), 0)
+				self.assertGreater(len(self.paid(folio)), len(before))
+				if paid:
+					self.assertEqual(self.paid(folio), paid)
+
+	def test_what_is_left_of_a_despegar_stay_paid_at_the_hotel(self):
+		from kamra import api as kamra_api
+		from kamra.checkout import checkout_context
+
+		res, _folio = self.sold_by("Despegar", "1", "SR", collect="property")
+		kamra_api.post_stay_charge(res.name, "Laundry", "UT lavandería", 30)
+		self.movement(res, amount=268)  # 275 + 33 - los 40 que se quedó Despegar
+		kamra_api.early_departure(res.name, "UT se va antes", "None")
+		self.settle(res)
+		said = [n["message"] for n in checkout_context(res.name)["notices"] if n["code"].startswith("settled_left")]
+		self.assertEqual([m.split(" more than")[0] for m in said], ["US$137,50"])
+
 	def test_the_movement_of_one_that_did_not_come_charges_the_card_and_leaves_the_commission(self):
 		from kamra.folio import open_folio
 
@@ -415,20 +459,22 @@ class TestSaldoGroup(AuditTestCase):
 		ensure_user(DESK_USER, ["Front Desk"])
 
 	def rooms(self, extra: float = 30, link: float = 0, company: str | None = None,
-	          link_b: float = 0, airbnb: int | None = None, main: bool = True) -> tuple[str, str]:
-		"""(A, B), alojadas dos noches y en el día de la salida; `link` y `link_b`, la seña que A o B pagó por un enlace;
+	          link_b: float = 0, airbnb: int | None = None, main: bool = True, count: int = 2,
+	          cancelled: int | None = None, day: int = 2, nights: int = 2) -> tuple[str, ...]:
+		"""(A, B), alojadas dos noches (`nights`) y en el día de la salida; `link` y `link_b`, la seña que A o B pagó por un enlace;
 		`airbnb`, la que cobra entera una plataforma (0 = A, 1 = B); sin `main`, cada una paga
-		lo suyo."""
+		lo suyo; `count`, cuántas habitaciones; `cancelled`, la que se canceló con cargo antes de llegar; `day`, en qué
+		día de la estancia están."""
 		from kamra import api as hotel, payments
 		from kamra.folio import open_folio
 
 		self.at(d(0), *self.CLOCK)
-		stays = [make_reservation(PROP, self.rt, d(0), d(2), status="Confirmed", guest=make_guest(
+		stays = [make_reservation(PROP, self.rt, d(0), d(nights), status="Confirmed", guest=make_guest(
 			f"UT Grupo {i}", residence_country="Uruguay", uy_document_country="Uruguay", id_type="DNI",
-			id_number=f"3011133{i}")).name for i in range(2)]
+			id_number=f"3011133{i}")).name for i in range(count)]
 		self.group = frappe.get_doc({
 			"doctype": "Group Booking", "property": PROP, "group_name": "UT Familia", "status": "Confirmed",
-			"company": company, "check_in_date": d(0), "check_out_date": d(2), "master_reservation": stays[0] if main else None,
+			"company": company, "check_in_date": d(0), "check_out_date": d(nights), "master_reservation": stays[0] if main else None,
 			"master_pays": "Room only" if main else None}).insert(ignore_permissions=True).name
 		for stay in stays:
 			frappe.db.set_value("Reservation", stay, "group_booking", self.group)
@@ -440,18 +486,24 @@ class TestSaldoGroup(AuditTestCase):
 			if paid:
 				payments.settle_payment_link(open_folio(frappe.get_doc("Reservation", stay)), ref.upper(), paid,
 				                             mode="Payment Link", reference=ref)
+		if cancelled is not None:
+			frappe.db.set_value("Property", PROP, {"cancellation_fee": "First Night", "free_cancel_days": 30})
+			frappe.clear_document_cache("Property", PROP)
+			hotel.cancel_reservation(stays[cancelled])
 		for i, stay in enumerate(stays):
-			hotel.check_in(stay, room=make_room(PROP, self.rt, f"G{i}"))
+			if i != cancelled:
+				hotel.check_in(stay, room=make_room(PROP, self.rt, f"G{i}"))
 		if extra:
 			hotel.post_stay_charge(stays[1], "Laundry", "UT lavandería", extra)  # con su IVA, 33
-		self.at(d(2), *self.CLOCK)
-		return stays[0], stays[1]
+		self.at(d(day), *self.CLOCK)
+		return tuple(stays)
 
-	def pays(self, stay: str, amount: float, method: str = "Tarjeta", currency: str = "USD") -> dict:
+	def pays(self, stay: str, amount: float, method: str = "Tarjeta", currency: str = "USD", says: str | None = None) -> dict:
+		"""`says`, si el monto incluye lo que ya se había cobrado en Kamra; sin decirlo, se deduce."""
 		frappe.set_user(DESK_USER)
 		try:
 			return api.save_movement(json.dumps({"reservation": stay, "amount": f"{amount:.2f}", "currency": currency,
-			                                     "payment_method": method, "resident": "Sí"}))
+			                                     "payment_method": method, "resident": "Sí", "includes_paid": says}))
 		finally:
 			frappe.set_user("Administrator")
 
@@ -646,6 +698,29 @@ class TestSaldoGroup(AuditTestCase):
 				self.assertEqual(self.asked(a), 220)
 				frappe.db.rollback(save_point="ut_resto")
 
+	def test_a_dollar_of_rounding_does_not_ask_for_the_deposit_again(self):
+		"""Seña de 100 en A o en B, y el movimiento de quien la dejó se aparta del resto en `off`: hasta 1 dólar es el
+		mismo dinero nuevo; con más, se supone que la seña va dentro y lo que falta se pide, salga quien salga la última."""
+		for who in (0, 1):
+			for last in (0, 1):
+				for off in (-3, -1, -0.5, 0, 0.5, 1, 3):
+					with self.subTest(deposit="AB"[who], last="AB"[last], off=off):
+						frappe.db.savepoint("ut_redondeo")
+						try:
+							stays = self.rooms(**{("link", "link_b")[who]: 100})
+							amounts = [220, 253]
+							amounts[who] += off - 100
+							for stay, amount in zip(stays, amounts):
+								self.pays(stay, amount)
+							self.leaves(stays[1 - last])
+							asked = self.asked(stays[last])
+							if abs(off) <= 1:
+								self.assertEqual(asked, 0)
+							else:
+								self.assertGreater(asked, 1)
+						finally:
+							frappe.db.rollback(save_point="ut_redondeo")
+
 	def test_what_a_platform_collected_does_not_pay_the_group(self):
 		for airbnb, left in ((1, 220), (0, 253)):  # la otra, o la principal
 			with self.subTest(airbnb=airbnb):
@@ -703,6 +778,96 @@ class TestSaldoGroup(AuditTestCase):
 		self.leaves(a)
 		self.assertEqual(self.asked(b), 440)
 
+	# --- (9b) el movimiento dice si incluye lo cobrado antes en Kamra (HR-512) ------------------------------------------------
+
+	def test_what_is_collected_after_the_movement_is_never_inside_it(self):
+		"""Una noche, se van el día que llegaron, B primero: con 160 en Caja y la seña de 100 dentro, faltan 60. Se cobran en el
+		hotel y sale; antes los volvía a pedir."""
+		from kamra import api as hotel
+		from kamra.checkout import checkout_context
+
+		for says, currency in (("Sí", "USD"), (None, "USD"), ("Sí", "UYU")):
+			with self.subTest(says=says, currency=currency), patch("kamra_uy.fiscal.fx.quote", return_value=("40", None)):
+				frappe.db.savepoint("ut_despues")
+				a, b = self.rooms(link=100, nights=1, day=0)
+				self.pays(b, 33)
+				self.pays(a, 160 * (40 if currency == "UYU" else 1), currency=currency, says=says)
+				self.leaves(b)
+				self.assertEqual(self.asked(a), 60)
+				for row in checkout_context(a)["collect"]:
+					hotel.add_folio_payment(row["folio"], "Cash", row["amount"])
+				self.leaves(a)
+				frappe.db.rollback(save_point="ut_despues")
+
+	def test_the_answer_of_the_front_desk_rules_over_the_amount(self):
+		"""(señas de A y B; lo apuntado por cada una y lo que dice; quién sale primero; noches; lo que se pide al final)."""
+		for link, link_b, paid_a, paid_b, first, nights, left in (
+				(100, 0, (70, "No"), (33, None), 1, 1, 50),  # un pago a cuenta: faltan 50, no 150
+				(100, 0, (170, "Sí"), (33, None), 1, 1, 50),
+				(100, 0, (70, "Sí"), (33, None), 1, 1, 120),  # la seña dentro: de los 70 no hay nada nuevo
+				(100, 0, (160, "No"), (33, None), 1, 1, 0),
+				(100, 60, (60, "No"), (33, "No"), 0, 1, 0),  # seña en las dos, y la principal sale antes
+				(100, 60, (60, "No"), (33, "No"), 1, 1, 0),
+				(100, 60, (160, "Sí"), (93, "Sí"), 0, 1, 0),
+				(100, 60, (500, "No"), (33, "No"), 0, 3, 0),
+				(0, 100, (220, None), (33, "No"), 0, 2, 120)):
+			with self.subTest(a=paid_a, b=paid_b, link=link, link_b=link_b, first="AB"[first], nights=nights):
+				frappe.db.savepoint("ut_dice")
+				stays = self.rooms(link=link, link_b=link_b, nights=nights, day=nights)
+				self.pays(stays[1], paid_b[0], says=paid_b[1])
+				self.pays(stays[0], paid_a[0], says=paid_a[1])
+				asked = self.asked(stays[first])
+				if not asked:
+					self.leaves(stays[first])
+					asked = self.asked(stays[1 - first])
+				self.assertEqual(asked, left)
+				frappe.db.rollback(save_point="ut_dice")
+
+	def test_the_administrator_changes_the_answer_and_the_amount(self):
+		a, b = self.rooms(link=100)
+		mov = self.pays(a, 220, says="Sí")
+		self.leaves(a)
+		self.assertEqual(self.asked(b), 253)  # la seña y 120
+		changed = api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "No"}))
+		self.assertEqual(changed["includes_paid"], "No")
+		self.assertEqual(self.asked(b), 153)
+		self.assertEqual(sum(amount for _bill, amount in self.lines()), 220)
+
+	def test_the_sheet_asks_only_a_room_of_a_group_with_something_collected(self):
+		from kamra import api as hotel
+
+		def asks(stay: str, amount: str = "", currency: str = "USD") -> tuple | None:
+			out = api.paid_before(stay, amount, currency)
+			return out and (out["paid"], out["includes"])
+
+		frappe.db.savepoint("ut_suelta")
+		self.assertIsNone(asks(self.single(nights=1, link=50), "60"))  # la suelta la salda entera
+		frappe.db.rollback(save_point="ut_suelta")
+		a, b = self.rooms(link=100, nights=1, day=1)
+		self.assertIsNone(asks(b, "33"))
+		self.assertEqual([asks(a, x) for x in ("", "153", "120", "253", "110", "70")],
+		                 [("100.00", x) for x in (None, "No", "No", "Sí", "Sí", "Sí")])
+		self.assertEqual(api.save_movement(json.dumps({  # documenta lo de Kamra: no se pregunta
+			"reservation": a, "amount": "100", "currency": "USD", "payment_method": "Saldo MP"}))["includes_paid"], "Sí")
+		hotel.add_folio_payment(self.bill, "Cash", 25)  # después: cuenta si se cambia el monto, y no si sigue igual
+		self.assertEqual((asks(a, "100"), asks(a, "153")), (("100.00", "Sí"), ("125.00", "Sí")))
+
+	def test_what_is_left_counts_the_answer(self):
+		"""Tres noches y se quedan una, que con el extra cuesta 253: la seña de 100 dentro de los 330 o aparte."""
+		from kamra import api as hotel
+
+		for says, left in (("Sí", "US$110,00"), ("No", "US$210,00")):
+			with self.subTest(says=says):
+				frappe.db.savepoint("ut_sobra")
+				a, b = self.rooms(link=100, nights=3, day=1)
+				self.pays(b, 33)
+				self.pays(a, 330, says=says)
+				self.shortens(b)
+				hotel.check_out(b)
+				self.shortens(a)
+				self.assertEqual((self.left(a), self.refund(a)), ([left], 0))
+				frappe.db.rollback(save_point="ut_sobra")
+
 	# --- (10) guardar el de quien ya salió, si choca con otra petición (HR-508b) ---------------------------------------------
 
 	def test_saving_the_movement_of_a_gone_room_survives_a_clash(self):
@@ -727,3 +892,389 @@ class TestSaldoGroup(AuditTestCase):
 		if isinstance(one, Exception):
 			raise one
 		return one(res)
+
+	# --- (11) la última, con su propio movimiento: lo suyo, y del grupo solo lo que alcance (HR-510) ----------------------------
+
+	def raises(self, stay: str, amount: float) -> None:
+		"""Recepción sube el monto del movimiento de esta habitación."""
+		name = frappe.db.get_value("UY Cash Movement", {"reservation": stay}, "name")
+		frappe.set_user(DESK_USER)
+		try:
+			api.save_movement(json.dumps({"name": name, "amount": f"{amount:.2f}"}))
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_the_last_one_is_asked_for_what_the_group_lacks(self):
+		"""(lo de A, lo de B, lo que se le pide a B): hasta 1 dólar no se pide."""
+		for paid_a, paid_b, left in ((220, 33, 220), (400, 33, 40), (440, 33, 0), (220, 253, 0), (220, 252.5, 0),
+		                             (220, 251.9, 1.1)):
+			with self.subTest(a=paid_a, b=paid_b):
+				frappe.db.savepoint("ut_ultima")
+				a, b = self.rooms()
+				self.pays(a, paid_a)
+				self.pays(b, paid_b)
+				self.leaves(a)
+				self.assertEqual(self.asked(b), left)
+				self.assertEqual(self.asked(b), left)  # abrir otra vez la salida no gasta nada dos veces
+				self.assertEqual(api._reference_amounts(b, PROP).get("group_owes"), f"{left:.2f}" if left else None)
+				frappe.db.rollback(save_point="ut_ultima")
+
+	def test_the_last_one_leaves_once_its_movement_is_raised(self):
+		a, b = self.rooms()
+		self.pays(a, 400)
+		self.pays(b, 33)
+		self.leaves(a)
+		self.assertEqual(self.asked(b), 40)
+		self.raises(b, 73)
+		self.leaves(b)
+		self.assertEqual(sorted(self.lines()), [(False, 33), (True, 40), (True, 400)])
+
+	def test_of_four_rooms_the_last_one_is_asked_for_the_two_nobody_paid(self):
+		a, b, c, last = self.rooms(count=4)
+		self.pays(a, 220)
+		self.pays(b, 253)
+		for stay in (a, c, last):
+			self.leaves(stay)
+		self.assertEqual(self.asked(b), 440)
+
+	def test_the_last_one_in_pesos(self):
+		"""(el cambio del BCU, lo de A, lo de B, lo que se le pide a B): cobrado a 40 en el mostrador."""
+		for rate, paid_a, paid_b, left in ((40, 8800, 10120, 0), (41, 8800, 10120, 0), (40, 8800, 1320, 220)):
+			with self.subTest(rate=rate, b=paid_b), patch("kamra_uy.fiscal.fx.quote", return_value=(str(rate), None)):
+				frappe.db.savepoint("ut_pesos")
+				a, b = self.rooms()
+				self.pays(a, paid_a, currency="UYU")
+				self.pays(b, paid_b, currency="UYU")
+				self.leaves(a)
+				self.assertEqual(self.asked(b), left)
+				frappe.db.rollback(save_point="ut_pesos")
+
+	def test_the_fee_of_one_that_did_not_come_is_asked_of_the_last_one(self):
+		_a, b = self.rooms(cancelled=0)
+		self.pays(b, 253)
+		self.assertEqual(self.asked(b), 100)  # la primera noche, sin IVA
+		self.raises(b, 353)
+		self.leaves(b)
+
+	def test_the_company_s_part_is_not_asked_of_the_last_one(self):
+		from kamra.checkout import settlement_position
+		from kamra.tests.test_bill_settlement import _corp
+
+		corp = _corp("UT Saldo Ultima", 1, rules=("Laundry",))
+		a, b = self.rooms(company=corp)
+		self.pays(a, 220)
+		self.pays(b, 10)
+		self.leaves(a)
+		self.assertEqual(self.asked(b), 210)
+		self.raises(b, 220)
+		self.assertEqual(self.asked(b), 0)
+		self.assertEqual(settlement_position(b)["to_city_ledger"], [(self.bill, corp, 33.0)])
+
+	def test_the_last_one_s_invoice_for_a_platform_s_stay_does_not_pay_the_group(self):
+		a, b = self.rooms(airbnb=0)
+		self.pays(a, 220)  # lo que cobró la plataforma, solo para facturar
+		self.pays(b, 33)
+		self.leaves(a)
+		self.assertEqual(self.asked(b), 220)
+
+	def test_the_last_one_does_not_leave_by_itself_while_the_group_owes(self):
+		from kamra.auto_stay import auto_check_out_for_property
+
+		frappe.db.set_value("Property", PROP, "auto_check_out", 1)
+		a, b = self.rooms()
+		self.pays(a, 220)
+		self.pays(b, 33)
+		self.leaves(a)
+		late = datetime.combine(getdate(d(2)), time(23, 0))
+		self.assertEqual(auto_check_out_for_property(PROP, late), [])
+		self.assertTrue(frappe.db.exists("Agent Action Log", {
+			"action_type": "auto_check_out_skipped", "reference_name": b}))  # recepción lo ve
+		self.raises(b, 253)
+		self.assertEqual(auto_check_out_for_property(PROP, late), [b])
+
+	# --- quien se va antes de lo previsto (HR-511): noches de 110 ----------------------------------------------------
+
+	def single(self, nights: int, day: int = 0, link: float = 0) -> str:
+		"""Una suelta de `nights` noches, alojada y en su día `day`; `link`, lo que pagó por un enlace al reservar."""
+		from kamra import api as hotel, payments
+		from kamra.folio import open_folio
+
+		self.bill, self.n = None, getattr(self, "n", 0) + 1
+		self.at(d(0), *self.CLOCK)
+		stay = make_reservation(PROP, self.rt, d(0), d(nights), status="Confirmed", guest=make_guest(
+			f"UT Suelta {self.n}", residence_country="Uruguay", uy_document_country="Uruguay", id_type="DNI",
+			id_number=f"3011144{self.n}")).name
+		if link:
+			payments.settle_payment_link(open_folio(frappe.get_doc("Reservation", stay)), f"UT511{self.n}", link,
+			                             mode="Payment Link", reference=f"ut511{self.n}")
+		hotel.check_in(stay, room=make_room(PROP, self.rt, f"E{self.n}"))
+		self.at(d(day), *self.CLOCK)
+		return stay
+
+	def shortens(self, stay: str, fee: str = "None") -> None:
+		"""Recepción abre el diálogo y acorta la estancia en él."""
+		from kamra import api as hotel
+
+		self.asked(stay)
+		hotel.early_departure(stay, "UT se va antes", fee)
+		self.asked(stay)
+
+	def says(self, stay: str) -> list[str]:
+		"""Lo que el diálogo de salida dice de Caja."""
+		from kamra.checkout import checkout_context
+
+		return [n["message"] for n in checkout_context(stay)["notices"] if n["code"].startswith("settled_")]
+
+	def goes(self, stay: str) -> list[float]:
+		"""El diálogo no pide nada y no apunta las noches; sale, con la cuenta a cero. Lo que Caja apuntó en ella."""
+		from kamra import api as hotel
+
+		self.assertEqual(self.asked(stay), 0)
+		before = self.lines()
+		self.assertEqual(self.asked(stay), 0)  # abrir otra vez y cerrar
+		self.assertEqual(self.lines(), before)
+		frappe.set_user(DESK_USER)
+		try:
+			hotel.check_out(stay)
+		finally:
+			frappe.set_user("Administrator")
+		folios = frappe.get_all("Folio", filters={"reservation": stay, "folio_type": "Guest"}, fields=["name", "balance"])
+		self.assertEqual([round(float(f.balance), 2) for f in folios], [0] * len(folios))
+		return [x.amount for x in frappe.get_all("Folio Payment", filters={
+			"parent": ("in", [f.name for f in folios]), "idempotency_key": ("like", "caja:%")}, fields=["amount"])]
+
+	def test_a_paid_night_is_not_asked_again_when_it_leaves_on_the_day_it_came(self):
+		with patch("kamra_uy.fiscal.fx.quote", return_value=("40", None)):
+			for amount, currency in ((110, "USD"), (4400, "UYU")):
+				with self.subTest(currency):
+					stay = self.single(1)
+					self.pays(stay, amount, currency=currency)
+					self.assertEqual(self.asked(stay), 0)
+					self.assertEqual(self.balance(guest_folio(stay)), 0)  # la noche, sin publicar y sin saldar
+					self.assertEqual([m.split(". ")[0] for m in self.says(stay)],
+					                 ["Already paid in Caja Mayor: US$110,00"])
+					self.assertEqual(self.goes(stay), [110])
+
+	def balance(self, folio: str) -> float:
+		return round(float(frappe.db.get_value("Folio", folio, "balance") or 0), 2)
+
+	def test_of_three_paid_nights_the_one_stayed_is_settled_and_the_sheet_says_what_is_left(self):
+		with patch("kamra_uy.fiscal.fx.quote", return_value=("40", None)):
+			for amount, currency, day, link, left in (
+					(330, "USD", 0, 0, "US$220,00"), (330, "USD", 1, 0, "US$220,00"), (110, "USD", 1, 0, None),
+					(330, "USD", 2, 0, "US$110,00"), (13200, "UYU", 1, 0, "$8.800,00"), (4500, "UYU", 1, 0, None),
+					(330, "USD", 1, 110, "US$220,00"), (220, "USD", 1, 110, "US$220,00")):
+				with self.subTest(amount=amount, currency=currency, day=day, link=link):
+					stay = self.single(3, day=day, link=link)
+					self.pays(stay, amount, currency=currency)
+					self.shortens(stay)
+					said = [m.split(" more than")[0] for m in self.says(stay) if "more than" in m]
+					self.assertEqual(said, [left] if left else [])
+					due = 110 * max(day, 1) - link
+					self.assertEqual(sum(self.goes(stay)), due)
+					self.assertEqual(frappe.db.get_value("UY Cash Movement", {"reservation": stay}, "amount"), amount)
+
+	@contextmanager
+	def undone(self):
+		"""Deshace lo de un caso, para el siguiente: sus habitaciones quedan libres aunque no salga nadie."""
+		frappe.db.savepoint("ut_caso")
+		try:
+			yield
+		finally:
+			frappe.db.rollback(save_point="ut_caso")
+			frappe.clear_cache()
+
+	def left(self, stay: str) -> list[str]:
+		return [m.split(" more than")[0] for m in self.says(stay) if "more than" in m]
+
+	def test_what_is_left_counts_the_deposit_and_the_extras_of_when_it_was_paid(self):
+		from kamra import api as hotel
+
+		with patch("kamra_uy.fiscal.fx.quote", return_value=("40", None)):
+			# noches, las que se queda, seña, importe en Caja, moneda; lo que el diálogo pide devolver y lo que dice
+			for nights, day, link, amount, currency, back, left in (
+					(3, 1, 110, 253, "USD", 0, "US$220,00"), (3, 1, 110, 10120, "UYU", 0, "$8.800,00"),
+					(7, 3, 110, 693, "USD", 0, "US$440,00"), (3, 1, 220, 143, "USD", 77, "US$143,00"),
+					(3, 1, 110, 363, "USD", 0, "US$220,00"), (3, 1, 110, 220, "USD", 0, "US$187,00")):
+				with self.subTest(nights=nights, link=link, amount=amount), self.undone():
+					stay = self.single(nights, link=link)
+					hotel.post_stay_charge(stay, "Laundry", "UT lavandería", 30)
+					self.pays(stay, amount, currency=currency)
+					self.at(d(day), *self.CLOCK)
+					self.shortens(stay)
+					self.assertEqual((self.refund(stay), self.left(stay)), (back, [left]))
+					if back:  # devuelta por su cuenta, en Caja sigue sobrando lo mismo
+						hotel.refund_folio_payment(guest_folio(stay), back, "Cash", "UT")
+						self.asked(stay)
+						self.assertEqual((self.refund(stay), self.left(stay)), (0, [left]))
+
+	def test_a_deposit_given_back_before_paying_everything_in_caja_is_not_inside_its_amount(self):
+		from kamra import api as hotel
+
+		stay = self.single(3, day=1, link=110)
+		hotel.refund_folio_payment(guest_folio(stay), 110, "Cash", "UT")
+		self.pays(stay, 330)
+		self.shortens(stay)
+		self.assertEqual(self.left(stay), ["US$220,00"])
+
+	def test_what_is_left_of_a_group_with_a_deposit_and_an_extra(self):
+		for first, back, left in ((1, 0, "US$220,00"), (0, 10, "US$210,00")):
+			with self.subTest(first=first), self.undone():
+				stays = self.rooms(day=1, link=100)
+				self.pays(stays[0], 373)
+				self.shortens(stays[first])
+				self.goes(stays[first])
+				self.shortens(stays[1 - first])
+				self.assertEqual((self.asked(stays[1 - first]), self.refund(stays[1 - first]), self.left(stays[1 - first])),
+				                 (0, back, [left]))
+
+	def test_the_deposit_a_gone_room_s_bill_still_shows_is_given_back_only_once(self):
+		from kamra import api as hotel
+
+		def once() -> list[str]:
+			return [m.split("automatically.")[1].strip() for m in self.says(b) if "more than" in m]
+
+		a, b = self.rooms(day=1, link=100)
+		self.pays(a, 373)
+		self.shortens(a)
+		self.goes(a)
+		self.shortens(b)
+		self.assertEqual((self.refund(b), self.left(b)), (10, ["US$210,00"]))
+		self.assertEqual(once(), ["This includes US$100,00 still in credit on the bill of UT Grupo 0: give it back only once."])
+		hotel.refund_folio_payment(guest_folio(a), 100, "Cash", "UT")  # devuelta desde allí: ni se cuenta ni se dice
+		self.assertEqual((self.refund(b), self.left(b), once()), (10, ["US$110,00"], [""]))
+
+	def test_without_credit_in_a_gone_room_the_sheet_says_the_same(self):
+		a, b = self.rooms(day=1)
+		self.pays(a, 473)
+		self.shortens(b)
+		self.goes(b)
+		self.shortens(a)
+		movement = frappe.db.get_value("UY Cash Movement", {"reservation": a}, "name")
+		self.assertEqual([m for m in self.says(a) if "more than" in m], [
+			f"US$220,00 more than this stay costs was paid in Caja Mayor {movement}, for nights not stayed. "
+			"It is not given back automatically."])
+
+	def test_the_nights_the_hotel_charges_anyway_are_settled_too(self):
+		for fee in ("One Night", "All Nights"):
+			with self.subTest(fee):
+				stay = self.single(3)
+				self.pays(stay, 330)
+				self.shortens(stay, fee)
+				self.assertEqual(sum(self.goes(stay)), 220 if fee == "One Night" else 330)
+
+	def test_what_is_added_with_the_sheet_open_is_still_asked(self):
+		from kamra import api as hotel
+		from kamra.checkout import checkout_context
+
+		stay = self.single(1)
+		self.pays(stay, 110)
+		self.assertEqual(self.asked(stay), 0)
+		hotel.post_stay_charge(stay, "Laundry", "UT lavandería", 30)
+		self.assertEqual(sum(row["amount"] for row in checkout_context(stay)["collect"]), 33)
+		with self.assertRaises(frappe.ValidationError):
+			hotel.check_out(stay)
+
+	def test_without_a_movement_the_night_is_asked_as_always(self):
+		stay = self.single(1)
+		self.assertEqual(self.asked(stay), 110)
+		self.assertEqual(self.says(stay), [])
+
+	def refund(self, stay: str) -> float:
+		"""Lo que el diálogo pide devolver."""
+		from kamra.checkout import checkout_context
+
+		return round(sum(row["amount"] for row in checkout_context(stay)["refunds"]), 2)
+
+	def test_a_group_that_paid_for_both_leaves_early_in_either_order(self):
+		a, b = self.rooms(day=1)
+		self.pays(a, 473)
+		self.shortens(b)
+		self.goes(b)
+		self.shortens(a)
+		self.assertEqual([m.split(" more than")[0] for m in self.says(a) if "more than" in m], ["US$220,00"])
+		self.goes(a)
+		self.assertEqual(self.balance(self.bill), 0)
+
+	def test_when_the_main_room_leaves_first_what_is_over_is_in_the_group_s_bill(self):
+		a, b = self.rooms(day=1)
+		self.pays(a, 473)
+		self.shortens(a)
+		self.goes(a)  # con su noche de menos: paga la suya y las dos de B
+		self.assertEqual(self.lines(), [(True, 330)])
+		self.shortens(b)
+		self.assertEqual((self.asked(b), self.refund(b)), (0, 110))  # su extra no se vuelve a pedir
+
+	def test_one_night_group_paid_by_the_main_room_leaves_the_same_day(self):
+		a, b = self.rooms(day=0, nights=1)
+		self.pays(a, 253)
+		self.goes(b)
+		self.goes(a)
+		self.assertEqual(self.balance(self.bill), 0)
+
+	def test_one_night_group_where_the_main_room_leaves_first(self):
+		a, b = self.rooms(day=0, nights=1)
+		self.pays(a, 220)
+		self.goes(a)
+		self.assertEqual(self.asked(b), 33)
+
+	def test_a_paid_group_that_leaves_on_the_day_it_came_is_not_asked_twice(self):
+		"""(lo que se pagó, las habitaciones y en qué orden salen; lo que se le pide a la última): lo mismo que con la salida
+		prevista para hoy. HR-511c: el dinero que espera la noche de la última no es dinero a devolver."""
+		for paid, currency, kw, order, left in (
+				((220, 33), "USD", {}, (0, 1), 0), ((220, 33), "USD", {}, (1, 0), 0),
+				((8800, 1320), "UYU", {}, (0, 1), 0), ((220, 0), "USD", {}, (0, 1), 33),
+				((120, 33), "USD", {"link": 100}, (0, 1), 0), ((120, 33), "USD", {"link": 100}, (1, 0), 0),
+				((220, 33), "USD", {"link": 100}, (0, 1), 0), ((330, 33), "USD", {"count": 3}, (0, 2, 1), 0),
+				((220, 133), "USD", {"count": 3, "cancelled": 2}, (0, 1), 0)):
+			for day in (0, 1):  # el día que llegó; el previsto
+				with self.subTest(paid=paid, order=order, day=day, **kw), self.undone(), \
+						patch("kamra_uy.fiscal.fx.quote", return_value=("40", None)):
+					stays = self.rooms(day=day, nights=1, **kw)
+					for stay, amount in zip(stays, paid, strict=False):
+						if amount:
+							self.pays(stay, amount, currency=currency)
+					*first, last = (stays[i] for i in order)
+					for stay in first:
+						self.leaves(stay)
+					self.assertEqual((self.asked(last), self.refund(last)), (left, 0))
+					self.assertEqual(self.asked(last), left)  # abrir otra vez no cambia nada
+					if not left:
+						self.leaves(last)
+						self.assertEqual(self.balance(self.bill), 0)
+
+	def test_the_extras_paid_by_a_room_whose_deposit_paid_the_group_are_new_money(self):
+		"""HR-511d: B pagó una seña y, en Caja, solo su extra, y sale primero. A la principal se le pide lo que falte de
+		verdad; si se cobra en la hoja, sale sin abrirla otra vez."""
+		from kamra import api as hotel
+
+		for paid, nights, day, left in ((340, 2, 2, 0), (440, 2, 2, 0), (220, 2, 2, 120), (120, 1, 0, 0), (220, 1, 0, 0),
+		                                (100, 1, 0, 20), (60, 1, 0, 60), (120, 1, 1, 0), (100, 1, 1, 20)):
+			with self.subTest(paid=paid, nights=nights, day=day), self.undone():
+				a, b = self.rooms(day=day, nights=nights, link_b=100)
+				self.pays(a, paid)
+				self.pays(b, 33)
+				self.leaves(b)
+				self.assertEqual((self.asked(a), self.refund(a)), (left, 0))
+				if left:
+					hotel.add_folio_payment(self.bill, "Cash", left)
+				hotel.check_out(a)
+				self.assertEqual(self.balance(self.bill), 0)
+
+	def test_what_the_group_really_has_over_is_still_given_back_when_it_leaves_early(self):
+		from kamra import api as hotel
+
+		for day in (0, 1):
+			with self.subTest(day=day), self.undone():
+				a, b = self.rooms(day=day, nights=1)
+				hotel.add_folio_payment(self.bill, "Cash", 270)  # 50 de más
+				self.pays(b, 33)
+				self.leaves(a)
+				self.assertEqual((self.asked(b), self.refund(b)), (33, 50))
+
+	def test_the_last_one_s_own_movement_pays_the_group_s_bill_only_as_far_as_it_reaches(self):
+		a, b = self.rooms(day=0, nights=1)
+		self.pays(a, 110)
+		self.pays(b, 33)
+		self.goes(a)
+		self.assertEqual(self.asked(b), 110)

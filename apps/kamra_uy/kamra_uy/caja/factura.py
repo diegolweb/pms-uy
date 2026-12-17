@@ -39,6 +39,7 @@ import frappe
 from frappe.utils import cint, cstr, flt
 
 from kamra.authz import ADMIN, act_as, assert_property_access
+from kamra.reads import reads_only
 from kamra_uy.caja import rules
 from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _reference_amounts, _require_admin_for, _resident_charged_of, caja_roles, is_admin
 from kamra_uy.caja.rules import DOCTYPE
@@ -1085,6 +1086,7 @@ def _reissue(doc, missing: list, given: dict) -> dict:
 
 @frappe.whitelist(methods=READ_METHODS)
 @caja_roles(*RES, scope={"name": DOCTYPE})
+@reads_only
 def preview(name: str, buyer=None):
 	"""Lo que enseña el modal de «Generar factura» (D-SC-4): tipo de comprobante, líneas con su tasa (el IVA va dentro),
 	el comprador y lo que la ley pide de él y falta; `export`, si lleva alguna línea de exportación (se guarda la copia del

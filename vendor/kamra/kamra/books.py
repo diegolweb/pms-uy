@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import add_days, date_diff, flt, get_first_day, getdate, nowdate
 
 from kamra.authz import require_perm
+from kamra.reads import reads_only
 
 FOLIO_SKIP = ("Opening Balance", "Room Levy")
 NOT_FOLIO = """IFNULL(fc.description, '') NOT LIKE '%%(ORD-%%'
@@ -63,6 +64,7 @@ def _company_credit(company: str | None, property: str) -> bool:
 
 @frappe.whitelist()
 @require_perm("City Ledger Entry", "view_financials")
+@reads_only
 def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 	"""Money expected in and out over the next `days` days (5, 15 or 30;
 	default 5), day by day from today, with a running position and

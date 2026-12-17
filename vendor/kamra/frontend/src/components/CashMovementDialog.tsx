@@ -18,7 +18,12 @@
     A manual movement's hotel (L39-1): when the admin sees more than one
     Uruguayan property (caja.api.movement_properties), «Hotel» comes first,
     required, starting from the property chosen in the header; with one, the
-    server puts it and nothing is shown. */
+    server puts it and nothing is shown.
+
+    A group's room with money already collected in Kamra: the form says how much
+    and asks whether the amount holds it, starting from what the server works
+    out of the amount (caja.api.paid_before). Saved, the answer rules. The method
+    that documents what Kamra collected always holds it: nothing is asked. */
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Printer, Receipt, Save, Trash2, TriangleAlert, X } from "lucide-react"
@@ -42,6 +47,7 @@ import {
   movementForReservation,
   movementHistory,
   movementProperties,
+  paidBefore,
   receiptUrl,
   saveMovement,
   type CashCurrency,
@@ -49,6 +55,7 @@ import {
   type HistoryEntry,
   type Movement,
   type MovementInput,
+  type PaidBefore,
   type PaymentMethod,
   type ReferenceAmounts,
   type Resident,
@@ -67,11 +74,13 @@ interface Form {
   reference: string
   collection_date: string
   resident: Resident | ""
+  /** saved or chosen here; "": the one the server proposes */
+  includes_paid: Resident | ""
 }
 
 const EMPTY: Form = {
   property: "", movement_date: "", amount: "", currency: "", description: "", payment_method: "", reference: "",
-  collection_date: "", resident: "",
+  collection_date: "", resident: "", includes_paid: "",
 }
 
 const shownAmount = (m: Movement) => fmtAmount(m.amount, m.currency)
@@ -87,6 +96,7 @@ function formOf(m: Movement): Form {
     reference: m.reference ?? "",
     collection_date: m.collection_date ?? "",
     resident: m.resident ?? "",
+    includes_paid: m.includes_paid ?? "",
   }
 }
 
@@ -128,6 +138,8 @@ export default function CashMovementDialog(props: {
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [invoice, setInvoice] = useState<InvoiceMode | null>(null)
+  // `of`: what it was asked for, so a proposal for another amount is never saved
+  const [asked, setAsked] = useState<(PaidBefore & { of: string }) | null>(null)
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -236,6 +248,24 @@ export default function CashMovementDialog(props: {
   })
   const amount = parsedAmount(form.amount)
   const amountOk = amount !== null && (!reservation || Number(amount) > 0)
+  const about = JSON.stringify([amountOk ? amount : null, form.currency, form.movement_date, form.collection_date])
+  useEffect(() => {
+    if (!reservation || !loaded) return
+    let live = true
+    const [amount, currency, movement_date, collection_date] = JSON.parse(about)
+    const timer = setTimeout(() => {
+      paidBefore(reservation, { amount, currency, movement_date, collection_date }).then(
+        (r) => live && setAsked(r && { ...r, of: about }),
+        () => live && setAsked(null), // unanswered, the server works it out
+      )
+    }, 250)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [reservation, loaded, about, m])
+  const asks = asked && form.payment_method !== "Saldo MP" ? asked : null
+  const includes = form.includes_paid || (asks?.of === about && asks.includes) || null
   const pickHotel = !reservation && (hotels?.length ?? 0) > 1
   const valid =
     hotels !== null && (!pickHotel || !!form.property) &&
@@ -269,6 +299,7 @@ export default function CashMovementDialog(props: {
       reference: form.reference.trim() || null,
       collection_date: form.collection_date || null,
       resident: form.resident || null,
+      includes_paid: includes,
     }
     try {
       const saved = await saveMovement(data, confirm)
@@ -399,6 +430,23 @@ export default function CashMovementDialog(props: {
                   <p className="text-xs text-rose-700">
                     {reservation ? t("Write an amount above zero.") : t("Write an amount other than zero.")}
                   </p>
+                )}
+                {asks && (
+                  <fieldset>
+                    <legend className="mb-1 text-zinc-700">
+                      {t("{amount} had already been collected in Kamra before this movement. Does the amount include it?",
+                        { amount: money(asks.paid, asks.currency) })}
+                    </legend>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {(["Sí", "No"] as Resident[]).map((r) => (
+                        <label key={r} className="flex items-center gap-2">
+                          <input type="radio" name="includes_paid" className="size-4 accent-brand-600" disabled={fiscalLocked}
+                            checked={includes === r} onChange={() => set("includes_paid", r)} />
+                          {r === "Sí" ? t("Yes, it is the total") : t("No, it is separate")}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
                 )}
                 {(refs || Object.keys(settled).length > 0) && (
                   <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-600">

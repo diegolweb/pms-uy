@@ -31,7 +31,7 @@ import {
 import { CardNetworkPicker } from "../components/CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { shownDate, shownStamp } from "../lib/shownDates"
-import VirtualCardCheck, { isCardMode, paymentKeyFor } from "../components/VirtualCardCheck"
+import VirtualCardCheck, { isCardMode, paymentKeyFor, virtualCardMode } from "../components/VirtualCardCheck"
 
 
 const inr = (n: unknown) =>
@@ -103,6 +103,7 @@ interface InvoiceData {
    *  only reservation (null) and company come back */
   stay: {
     reservation: string | null
+    status?: string
     check_in: string
     check_out: string
     arrival: string | null
@@ -121,8 +122,10 @@ interface InvoiceData {
     contact_preference: string | null
     /** the channel, when its virtual card pays this stay (HR-461g): a payment here may be charged to it */
     virtual_card?: string | null
-    /** what is left to charge to that card */
+    /** what may be charged to that card now */
     virtual_card_due?: number
+    /** what is left for the guest to pay without it; null on any other stay, and on a bill that is not the one it is charged on */
+    guest_due?: number | null
   }
   gst_summary: {
     rate: number
@@ -372,8 +375,11 @@ export default function FolioView() {
   const [searchParams] = useSearchParams()
   const fromCardRow = searchParams.get("virtual_card") === "1"
   const [toCard, setToCard] = useState(fromCardRow)
+  const cardProposed = useRef<string | null>(null)  // the bill it was proposed on
   const cardChannel = payment.kind === "Security Deposit" || fxRate ? null : data?.stay?.virtual_card
   const toVirtualCard = !!cardChannel && toCard && isCardMode(payment.mode, loc)
+  const asCard = useRef(false)  // the form as it stands, for the next time the bill is read
+  asCard.current = toVirtualCard
   const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string; row: string; currency: string } | null>(null)
   const [showCancel, setShowCancel] = useState(false)
   const [cancelReason, setCancelReason] = useState("")
@@ -424,11 +430,29 @@ export default function FolioView() {
       call<InvoiceData>("kamra.api.folio_invoice", { folio: name })
         .then((d) => {
           setData(d)
+          // the virtual card's part is asked first, on its own: it opens with a card, not with cash, and marked as charged
+          // to it, or check-out would ask for it again (once a payment: then it is the desk's pick). The rest is the guest's
+          const card = d.stay.virtual_card_due ?? 0
+          const cardAsked = card > 0 && (fromCardRow || d.stay.guest_due != null)
+          const first = cardAsked && cardProposed.current !== name
+          const guest = d.stay.guest_due ?? d.folio.balance
           // the balance prefill is home money; a foreign amount is typed in. Money in the
-          // guest's favour is not a payment: the amount is left for the desk to type. Opened for the
-          // virtual card, what is left to charge to it: the rest of the balance is the guest's
-          const due = (fromCardRow && d.stay.virtual_card_due) || d.folio.balance
-          setPayment((p) => ({ ...p, amount: p.currency || !(due > 0) ? "" : String(due) }))
+          // guest's favour is not a payment: the amount is left for the desk to type
+          const due = cardAsked && (first || asCard.current || !(guest > 0)) ? card : guest
+          setPayment((p) => {
+            const currency = first ? "" : p.currency  // a card is charged in the hotel's
+            return { ...p, currency, amount: currency || !(due > 0) ? "" : String(due) }
+          })
+          if (first) {
+            cardProposed.current = name
+            setToCard(true)
+            void loadLocale().then((l) => setPayment((p) => ({ ...p, mode: virtualCardMode(l) ?? p.mode })))
+          } else if (!cardAsked) {
+            setToCard(false)
+            if (cardProposed.current && asCard.current)  // the card paid its part
+              setPayment((p) => ({ ...p, mode: locale().payment_modes[0] ?? p.mode }))
+            cardProposed.current = null
+          }
           return d.stay.reservation
             ? call<SiblingFolio[]>("kamra.api.reservation_folios", {
                 reservation: d.stay.reservation,
@@ -2207,6 +2231,7 @@ export default function FolioView() {
                     }))
                     // the card details belong to that payment: the next one starts blank
                     setPayment((p) => ({ ...p, network: "", last4: "" }))
+                    if (!toVirtualCard) cardProposed.current = null  // the card's part, while it is left, is proposed again
                     setPaymentKey(newIdempotencyKey())
                   })
                 }

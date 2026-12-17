@@ -754,7 +754,7 @@ export default function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {!kiosk && (
-        <header className="@container sticky top-0 z-40 flex min-w-0 items-center gap-2 border-b border-zinc-200 bg-white/90 px-4 py-2.5 backdrop-blur">
+        <header className="@container sticky top-0 z-40 flex min-w-0 items-center gap-2 border-b max-[380px]:gap-1 border-zinc-200 bg-white/90 px-4 py-2.5 backdrop-blur">
           <button
             type="button"
             className="grid size-8 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 sm:hidden"

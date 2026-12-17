@@ -43,7 +43,7 @@ import NoShowDialog from "../components/NoShowDialog"
 import BookingRequests from "../components/BookingRequests"
 import PlatformCollections from "../components/PlatformCollections"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount, locale, withCur } from "../lib/money"
+import { fmtAmount, locale, withCur } from "../lib/money"
 import { useAuth } from "../lib/auth"
 import { APPS, usePathShown, withDeskPages } from "../lib/apps"
 import { panelHome } from "../lib/deskPanel"
@@ -570,7 +570,7 @@ function InHouseTable({
                   {row.balance_due == null ? (
                     <span className="shrink-0 text-sm text-zinc-400">—</span>
                   ) : due > 0 || groupOwes || onCredit ? null : (
-                    <span className="shrink-0 tabular-nums text-sm text-zinc-400">{cur()}0</span>
+                    <span className="shrink-0 tabular-nums text-sm text-zinc-400">{withCur(inr0(0))}</span>
                   )}
                 </span>
                 {due > 0 && (
@@ -639,7 +639,7 @@ function InHouseTable({
                   ) : Number(row.covered ?? 0) > 0 && row.covered_by?.company ? (
                     <OnCredit m={row} className="tabular-nums text-xs text-zinc-500" />
                   ) : (
-                    <span className="tabular-nums text-zinc-400">{cur()}0</span>
+                    <span className="tabular-nums text-zinc-400">{withCur(inr0(0))}</span>
                   )}
                 </td>
                 <td className="py-2.5 text-zinc-500">
@@ -843,7 +843,8 @@ export default function Today() {
           // stray tap used to mark a room Clean or Out of Order
           onClick={() => setRoomMenu((m) => (m === room.name ? null : room.name))}
           className={cn(
-            "w-full cursor-pointer rounded-lg border px-2 pb-1.5 pt-2 text-start transition-transform",
+            // as tall as its row: the photo button sits on the corner of the tile also beside one that says a debt
+            "flex h-full w-full cursor-pointer flex-col rounded-lg border px-2 pb-1.5 pt-2 text-start transition-transform",
             "hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600",
             occupied
               ? "border-brand-700 bg-brand-700 text-white"
@@ -870,7 +871,7 @@ export default function Today() {
           </div>
           {/* ponytail: glance balance; drawer still has full money */}
           {stay?.balance_due != null && Number(stay.balance_due) > 0 && (
-            <div className="mt-0.5 truncate pe-6 text-[9px] font-semibold tabular-nums">
+            <div className="mt-0.5 pe-6 text-[9px] font-semibold leading-tight tabular-nums">
               {withCur(inr0(stay.balance_due))} {t("due")}
             </div>
           )}

@@ -372,6 +372,15 @@ def payment_modes(pack) -> list[str]:
 	return [m for m in modes if m in allowed]
 
 
+def virtual_card_payment_mode(pack) -> str | None:
+	"""The way to pay a platform's virtual card is proposed with: the card a
+	pack names for it (VIRTUAL_CARD_PAYMENT_MODE) where the property offers it,
+	else its first card."""
+	modes = payment_modes(pack)
+	named = getattr(pack, "VIRTUAL_CARD_PAYMENT_MODE", None)
+	return next((m for m in (named, *card_payment_modes(pack)) if m in modes), None)
+
+
 def cash_denominations(pack) -> list[float]:
 	"""The notes and coins a till counts at close (CASH_DENOMINATIONS),
 	largest first. Empty where the pack names none: any value is counted."""
@@ -419,6 +428,7 @@ def front_desk_vocabulary(pack) -> dict:
 		"instant_payment_modes": instant_payment_modes(pack),
 		"outlet_payment_modes": outlet_payment_modes(pack),
 		"card_payment_modes": card_payment_modes(pack),
+		"virtual_card_payment_mode": virtual_card_payment_mode(pack),
 		"default_nationality": getattr(pack, "DEFAULT_NATIONALITY", "") or "",
 		"adult_age": adult_age(pack),
 		"minor_ids": minor_ids(pack),

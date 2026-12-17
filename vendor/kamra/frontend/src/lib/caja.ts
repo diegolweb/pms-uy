@@ -77,6 +77,7 @@ export interface Movement {
   reference: string | null
   collection_date: string | null
   resident: Resident | null
+  includes_paid?: Resident | null
   /** the one its stay was charged as; null: nothing to warn about, or a row of the list */
   resident_charged?: Resident | null
   invoice: CashInvoice | null
@@ -120,6 +121,16 @@ export interface MovementInput {
   reference: string | null
   collection_date: string | null
   resident: Resident | null
+  /** whether the amount holds what Kamra had collected before; null: the server works it out */
+  includes_paid: Resident | null
+}
+
+/** what Kamra had collected from a group's room before this movement, and
+ *  whether its amount seems to hold it (null while there is no amount) */
+export interface PaidBefore {
+  paid: string
+  currency: string
+  includes: Resident | null
 }
 
 /** A hotel a manual movement may go to: the Uruguayan properties the user sees. */
@@ -218,6 +229,10 @@ async function post<T>(method: string, params: Record<string, unknown> = {}): Pr
 
 export const movementForReservation = (reservation: string) =>
   get<{ movement: Movement | null; defaults: MovementDefaults }>(`${API}.movement_for_reservation`, { reservation })
+
+export const paidBefore = (reservation: string, f: {
+  amount: string | null; currency: string; movement_date: string; collection_date: string
+}) => get<PaidBefore | null>(`${API}.paid_before`, { reservation, ...f, amount: f.amount ?? "" })
 
 export const saveMovement = (data: MovementInput, confirmMismatch = false) =>
   post<Movement>(`${API}.save_movement`, { data: JSON.stringify(data), confirm_mismatch: confirmMismatch ? 1 : 0 })

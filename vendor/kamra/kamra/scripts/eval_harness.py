@@ -10716,8 +10716,9 @@ def t383():
 			raise checkout.SnapshotLost("kamra_checkout_ctx")
 		return real(name)
 	# the retry's full rollback is stubbed so the harness savepoint survives
+	# as for a request that wrote nothing: one that did answers for what it lost
 	with patch.object(checkout, "_checkout_context", side_effect=flaky), \
-			patch.object(frappe.db, "rollback"):
+			patch.object(frappe.db, "rollback"), patch.object(frappe.db, "transaction_writes", 0):
 		s = checkout.checkout_context(res.name)
 	assert len(calls) == 2 and s["reservation"]["name"] == res.name, calls
 

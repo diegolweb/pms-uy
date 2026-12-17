@@ -90,6 +90,8 @@ INSTANT_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
 # y son las tarjetas: con una de ellas se cobra la tarjeta virtual de una plataforma, y lo cobrado ahí no se le devuelve al
 # huésped (HR-448e: la noche que añadió el hotel vuelve por el medio con que la pagó él)
 CARD_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
+# la virtual la emite la plataforma, fuera del país: su cobro se propone con la extranjera (HR-509b)
+VIRTUAL_CARD_PAYMENT_MODE = "Tarjeta extranjera"
 
 # la pasarela de cobro en línea: Kamra pide el enlace y recibe los avisos a través del servicio de cobros (HR-30)
 PAYMENT_GATEWAYS = ["Mercado Pago"]

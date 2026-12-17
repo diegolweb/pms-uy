@@ -131,7 +131,7 @@ test("Billing: what is owed back to the guest is said, not a zero", async () => 
   const balance = async (name) => (await row(page, name).getByRole("cell").last().innerText()).trim()
   await row(page, "F-1").first().waitFor()
   assert.match(await balance("F-1"), /^\D*100\.50 in credit$/)
-  assert.match(await balance("F-2"), /^\D*0$/)
+  assert.match(await balance("F-2"), /^\D*0\.00$/)
   assert.match(await balance("F-3"), /^\D*40(\.00)?$/)
 })
 

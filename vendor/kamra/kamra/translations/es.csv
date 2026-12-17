@@ -1832,6 +1832,9 @@ Reason: {0},Motivo: {0}
 Payment link of {0} annulled.,Enlace de pago de {0} anulado.
 The link of {0} was already paid: the booking was not cancelled. Wait for the payment to show on it and cancel it then.,El enlace de {0} ya se pagó: la reserva no se canceló. Espera a que el pago aparezca en ella y cancélala entonces.
 The link of {0} was already paid: give the payment back once it shows on the booking.,El enlace de {0} ya se pagó: devuelve el pago cuando aparezca en la reserva.
+"Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.","Ya está pagado en {0}: {1}{2:,.2f}. Queda apuntado en la cuenta al hacer el check-out."
+"{0} more than this stay costs was paid in {1}, for nights not stayed. It is not given back automatically.","En {1} sobran {0} de noches que el huésped no se queda. No se devuelven de forma automática."
+"This includes {0} still in credit on the bill of {1}: give it back only once.","Incluye {0} que figuran a favor en la cuenta de {1}: devuélvalos una sola vez."
 "The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","El huésped le pagó a {0}. Cobra {1}{2:,.2f} a la tarjeta virtual, no al huésped."
 "What was charged to the virtual card of {0} goes back to that card, not to the guest.","Lo que se cobró en la tarjeta virtual de {0} se devuelve a esa tarjeta, no al huésped."
 {0} changed this booking: the total set by hand ({1}) is no longer valid; it is now {2}.,{0} modificó esta reserva: el total puesto a mano ({1}) ya no vale; ahora es {2}.
@@ -2086,3 +2089,5 @@ Owner,Propietario,role
 POS Integrator,Integración de punto de venta,role
 Revenue Manager,Responsable de ingresos,role
 System Manager,Administrador del sistema,role
+The bill of this booking is being updated: try again in a minute.,La cuenta de esta reserva se está actualizando: vuelva a intentarlo en un minuto.
+There is nothing left to charge to the virtual card.,No queda nada por cobrar a la tarjeta virtual.

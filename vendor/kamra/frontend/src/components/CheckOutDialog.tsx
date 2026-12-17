@@ -294,6 +294,9 @@ function Problems(props: { items: Blocker[]; folioLink?: (f: string) => string }
   )
 }
 
+/** " · FOLIO-2026-00012"; nothing for a bill check-out has not opened yet, which has no number (kamra.reads.trial). */
+const folioNo = (name: string) => (/-T[0-9a-f]{10}-\d{3}$/.test(name) ? "" : ` · ${name}`)
+
 export default function CheckOutDialog(props: {
   reservation: string
   /** After a check-out: the desk is done (also called on close once checked out). */
@@ -350,21 +353,24 @@ export default function CheckOutDialog(props: {
     }
   }, [props.reservation])
 
+  // the country pack settles first what it collected outside Kamra (Uruguay:
+  // Caja Mayor), so the bill below already shows it; a failure is shown and
+  // the check-out goes on as always
+  const settleOutside = useCallback(async () => {
+    if (!(locale() as Locale & { caja_settles?: boolean }).caja_settles) return
+    try {
+      await call("kamra_uy.caja.saldo.settle_for_checkout", { reservation: props.reservation })
+    } catch (e) {
+      setError(serverError(e))
+    }
+  }, [props.reservation])
+
   useEffect(() => {
     void (async () => {
-      // the country pack settles first what it collected outside Kamra (Uruguay:
-      // Caja Mayor), so the bill below already shows it; a failure is shown and
-      // the check-out goes on as always
-      if ((locale() as Locale & { caja_settles?: boolean }).caja_settles) {
-        try {
-          await call("kamra_uy.caja.saldo.settle_for_checkout", { reservation: props.reservation })
-        } catch (e) {
-          setError(serverError(e))
-        }
-      }
+      await settleOutside()
       await load()
     })()
-  }, [load, props.reservation])
+  }, [load, settleOutside])
 
   // sensible defaults once the context arrives
   useEffect(() => {
@@ -603,6 +609,7 @@ export default function CheckOutDialog(props: {
         reservation: props.reservation, reason: earlyReason.trim(),
         fee: earlyFee && earlyFee !== early.policy ? earlyFee : undefined,
       })
+      await settleOutside()  // the charge for the nights not stayed may be paid there too
     }, false)
   }
 
@@ -1094,7 +1101,7 @@ export default function CheckOutDialog(props: {
                 {ctx.folios.map((f) => (
                   <li key={f.folio} className="flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      {t("{type} folio", { type: t(f.folio_type) })} · {f.folio}
+                      {t("{type} folio", { type: t(f.folio_type) })}{folioNo(f.folio)}
                       {f.invoice_number ? ` · ${f.invoice_number}` : ""}
                       {" · "}
                       {f.side === "company"
@@ -1236,7 +1243,7 @@ export default function CheckOutDialog(props: {
                   <ul className="space-y-1 text-sm text-sky-900">
                     {ctx.city_ledger.map((c) => (
                       <li key={c.folio} className="flex flex-wrap justify-between gap-2">
-                        <span>{t("{type} folio", { type: t("Company") })} · {c.folio} → {c.company_name}</span>
+                        <span>{t("{type} folio", { type: t("Company") })}{folioNo(c.folio)} → {c.company_name}</span>
                         <span className="font-medium tabular-nums">{fmt(c.amount)}</span>
                       </li>
                     ))}
@@ -1317,7 +1324,7 @@ export default function CheckOutDialog(props: {
                   <ul className="mb-3 space-y-1 text-sm text-zinc-700">
                     {ctx.collect.map((c) => (
                       <li key={c.folio} className="flex justify-between gap-2">
-                        <span>{t("{type} folio", { type: t(c.folio_type) })} · {c.folio}</span>
+                        <span>{t("{type} folio", { type: t(c.folio_type) })}{folioNo(c.folio)}</span>
                         <span className="font-medium tabular-nums">{fmt(c.amount)}</span>
                       </li>
                     ))}
@@ -1612,7 +1619,7 @@ export default function CheckOutDialog(props: {
                       {own.map((f) => (
                         <li key={f.folio} className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between">
                           <span>
-                            {t("{type} folio", { type: t(f.folio_type) })} · {f.folio}
+                            {t("{type} folio", { type: t(f.folio_type) })}{folioNo(f.folio)}
                             {f.invoice_number ? (
                               <span className="ms-2 font-medium text-emerald-700">{f.invoice_number}</span>
                             ) : null}

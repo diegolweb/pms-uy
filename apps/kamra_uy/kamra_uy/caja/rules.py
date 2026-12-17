@@ -10,6 +10,8 @@ DOCTYPE = "UY Cash Movement"
 CURRENCIES = ("UYU", "USD")
 PAYMENT_METHODS = ("Tarjeta", "Efectivo", "Transferencia", "Saldo MP", "Otro")
 RESIDENT = ("Sí", "No")
+YES, NO = INCLUDES_PAID = ("Sí", "No")  # si el monto ya incluye lo que se cobró antes en Kamra (HR-512)
+FROM_KAMRA = "Saldo MP"  # el medio de un movimiento que documenta lo ya cobrado en Kamra
 
 NO_RESERVATION = "No existe la reserva {name}."
 NEEDS_PROPERTY = "Elija el hotel del movimiento."

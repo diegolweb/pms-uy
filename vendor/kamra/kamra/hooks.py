@@ -539,6 +539,13 @@ override_whitelisted_methods = {
 # reservation's name inside that stay's savepoint, right before check_out; if
 # the check-out is refused, what it posted is rolled back with it.
 # kamra_before_auto_check_out = ["acme_kamra.cash.settle_before_check_out"]
+# The same for every check-out (kamra.checkout.settle_elsewhere): called with the
+# reservation's name right before its last nights are posted, and by the check-out
+# sheet too, which rolls it back; it must not commit or call anybody outside that
+# would keep a trace. Returns [{"by", "paid", "left", "in_credit"}] for the sheet to
+# say; "in_credit", the part of "left" that the bills of rooms already gone still
+# show in the guest's favour: [(guest, amount)].
+# kamra_before_check_out = ["acme_kamra.cash.settle_at_check_out"]
 # kamra_door_lock_adapters = {"acme": "acme_kamra.locks.AcmeAdapter"}
 kamra_door_lock_adapters = {"manual": "kamra.door_lock.ManualAdapter"}
 

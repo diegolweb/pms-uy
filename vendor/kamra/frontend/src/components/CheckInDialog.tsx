@@ -1450,7 +1450,7 @@ export default function CheckInDialog(props: {
                   reservation={r.name}
                   deposit={flow.deposit.advance}
                   guestPhone={flow.guest.phone}
-                  virtualCard={flow.billing.collector === "Virtual card" ? flow.billing.channel || t("The OTA") : null}
+                  virtualCard={cardDue > 0.009 ? flow.billing.channel || t("The OTA") : null}
                   onChanged={() => load()}
                 />
               )}

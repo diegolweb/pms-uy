@@ -700,13 +700,13 @@ export default function ReservationDetail({
           <div>
             <div className="text-xs text-zinc-400">{translate("Total")}</div>
             <div className="text-lg font-semibold text-zinc-900">
-              {inr(money.total)}
+              {money.unknown ? "—" : inr(money.total)}
             </div>
           </div>
           <div>
             <div className="text-xs text-zinc-400">{translate("Paid")}</div>
             <div className="text-lg font-semibold text-emerald-700">
-              {inr(money.paid)}
+              {money.unknown ? "—" : inr(money.paid)}
             </div>
           </div>
           <div>
@@ -717,10 +717,15 @@ export default function ReservationDetail({
                 (money.due > 0 ? "text-rose-600" : "text-zinc-400")
               }
             >
-              {inr(money.due)}
+              {money.unknown ? "—" : inr(money.due)}
             </div>
           </div>
         </div>
+        {money.unknown && (
+          <p className="mt-2 text-sm text-amber-800">
+            {translate("The bill of this booking is being updated: try again in a minute.")}
+          </p>
+        )}
         <StayShareLines m={money} />
         {d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"} />}
         {Number(money.refund_due ?? 0) > 0 && (

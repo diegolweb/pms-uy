@@ -21,6 +21,8 @@ kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
 # R2-4 (HR-490): con auto_check_out = 1, el movimiento de Caja Mayor salda el folio antes del check-out automático, como
 # en el diálogo de check-out (kamra.auto_stay, kamra_uy.caja.saldo.before_auto_check_out)
 kamra_before_auto_check_out = ["kamra_uy.caja.saldo.before_auto_check_out"]
+# HR-511: y, en cualquier check-out antes del día previsto, las noches que ese check-out publica; la hoja lo dice antes
+kamra_before_check_out = ["kamra_uy.caja.saldo.before_check_out"]
 
 # HR-332: la reserva que toma recepción sin pagar queda en «Pago pendiente» y vence sola como la de la web
 # (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). HR-437 (el fundador, 07-12, en vez de

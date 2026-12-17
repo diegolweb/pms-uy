@@ -29,7 +29,7 @@ import FolioView from "./screens/FolioView"
 import { initLang } from "./lib/dir"
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
-  <MemoryRouter initialEntries={["/billing/${FOLIO}"]}>
+  <MemoryRouter initialEntries={["/billing/${FOLIO}" + location.search]}>
     <AuthProvider>
       <Routes>
         <Route path="/billing/:name" element={<FolioView />} />
@@ -116,8 +116,9 @@ const PANEL = {
 }
 
 class Server {
-  constructor(locale) {
+  constructor(locale, bill = BILL) {
     this.locale = locale
+    this.bill = bill
     this.unknown = []
     this.posted = []
   }
@@ -139,11 +140,13 @@ class Server {
       case "kamra.api.whoami":
         return reply({ user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] })
       case "kamra.api.folio_invoice":
-        return reply(BILL)
+        return reply(this.bill)
       case "kamra.api.property_locale":
         return reply(this.locale)
       case "kamra.api.add_folio_charge":
         this.posted.push(route.request().postDataJSON())
+        return reply({ ok: true })
+      case "kamra.api.add_folio_payment":
         return reply({ ok: true })
       case "kamra.ledger.list_exchange_rates":
         return reply({ business_date: "2026-12-10", rates: [] })
@@ -169,8 +172,8 @@ beforeEach(async () => {
 })
 
 // a desk that never opened Kamra in this browser: no cached locale, the list comes after the first render
-async function opened(locale) {
-  const server = new Server(locale)
+async function opened(locale, bill, query = "") {
+  const server = new Server(locale, bill)
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -182,7 +185,7 @@ async function opened(locale) {
   page.errors = []
   page.on("pageerror", (e) => page.errors.push(String(e)))
   await page.route(`${ORIGIN}/**`, (route) => server.answer(route))
-  await page.goto(`${ORIGIN}/`)
+  await page.goto(`${ORIGIN}/${query}`)
   await page.getByText("Post a charge").waitFor()
   page.server = server
   return page
@@ -238,5 +241,90 @@ describe("The folio's hand-posted charge types", () => {
     const body = await post(page)
     assert.equal(body.charge_type, "Food & Beverage")
     assert.deepEqual(page.errors, [])
+  })
+})
+
+describe("The way to pay a payment opens with", () => {
+  const CARDS = { ...LOCALE, payment_modes: ["Cash", "Local card", "Foreign card"], card_payment_modes: ["Card", "Local card", "Foreign card"],
+    virtual_card_payment_mode: "Foreign card" }
+  // `card`: what may be charged to the virtual card now; `guest`: what is left for the guest to pay without it (null on a
+  // stay no such card pays, and on a bill that is not the one it is charged on)
+  const owed = (balance, card, guest = card === null ? null : Math.max(0, balance - card)) => ({
+    ...BILL, folio: { ...BILL.folio, balance },
+    stay: { ...BILL.stay, virtual_card: card === null ? null : "Booking.com", virtual_card_due: card ?? 0, guest_due: guest },
+  })
+  const mode = (page) => page.locator("select:has(option[value='Payment Link'])").first()
+  // the one it opens with, once the amount is there
+  async function opens(bill, query, locale = CARDS) {
+    const page = await opened(locale, bill, query)
+    await page.waitForFunction(() => [...document.querySelectorAll("input[type='number']")].some((i) => Number(i.value) > 0))
+    await page.waitForTimeout(200)
+    return page
+  }
+
+  const box = (page) => page.getByLabel("Charged to Booking.com's virtual card")
+  // what Record sends: the key with the card's mark in front, or not
+  async function recorded(page) {
+    const sent = page.waitForRequest((r) => r.url().endsWith("/kamra.api.add_folio_payment"))
+    await page.getByRole("button", { name: "Record", exact: true }).click()
+    const body = (await sent).postDataJSON()
+    await page.waitForTimeout(200)  // the bill is read again
+    return { mode: body.mode, amount: body.amount, card: body.idempotency_key.startsWith("virtual-card:") }
+  }
+
+  test("a virtual card's charge opens with a card, and the desk can change it; any other, with cash", async () => {
+    const page = await opens(owed(150, 100), "?virtual_card=1")  // Today's row
+    assert.equal(await mode(page).inputValue(), "Foreign card")
+    await mode(page).selectOption("Cash")
+    await post(page)  // the bill is read again
+    await page.waitForTimeout(200)
+    assert.equal(await mode(page).inputValue(), "Cash")
+    assert.equal(await mode(await opens(owed(100, 100))).inputValue(), "Foreign card")  // the bill, all of it the card's
+    assert.equal(await mode(await opens(owed(150, 100))).inputValue(), "Foreign card")  // part of it is the guest's: the card first
+    assert.equal(await mode(await opens(owed(150, null))).inputValue(), "Cash")
+    // a property that does not take the card named for it: its first card
+    const other = { ...CARDS, payment_modes: ["Cash", "Local card"] }
+    assert.equal(await mode(await opens(owed(100, 100), "", other)).inputValue(), "Local card")
+  })
+
+  test("it opens marked as charged to the virtual card, and goes as the card's; what the guest pays, never", async () => {
+    const page = await opens(owed(100, 100))
+    assert.equal(await box(page).isChecked(), true)
+    page.server.bill = owed(50, 0)  // the card paid its part: what is left is the guest's
+    assert.deepEqual(await recorded(page), { mode: "Foreign card", amount: 100, card: true })
+    assert.equal(await box(page).count(), 0)
+    assert.deepEqual(await recorded(page), { mode: "Cash", amount: 50, card: false })
+
+    const unticked = await opens(owed(100, 100))  // the desk takes it off, and it stays off
+    await box(unticked).uncheck()
+    await post(unticked)
+    await unticked.waitForTimeout(200)
+    assert.equal((await recorded(unticked)).card, false)
+
+    // in house, 30 of tax by the guest's document and the nights still to come: the bill asks for nothing yet
+    const nights = await opens(owed(0, 300, 30))
+    nights.server.bill = owed(-300, 0, 30)
+    assert.deepEqual(await recorded(nights), { mode: "Foreign card", amount: 300, card: true })
+    assert.deepEqual(await recorded(nights), { mode: "Cash", amount: 30, card: false })
+
+    // the guest pays theirs first: their amount, never the card's; then the card is asked again
+    const theirs = await opens(owed(20, 300, 50))
+    await box(theirs).uncheck()
+    await post(theirs)
+    await theirs.waitForTimeout(200)
+    theirs.server.bill = owed(0, 300, 0)
+    assert.deepEqual(await recorded(theirs), { mode: "Foreign card", amount: 50, card: false })
+    assert.deepEqual(await recorded(theirs), { mode: "Foreign card", amount: 300, card: true })
+
+    // before the card's first day, what is the guest's
+    const early = await opens(owed(0, 0, 20))
+    assert.equal(await mode(early).inputValue(), "Cash")
+    await mode(early).selectOption("Foreign card")
+    assert.deepEqual(await recorded(early), { mode: "Foreign card", amount: 20, card: false })
+
+    // another bill of the stay: its own balance, the guest's
+    const other = await opens(owed(20, 300, null))
+    assert.equal(await mode(other).inputValue(), "Cash")
+    assert.equal((await recorded(other)).amount, 20)
   })
 })

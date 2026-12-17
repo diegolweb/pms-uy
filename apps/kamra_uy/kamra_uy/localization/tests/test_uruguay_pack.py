@@ -199,6 +199,8 @@ def _hook_before_hr239(property, room_type_doc, nightly_rate) -> Decimal:
 	def test_front_desk_vocabulary(self):
 		self.assertEqual(localization.payment_modes(uruguay), UY_MODES)
 		self.assertEqual(localization.instant_payment_modes(uruguay), ["Tarjeta local", "Tarjeta extranjera"])
+		# la tarjeta virtual la emite la plataforma: la salida y la cuenta la proponen con la extranjera (HR-509b)
+		self.assertEqual(localization.front_desk_vocabulary(uruguay)["virtual_card_payment_mode"], "Tarjeta extranjera")
 		localization.assert_payment_mode(PROP_UY, "Tarjeta extranjera")
 		localization.assert_payment_mode(PROP_UY, "Tarjeta local")
 		with self.assertRaises(frappe.ValidationError):

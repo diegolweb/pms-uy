@@ -31,6 +31,7 @@ from frappe import _
 from frappe.utils import flt
 
 from kamra.authz import assert_property_access, require_perm
+from kamra.lost_race import retry_lost_race
 
 POLICIES = ("off", "warn", "block")
 DEFAULT_POLICY = "warn"
@@ -337,6 +338,7 @@ def checkout_credit_checks(reservation: str) -> list[dict]:
 
 @frappe.whitelist()
 @require_perm("Folio", "view_folio")
+@retry_lost_race
 def checkout_credit_preview(reservation: str):
 	"""Before check-out: the credit check for each company the stay's bills
 	would move to, so the desk can warn, or ask Finance / a Hotel Admin to
@@ -345,13 +347,11 @@ def checkout_credit_preview(reservation: str):
 	Check-out first posts any night not yet on the folio, so the preview
 	does the same inside a savepoint it rolls back - the amounts match
 	what check-out will move, and nothing is written."""
+	from kamra.checkout import _NoTrace
 	from kamra.folio import post_remaining_nights
-	frappe.db.savepoint("kamra_credit_preview")
-	try:
+	with _NoTrace("kamra_credit_preview"):
 		post_remaining_nights(frappe.get_doc("Reservation", reservation))
 		checks = [_for_ui(c) for c in checkout_credit_checks(reservation)]
-	finally:
-		frappe.db.rollback(save_point="kamra_credit_preview")
 	prop = frappe.db.get_value("Reservation", reservation, "property")
 	return {
 		"reservation": reservation,

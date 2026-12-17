@@ -220,7 +220,7 @@ export default function Billing() {
                           {t("{amt} in credit", { amt: withCur(inr(-Number(f.balance))) })}
                         </span>
                       ) : (
-                        <span className="text-emerald-600">{cur()}0</span>
+                        <span className="text-emerald-600">{fmtMoney(0)}</span>
                       )}
                     </td>
                   </tr>

@@ -165,6 +165,8 @@ class Server {
     switch (method) {
       case "kamra.api.whoami":
         return reply({ user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] })
+      case "kamra.api.property_locale":
+        return reply(this.locale ?? null)
       case "kamra.checkin.checkin_flow":
         return reply(this.flow)
       case "kamra.checkin.save_guest_details":
@@ -216,10 +218,11 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened(offer, { lang = "en", change = {}, byDocument = {}, ready = /Check-in summary|Resumen del check-in/ } = {}) {
+async function opened(offer, { lang = "en", change = {}, byDocument = {}, locale, ready = /Check-in summary|Resumen del check-in/ } = {}) {
   const server = new Server(offer)
   Object.assign(server.flow, change)
   server.byDocument = byDocument
+  server.locale = locale
   const context = await browser.newContext()
   await context.addInitScript((l) => {
     localStorage.setItem("kamra-lang", l)
@@ -649,5 +652,28 @@ describe("Money still to collect at check-in", () => {
     assert.equal(await page.getByText("Security deposit is taken. Continue.").count(), 0)
     await page.getByRole("button", { name: "Continue without collecting" }).waitFor()
     assert.deepEqual(page.errors, [])
+  })
+
+  test("the platform's virtual card is asked for its part alone, and then the guest for theirs", async () => {
+    const deposit = (due, card) => ({
+      applies: true, satisfied: false, security_due: 0, advance_due: due,
+      security: { status: "None", held: 0, due: 0, history: [] },
+      advance: { pct: 100, expected: 330, paid: 330 - due, due, card_due: card, guest_due: 30, link_url: null, link_amount: null, can_take: true },
+    })
+    const vcc = { payer: "OTA prepaid", collector: "Virtual card", channel: "Booking.com", stay_total: 330 }
+    const locale = {
+      currency_symbol: "US$", locale: "es-UY", currency: "USD", tax_rates: [0], id_types: [], id_type_hints: {},
+      payment_modes: ["Cash", "Foreign card"], card_payment_modes: ["Foreign card"], virtual_card_payment_mode: "Foreign card",
+      instant_payment_modes: [], outlet_payment_modes: [], fnb_charge_words: [], desk_pages: [], integrations: { payment_gateways: [] },
+    }
+    const opens = async (due, card) => {
+      const page = await opened(null, { locale, change: {
+        ...owing({ ...vcc, balance_due: due, card_due: card }), deposit: deposit(due, card), steps: [PAY_STEP] }, ready: /still to collect/ })
+      await page.getByRole("button", { name: "Record payment", exact: true }).click()
+      return [await page.getByLabel("Amount", { exact: true }).inputValue(),
+        await page.getByLabel("Charged to Booking.com's virtual card").evaluateAll((all) => all.map((x) => x.checked))]
+    }
+    assert.deepEqual(await opens(330, 300), ["300", [true]])
+    assert.deepEqual(await opens(30, 0), ["30", []])  // the card paid its part: not even the box
   })
 })

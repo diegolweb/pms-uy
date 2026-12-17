@@ -27,6 +27,9 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
+from kamra.lost_race import ATTEMPTS
+from kamra.reads import short_wait, trial, undo_to
+
 EPS = 0.009
 OPEN_POS_STATUSES = ("Placed", "Confirmed", "Preparing")
 OPEN_LAUNDRY_STATUSES = ("Requested", "Collected", "In Process", "Ready")
@@ -73,6 +76,17 @@ def settlement_position(reservation: str) -> dict:
 	        "to_city_ledger": to_city_ledger, "folios": folios}
 
 
+def settle_elsewhere(reservation: str) -> list[dict]:
+	"""What an app settles of this stay right before check-out posts its nights and
+	judges the balance, because it was paid outside Kamra (hook
+	kamra_before_check_out). check_out calls it for real; checkout_context, in its
+	rolled-back savepoint, so the sheet shows the bill as check-out will find it.
+	Each row: `by`, who was paid; `paid`, what it settles of the bill now; `left`,
+	what was paid there over what the stay costs, as text in its own currency."""
+	return [row for method in frappe.get_hooks("kamra_before_check_out") or []
+	        for row in frappe.get_attr(method)(reservation) or []]
+
+
 def _bills_of(res, fields: list) -> list:
 	"""The folios settled when this stay leaves. The bill of its group, and the fees
 	of its rooms that did not come that nobody paid, are for the last of the rooms
@@ -106,7 +120,7 @@ class _NoTrace:
 	realtime log and any message a caught refusal left for the browser."""
 
 	def __init__(self, name: str):
-		self.name = name
+		self.name, self._trial = name, trial()
 
 	def __enter__(self):
 		db = frappe.db
@@ -115,14 +129,17 @@ class _NoTrace:
 		self._had_rt = hasattr(frappe.local, "_realtime_log")
 		self._rt = list(getattr(frappe.local, "_realtime_log", None) or [])
 		self._msgs = len(getattr(frappe.local, "message_log", None) or [])
+		self._writes = db.transaction_writes
 		db.savepoint(self.name)
+		self._trial.__enter__()
 		return self
 
 	def __exit__(self, *exc):
+		self._trial.__exit__(None, None, None)
 		db = frappe.db
 		lost = False
 		try:
-			db.rollback(save_point=self.name)
+			undo_to(self.name, self._writes)
 		except Exception:
 			# the savepoint is gone: the database already rolled the whole
 			# transaction back (a deadlock with another request). Nothing of
@@ -146,8 +163,9 @@ class _NoTrace:
 		return False
 
 
-class SnapshotLost(Exception):
-	"""The database dropped the transaction under a _NoTrace block."""
+class SnapshotLost(frappe.QueryDeadlockError):
+	"""The database dropped the transaction under a _NoTrace block: like any
+	lost race, whoever may start over does (kamra.lost_race)."""
 
 
 def _modes(property: str) -> list[str]:
@@ -391,17 +409,20 @@ def _late_checkout(res, prop, folio_rows) -> dict | None:
 
 
 def checkout_context(reservation: str) -> dict:
-	"""checkout_context below, tried a second time when another request
+	"""checkout_context below, worked out again when another request
 	deadlocked it (the database then drops the whole transaction, savepoint
-	included); the desk sees the bill, not a server error."""
-	for attempt in (1, 2):
+	included); the desk sees the bill, not a server error. Never for a caller
+	that had written something: that is lost too, so its request must fail."""
+	nothing_written = not frappe.db.transaction_writes
+	for attempt in range(1, ATTEMPTS + 1):
 		try:
 			return _checkout_context(reservation)
-		except (SnapshotLost, frappe.QueryDeadlockError):
-			frappe.db.rollback()
-			if attempt == 2:
+		except frappe.QueryDeadlockError:
+			if not nothing_written:
 				raise
-	return {}
+			frappe.db.rollback()
+			short_wait(attempt)
+	frappe.throw(_("The bill of this booking is being updated: try again in a minute."))
 
 
 def _checkout_context(reservation: str) -> dict:
@@ -412,7 +433,7 @@ def _checkout_context(reservation: str) -> dict:
 	their credit check, and every refusal check-out would give (`blockers`,
 	each tied to the step it belongs to)."""
 	from kamra.authz import assert_property_access
-	from kamra.channel_payments import card_paid_over, paid_by_the_guest
+	from kamra.channel_payments import card_due, card_paid_over, paid_by_the_guest
 	from kamra.localization import Amount, money_locale, pack_for
 	from kamra.sop import group_for_charge
 
@@ -458,16 +479,18 @@ def _checkout_context(reservation: str) -> dict:
 			             "settling the bill.").format(early["unused_nights"])})
 
 	with _NoTrace("kamra_checkout_ctx"):
-		nights_error = None
+		nights_error, elsewhere = None, []
 		if in_house:
 			from kamra.folio import post_remaining_nights
+			elsewhere = settle_elsewhere(res.name)
+			writes = frappe.db.transaction_writes
 			frappe.db.savepoint("kamra_checkout_nights")
 			try:
 				post_remaining_nights(res)
 			except frappe.QueryDeadlockError:
 				raise  # not the folio's fault: try the whole context again
 			except Exception as e:
-				frappe.db.rollback(save_point="kamra_checkout_nights")
+				undo_to("kamra_checkout_nights", writes)
 				nights_error = _plain(e) or _("The remaining nights could not be posted.")
 		pos = settlement_position(res.name)
 		folio_rows = []
@@ -550,6 +573,8 @@ def _checkout_context(reservation: str) -> dict:
 			          "blocked": any(c["blocked"] for c in checks),
 			          "can_override": can_override()}
 		late = _late_checkout(res, prop, folio_rows) if not nights_error else None
+		# what an app settles may charge the virtual card too: what is left of it, with that counted
+		card_left = card_due(res.name) if elsewhere and res.get("ota_collect") == "Virtual card" else None
 
 	pending = _pending_bills(res, modes) if in_house else []
 	own = [f for f in folio_rows if f["side"] != "group"]
@@ -580,8 +605,7 @@ def _checkout_context(reservation: str) -> dict:
 	# payment (a guest who paid a night the hotel added and left without using it, HR-461g)
 	card, card_folio = 0.0, None
 	if res.get("ota_collect") == "Virtual card" and in_house:
-		from kamra.channel_payments import card_due
-		card = card_due(res.name)
+		card = card_due(res.name) if card_left is None else card_left
 		if card > EPS:
 			card_folio = next((f["folio"] for f in own if f["side"] == "guest" and f["status"] != "Closed"), None)
 	for f in own:
@@ -668,13 +692,25 @@ def _checkout_context(reservation: str) -> dict:
 			"message": _("The last room of the group: the group's bill is settled here.") if last_of_group
 			else _("The group's bill pays this room. It is settled when its last room leaves.")})
 
+	for n, row in enumerate(elsewhere):
+		if flt(row.get("paid")) > EPS:
+			notices.append({
+				"code": f"settled_elsewhere_{n}",
+				"message": _("Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.").format(
+					row["by"], symbol, Amount(row["paid"], locale))})
+		if row.get("left"):
+			said = [_("{0} more than this stay costs was paid in {1}, for nights not stayed. "
+			          "It is not given back automatically.").format(row["left"], row["by"])]
+			said += [_("This includes {0} still in credit on the bill of {1}: give it back only once.").format(
+				f"{symbol}{Amount(amount, locale):,.2f}", guest) for guest, amount in row.get("in_credit") or ()]
+			notices.append({"code": f"settled_left_{n}", "message": " ".join(said)})
+
 	virtual_card = None
 	if card_folio:
-		from kamra.channel_payments import card_modes
+		from kamra.localization import pack_for, virtual_card_payment_mode
 		# the collect step takes it on its own line, marked as the card's
 		# (channel_payments.VIRTUAL_CARD_KEY), by a card mode
-		virtual_card = {"amount": card, "mode": next(
-			(m for m in card_modes(res.property) if m in modes), None)}
+		virtual_card = {"amount": card, "mode": virtual_card_payment_mode(pack_for(res.property))}
 		notices.append({
 			"code": "virtual_card",
 			"message": _("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.")

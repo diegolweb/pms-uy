@@ -16,8 +16,10 @@ from __future__ import annotations
 import json
 import random
 import re
-from decimal import ROUND_HALF_UP, Decimal
 from collections import Counter
+from contextlib import nullcontext
+from decimal import ROUND_HALF_UP, Decimal
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import flt
@@ -285,15 +287,17 @@ class Story:
 
 	def card_from_the_bill(self):
 		"""The desk charges the virtual card from the bill («Record payment» of Today opens it with the
-		virtual card ticked: the card's mark), by its part, or by a little less or more (review 2i, I-1)."""
+		virtual card ticked: the card's mark), by its part, or by a little less (review 2i, I-1); or
+		by a little more, saved before that was refused (HR-509c)."""
 		x = next(iter(self.card), None)
 		if not x or self.of(x) not in ("Confirmed", "Checked In") or self.card_paid(x):
 			return None
 		amount = round(self.sold[x] + self.cards.choice((-100, 0, 0, 100)), 2)
 		self.n += 1
-		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", amount, reference=f"vcc{self.n}",
-		                      kind="Advance" if self.of(x) in TO_COME else "Payment",
-		                      idempotency_key=f"{channel_payments.VIRTUAL_CARD_KEY}vcc{self.n}:{x}")
+		with patch("kamra.channel_payments.refuse_over_the_card") if amount > self.card_share(x) else nullcontext():
+			api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", amount, reference=f"vcc{self.n}",
+			                      kind="Advance" if self.of(x) in TO_COME else "Payment",
+			                      idempotency_key=f"{channel_payments.VIRTUAL_CARD_KEY}vcc{self.n}:{x}")
 		return f"{self.i(x)} {amount}"
 
 	def card_cut(self):

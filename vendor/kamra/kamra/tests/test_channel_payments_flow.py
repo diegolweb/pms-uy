@@ -9,6 +9,8 @@ refund would be lost."""
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, getdate, nowdate
 
@@ -18,7 +20,8 @@ from kamra import channel_payments as cp
 from kamra.business_date import get_business_date
 from kamra.channels import channex
 from kamra.folio import open_folio, open_group_folio, post_remaining_nights
-from kamra.localization import money_text
+from kamra.group_deposit import deposit_state
+from kamra.localization import card_payment_modes, money_text, pack_for
 from kamra.tests.audit_fixtures import (AuditTestCase, ensure_user, guest_folio, make_property, make_room,
                                         make_room_type)
 from kamra.tests.test_bill_settlement import _corp
@@ -753,6 +756,10 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 			self.same_day(res.name)
 		return frappe.get_doc("Reservation", res.name)
 
+	def from_before(self):
+		"""Payments marked as the card's for more than its part: saved before they were refused (HR-509c)."""
+		return patch("kamra.channel_payments.refuse_over_the_card")
+
 	def charge_card(self, res, amount):
 		api.add_folio_payment(guest_folio(res.name), "Card", amount, reference="UT HR507",
 		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{frappe.generate_hash(length=8)}")
@@ -921,7 +928,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		res = self.net(room=self.room)
 		self.charge_card(res, 200)
 		api.add_folio_charge(guest_folio(res.name), "Misc", "Dinner", 10)
-		self.charge_card(res, api.stay_due(res.name))
+		self.assertRaisesRegex(frappe.ValidationError, "nothing left", self.charge_card, res, api.stay_due(res.name))
+		with self.from_before():
+			self.charge_card(res, api.stay_due(res.name))
 		self.assertEqual(self.fees(res), 50.0)
 		# given back whole before the arrival and charged again: what it brings now
 		res = self.net(arrive_in=1)
@@ -1439,11 +1448,12 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		api.check_in(res.name, room=self.room)
 		ctx = checkout.checkout_context(res.name)
 		self.assertEqual(ctx["virtual_card"]["amount"], 2000.0)
-		self.assertIn(ctx["virtual_card"]["mode"], cp.card_modes(PROP))
+		self.assertIn(ctx["virtual_card"]["mode"], card_payment_modes(pack_for(PROP)))
 		folio = guest_folio(res.name)
 		api.add_folio_payment(folio, "UPI", 100, reference="UT guest")
-		api.add_folio_payment(folio, "Bank Transfer", 2500, reference="UT card",
-		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{folio}")
+		with self.from_before():
+			api.add_folio_payment(folio, "Bank Transfer", 2500, reference="UT card",
+			                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{folio}")
 		ctx = checkout.checkout_context(res.name)
 		self.assertEqual(sorted((r["kind"], r["amount"], r["mode"]) for r in ctx["refunds"]),
 		                 [("folio", 100.0, "UPI"), ("virtual_card", 500.0, "Bank Transfer")])
@@ -1512,8 +1522,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				# the bill offers to mark it: its stay names the channel whose virtual card pays
 				self.assertEqual(api.folio_invoice(folio)["stay"]["virtual_card"],
 				                 frappe.db.get_value("Reservation", res.name, "channel") or "OTA")
-				api.add_folio_payment(folio, "Card", before, reference="UT card before",
-				                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut-before:{folio}")
+				with self.from_before():
+					api.add_folio_payment(folio, "Card", before, reference="UT card before",
+					                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut-before:{folio}")
 				if shorter:
 					self.modify(frappe.get_doc("Reservation", res.name), 1, 1000, collect="ota", ptype="credit_card")
 				self.assertEqual(cp.card_due(res.name), due)
@@ -1530,6 +1541,60 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				parts = cp.paid_by_the_guest(frappe.get_doc("Reservation", res.name), frappe.get_doc("Folio", folio).payments)
 				self.assertEqual(round(sum(p.amount for p in parts if p.amount > 0), 2), 0.0)
 				self.assertEqual(cp._card_charged(frappe.get_doc("Reservation", res.name)), 1000.0 if shorter else 2000.0)
+
+	def test_m18d_the_virtual_card_is_only_charged_its_part_and_the_rest_is_asked_of_the_guest(self):  # HR-509c
+		frappe.db.set_value("Property", PROP, "deposit_pct", 100)
+		frappe.clear_document_cache("Property", PROP)
+
+		def opens(res):  # how a payment opens: on the booking (and the check-in), on the bill
+			state = deposit_state(frappe.get_doc("Reservation", res.name))
+			stay = api.folio_invoice(guest_folio(res.name))["stay"]
+			return (state["card_due"], state["guest_due"]), (stay["virtual_card_due"], stay["guest_due"])
+
+		def card(res, amount):
+			api.record_advance(res.name, amount, "Card", reference="UT HR509",
+			                   idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{frappe.generate_hash(length=8)}")
+
+		# 30 of tax by the guest's document, or an extra of theirs; `extra`: which of the two
+		for extra, sold, brings, channel, room in ((False, 300, 300, "Booking.com", self.room), (True, 300, 300, "Booking.com", self.room2),
+		                                           (False, 1000, 1000, "Despegar", make_room(PROP, self.rt, "382"))):
+			with self.subTest(channel=channel, extra=extra):
+				res = self.book("ota", "credit_card", 0, nights=1, rate=sold, channel=channel)
+				folio, total = open_folio(res), float(res.amount_after_tax)
+				if extra:
+					api.add_folio_charge(folio, "Misc", "Airport transfer", 30)
+				else:
+					for row in res.night_rates:
+						frappe.db.set_value("Reservation Night Rate", row.name, "gst_rate", 3000 / total)
+					frappe.db.set_value("Reservation", res.name, {"amount_before_tax": total, "tax_amount": 30,
+					                                              "amount_after_tax": total + 30})
+				own = round(api.stay_due(res.name) - brings, 2)
+				self.assertGreaterEqual(own, 30.0)
+				self.assertEqual(opens(res), ((brings, own), (brings, own)))
+				# all of it on the card: refused, and nothing is kept
+				self.assertRaisesRegex(frappe.ValidationError, "to the virtual card, not to the guest", card, res, sold * 1.1 + own)
+				self.assertRaisesRegex(frappe.ValidationError, "to the virtual card, not to the guest", self.charge_card, res,
+				                       sold * 1.1 + own)
+				self.assertEqual(frappe.db.count("Folio Payment", {"parent": folio}), 0)
+				card(res, brings)
+				self.assertEqual(opens(res), ((0.0, own), (0.0, own)))
+				self.assertIsNone(api.folio_invoice(folio)["stay"]["virtual_card"])
+				self.assertRaisesRegex(frappe.ValidationError, "nothing left to charge", card, res, own)
+				# and check-out asks the guest for it
+				api.check_in(res.name, room=room)
+				self.assertEqual(api.folio_invoice(folio)["stay"]["guest_due"], own)
+				ctx = checkout.checkout_context(res.name)
+				self.assertEqual(([c["amount"] for c in ctx["collect"]], ctx["virtual_card"], ctx["refunds"]), ([own], None, []))
+
+		# before the card's first day, only the guest's is asked; a booking its guest pays here is as it was
+		res = self.book("ota", "credit_card", 5, nights=1, rate=300)
+		api.add_folio_charge(open_folio(res), "Misc", "Airport transfer", 30)
+		self.assertEqual(opens(res), ((0.0, 30.0), (0.0, 30.0)))
+		self.assertEqual(api.folio_invoice(guest_folio(res.name))["stay"]["virtual_card"], "Booking.com")
+		res = self.book("property", "credit_card", 5, nights=1, rate=300)
+		self.assertNotIn("card_due", deposit_state(res))
+		stay = api.folio_invoice(open_folio(res))["stay"]
+		self.assertEqual((stay["virtual_card"], stay["virtual_card_due"], stay["guest_due"]), (None, 0.0, None))
 
 	def test_m16_a_bill_that_cannot_be_worked_out_shows_no_figure(self):  # HR-461g
 		# Today works out the bill of a guest in house with the nights still to come; when a row another

@@ -320,7 +320,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
     ...(guest?.payments ?? []).map((p) => ({
       key: p.name,
       date: p.posting_date,
-      label: `${t(p.payment_kind || "Payment")} · ${p.mode}`,
+      label: `${t(p.payment_kind || "Payment")} · ${t(p.mode)}`,
       amount: Number(p.amount || 0),
       pay: true,
     })),

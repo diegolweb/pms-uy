@@ -21,6 +21,7 @@ from kamra.api import HK_SUPERVISOR, _is_room_supervisor, _stay_balances
 from kamra.authz import ADMIN, assert_property_access, require_perm
 from kamra.business_date import hotel_today
 from kamra.floors import floors_for
+from kamra.reads import reads_only
 from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES
 
 # who may look at rooms: the desk, housekeeping supervisors, night audit,
@@ -175,6 +176,7 @@ def _permissions() -> dict:
 
 @frappe.whitelist()
 @require_perm("Room", "view_rooms")
+@reads_only
 def room_detail(room: str):
 	"""Everything about one room right now: what it is, its status, who is
 	in it (with the balance), who arrives next, whether it is held out of
@@ -215,8 +217,9 @@ def room_detail(room: str):
 		stay["check_out_date"] = str(stay.check_out_date)
 		stay["departing_today"] = getdate(stay.check_out_date) <= today
 		# the platform's virtual card pays the stay: a payment taken here may be charged to that card
+		from kamra.channel_payments import card_due
 		channel, collect = stay.pop("channel"), stay.pop("ota_collect")
-		stay["virtual_card"] = (channel or "OTA") if collect == "Virtual card" else None
+		stay["virtual_card"] = (channel or "OTA") if collect == "Virtual card" and card_due(stay.name) else None
 		m = _stay_balances([stay.name]).get(stay.name) or {} if can["money"] else {}
 		if can["money"] and not m.get("unknown"):  # a bill not worked out now: no figures
 			stay["total"] = m.get("total", 0.0)

@@ -2156,6 +2156,8 @@ export interface ReservationDetail {
     for_others?: number
     /** In house or gone, in a group whose bill pays it: what the group still owes, which this room's check-out does not ask for. */
     group_owes?: number
+    /** In house, its bill could not be worked out now (another request was saving it): no figure is right. */
+    unknown?: boolean
   }
   /** Who collects a channel booking and what is left to take or give back (HR-380); null otherwise. */
   collection?: PlatformCollection | null

@@ -10,7 +10,7 @@ import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount, withCur } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
-import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
+import VirtualCardCheck, { isCardMode, paymentKeyFor, useVirtualCard, virtualCardMode } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
@@ -26,6 +26,9 @@ export interface DepositState {
   due: number
   /** In a group: what its main room, or a company on credit, still has to pay of this room: not asked here, nor secured yet. */
   covered?: number
+  /** when the platform's virtual card pays the stay: what may be charged to it now (none before its first day), and the rest of `due`, its guest's */
+  card_due?: number
+  guest_due?: number
   link_url: string | null
   link_amount: number | null
   can_take: boolean
@@ -65,12 +68,18 @@ export default function DepositPanel(props: {
   const receipt = !!props.paymentReceipt && canBill
   const { deposit } = props
   const [mode, setMode] = useState<"record" | "link" | null>(null)
-  const [amount, setAmount] = useState(String(deposit.due || ""))
-  const [payMode, setPayMode] = useState(loc.payment_modes[0] ?? "Cash")
+  // what the platform's virtual card is charged now goes first, on its own; the rest is asked of the guest
+  const cardDue = (props.virtualCard && deposit.card_due) || 0
+  const guestDue = props.virtualCard ? deposit.guest_due ?? deposit.due : deposit.due
+  const [amount, setAmount] = useState("")
+  const [firstMode] = useState(loc.payment_modes[0] ?? "Cash")
+  const [picked, setPayMode] = useState<string | null>(null)
+  // a virtual card's charge opens with a card, not with cash: the till would not add up
+  const payMode = picked ?? ((cardDue > 0 && virtualCardMode(loc)) || firstMode)
   const [card, setCard] = useState<{ network?: string; last4?: string }>({})
   const [reference, setReference] = useState("")
-  // before arrival a card payment on a virtual-card stay is the platform's card: ticked by default
-  const [toCard, setToCard] = useState(true)
+  // ticked while that card has something to charge now, until the desk unticks it
+  const [toCard, setToCard] = useState(cardDue > 0)
   const charged = useVirtualCard(props.virtualCard, payMode, toCard)
   // one key per "Take advance": a retry after a lost response replays
   const [advKey, setAdvKey] = useState(newIdempotencyKey)
@@ -102,14 +111,19 @@ export default function DepositPanel(props: {
   function open(m: "record" | "link") {
     setMode(m)
     setError(null)
-    payIn("")
+    setCurrency("")
+    const card = m === "record" && cardDue > 0  // a link is always the guest's
+    setToCard(card)
+    if (card) setPayMode(null)
+    setAmount(String((card ? cardDue : guestDue) || ""))
   }
 
-  // what is due, in the currency the guest pays in
-  function payIn(code: string) {
+  // what is due, in the currency the guest pays in; by `m`, the virtual card's part when it is charged to it
+  function payIn(code: string, m = payMode) {
     const rate = fxRates.find((r) => r.currency === code)?.buy_rate
+    const due = !rate && cardDue > 0 && toCard && isCardMode(m, loc) ? cardDue : guestDue
     setCurrency(rate ? code : "")
-    setAmount(deposit.due ? (rate ? (deposit.due / rate).toFixed(2) : String(deposit.due)) : "")
+    setAmount(due ? (rate ? (due / rate).toFixed(2) : String(due)) : "")
   }
 
   async function record() {
@@ -127,6 +141,7 @@ export default function DepositPanel(props: {
         ...cardArgs(payMode, card.network, card.last4),
       })
       setAdvKey(newIdempotencyKey())
+      if (charged) setPayMode(null)  // the next one is the guest's
       props.onChanged(r.deposit)
       setMode(null)
       setReference("")
@@ -313,7 +328,7 @@ export default function DepositPanel(props: {
                     onClick={() => {
                       setPayMode(m)
                       // a card terminal charges the hotel's currency
-                      if (currency && !FX_MODES.includes(m)) payIn("")
+                      if (currency && !FX_MODES.includes(m)) payIn("", m)
                     }}
                     className={
                       "rounded-lg border px-3 py-1.5 text-sm font-medium " +

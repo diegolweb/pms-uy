@@ -29,6 +29,8 @@ export interface Locale {
   outlet_payment_modes: string[]
   /** The ways to pay that are a card (Card and the pack's own): the virtual card is charged by one. */
   card_payment_modes?: string[]
+  /** The card the virtual card is proposed with: the one the pack names for it, else the first. */
+  virtual_card_payment_mode?: string | null
   default_nationality: string
   /** Under this age an occupant is a minor: name and age only. */
   adult_age: number

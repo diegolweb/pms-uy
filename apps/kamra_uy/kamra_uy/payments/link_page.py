@@ -42,6 +42,7 @@ from frappe.utils import date_diff, get_system_timezone
 from kamra import sold_terms
 from kamra.guest_email import is_relay, of_booking
 from kamra.public_api import GUEST_AGENT, _hold_is_live
+from kamra.reads import reading
 from kamra.token_limit import rate_limit_token
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import card, mercadopago
@@ -202,7 +203,7 @@ def _renew(link: _Link) -> bool:
 		savepoint = "kamra_uy_renew_link"
 		frappe.db.savepoint(savepoint)
 		try:
-			with act_as(GUEST_AGENT):
+			with reading(False), act_as(GUEST_AGENT):  # esto sí guarda
 				new = create_payment_link(link.folio.name, amount=amount, purpose="Booking deposit", guest_page=True,
 				                          expires_at=link.res.hold_expires_on, keep_hold=True)
 		except frappe.ValidationError as error:
@@ -373,8 +374,9 @@ def view(token: str) -> dict:
 	servidor de hoy)."""
 	link = None
 	try:
-		link = _inspect(token)
-		return _view_of(link)
+		with reading():  # mirar no guarda nada: si otro guarda a la vez, la cuenta se vuelve a calcular (kamra.reads)
+			link = _inspect(token)
+			return _view_of(link)
 	except card._Refused as refused:
 		return _forbidden({"code": refused.code})
 	except Exception:

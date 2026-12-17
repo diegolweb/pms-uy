@@ -17,12 +17,14 @@ class UYCashMovement(Document):
 	def validate(self):
 		self.amount = flt(self.amount, 2)
 		if self.reservation:
-			res = frappe.db.get_value("Reservation", self.reservation, ["property", "guest", "guest_name"],
+			res = frappe.db.get_value("Reservation", self.reservation, ["property", "guest", "guest_name", "group_booking"],
 			                          as_dict=True)
 			if not res:
 				frappe.throw(rules.NO_RESERVATION.format(name=self.reservation), frappe.DoesNotExistError)
 			self.property = res.property
 			self.guest_name = rules.guest_name(res) or None
+			if res.group_booking and self.payment_method == rules.FROM_KAMRA:
+				self.includes_paid = rules.YES  # documenta lo ya cobrado en Kamra: no se pregunta (HR-512)
 			if not cstr(self.description).strip():
 				self.description = rules.default_description(self.reservation)
 		if not self.property:

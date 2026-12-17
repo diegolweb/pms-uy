@@ -4,9 +4,17 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import getdate
 
 
 class Folio(Document):
+	def autoname(self):
+		"""The next number (the doctype's rule), unless the bill is only opened
+		to see what it would say (kamra.reads.trial)."""
+		from kamra.reads import trial_name
+		if name := trial_name(f"FOLIO-{getdate().year}"):
+			self.name = name
+
 	def validate(self):
 		self.guard_closed()
 		self.stamp_payment_currency()

@@ -325,6 +325,40 @@ def card_due(reservation: str) -> float:
 	return left
 
 
+def card_due_today(res) -> float:
+	"""What a payment taken now may charge the virtual card (card_due): nothing
+	before the card's first day (ota_charge_from) of a booking still to come, and
+	nothing on a booking of any other collector."""
+	if res.get("ota_collect") != VIRTUAL_CARD:
+		return 0.0
+	first = res.get("ota_charge_from")
+	if first and res.get("status") in _TO_COME and getdate(first) > _local_today(res.get("property")):
+		return 0.0
+	return card_due(res.get("name"))
+
+
+def refuse_over_the_card(reservation: str, amount: float) -> None:
+	"""A payment marked as the virtual card's (VIRTUAL_CARD_KEY) is never more
+	than what is left to charge to it (card_due): the rest is the guest's, and
+	recorded as the card's nobody would ask the guest for it again. A card that
+	comes without the commission (NET_CARD) may bring a little more than
+	expected while it was not charged whole (_card_whole)."""
+	res = frappe.get_doc("Reservation", reservation)
+	if res.get("ota_collect") != VIRTUAL_CARD:
+		return
+	left = most = card_due(reservation)
+	if left > _CENT and _nets_commission(res) and flt(res.get("commission_amount")) > _CENT:
+		most += round(_card_pays(res) * NET_CARD_BAND, 2)
+	if flt(amount) <= most + _CENT:
+		return
+	if left <= _CENT:
+		frappe.throw(frappe._("There is nothing left to charge to the virtual card."))
+	from kamra.checkin import _symbol
+	from kamra.localization import Amount, money_locale
+	frappe.throw(frappe._("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.").format(
+		res.get("channel") or frappe._("The OTA"), _symbol(res.property), Amount(left, money_locale(res.property))))
+
+
 def _allowances(res) -> float:
 	"""What the hotel took off the guest's bills of a stay."""
 	from kamra.folio import NOT_VOIDED
@@ -718,12 +752,6 @@ def card_paid_over(res, payments) -> float:
 	if res.get("ota_collect") != VIRTUAL_CARD:
 		return 0.0
 	return max(0.0, round(_card_net(res, payments) - _card_holds(res), 2))
-
-
-def card_modes(property: str) -> list[str]:
-	"""The ways to pay at a property that are a card (localization.card_payment_modes)."""
-	from kamra.localization import card_payment_modes, pack_for
-	return card_payment_modes(pack_for(property))
 
 
 def _platform_line(res) -> float:

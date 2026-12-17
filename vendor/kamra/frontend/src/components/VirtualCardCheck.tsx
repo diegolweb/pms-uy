@@ -11,6 +11,11 @@ export const VIRTUAL_CARD_KEY = "virtual-card:"
 /** A way to pay that is a card (localization.card_payment_modes): the virtual card is charged by one. */
 export const isCardMode = (mode: string, loc: Locale) => isCard(mode) || (loc.card_payment_modes ?? []).includes(mode)
 
+/** The way to pay a virtual card's charge opens with, as check-out proposes it: the card the country
+ *  pack names for it, else the property's first card. */
+export const virtualCardMode = (loc: Locale) =>
+  loc.payment_modes.find((m) => m === loc.virtual_card_payment_mode) ?? loc.payment_modes.find((m) => isCardMode(m, loc))
+
 /** The idempotency key to send: the card's mark in front when the payment is the virtual card's. */
 export const paymentKeyFor = (key: string, card: boolean) => (card ? VIRTUAL_CARD_KEY + key : key)
 

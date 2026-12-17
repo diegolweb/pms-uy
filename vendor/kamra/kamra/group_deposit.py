@@ -152,13 +152,15 @@ def deposit_state(res) -> dict:
 	credit, others (`covered`: not paid yet, so not secured, but not asked here).
 	What it received is what the booking's bill says is paid (`paid`), not only what
 	is on the room's own folio; `own_due`, the part of `due` that is not the main
-	room's to pay, is what is asked of this guest at the desk (checkin._deposit)."""
+	room's to pay, is what is asked of this guest at the desk (checkin._deposit).
+	When the platform's virtual card pays the stay, also how a payment opens
+	(_with_card)."""
 	from kamra.api import _deposit_state, _stay_balances
 	from kamra.folio import paid_by_group
 	from kamra.pricing import advance_amount
 	state = _deposit_state(res)
 	if not res.get("group_booking") or not paid_by_group(res):
-		return state
+		return _with_card(res, state)
 	state = _of_the_group(res, state)
 	to_come = res.status in (*WAITING, "Confirmed")
 	owes = _stay_balances([res.name]).get(res.name) if to_come or state["due"] > 0 else None
@@ -170,7 +172,18 @@ def deposit_state(res) -> dict:
 		due = min(state["due"], max(0.0, advance_amount(res.property, left)))
 		state = {**state, "due": due, "covered": covered,
 		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due}
-	return state
+	return _with_card(res, state)
+
+
+def _with_card(res, state: dict) -> dict:
+	"""`deposit_state` of a booking to come whose stay the platform's virtual card
+	pays, with `card_due`, what may be charged to that card now, and `guest_due`,
+	what is asked of the guest: the rest of `due`, the card charged or not."""
+	from kamra.channel_payments import VIRTUAL_CARD, card_due, card_due_today
+	if res.get("ota_collect") != VIRTUAL_CARD or not state["can_take"]:
+		return state
+	return {**state, "card_due": card_due_today(res),
+	        "guest_due": max(0.0, round(flt(state["due"]) - card_due(res.name), 2))}
 
 
 def _of_the_group(res, state: dict) -> dict:

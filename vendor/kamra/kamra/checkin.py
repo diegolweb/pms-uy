@@ -30,6 +30,7 @@ from frappe.utils import cint, flt, now_datetime, nowdate
 from kamra.authz import require_perm
 from kamra.guest_documents import id_status, used_stays_count
 from kamra.lost_race import no_way_back
+from kamra.reads import reads_only
 
 DESK = ("Front Desk", "Night Auditor", "Kamra Agent")
 # confirmations only a person at the desk can give
@@ -517,6 +518,7 @@ def _step(res, key: str) -> dict:
 
 @frappe.whitelist()
 @require_perm("Reservation", "check_in_out")
+@reads_only
 def checkin_flow(reservation: str):
 	"""Everything the guided check-in shows, in one round trip: the steps
 	(required or optional, done, skipped or to do, and who did them), plus

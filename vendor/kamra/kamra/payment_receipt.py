@@ -35,6 +35,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils import escape_html, flt
 
 from kamra.authz import assert_property_access, require_perm
+from kamra.reads import reads_only
 
 RECEIPT_STATUSES = ("Confirmed", "Checked In", "Checked Out")
 _CENT = 0.005
@@ -112,6 +113,7 @@ def _check(reservation: str) -> tuple[dict | None, str | None]:
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@reads_only
 def payment_receipt_recipient(reservation: str) -> dict:
 	"""Where "Resend payment confirmation" goes: {"email", "reason"} - the
 	guest's email, or None and why the button is off."""

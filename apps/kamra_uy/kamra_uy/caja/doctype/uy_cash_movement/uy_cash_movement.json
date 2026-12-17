@@ -8,6 +8,7 @@
  "field_order": [
   "movement_date",
   "amount",
+  "includes_paid",
   "currency",
   "description",
   "payment_method",
@@ -57,6 +58,14 @@
    "options": "currency",
    "in_list_view": 1,
    "description": "Lo cobrado de verdad, IVA dentro, en la moneda del movimiento. Distinto de 0; en los de reserva, mayor que 0."
+  },
+  {
+   "fieldname": "includes_paid",
+   "fieldtype": "Select",
+   "label": "El monto incluye lo cobrado antes en Kamra",
+   "options": "\nSí\nNo",
+   "no_copy": 1,
+   "description": "En una habitación de un grupo: «Sí», el monto es el total y se le resta una vez lo que ya se había cobrado en Kamra; «No», es dinero aparte. Vacío: se deduce del importe."
   },
   {
    "fieldname": "currency",
@@ -275,7 +284,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-17 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Caja",
  "name": "UY Cash Movement",

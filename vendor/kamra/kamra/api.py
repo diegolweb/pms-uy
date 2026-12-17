@@ -2073,6 +2073,10 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 		amount = fx_to_home(fx["fx_amount"], r["rate"])
 		if amount <= 0:
 			frappe.throw("Amount must be positive.")
+	if doc.reservation and (doc.folio_type or "Guest") == "Guest":
+		from kamra.channel_payments import is_virtual_card_payment, refuse_over_the_card
+		if is_virtual_card_payment({"idempotency_key": key}):
+			refuse_over_the_card(doc.reservation, amount)
 	currency = currency_home
 	if fx and mode == "Cash":
 		# foreign notes are not home cash: their own mode on the folio and
@@ -4116,6 +4120,7 @@ def cancel_invoice(folio: str, reason: str, pin: str | None = None):
 
 @frappe.whitelist()
 @require_perm("Folio", "bill")
+@reads_only
 def folio_invoice(folio: str):
 	"""Everything the bill needs to print itself.
 
@@ -4147,6 +4152,7 @@ def folio_invoice(folio: str):
 	- `folio`, `bill_to`, `guest`, `stay`, `property`, `document`
 	"""
 	from kamra import localization as loc
+	from kamra.channel_payments import card_due
 
 	doc = frappe.get_doc("Folio", folio)
 	prop = frappe.get_doc("Property", doc.property)
@@ -4283,7 +4289,7 @@ def folio_invoice(folio: str):
 		},
 		"guest": _invoice_guest(res) if res else {"name": doc.guest_name},
 		"stay": {"reservation": None, "company": bill_company} if not res else {
-			"reservation": res.name,
+			"reservation": res.name, "status": res.status,
 			"check_in": str(res.check_in_date),
 			"check_out": str(res.check_out_date),
 			"arrival": str(res.get("actual_check_in") or "") or None,
@@ -4299,10 +4305,13 @@ def folio_invoice(folio: str):
 			"booked_by_phone": res.get("booked_by_phone"),
 			"contact_preference": res.get("contact_preference"),
 			# the platform's virtual card pays this stay: a payment on its bill may be charged to that card
+			# (none once it was charged all of its part: what is left is the guest's)
 			"virtual_card": (res.get("channel") or "OTA") if doc.folio_type == "Guest"
-			and res.get("ota_collect") == "Virtual card" else None,
-			# what is left to charge to it: the amount a payment marked as the card's opens with
+			and res.get("ota_collect") == "Virtual card" and card_due(res.name) else None,
+			# what may be charged to it now: the amount a payment opens with, marked as the card's
 			"virtual_card_due": _card_left(res, doc) if doc.folio_type == "Guest" else 0.0,
+			# and what is left for the guest to pay without it, on the stay's own bill
+			"guest_due": _guest_left(res, doc) if doc.folio_type == "Guest" else None,
 		},
 		"summary_by_head": sorted(by_head.values(), key=lambda h: -h["total"]),
 		"tax_summary": [
@@ -4325,13 +4334,29 @@ def folio_invoice(folio: str):
 
 
 def _card_left(res, folio) -> float:
-	"""What to charge the platform's virtual card for this bill: never more than
-	the fee of a stay that ended (channel_payments.card_due)."""
-	from kamra.channel_payments import ENDED, VIRTUAL_CARD, card_due
+	"""What to charge the platform's virtual card for this bill now
+	(channel_payments.card_due_today): never more than what the bill of a stay
+	that ended still owes."""
+	from kamra.channel_payments import ENDED, card_due_today
+	due = card_due_today(res)
+	return max(0.0, min(due, flt(folio.balance))) if res.status in (*ENDED, "Checked Out") else due
+
+
+def _guest_left(res, folio) -> float | None:
+	"""What the guest still has to pay of a stay the platform's virtual card pays:
+	all that is left of it (stay_account) but the card's part, charged or not, and
+	what the stay's other bills ask for. None on any other stay, on one whose bill
+	cannot be worked out, and on a bill that is not the one check-out charges the
+	card on (checkout.checkout_context): its balance says it."""
+	from kamra.channel_payments import VIRTUAL_CARD, card_due
 	if res.get("ota_collect") != VIRTUAL_CARD:
-		return 0.0
-	due = card_due(res.name)
-	return max(0.0, min(due, flt(folio.balance))) if res.status in ENDED else due
+		return None
+	bills = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest", "status": ("!=", "Closed")},
+	                       fields=["name", "balance"], order_by="creation asc")
+	account = stay_account(res.name, with_group=False) if bills and bills[0].name == folio.name else None
+	if not account:
+		return None
+	return max(0.0, round(account["due"] - card_due(res.name) - sum(max(0.0, flt(b.balance)) for b in bills[1:]), 2))
 
 
 def _folio_statement(lines: list, payments: list) -> list[dict]:
@@ -5211,47 +5236,62 @@ def _checkout_projection(names: list, docs: dict | None = None) -> dict:
 	only reads (kamra.reads), the whole transaction is rolled back
 	after them, which also lets go at once of the rows they locked (a rollback
 	to a savepoint keeps them until the request ends); and a deadlock, which
-	makes the database undo the whole transaction and its savepoint, only
-	costs the projection. A caller that had written something loses it in a
-	deadlock, so its request still fails, as it must."""
+	makes the database undo the whole transaction and its savepoint, is worked
+	out again and at worst costs the projection. A caller that had written
+	something loses it in a deadlock, so its request still fails, as it must."""
+	from kamra.reads import may_repeat, undo_everything
+
+	read, attempt = undo_everything(), 1
+	while True:
+		got, lost = _project_checkout(names, docs, read)
+		if not (read and lost and may_repeat(attempt)):
+			return got
+		attempt += 1
+
+
+def _project_checkout(names: list, docs: dict | None, read: bool) -> tuple[dict, bool]:
+	"""_checkout_projection, once: what it gives, and whether it lost it to a
+	row another writer held. `read`: nothing of the caller's to keep, the whole
+	transaction is undone afterwards."""
 	from kamra.folio import post_rate_lines, post_remaining_nights
+	from kamra.reads import trial, undo_to
 
 	db = frappe.db
+	writes = db.transaction_writes
 	queues = (db.before_commit, db.after_commit, db.after_rollback)
 	saved = [list(q._functions) for q in queues]
 	had_log = hasattr(frappe.local, "_realtime_log")
 	saved_log = list(getattr(frappe.local, "_realtime_log", None) or [])
-	# a request that only reads (kamra.reads): nothing of the caller's to keep, undo the whole transaction afterwards
-	from kamra.reads import reading_now
-	read = reading_now() and not getattr(db, "_disable_transaction_control", 0)
 	wait = db.sql("SELECT @@SESSION.innodb_lock_wait_timeout")[0][0]
 	db.sql(f"SET SESSION innodb_lock_wait_timeout = {_PROJECTION_LOCK_WAIT}")
 	sp = "kamra_checkout_projection"
 	db.savepoint(sp)
 	failed, note = None, None
 	try:
-		for name in names:
-			# `docs` carries a booking as it is about to be saved (new nightly prices),
-			# with the lines that save would post for nights already billed
-			doc = docs[name] if docs and name in docs else frappe.get_doc("Reservation", name)
-			lines = doc.flags.get("rate_change_lines")
-			if lines:
-				post_rate_lines(doc, lines)
-			post_remaining_nights(doc)
-		return _guest_folio_sums(names)
+		with trial():
+			for name in names:
+				# `docs` carries a booking as it is about to be saved (new nightly prices),
+				# with the lines that save would post for nights already billed
+				doc = docs[name] if docs and name in docs else frappe.get_doc("Reservation", name)
+				lines = doc.flags.get("rate_change_lines")
+				if lines:
+					post_rate_lines(doc, lines)
+				post_remaining_nights(doc)
+		return _guest_folio_sums(names), False
 	except Exception as e:
 		failed = e
-		if not _a_lock_wait(db, e):
+		lost = _a_lock_wait(db, e)
+		if not lost:
 			# a row another writer holds is no error of the projection's: it falls back quietly
 			from kamra.privacy import guest_traceback
 			note = guest_traceback(("Reservation", names))
-		return {}
+		return {}, lost
 	finally:
 		try:
 			if read:
 				db.rollback()
 			else:
-				db.rollback(save_point=sp)
+				undo_to(sp, writes)
 		except Exception:
 			# the database already undid the whole transaction (a deadlock)
 			if not read:
@@ -5268,7 +5308,9 @@ def _checkout_projection(names: list, docs: dict | None = None) -> dict:
 			elif hasattr(frappe.local, "_realtime_log"):
 				del frappe.local._realtime_log
 		if note:
+			writes = db.transaction_writes
 			frappe.log_error(title="Kamra: check-out balance projection", message=note)
+			db.transaction_writes = writes  # the note is nothing the caller has to keep (kamra.reads.undo_everything)
 
 
 def _stay_balance(reservation: str, deposit_apart: bool = False) -> dict:
@@ -5576,6 +5618,7 @@ def _checkin_backfill(res) -> list[dict]:
 
 @frappe.whitelist()
 @require_perm("Reservation", "view_stays")
+@reads_only
 def reservation_detail(reservation: str):
 	"""Everything about one booking in a single call - stay, money, guest,
 	booker and the actions currently available. Powers the reservation drawer."""
@@ -7175,8 +7218,10 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 					doc.guest_name, plan["unused_nights"], plan["booked_check_out"],
 					_(plan["policy"])),
 				title=_("Leaving early"))
-	from kamra.checkout import assert_no_open_bills
+	from kamra.checkout import assert_no_open_bills, settle_elsewhere
 	assert_no_open_bills(doc)
+	if settle_elsewhere(doc.name):
+		doc = frappe.get_doc("Reservation", reservation)
 	credit = _assert_settled(doc, credit_override_reason)
 	# a held security deposit that the settled bill used up is recorded as
 	# applied, so the Deposit ledger doesn't keep a departed guest's money
@@ -7691,6 +7736,7 @@ def occupancy_on_books(property: str, start_date: str, end_date: str | None = No
 
 @frappe.whitelist()
 @require_perm("Property", "view_briefing")
+@reads_only
 def position_briefing(property: str, date: str | None = None):
 	"""The GM / front-desk position briefing - what Kamra Agent reads out
 	at the morning meeting: today's occupancy against the overbooking
@@ -8229,6 +8275,7 @@ def _price_stay_nights(res, night_prices) -> tuple[dict, dict]:
 
 @frappe.whitelist()
 @require_perm("Reservation", "plan_stays")
+@retry_lost_race
 def stay_prices_preview(reservation: str, night_prices=None) -> dict:
 	"""What new nightly prices ([{date, price}], the nights to change) would do
 	to a booking's bill, before anything changes: the current and new totals
@@ -8522,6 +8569,7 @@ def _open_stay_links(reservation: str) -> list[dict]:
 
 @frappe.whitelist()
 @require_perm("Reservation", "plan_stays")
+@retry_lost_race
 def stay_total_preview(reservation: str, total=None) -> dict:
 	"""What a new total (`total`, what the guest pays, tax included) would do to
 	a booking that has not checked in, before anything changes: the current and
