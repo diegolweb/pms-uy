@@ -438,7 +438,7 @@ def _checkout_context(reservation: str) -> dict:
 	their credit check, and every refusal check-out would give (`blockers`,
 	each tied to the step it belongs to)."""
 	from kamra.authz import assert_property_access
-	from kamra.channel_payments import card_due, card_paid_over, paid_by_the_guest
+	from kamra.channel_payments import card_asks, card_due, card_paid_over, paid_by_the_guest
 	from kamra.localization import Amount, money_locale, pack_for
 	from kamra.sop import group_for_charge
 
@@ -609,7 +609,13 @@ def _checkout_context(reservation: str) -> dict:
 	# the guest paid there: what they paid over their own part goes back to them after, against their
 	# payment (a guest who paid a night the hotel added and left without using it, HR-461g)
 	card, card_folio, netted = 0.0, None, 0.0
-	if res.get("ota_collect") == "Virtual card" and in_house:
+	# a card payment taken without the virtual card's mark is asked whose it was (card_asks): till it is
+	# answered, on the booking, nothing is charged to the card nor given back, and the stay does not check out
+	asks = card_asks(res) if res.get("ota_collect") == "Virtual card" and in_house else []
+	if asks:
+		blockers.append({"code": "virtual_card_ask", "step": "review",
+		                 "message": _("Answer first, on the booking, whose card the payment was.")})
+	elif res.get("ota_collect") == "Virtual card" and in_house:
 		card = card_due(res.name) if card_left is None else card_left
 		if card > EPS:
 			card_folio = next((f["folio"] for f in own if f["side"] == "guest" and f["status"] != "Closed"), None)
@@ -681,6 +687,8 @@ def _checkout_context(reservation: str) -> dict:
 						             "correct it (move a charge or a payment).").format(
 							f["folio"], symbol, Amount(rest, locale), Amount(max(avail, 0.0), locale))})
 
+	if asks:  # whose the bill's money is waits for the answer: only the security deposit, the guest's
+		refunds = [r for r in refunds if r["kind"] == "deposit"]
 	if held > EPS and in_house and not any(r["kind"] == "deposit" for r in refunds):
 		notices.append({
 			"code": "deposit_applied",
@@ -768,6 +776,8 @@ def _checkout_context(reservation: str) -> dict:
 	take = max(owed, round(sum(c["amount"] for c in collect), 2))
 	if card_folio and not refunds:
 		refund_due = 0.0
+	if asks:
+		refund_due = min(refund_due, round(sum(r["amount"] for r in refunds), 2))
 	settled = take <= EPS and refund_due <= EPS
 	hard = [b for b in blockers if b["code"] != "credit_blocked"]
 	credit_stuck = bool(credit and credit["blocked"] and not credit["can_override"])

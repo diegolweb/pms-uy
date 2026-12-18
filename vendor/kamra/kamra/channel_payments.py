@@ -306,7 +306,7 @@ def _owes_refund(status: str | None, collector: str | None, due: float, money: d
 		collector != PLATFORM and status in (*_TO_COME, "Checked In")))
 
 
-def card_due(reservation: str) -> float:
+def card_due(reservation: str, guess: bool = True) -> float:
 	"""What to charge the platform's virtual card now: what it pays for
 	(_card_holds) less what was charged to it (_card_charged). The extras and
 	the tax the guest's document added are the guest's own; and what the guest
@@ -317,10 +317,11 @@ def card_due(reservation: str) -> float:
 	commission (NET_CARD), what went back to it for an allowance is not asked
 	of it again; one given back whole is asked for all of its part. With none marked, one
 	charged at the desk of just what the card brought then, before the platform sold other
-	nights (_charged_then), is not asked of it again either."""
+	nights (_charged_then), is not asked of it again either. Not `guess`: only what the desk said
+	was the card's counts (card_asks)."""
 	res = frappe.get_doc("Reservation", reservation)
 	pays = _guest_payments(res)
-	charged = _card_net(res, pays) or _charged_then(res, pays)
+	charged = _card_net(res, pays) or (_charged_then(res, pays) if guess else 0.0)
 	left = max(0.0, round(_card_holds(res) - charged, 2))
 	if left > _CENT and _nets_commission(res):
 		left = max(0.0, round(left - min(_card_moves(res, pays)[1], _allowances(res)), 2))
@@ -370,12 +371,64 @@ def _taken_unmarked(reservation: str, card: float) -> bool:
 
 def _by_desk_card(res, pays) -> list:
 	"""The payments of a stay taken by a card at the desk and not marked as the
-	platform's virtual card's: they may have been charged to it."""
+	platform's virtual card's nor said to be the guest's own card (guest_card, card_asks): they
+	may have been charged to it."""
 	from kamra.localization import card_payment_modes, pack_for
 	from kamra.payments import GATEWAY_KEY
 	by_card = card_payment_modes(pack_for(res.property))
 	return [p for p in pays if flt(p.amount) > _CENT and p.mode in by_card and p.payment_kind != "Security Deposit"
-	        and not is_virtual_card_payment(p) and not str(p.idempotency_key or "").startswith(GATEWAY_KEY)]
+	        and not is_virtual_card_payment(p) and not p.get("guest_card") and not str(p.idempotency_key or "").startswith(GATEWAY_KEY)]
+
+
+def card_asks(res) -> list[dict]:
+	"""What the desk is asked about a booking the platform's virtual card pays for (D-HR-169): each
+	payment taken by a card at the desk with neither the card's mark nor said to be the guest's own
+	card (_by_desk_card), and not given back whole, while that card is still to charge by what the
+	desk said (card_due, not guessing). Kamra takes none of them as the card's by itself: the desk
+	answers (answer_card_payment). [{payment, folio, amount, date, mode}], oldest first; [] for a
+	booking of any other collector, or with nothing to ask."""
+	if res.get("ota_collect") != VIRTUAL_CARD:
+		return []
+	doc = frappe.get_doc("Reservation", res.get("name"))
+	pays = _guest_payments(doc)
+	asks = [{"payment": p.name, "folio": p.parent, "amount": flt(p.amount), "date": _iso(p.posting_date),
+	         "mode": p.mode} for p in _by_desk_card(doc, pays) if _kept_of(pays, {p.name}) > _CENT]
+	if not asks or card_due(doc.name, guess=False) <= _CENT:
+		return []
+	return asks
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Folio", "bill")
+def answer_card_payment(payment: str, card: int | str) -> dict:
+	"""The desk's answer to card_asks (D-HR-169): `card` 1, the payment was charged to the platform's
+	virtual card, and carries the card's mark from now on (VIRTUAL_CARD_KEY), as if the box had been
+	ticked when it was taken; 0, it was the guest's own card (guest_card), and the virtual card is
+	still to charge. Only a payment that is asked about; the answer stands. What the platform kept of
+	the fee follows the card (follow_card). {reservation, card, asks}: what is still to ask."""
+	row = frappe.db.get_value("Folio Payment", {"name": payment, "parenttype": "Folio"},
+	                          ["parent", "idempotency_key", "amount", "mode"], as_dict=True)
+	folio = frappe.db.get_value("Folio", row.parent, ["reservation", "property", "folio_type"], as_dict=True) if row else None
+	if not folio or not folio.reservation or folio.folio_type != "Guest":
+		frappe.throw(frappe._("Payment not found."), frappe.DoesNotExistError)
+	assert_property_access(folio.property)
+	frappe.db.get_value("Reservation", folio.reservation, "name", for_update=True)  # one answer at a time
+	res = frappe.get_doc("Reservation", folio.reservation)
+	if payment not in {a["payment"] for a in card_asks(res)}:
+		frappe.throw(frappe._("This payment was already answered or is no longer asked about."))
+	card = cint(card)
+	if card:
+		frappe.db.set_value("Folio Payment", payment, "idempotency_key",
+		                    VIRTUAL_CARD_KEY + (row.idempotency_key or payment), update_modified=False)
+	else:
+		frappe.db.set_value("Folio Payment", payment, "guest_card", 1, update_modified=False)
+	from kamra.localization import money_text
+	from kamra.savings import log_action
+	log_action("virtual_card_answer", "Folio", row.parent, folio.property, rationale=(
+		f"{money_text(folio.property, row.amount)} by {row.mode}: "
+		+ (f"{res.channel or 'OTA'} virtual card" if card else "the guest's own card")))
+	follow_card(res.name)  # the commission the platform kept, after the card's money
+	return {"reservation": res.name, "card": card, "asks": card_asks(res)}
 
 
 def card_due_today(res) -> float:
@@ -396,12 +449,15 @@ def refuse_over_the_card(reservation: str, amount: float, balance: float) -> Non
 	fee of a stay that ended (`balance`, its bill's): the rest is the guest's, and
 	recorded as the card's nobody would ask the guest for it again. A card that
 	comes without the commission (NET_CARD) may bring a little more than
-	expected while it was not charged whole (_card_whole)."""
+	expected while it was not charged whole (_card_whole). While a card payment of the stay is asked
+	whose it was (card_asks), nothing is: what is left on the card is not known until it is answered."""
 	res = frappe.get_doc("Reservation", reservation)
 	if res.get("ota_collect") != VIRTUAL_CARD:
 		return
+	if card_asks(res):
+		frappe.throw(frappe._("Answer first, on the booking, whose card the payment was."))
 	left = card_due(reservation)
-	if res.status in ENDED:
+	if res.status in ENDED and not card_first(res):
 		left = max(0.0, min(left, round(flt(balance), 2)))
 	most = left
 	if left > _CENT and _nets_commission(res) and flt(res.get("commission_amount")) > _CENT:
@@ -427,12 +483,41 @@ def _allowances(res) -> float:
 
 def card_pending(name: str, status: str | None, collector: str | None, money: dict) -> float:
 	"""What is still to charge to the virtual card of a booking that is to come
-	or in house (card_due), 0 for any other. It comes before what the guest is
+	or in house (card_due), or that ended with a payment the desk said was the
+	guest's own card (card_first); 0 for any other. It comes before what the guest is
 	owed: what they paid over their own part is given back once the card is
 	charged, against their payment (checkout.checkout_context)."""
-	if collector != VIRTUAL_CARD or status not in (*OPEN, "Checked In") or (money or {}).get("over"):
+	if collector != VIRTUAL_CARD or (money or {}).get("over"):
+		return 0.0
+	if status not in (*OPEN, "Checked In") and not (status in ENDED and card_first(frappe._dict(
+			name=name, status=status, ota_collect=collector))):
 		return 0.0
 	return card_due(name)
+
+
+def guests_own_card(res, pays=None) -> float:
+	"""What the hotel still has of the payments of a stay the desk said were the guest's own
+	card, not the platform's virtual card (guest_card: «No», answer_card_payment)."""
+	pays = _guest_payments(frappe._dict(name=res.get("name"))) if pays is None else pays
+	return _kept_of(pays, {p.name for p in pays if p.get("guest_card") and flt(p.amount) > _CENT})
+
+
+def card_first(res) -> bool:
+	"""Whether a stay that ended is charged to the platform's virtual card for all of its part
+	(card_due) before anything is given back, as one to come or in house is: the desk said a
+	payment of it was the guest's own card (guest_card). The platform was paid; what the guest
+	paid here is theirs, and goes back once the card is charged, whatever the bill owes now (L59-1).
+	With none said so, a stay that ended asks the card for no more than its bill owes (collection)."""
+	return res.get("ota_collect") == VIRTUAL_CARD and res.get("status") in ENDED and guests_own_card(res) > _CENT
+
+
+def back_after_card(res, due: float, card: float) -> float:
+	"""What goes back to the guest of a stay, at `due` (collection's, before the card) once its
+	virtual card is charged the `card` left to it, and the commission its bill gets then on a
+	card that comes without it (follow_card): what they paid beyond their own part."""
+	doc = frappe.get_doc("Reservation", res.get("name"))
+	waits = _card_fee(doc) if doc.status in ENDED and not platform_payment_lines(doc.name) else 0.0
+	return max(0.0, round(flt(card) + waits - flt(due), 2))
 
 
 def _card_charged(res) -> float:
@@ -462,7 +547,8 @@ def _guest_payments(res) -> list:
 	"""The payments on every guest bill of a stay, in the order they were taken."""
 	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest"}, pluck="name")
 	return frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": ("in", folios or [""])},
-	                      fields=["name", "mode", "amount", "payment_kind", "idempotency_key", "refund_of"],
+	                      fields=["name", "mode", "amount", "payment_kind", "idempotency_key", "refund_of", "guest_card",
+	                              "posting_date", "parent"],
 	                      order_by="creation asc, idx asc")
 
 
@@ -497,7 +583,10 @@ def collection(res, money: dict) -> dict | None:
 	money = _with_held({res.get("name"): money or {}})[res.get("name")]
 	over, due = over_on_card(res, money)
 	status = res.get("status")
+	back = 0.0
 	if (card := card_pending(res.get("name"), status, collector, money)) > _CENT:
+		if guests_own_card(res) > _CENT:  # what the guest paid by their own card, told before the card is charged
+			back = back_after_card(res, due, card)
 		due = max(due, card)  # the card first: what the guest paid over goes back after
 	ended = status in ENDED
 	doc = frappe.get_doc("Reservation", res.get("name")) if collector == VIRTUAL_CARD or platform_keeps(res) else None
@@ -534,11 +623,14 @@ def collection(res, money: dict) -> dict | None:
 		"refund": refund,
 		"refund_parts": parts,
 		# what of it the guest is told is in their favour
-		"guest_refund": refund if collector != VIRTUAL_CARD else parts["guest"] if parts else 0.0,
+		# (to collect: what goes back to them once the card is charged, of what they paid by their own card)
+		"guest_refund": refund if collector != VIRTUAL_CARD else parts["guest"] if parts else back if state == "to_collect" else 0.0,
 		# what the platform kept of the price (_card_fee)
 		"card_fee": fee,
 		# and what the card, or the guest at the hotel, pays without it
 		"card_holds": _card_holds(doc) if fee else 0.0,
+		# the card payments the desk is asked about first: whose they were (D-HR-169)
+		"ask": card_asks(res),
 	}
 
 
@@ -1028,7 +1120,7 @@ def guests_advance(res) -> dict:
 		"creation": (">", res.cancelled_on)}, pluck="source_name")) if res.cancelled_on else set()
 	mine = max(0.0, round(sum(flt(p.amount) for p in theirs if p.name not in since and p.refund_of not in since), 2))
 	card = _kept_of(pays, cards)
-	if card >= _card_holds(res) - _CENT:
+	if card >= _card_holds(res) - _CENT or card_first(res):  # charged, or to charge whole (L59-1)
 		back = mine - max(0.0, fee - _card_pays(res))
 	else:  # what the card has not paid of the fee comes out of the guest's
 		back = mine + card - fee + (_card_fee(res) if card > _CENT else 0.0)
@@ -1075,21 +1167,31 @@ def refund_parts(res, refund: float) -> dict | None:
 
 
 def after_no_show(res, change: float, balance: float) -> dict:
-	"""{card, credit, owes} (folio.no_show_money) once `res`, still to come, is
+	"""{card, credit, owes, card_due} (folio.no_show_money) once `res`, still to come, is
 	marked a no-show: its bill, at `balance` now, changes by `change` (the fee, less
-	the lines of the stay that go with it). Writes nothing."""
+	the lines of the stay that go with it); `card_due`, what is to charge to the virtual
+	card then, when a payment was the guest's own card (card_first). Writes nothing."""
 	balance = flt(balance) + flt(change)
 	if res.get("ota_collect") != VIRTUAL_CARD:
-		return {"card": 0.0, "credit": round(max(0.0, -balance), 2), "owes": 0.0}
+		return {"card": 0.0, "credit": round(max(0.0, -balance), 2), "owes": 0.0, "card_due": 0.0}
 	ghost = frappe.copy_doc(res)
 	ghost.name, ghost.status = res.name, "No Show"
 	ghost.flags[FEE_TO_COME] = flt(change)
 	if _nets_commission(res):  # the line of its commission follows the fee (follow_card)
 		balance += sum(flt(p.amount) for p in platform_payment_lines(res.name))
 		balance -= _fee_line(ghost, balance)
-	card = card_over(ghost, _guest_payments(ghost))
+	pays = _guest_payments(ghost)
+	card = card_over(ghost, pays)
+	if not card and guests_own_card(ghost, pays) > _CENT:
+		# a payment the desk said was the guest's own card: the card is charged its part of the fee first
+		# (card_first), with the commission that follows it, and what the guest paid goes back after (L59-1)
+		due = max(0.0, round(_card_holds(ghost) - _card_net(ghost, pays), 2))
+		if due > _CENT:
+			waits = _card_fee(ghost) if _nets_commission(res) else 0.0
+			return {"card": 0.0, "card_due": due, "credit": round(max(0.0, due + waits - balance), 2),
+			        "owes": round(max(0.0, balance - due - waits), 2)}
 	return {"card": card, "credit": round(max(0.0, -balance - card), 2),
-	        "owes": round(max(0.0, balance + card), 2) if card else 0.0}
+	        "owes": round(max(0.0, balance + card), 2) if card else 0.0, "card_due": 0.0}
 
 
 def _platform_line(res) -> float:
@@ -1587,9 +1689,11 @@ def to_collect(property: str) -> dict:
 	it - urgent first (refunds, no-shows, late cancels, guests in house,
 	arrivals not paid), then by arrival. Every one (up to 200); the board
 	shows the first few. One whose bill could not be worked out now comes with no
-	amount ("unknown"), and is in no total."""
+	amount ("unknown"), and is in no total; so does one with a card payment the desk is asked
+	whose it was ("ask", card_asks), until it is answered."""
 	assert_property_access(property)
 	from kamra.api import _stay_balances
+	from kamra.localization import card_payment_modes, pack_for
 	today = _local_today(property)
 	# The candidates, filtered and ordered in SQL so the cap never drops an
 	# owed one behind settled history: a stay before arrival owing on the
@@ -1597,7 +1701,14 @@ def to_collect(property: str) -> dict:
 	# that and its platform's commission too is over: platform_keeps), one in house, or
 	# an ended one whose guest folio is not at zero; of those the hotel does not
 	# collect for a platform, only the ones paid over (and not given back as a
-	# voucher, api._do_cancel). _stay_balances then decides.
+	# voucher, api._do_cancel); and one paid by the guest without the virtual card's mark while its card
+	# pays, which may be asked whose card it was (card_asks) or still owe the card, whatever else was
+	# charged to the card with its mark (one half of it, the other still asked or the guest's own); of
+	# one that ended, only a payment by a card (card_payment_modes): what can be asked whose card it was,
+	# or one said to be the guest's own card and not given back yet: its card is charged whole (card_first).
+	# Cash taken from the guest of a cancelled or no-show stay is never asked, and would keep it here
+	# for good, oldest first, filling the cap.
+	# _stay_balances then decides.
 	rows = frappe.db.sql(
 		"""SELECT r.name, r.guest_name, r.channel, r.ota_ref, r.status, r.ota_collect,
 		          r.check_in_date, r.nights, r.ota_charge_from, r.ota_free_cancel_until
@@ -1618,6 +1729,16 @@ def to_collect(property: str) -> dict:
 		       OR (IFNULL(r.ota_collect, '') NOT IN %(platforms)s
 		           AND r.status IN %(here)s
 		           AND COALESCE(f.paid, r.advance_paid, 0) - COALESCE(r.amount_after_tax, 0) > %(cent)s)
+		       OR (r.ota_collect = %(card)s AND r.status IN %(asked)s
+		           AND EXISTS (SELECT 1 FROM `tabFolio Payment` p JOIN `tabFolio` g ON g.name = p.parent
+		                       WHERE g.reservation = r.name AND g.folio_type = 'Guest' AND p.amount > %(cent)s
+		                         AND p.payment_kind != 'Security Deposit'
+		                         AND IFNULL(p.idempotency_key, '') NOT LIKE %(mark)s
+		                         AND (r.status IN %(open)s
+		                              OR (IFNULL(p.guest_card, 0) = 0 AND p.mode IN %(cards)s)
+		                              OR (p.guest_card = 1 AND p.amount + COALESCE((
+		                                  SELECT SUM(b.amount) FROM `tabFolio Payment` b
+		                                  WHERE b.refund_of = p.name AND b.amount < 0), 0) > %(cent)s))))
 		       OR (r.status IN %(ended)s AND f.due < -%(cent)s
 		           AND (r.ota_collect = 'OTA' OR NOT EXISTS (
 		                SELECT 1 FROM `tabDiscount Voucher` v WHERE v.property = r.property
@@ -1628,7 +1749,8 @@ def to_collect(property: str) -> dict:
 		   LIMIT %(cap)s""",
 		{"p": property, "who": HOTEL_COLLECTS, "platforms": COLLECTORS, "open": OPEN, "ended": ENDED,
 		 "here": (*OPEN, "Checked In"), "cent": _CENT, "today": today, "cap": LIST_CAP,
-		 "hotel": HOTEL}, as_dict=True)
+		 "hotel": HOTEL, "card": VIRTUAL_CARD, "asked": (*OPEN, *ENDED), "mark": f"{VIRTUAL_CARD_KEY}%",
+		 "cards": tuple(card_payment_modes(pack_for(property)))}, as_dict=True)
 	more = _in_credit_in_groups(property)
 	more |= _over_on_cards(property, more | {r.name for r in rows})
 	rows += frappe.get_all("Reservation", filters={
@@ -1649,6 +1771,9 @@ def to_collect(property: str) -> dict:
 		if mine.get("unknown") and not mine.get("over"):
 			lines.append((r, "unknown", None, None))  # no figure rather than one that is not
 			continue
+		if card_asks(r):  # whose a card payment was is asked on its page first: no figure till then (D-HR-169)
+			lines.append((r, "ask", None, None))
+			continue
 		if (card := card_pending(r.name, r.status, r.ota_collect, mine)) > _CENT:
 			mine = {"due": card}  # the card first: what the guest paid over goes back after
 		over, owes = over_on_card(r, mine)
@@ -1661,7 +1786,7 @@ def to_collect(property: str) -> dict:
 		lines += [(r, "refund", x, folio) for folio, x in mine["over"]] if mine.get("over") else [(r, *got, None)]
 	for r, state, amount, folio in lines:
 		collector = r.ota_collect or HOTEL
-		if collector == VIRTUAL_CARD and state not in ("refund", "unknown"):
+		if collector == VIRTUAL_CARD and state not in ("refund", "unknown", "ask"):
 			card = card_due(r.name)
 			if card > _CENT:
 				amount = min(card, amount) if r.status in ENDED else card

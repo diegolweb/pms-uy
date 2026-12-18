@@ -139,6 +139,9 @@ Every rooming list row needs a guest name.,Cada linha da rooming list precisa do
 Waiting for payment,Aguardando o pagamento
 "Times are HH:MM, e.g. 10:00.","Os horários são HH:MM, ex.: 10:00."
 Idempotency key already used,Chave de idempotência já usada
+Payment not found.,Pagamento não encontrado.
+This payment was already answered or is no longer asked about.,Este pagamento já tem resposta ou já não é perguntado.
+"Answer first, on the booking, whose card the payment was.","Responda antes, na reserva, com que cartão foi feito o pagamento."
 Confirm the new price,Confirmar o novo preço
 This booking is priced by hand; change its amount instead.,Esta reserva tem preço manual; altere o valor dela.
 Enter the new nightly rate.,Informe a nova tarifa por noite.

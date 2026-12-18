@@ -14,16 +14,16 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import add_days, getdate, nowdate
 
-from kamra import api, cashier, checkout, ledger, no_show, notifications, payments
+from kamra import api, cashier, checkout, ledger, night_audit, no_show, notifications, payments
 from kamra import channel_manager as cm
 from kamra import channel_payments as cp
 from kamra.business_date import get_business_date
 from kamra.channels import channex
-from kamra.folio import open_folio, open_group_folio, post_remaining_nights
+from kamra.folio import no_show_money, open_folio, open_group_folio, post_remaining_nights
 from kamra.group_deposit import deposit_state
 from kamra.localization import card_payment_modes, money_text, pack_for
-from kamra.tests.audit_fixtures import (AuditTestCase, ensure_user, guest_folio, make_property, make_room,
-                                        make_room_type)
+from kamra.tests.audit_fixtures import (AuditTestCase, ensure_user, guest_folio, make_property, make_reservation,
+                                        make_room, make_room_type)
 from kamra.tests.test_bill_settlement import _corp
 from kamra.tests.test_billing_approvals_split import set_setting
 
@@ -1213,9 +1213,21 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		return out["advance_paid"], out["refund_due"]
 
 	def says(self, res, refund, parts, guest, letter=None):
-		"""What the page, Today and, with `letter`, the cancellation letter say there is to give back."""
-		c, rows = self.collection(res.name), [r for r in cp.to_collect(PROP)["rows"] if r["name"] == res.name]
+		"""What the page, Today and, with `letter`, the cancellation letter say there is to give back. A card
+		payment without the card's mark is asked first (D-HR-169): Today, as the page, asks whose it was and the
+		letter gives no figure; the desk answers what the one rule of whose each payment is says
+		(answer_as_the_rule), and then each says the same figures."""
+		c = self.collection(res.name)
 		self.assertEqual((c["refund"], c["refund_parts"], c["guest_refund"]), (refund, parts, guest))
+		if c["ask"]:
+			rows = [r for r in cp.to_collect(PROP)["rows"] if r["name"] == res.name]
+			self.assertEqual([(r["state"], r["amount"]) for r in rows], [("ask", None)])
+			if letter:
+				self.assertEqual(self.letter(res), (None, None))
+			self.answer_as_the_rule(res.name)
+			c = self.collection(res.name)
+			self.assertEqual((c["ask"], c["refund"], c["refund_parts"], c["guest_refund"]), ([], refund, parts, guest))
+		rows = [r for r in cp.to_collect(PROP)["rows"] if r["name"] == res.name]
 		if letter:
 			self.assertEqual(self.letter(res), letter)
 		self.assertEqual(sum(r["amount"] for r in rows if r["state"] == "refund"), refund)
@@ -1320,6 +1332,8 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		# charged once it was cancelled: nothing is left to ask for
 		res = self.ends(self.net())
 		api.add_folio_payment(guest_folio(res.name), "Card", 100, reference="UT HR531")
+		self.assertEqual((self.fees(res), self.collection(res.name)["state"], self.listed(res.name)["state"]), (25.0, "settled", "ask"))
+		self.answer(res.name, True)  # D-HR-169: the card's, once the desk says so
 		self.assertEqual((self.fees(res), self.collection(res.name)["state"], self.listed(res.name)), (25.0, "settled", None))
 
 	def test_n31_the_letter_gives_back_what_the_page_says_is_the_guests(self):  # HR-531
@@ -1358,6 +1372,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				with patch.object(frappe, "in_test", False):  # with its history, as outside the tests
 					self.modify(res, 3, rate, ptype="credit_card", channel=channel)
 				self.assertEqual(cp.card_due(res.name), rate)
+				row = self.listed(res.name)  # whose the payment was is asked first (D-HR-169)
+				self.assertEqual((row["collector"], row["state"], row["amount"]), (cp.VIRTUAL_CARD, "ask", None))
+				self.answer(res.name, True)
 				row = self.listed(res.name)
 				self.assertEqual((row["collector"], row["amount"]), (cp.VIRTUAL_CARD, rate))
 
@@ -1370,6 +1387,8 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 					res = self.net(channel=channel)
 					api.record_advance(res.name, 40, "Cash", reference="UT HR531b")
 					api.record_advance(res.name, charged, "Card", reference="UT HR531b")
+					self.assertEqual(len(night_audit.no_show_preview(res.name)["ask"]), 1)  # whose it was, first (D-HR-169)
+					self.answer(res.name, True)
 					pre = night_audit.no_show_preview(res.name)
 					out = night_audit.eod_mark_no_show(res.name)
 					self.assertEqual((pre["card_after"], pre["credit_after"], pre["owes_after"]), (card, 40.0, 0.0))
@@ -2005,6 +2024,8 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 					for mode, amount, ref in pays if guest_first else pays[::-1]:  # the card's, with its mark
 						api.add_folio_payment(folio, mode, amount, reference=ref, **(
 							{"idempotency_key": f"{cp.VIRTUAL_CARD_KEY}ut:{folio}"} if ref == "UT card" else {}))
+						if ref == "UT guest":  # asked whose card it was while the card is to charge (D-HR-169): the guest's
+							self.answer(res.name, False)
 					api.early_departure(res.name, "Flight changed")
 					ctx = checkout.checkout_context(res.name)
 					self.assertEqual([(r["kind"], r["amount"], r["mode"]) for r in ctx["refunds"]],
@@ -2061,6 +2082,19 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				if early:
 					api.early_departure(res.name, "Flight changed")
 				self.assertEqual(cp.card_due(res.name), sold)
+				row = self.listed(res.name)  # whose the payment was is asked first (D-HR-169): the guest's own card
+				self.assertEqual((row["collector"], row["state"], row["amount"]), ("Virtual card", "ask", None))
+				# till it is answered, on the booking: nothing proposed on the card, charged to it, nor given back
+				ctx = checkout.checkout_context(res.name)
+				self.assertEqual([b["message"] for b in ctx["blockers"] if b["code"] == "virtual_card_ask"],
+				                 ["Answer first, on the booking, whose card the payment was."])
+				self.assertEqual((ctx["virtual_card"], ctx["refunds"], ctx["actions"]["can_checkout"]), (None, [], False))
+				self.assertEqual(api.folio_invoice(folio)["stay"]["virtual_card_due"], 0.0)
+				self.assertRaisesRegex(frappe.ValidationError, "Answer first", api.add_folio_payments, [{
+					"folio": folio, "mode": "Card", "amount": sold, "reference": "UT card",
+					"idempotency_key": f"{cp.VIRTUAL_CARD_KEY}ut-asked{early}:{folio}"}])
+				self.answer(res.name, False)
+				self.assertEqual(api.folio_invoice(folio)["stay"]["virtual_card_due"], sold)
 				row = self.listed(res.name)
 				self.assertEqual((row["collector"], row["state"], row["amount"]), ("Virtual card", "in_house", sold))
 				c = self.collection(res.name)
@@ -2240,3 +2274,297 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertAlmostEqual(float(frappe.db.get_value("Reservation", res.name, "advance_paid")), 0)
 		self.assertIsNone(self.listed(res.name))
 		self.assertEqual(self.collection(res.name)["state"], "settled")
+
+	# --- D-HR-169: a card payment without the virtual card's mark is asked whose it was ------
+
+	def unmarked(self, res, amount, **kw):
+		"""A payment by a card at the desk, the virtual card's box not ticked."""
+		api.record_advance(res.name, amount, "Card", reference="UT HR537", **kw)
+
+	def asked(self, name):
+		return [a["amount"] for a in cp.card_asks(frappe.get_doc("Reservation", name))]
+
+	def answer(self, name, card, only=None):
+		for a in cp.card_asks(frappe.get_doc("Reservation", name))[:only]:
+			cp.answer_card_payment(a["payment"], int(card))
+
+	def answer_as_the_rule(self, name):
+		"""Answer each payment asked about as the one rule of whose each payment is says (_cards_payments)."""
+		res = frappe.get_doc("Reservation", name)
+		cards = cp._cards_payments(res, cp._guest_payments(res))
+		while asks := cp.card_asks(frappe.get_doc("Reservation", name)):
+			cp.answer_card_payment(asks[0]["payment"], int(asks[0]["payment"] in cards))
+
+	def card_bookings(self):
+		"""Booking.com's virtual card, and Despegar's with and without its commission taken first."""
+		for channel, first in (("Booking.com", 1), ("Despegar", 1), ("Despegar", 0)):
+			self.agent(20, 16, first)
+			self.later = getattr(self, "later", -3) + 3  # each on its own nights: two rooms only
+			yield channel, first, self.net(channel=channel, arrive_in=self.later)
+
+	def test_hr537_a_payment_of_just_the_card_says_whose_card_it_was(self):
+		for card in (True, False):
+			for channel, first, res in self.card_bookings():
+				with self.subTest(card=card, channel=channel, first=first):
+					due = cp.card_due(res.name)
+					self.assertGreater(due, 0)
+					if card:  # «Yes»: as the box ticked
+						self.unmarked(res, due, idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut:{frappe.generate_hash(length=8)}")
+					else:  # «No, it is the guest's card»
+						self.unmarked(res, due, guest_card=1)
+					c = self.collection(res.name)
+					self.assertEqual((self.asked(res.name), c["ask"]), ([], []))
+					if card:  # nothing is asked of the card again, on its page or on Today
+						self.assertEqual(cp.card_due(res.name), 0.0)
+						self.assertNotEqual((c["state"], c["collector"]), ("to_collect", "Virtual card"))
+						self.assertNotEqual((self.listed(res.name) or {}).get("collector"), "Virtual card")
+					else:  # the guest's: the virtual card is still to charge, all of it
+						self.assertEqual(cp.card_due(res.name), due)
+						self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Virtual card", due))
+						self.assertEqual((self.listed(res.name)["collector"], self.listed(res.name)["amount"]), ("Virtual card", due))
+
+	def test_hr537_b_a_card_payment_taken_unmarked_is_asked_on_its_page(self):
+		for card in (True, False):
+			for channel, first, res in self.card_bookings():
+				with self.subTest(card=card, channel=channel, first=first):
+					due = cp.card_due(res.name)
+					self.unmarked(res, due)
+					api.record_advance(res.name, 40, "Cash", reference="UT HR537")
+					# asked, on the page, Today and the no-show window, instead of the card again
+					self.assertEqual(self.asked(res.name), [due])
+					self.assertEqual([a["amount"] for a in self.collection(res.name)["ask"]], [due])
+					self.assertEqual((self.listed(res.name)["state"], self.listed(res.name)["amount"]), ("ask", None))
+					window = getdate(res.check_in_date) <= self.today  # the no-show window opens on its day
+					if window:
+						self.assertEqual(len(night_audit.no_show_preview(res.name)["ask"]), 1)
+					self.answer(res.name, card)
+					self.assertRaisesRegex(frappe.ValidationError, "already answered", self.answer_again, res)
+					c, row = self.collection(res.name), self.listed(res.name)
+					self.assertEqual((self.asked(res.name), c["ask"]), ([], []))
+					if window:
+						self.assertEqual(night_audit.no_show_preview(res.name)["ask"], [])
+					if card:  # the card's: the 40 are the guest's, to give back, said alike on the page and Today
+						self.assertEqual(cp.card_due(res.name), 0.0)
+						self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", 40.0, 40.0))
+						self.assertEqual((row["state"], row["amount"]), ("refund", 40.0))
+					else:  # the guest's own: the card is asked for all of its part, on the page and Today
+						self.assertEqual(cp.card_due(res.name), due)
+						self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Virtual card", due))
+						self.assertEqual((row["collector"], row["amount"]), ("Virtual card", due))
+
+	def answer_again(self, res):
+		pay = frappe.get_all("Folio Payment", filters={"parent": guest_folio(res.name), "mode": "Card"}, pluck="name")[0]
+		cp.answer_card_payment(pay, 1)
+
+	def test_hr537_c_a_card_charged_in_two_halves_is_asked_twice_and_charged_once(self):
+		for channel, first, res in self.card_bookings():
+			with self.subTest(channel=channel, first=first):
+				due = cp.card_due(res.name)
+				half = round(due / 2, 2)
+				self.unmarked(res, half)
+				self.unmarked(res, due - half)
+				self.assertEqual(self.asked(res.name), [half, due - half])
+				self.answer(res.name, True, only=1)
+				self.assertEqual((self.asked(res.name), cp.card_due(res.name)), ([due - half], due - half))
+				self.assertEqual(self.listed(res.name)["state"], "ask")  # one half marked: Today still asks the other
+				self.answer(res.name, True)
+				c = self.collection(res.name)
+				self.assertEqual((self.asked(res.name), cp.card_due(res.name), c["ask"]), ([], 0.0, []))
+				self.assertNotEqual((c["state"], c["collector"]), ("to_collect", "Virtual card"))
+				self.assertIsNone(self.listed(res.name))  # nothing is asked twice
+
+	def test_hr537_c2_one_half_the_card_and_the_other_the_guests_leaves_the_card_owing_on_today(self):
+		for channel, first, res in self.card_bookings():
+			with self.subTest(channel=channel, first=first):
+				due = cp.card_due(res.name)
+				half = round(due / 2, 2)
+				self.unmarked(res, half)
+				self.unmarked(res, due - half)
+				self.answer(res.name, True, only=1)
+				self.answer(res.name, False)
+				# the card still owes the other half: the page and Today ask it, nothing is asked whose
+				c, row = self.collection(res.name), self.listed(res.name)
+				self.assertEqual((self.asked(res.name), cp.card_due(res.name), c["ask"]), ([], due - half, []))
+				self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Virtual card", due - half))
+				self.assertEqual((row["collector"], row["amount"]), ("Virtual card", due - half))
+
+	def test_hr537_g_an_open_question_stops_the_card_on_the_bill_the_room_and_check_out(self):
+		# in house, the virtual card pays the 300 of the stay, and 300 were taken by a card at the desk unmarked:
+		# whose they were is answered first, on the booking; till then nothing charges the card or gives them back
+		from kamra import rooms
+		res = self.book("ota", "credit_card", 0, nights=2, rate=150)
+		api.check_in(res.name, room=self.room)
+		folio = guest_folio(res.name)
+		self.assertEqual((api.folio_invoice(folio)["stay"]["virtual_card_due"],
+		                  rooms.room_detail(self.room)["stay"]["virtual_card_due"]), (300.0, 300.0))
+		api.add_folio_payment(folio, "Card", 300, reference="UT HR537")
+		self.assertEqual(self.asked(res.name), [300.0])
+		ctx = checkout.checkout_context(res.name)
+		self.assertEqual([b["message"] for b in ctx["blockers"] if b["code"] == "virtual_card_ask"],
+		                 ["Answer first, on the booking, whose card the payment was."])
+		self.assertEqual((ctx["virtual_card"], ctx["collect"], ctx["refunds"], ctx["actions"]["can_checkout"]),
+		                 (None, [], [], False))
+		self.assertEqual((api.folio_invoice(folio)["stay"]["virtual_card_due"],
+		                  rooms.room_detail(self.room)["stay"]["virtual_card_due"]), (0.0, 0.0))
+		self.assertRaisesRegex(frappe.ValidationError, "Answer first", api.add_folio_payment, folio, "Card", 300,
+		                       reference="UT card", idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut-g:{folio}")
+		self.answer(res.name, True)  # «Yes»: the card's; nothing is left to charge to it nor to give back
+		ctx = checkout.checkout_context(res.name)
+		self.assertEqual([b["code"] for b in ctx["blockers"] if b["code"] in ("virtual_card_ask", "owed", "refund")], [])
+		self.assertEqual((ctx["virtual_card"], ctx["collect"], ctx["refunds"], ctx["settled"]), (None, [], [], True))
+
+	def test_hr537_h_several_out_at_once_from_today_wait_for_the_answer(self):
+		# two in house, each card paid at the desk; one with the box ticked, the other not: that one's bill is at
+		# 0 too, but out it would leave Today and the card may never be charged. It stays, and says why.
+		res, other = self.net(room=self.room), self.net(room=self.room2)
+		self.charge_card(other, 200)
+		api.add_folio_payment(guest_folio(res.name), "Card", 200, reference="UT HR537")
+		self.assertEqual(self.asked(res.name), [200.0])
+		out = {x["reservation"]: x for x in api.bulk_stays("check_out", [res.name, other.name])["results"]}
+		self.assertEqual((out[other.name].get("done"), out[res.name].get("done")), (1, None))
+		self.assertIn("Answer first, on the booking, whose card the payment was.", out[res.name]["error"])
+		self.assertEqual([frappe.db.get_value("Reservation", r.name, "status") for r in (res, other)],
+		                 ["Checked In", "Checked Out"])
+		self.assertEqual(self.listed(res.name)["state"], "ask")
+		self.answer(res.name, True)
+		(row,) = api.bulk_stays("check_out", [res.name])["results"]
+		self.assertEqual((row.get("done"), frappe.db.get_value("Reservation", res.name, "status")), (1, "Checked Out"))
+
+	def test_hr537_i_cash_of_an_ended_stay_never_fills_todays_cap(self):
+		# two that ended today: one cancelled free, its 40 in cash given back whole (nothing to ask, nothing owed),
+		# and a no-show charged 250 by a card unmarked (asked). With room for one, Today lists the one asked:
+		# the cash one, never asked, no longer holds the place for good, oldest first.
+		cash = self.net(channel="Booking.com")
+		api.record_advance(cash.name, 40, "Cash", reference="UT HR537")
+		api.refund_folio_payment(guest_folio(cash.name), 40, "Cash", "Cancelled")
+		frappe.db.set_value("Reservation", cash.name, "ota_free_cancel_until", add_days(self.today, 1))
+		cash = self.cancel(cash)
+		card = self.net(channel="Booking.com")
+		self.unmarked(card, 250)
+		card = self.ends(card, no_show=True)
+		self.assertEqual((cash.status, self.asked(cash.name), self.asked(card.name)), ("Cancelled", [], [250.0]))
+		self.assertIsNone(self.listed(cash.name))
+		with patch.object(cp, "LIST_CAP", 1):
+			self.assertEqual((self.listed(card.name) or {}).get("state"), "ask")
+
+	def test_hr537_d_a_no_show_charged_over_on_the_card_says_the_same_everywhere_once_answered(self):
+		# Booking.com, a resident: 2 nights of 125 with 10% on them; the card charged the whole stay
+		res = self.net(channel="Booking.com")
+		self.taxed(res, 2)
+		self.unmarked(res, 250)
+		res = self.ends(res, no_show=True)
+		self.assertEqual(self.asked(res.name), [250.0])
+		self.assertEqual((self.listed(res.name)["state"], len(self.collection(res.name)["ask"])), ("ask", 1))
+		self.answer(res.name, True)
+		# 125 back to the card, and the guest owes the 12.50 of tax: on the page, Today and the window
+		c, money, row = self.collection(res.name), no_show_money(res.name), self.listed(res.name)
+		self.assertEqual((c["state"], c["collector"], c["refund"], c["refund_parts"], c["due"]),
+		                 ("refund_due", "Virtual card", 125.0, None, 12.5))
+		self.assertEqual((money["card"], money["owes"], money["credit"]), (125.0, 12.5, 0.0))
+		self.assertEqual((row["state"], row["collector"], row["amount"]), ("refund", "Virtual card", 125.0))
+
+	def test_hr537_e_no_question_without_a_virtual_card(self):
+		direct = make_reservation(PROP, self.rt, str(self.today), str(add_days(self.today, 2)))
+		self.unmarked(direct, 100)
+		for first in (1, 0):  # Despegar paid at the hotel, its commission taken first or not
+			self.agent(20, 16, first)
+			res = self.at_hotel(nights=2, arrive_in=3 + 3 * first)
+			self.unmarked(res, 420)
+			with self.subTest(first=first):
+				self.assertEqual((self.asked(res.name), self.collection(res.name)["ask"]), ([], []))
+		self.assertEqual(self.asked(direct.name), [])
+		self.assertRaisesRegex(frappe.ValidationError, "already answered", self.answer_again, direct)
+
+	def test_hr537_f_despegar_no_show_charged_over_says_the_same_everywhere_once_answered(self):
+		# Despegar's card brings 200 of the 250 sold; charged it all twice over, unmarked
+		for first in (1, 0):
+			with self.subTest(first=first):
+				self.agent(20, 16, first)
+				res = self.net(channel="Despegar", arrive_in=0)
+				self.taxed(res, 2)
+				self.unmarked(res, 400)
+				res = self.ends(res, no_show=True)
+				self.assertEqual((self.asked(res.name), self.listed(res.name)["state"]), ([400.0], "ask"))
+				self.answer(res.name, True)
+				c, money, row = self.collection(res.name), no_show_money(res.name), self.listed(res.name)
+				card = (c["refund_parts"] or {}).get("card", c["refund"])
+				self.assertEqual((c["state"], c["collector"]), ("refund_due", "Virtual card"))
+				self.assertEqual((card, max(0.0, c["due"])), (300.0, 12.5))
+				self.assertEqual((card, max(0.0, c["due"])), (money["card"], money["owes"]))
+				self.assertEqual((row["state"], (row["parts"] or {}).get("card", row["amount"])), ("refund", card))
+				res.db_set("status", "Cancelled", update_modified=False)  # out of the way of the next one's room
+
+	# --- L59-1: «No, it was the guest's card» leaves the virtual card to charge whole, and the guest's back ------
+
+	def screens(self, res):
+		"""What the page, Today and the bill say of a stay the virtual card pays: (state, who, due, to the guest
+		after the card) of the page, (who, amount) of Today's row, and what the bill proposes to charge the card."""
+		c, row = self.collection(res.name), self.listed(res.name) or {}
+		return ((c["state"], c["collector"], c["due"], c["guest_refund"]), (row.get("collector"), row.get("amount")),
+		        api.folio_invoice(guest_folio(res.name))["stay"]["virtual_card_due"])
+
+	def guests_own(self, channel, ended):
+		"""A stay of `channel` that the guest paid whole by their own card at the desk, unmarked, answered «No»
+		once it `ended` (a no-show, a late cancel) or while it is still to come (None): (it, what they paid)."""
+		res = self.net(channel=channel, arrive_in=0 if ended != "cancel" else 30)
+		paid = cp.card_due(res.name)
+		self.unmarked(res, paid)
+		if ended:
+			res = self.ends(res, no_show=ended == "no_show")
+		self.assertEqual(self.asked(res.name), [paid])
+		self.answer(res.name, False)
+		return frappe.get_doc("Reservation", res.name), paid
+
+	def then_the_card(self, res, card, paid):
+		"""The card charged what it was asked: the guest is given back all they paid, on the page and Today."""
+		self.charge_card(res, card)
+		c, row = self.collection(res.name), self.listed(res.name)
+		self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", paid, paid))
+		self.assertEqual((row["state"], row["amount"], (row["parts"] or {}).get("guest", row["amount"])), ("refund", paid, paid))
+		self.assertEqual(cp.card_due(res.name), 0.0)
+
+	def each_card(self):
+		for channel, first in (("Booking.com", 1), ("Despegar", 1), ("Despegar", 0)):
+			self.agent(20, 16, first)
+			yield channel, first
+
+	def test_l59_1_a_no_show_paid_by_the_guests_own_card_leaves_the_card_whole_and_gives_theirs_back(self):
+		for channel, first in self.each_card():
+			with self.subTest(channel=channel, first=first):
+				res, paid = self.guests_own(channel, "no_show")
+				card = cp.card_due(res.name)
+				self.assertGreater(card, 0)
+				self.assertEqual(self.screens(res), (("to_collect", "Virtual card", card, paid), ("Virtual card", card), card))
+				self.then_the_card(res, card, paid)
+				res.db_set("status", "Cancelled", update_modified=False)  # out of the way of the next one's room
+
+	def test_l59_1_b_a_late_cancel_paid_by_the_guests_own_card_leaves_the_card_whole_and_gives_theirs_back(self):
+		for fee in ("First Night", "Full Stay"):
+			frappe.db.set_value("Property", PROP, "cancellation_fee", fee)  # with the whole stay, its bill owes 0
+			for channel, first in self.each_card():
+				with self.subTest(channel=channel, first=first, fee=fee):
+					res, paid = self.guests_own(channel, "cancel")
+					card = cp.card_due(res.name)
+					self.assertGreater(card, 0)
+					self.assertEqual(self.screens(res), (("to_collect", "Virtual card", card, paid), ("Virtual card", card), card))
+					self.assertEqual(self.letter(res), (paid, paid))
+					self.then_the_card(res, card, paid)
+					self.assertEqual(self.letter(res), (paid, paid))
+
+	def test_l59_1_c_the_no_show_window_of_one_paid_by_the_guests_own_card_says_what_comes_after(self):
+		frappe.db.set_value("Property", PROP, "no_show_charge", "Full Stay")
+		for channel, first in self.each_card():
+			with self.subTest(channel=channel, first=first):
+				res, paid = self.guests_own(channel, None)
+				card = cp.card_due(res.name)
+				self.assertEqual(self.screens(res), (("to_collect", "Virtual card", card, paid), ("Virtual card", card), card))
+				pre = night_audit.no_show_preview(res.name)
+				# once marked, the card is asked its part of the fee, and what the guest paid goes back after it
+				res = self.ends(res, no_show=True)
+				after = cp.card_due(res.name)
+				self.assertEqual(after, card)  # the fee is the whole stay: the card pays the same after
+				self.assertEqual((pre["ask"], pre["card_due_after"], pre["credit_after"], pre["card_after"], pre["owes_after"]),
+				                 ([], after, paid, 0.0, 0.0))
+				self.assertEqual(self.screens(res), (("to_collect", "Virtual card", after, paid), ("Virtual card", after), after))
+				self.then_the_card(res, after, paid)
+				res.db_set("status", "Cancelled", update_modified=False)

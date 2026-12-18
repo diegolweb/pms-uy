@@ -295,11 +295,19 @@ describe("The way to pay a payment opens with", () => {
     assert.equal(await box(page).count(), 0)
     assert.deepEqual(await recorded(page), { mode: "Cash", amount: 50, card: false })
 
-    const unticked = await opens(owed(100, 100))  // the desk takes it off, and it stays off
-    await box(unticked).uncheck()
-    await post(unticked)
-    await unticked.waitForTimeout(200)
-    assert.equal((await recorded(unticked)).card, false)
+    // the desk takes it off, and it stays off: just the card's part by a card is asked whose card it was
+    // first (D-HR-169), and goes as the answer says
+    for (const [answer, card] of [["No, it is the guest's card", false], ["Yes", true]]) {
+      const unticked = await opens(owed(100, 100))
+      await box(unticked).uncheck()
+      await post(unticked)
+      await unticked.waitForTimeout(200)
+      const sent = unticked.waitForRequest((r) => r.url().endsWith("/kamra.api.add_folio_payment"))
+      await unticked.getByRole("button", { name: "Record", exact: true }).click()
+      await unticked.getByRole("alertdialog").getByRole("button", { name: answer, exact: true }).click()
+      const body = (await sent).postDataJSON()
+      assert.deepEqual([body.idempotency_key.startsWith("virtual-card:"), body.guest_card], [card, card ? undefined : 1])
+    }
 
     // in house, 30 of tax by the guest's document and the nights still to come: the bill asks for nothing yet
     const nights = await opens(owed(0, 300, 30))

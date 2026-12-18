@@ -11,7 +11,7 @@ import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount, withCur } from "../lib/money"
 import { HomeMoneyNote, useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
-import VirtualCardCheck, { isCardMode, paymentKeyFor, useVirtualCard, virtualCardMode } from "./VirtualCardCheck"
+import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, paymentKeyFor, useVirtualCard, virtualCardMode } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
@@ -83,6 +83,8 @@ export default function DepositPanel(props: {
   // ticked while that card has something to charge now, until the desk unticks it
   const [toCard, setToCard] = useState(cardDue > 0)
   const charged = useVirtualCard(props.virtualCard, payMode, toCard)
+  // a card payment of just the card's part, unticked: whose card it was is asked first (D-HR-169)
+  const [askWhose, setAskWhose] = useState(false)
   // one key per "Take advance": a retry after a lost response replays
   const [advKey, setAdvKey] = useState(newIdempotencyKey)
   const [busy, setBusy] = useState(false)
@@ -128,7 +130,9 @@ export default function DepositPanel(props: {
     setAmount(due ? (rate ? (due / rate).toFixed(2) : String(due)) : "")
   }
 
-  async function record() {
+  /** Record the advance: `answer`, the desk's to whose card it was (VirtualCardAsk). */
+  async function record(answer?: boolean) {
+    const marked = charged || answer === true
     setBusy(true)
     setError(null)
     try {
@@ -139,11 +143,12 @@ export default function DepositPanel(props: {
         mode: payMode,
         reference: reference.trim() || undefined,
         currency: currency || undefined,
-        idempotency_key: paymentKeyFor(advKey, charged),
+        idempotency_key: paymentKeyFor(advKey, marked),
+        ...(answer === false ? { guest_card: 1 } : {}),
         ...cardArgs(payMode, card.network, card.last4),
       })
       setAdvKey(newIdempotencyKey())
-      if (charged) setPayMode(null)  // the next one is the guest's
+      if (marked) setPayMode(null)  // the next one is the guest's
       props.onChanged(r.deposit)
       setMode(null)
       setReference("")
@@ -374,11 +379,18 @@ export default function DepositPanel(props: {
                 />
               )}
               <div className="flex gap-2">
-                <Button disabled={busy || !(Number(amount) > 0) || !!cardProblem(payMode, card.network, card.last4)} onClick={record}>
+                <Button disabled={busy || !(Number(amount) > 0) || !!cardProblem(payMode, card.network, card.last4)} onClick={() =>
+                  !currency && asksWhose(props.virtualCard, payMode, toCard, Number(amount), cardDue, loc)
+                    ? setAskWhose(true)
+                    : void record()}>
                   {busy ? t("Saving…") : t("Record {amt}", {
                     amt: currency ? `${currency} ${fmtAmount(Number(amount) || 0)}` : fmt(Number(amount) || 0),
                   })}
                 </Button>
+                {askWhose && props.virtualCard && (
+                  <VirtualCardAsk channel={props.virtualCard} busy={busy} onClose={() => setAskWhose(false)}
+                    onAnswer={(c) => { setAskWhose(false); void record(c) }} />
+                )}
                 <Button variant="ghost" onClick={() => setMode(null)}>
                   {t("Cancel")}
                 </Button>

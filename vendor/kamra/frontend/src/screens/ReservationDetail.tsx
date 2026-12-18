@@ -65,6 +65,7 @@ import CashMovementDialog from "../components/CashMovementDialog"
 import { invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
 import { moneyIn } from "../lib/secondCurrency"
 import { ShownMoney, useShowIn, useShownMoney } from "../components/ShownMoney"
+import { CardAsks } from "../components/VirtualCardCheck"
 import { BesideTitle } from "../components/ui/sheet"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
@@ -110,6 +111,10 @@ function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang:
     if ((c.card_fee ?? 0) > 0)
       line += " " + translate("The card brings {amount}: {channel} already kept its commission ({fee}).",
         { amount: inr(c.card_holds ?? 0), channel, fee: inr(c.card_fee ?? 0) })
+    // what the guest paid by their own card goes back once the card is charged (L59-1)
+    if ((c.guest_refund ?? 0) > 0)
+      line += " " + translate("Charge {card} to it; then {amount} goes back to the guest.",
+        { card: inr(c.due), amount: inr(c.guest_refund ?? 0) })
   } else if (c.state === "to_collect") {
     tone = "border-amber-200 bg-amber-50 text-amber-900"
     icon = <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -737,7 +742,11 @@ export default function ReservationDetail({
           </p>
         )}
         <StayShareLines m={money} />
-        {d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"} />}
+        {/* whose a card payment was is asked first, not the virtual card again (D-HR-169) */}
+        {d.collection?.ask?.length
+          ? <CardAsks asks={d.collection.ask} channel={d.collection.channel || translate("The OTA")} money={inr}
+              day={(v) => (v ? momentParts(v, lang)?.date ?? v : "")} onAnswered={refresh} />
+          : d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"} />}
         {Number(money.refund_due ?? 0) > 0 && (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{translate("Refund due: ")}<span className="font-semibold">{inr(money.refund_due ?? 0)}</span>{" "}{translate("- the advance taken at booking, with no folio or fee against it.")}</div>
         )}

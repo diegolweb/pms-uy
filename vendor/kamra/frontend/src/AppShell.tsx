@@ -38,6 +38,7 @@ import {
   call,
   enabledModules,
   getCurrentProperty,
+  hasChosenProperty,
   myProperties,
   setCurrentProperty,
   type PropertyRow,
@@ -431,6 +432,8 @@ export default function AppShell() {
   const [refreshKey, setRefreshKey] = useState(0)
   const [properties, setProperties] = useState<PropertyRow[]>([])
   const [property, setProperty] = useState(getCurrentProperty())
+  // a new browser knows its property only once my_properties answers
+  const [propertyKnown, setPropertyKnown] = useState(hasChosenProperty)
   const [demoMode, setDemoMode] = useState(false)
   const [build, setBuild] = useState<string | null>(null)
   // co-branding: the hotel's name and logo on top, Kamra PMS kept beneath
@@ -481,6 +484,7 @@ export default function AppShell() {
         setCurrentProperty(props[0].name)
         setProperty(props[0].name)
       }
+      setPropertyKnown(true)
     })
     call<{ demo_mode: boolean }>("kamra.public_api.site_info")
       .then((info) => setDemoMode(info.demo_mode))
@@ -491,16 +495,21 @@ export default function AppShell() {
 
   // currency symbol + number locale follow the property's country pack
   useEffect(() => {
+    if (!propertyKnown) return
     loadLocale().then(() => setRefreshKey((k) => k + 1))
-  }, [property])
+  }, [property, propertyKnown])
 
   function switchProperty(name: string) {
     setCurrentProperty(name)
     setProperty(name)
+    setPropertyKnown(true)
   }
   // a screen can switch the property too (the owner view on a phone)
   useEffect(() => {
-    const on = (e: Event) => setProperty((e as CustomEvent<string>).detail)
+    const on = (e: Event) => {
+      setProperty((e as CustomEvent<string>).detail)
+      setPropertyKnown(true)
+    }
     window.addEventListener("kamra:property", on)
     return () => window.removeEventListener("kamra:property", on)
   }, [])

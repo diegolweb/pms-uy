@@ -32,7 +32,7 @@ import { CardNetworkPicker } from "../components/CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { listDate, listStamp } from "../lib/localDates"
 import { shownDate } from "../lib/shownDates"
-import VirtualCardCheck, { isCardMode, paymentKeyFor, virtualCardMode } from "../components/VirtualCardCheck"
+import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, paymentKeyFor, virtualCardMode } from "../components/VirtualCardCheck"
 
 
 const inr = (n: unknown) =>
@@ -389,6 +389,8 @@ export default function FolioView() {
   const cardProposed = useRef<string | null>(null)  // the bill it was proposed on
   const cardChannel = payment.kind === "Security Deposit" || fxRate ? null : data?.stay?.virtual_card
   const toVirtualCard = !!cardChannel && toCard && isCardMode(payment.mode, loc)
+  // a card payment of just the card's part, unticked: whose card it was is asked first (D-HR-169)
+  const [askWhose, setAskWhose] = useState(false)
   const asCard = useRef(false)  // the form as it stands, for the next time the bill is read
   asCard.current = toVirtualCard
   const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string; row: string; currency: string } | null>(null)
@@ -611,6 +613,28 @@ export default function FolioView() {
     return <p className="py-10 text-center text-sm text-zinc-400">{t("Loading…")}</p>
 
   const { folio, property, stay, gst_summary } = data
+
+  /** Record the payment in the form: `card`, the desk's answer to whose card it was (VirtualCardAsk). */
+  const recordPayment = (card?: boolean) => {
+    const marked = toVirtualCard || card === true
+    void act(async () => {
+      await call("kamra.api.add_folio_payment", withPin({
+        folio: folio.name,
+        mode: payment.mode,
+        kind: payment.kind,
+        amount: Number(payment.amount),
+        reference: payment.reference || undefined,
+        currency: payment.currency || undefined,
+        ...cardArgs(payment.mode, payment.network, payment.last4),
+        idempotency_key: paymentKeyFor(paymentKey, marked),
+        ...(card === false ? { guest_card: 1 } : {}),
+      }))
+      // the card details belong to that payment: the next one starts blank
+      setPayment((p) => ({ ...p, network: "", last4: "" }))
+      if (!marked) cardProposed.current = null  // the card's part, while it is left, is proposed again
+      setPaymentKey(newIdempotencyKey())
+    })
+  }
   const doc = printing ? data.document : data.document && { ...data.document, ...data.document.screen }
   // a saved PDF is named after who the bill is made out to and its date
   const fileName = invoiceFileName(data.bill_to?.name ?? data.guest?.name ?? folio.guest_name, doc?.date)
@@ -2232,26 +2256,17 @@ export default function FolioView() {
               <Button
                 disabled={busy || !payment.amount || !!cardProblem(payment.mode, payment.network, payment.last4)}
                 onClick={() =>
-                  act(async () => {
-                    await call("kamra.api.add_folio_payment", withPin({
-                      folio: folio.name,
-                      mode: payment.mode,
-                      kind: payment.kind,
-                      amount: Number(payment.amount),
-                      reference: payment.reference || undefined,
-                      currency: payment.currency || undefined,
-                      ...cardArgs(payment.mode, payment.network, payment.last4),
-                      idempotency_key: paymentKeyFor(paymentKey, toVirtualCard),
-                    }))
-                    // the card details belong to that payment: the next one starts blank
-                    setPayment((p) => ({ ...p, network: "", last4: "" }))
-                    if (!toVirtualCard) cardProposed.current = null  // the card's part, while it is left, is proposed again
-                    setPaymentKey(newIdempotencyKey())
-                  })
+                  asksWhose(cardChannel, payment.mode, toCard, Number(payment.amount), data?.stay?.virtual_card_due, loc)
+                    ? setAskWhose(true)
+                    : recordPayment()
                 }
               >
                 {t("Record")}
               </Button>
+              {askWhose && cardChannel && (
+                <VirtualCardAsk channel={cardChannel} busy={busy} onClose={() => setAskWhose(false)}
+                  onAnswer={(card) => { setAskWhose(false); recordPayment(card) }} />
+              )}
             </CardContent>
           </Card>
         </div>

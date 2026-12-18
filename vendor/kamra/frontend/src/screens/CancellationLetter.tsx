@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button"
 import { fmtAmount, withCur } from "../lib/money"
 import { useT, useTIn } from "../lib/i18n"
 import { listDate, listStamp } from "../lib/localDates"
+import { reservationPath } from "../lib/routing"
 
 /** Printable cancellation confirmation - the guest's proof, with the
  * cancellation number front and center. In the guest's language, as the mail
@@ -33,9 +34,12 @@ interface Letter {
     cancellation_reason: string | null
     cancellation_fee: number
     cancelled_on: string
-    advance_paid: number
-    refund_due: number
+    /** null while a card payment is asked whose it was (`ask`) */
+    advance_paid: number | null
+    refund_due: number | null
   }
+  /** a card payment of the booking is asked whose it was (D-HR-169): no figure until it is answered */
+  ask?: boolean
 }
 
 const inr = (n: number) =>
@@ -69,6 +73,14 @@ export default function CancellationLetter() {
         <Button onClick={() => window.print()}>
           <Printer className="size-4" aria-hidden />{t(" Print letter")}</Button>
       </div>
+      {d.ask && (
+        <div role="status" className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 print:hidden">
+          <span>{t("Answer first, on the booking, whose card the payment was.")}</span>
+          <Link to={reservationPath(r.name)} className="shrink-0 font-medium text-brand-700 hover:underline">
+            {t("Open reservation")}
+          </Link>
+        </div>
+      )}
 
       <div lang={lang} className="rounded-xl border border-zinc-200 bg-white p-8 print:border-0">
         <div className="mb-6 flex items-start justify-between border-b border-zinc-300 pb-4">
@@ -112,7 +124,7 @@ export default function CancellationLetter() {
               {r.cancellation_fee > 0 ? withCur(inr(r.cancellation_fee)) : translate("None")}
             </span>
           </div>
-          {r.advance_paid > 0 && (
+          {r.advance_paid != null && r.refund_due != null && r.advance_paid > 0 && (
             <>
               <div className="flex justify-between">
                 <span className="text-zinc-500">{translate("Advance paid")}</span>

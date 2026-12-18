@@ -291,6 +291,14 @@ class Story:
 		api.amend_stay(x, d(0), d(3), confirm_price=1)
 		return f"{self.i(x)} to 3 nights, {flt(self.of(x, 'amount_after_tax'))}"
 
+	def answer_asks(self, x):
+		"""The desk answers on the booking whose a card payment taken without the virtual card's mark was, when
+		it is asked (D-HR-169): here only the guest pays that way (card_guest_pays), with their own card."""
+		for a in channel_payments.card_asks(frappe.get_doc("Reservation", x)):
+			if not str(frappe.db.get_value("Folio Payment", a["payment"], "reference") or "").startswith("own"):
+				raise Wrong(f"{self.i(x)}: asked whose card {a} was, not one the guest paid")
+			channel_payments.answer_card_payment(a["payment"], 0)
+
 	def card_from_the_bill(self):
 		"""The desk charges the virtual card from the bill («Record payment» of Today opens it with the
 		virtual card ticked: the card's mark), by its part, or by a little less (review 2i, I-1); or
@@ -300,6 +308,7 @@ class Story:
 			return None
 		amount = round(self.sold[x] + self.cards.choice((-100, 0, 0, 100)), 2)
 		self.n += 1
+		self.answer_asks(x)  # Today opens the booking to answer first
 		with patch("kamra.channel_payments.refuse_over_the_card") if amount > self.card_share(x) else nullcontext():
 			api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", amount, reference=f"vcc{self.n}",
 			                      kind="Advance" if self.of(x) in TO_COME else "Payment",
@@ -489,6 +498,8 @@ class Story:
 
 	def leave(self, x):
 		books = self.books()
+		if x in self.card:
+			self.answer_asks(x)  # check-out sends the desk to the booking to answer first
 		sheet = checkout.checkout_context(x)
 		back, more = (round(sum(y["amount"] for y in sheet[k]), 2) for k in ("refunds", "collect"))
 		# a card room's guest who paid over their own part gets it back once the card is charged its whole

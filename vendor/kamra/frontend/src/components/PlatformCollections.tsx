@@ -33,6 +33,8 @@ const PILL: Record<Exclude<PlatformCollectionState, "unknown">, string> = {
   arrival: "bg-rose-50 text-rose-700 ring-rose-200",
   now: "bg-amber-50 text-amber-800 ring-amber-200",
   upcoming: "bg-zinc-50 text-zinc-600 ring-zinc-200",
+  // whose a card payment was is asked on the booking's page first (D-HR-169)
+  ask: "bg-amber-50 text-amber-800 ring-amber-200",
 }
 
 /** Today: the channel bookings the hotel collects that still owe money, until
@@ -72,10 +74,13 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       arrival: t("Arrives unpaid"),
       now: t("Charge now"),
       upcoming: t("From {date}", { date: day(r.charge_from) }),
+      ask: t("To answer"),
     })[state]
   const detail = (r: PlatformCollectionRow) =>
     r.state === "unknown"
       ? t("Its bill could not be read. Reload the page.")
+      : r.state === "ask"
+      ? t("card payment: was it the virtual card?")
       : r.state === "refund"
       ? r.status === "Cancelled" ? t("cancelled with credit") : t("costs less than was charged")
       : r.state === "no_show" || r.state === "cancelled"
@@ -138,7 +143,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                       : reservationPath(r.name)}
                     className="shrink-0 text-xs font-medium text-brand-700 hover:underline"
                   >
-                    {r.state === "unknown" ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
+                    {r.state === "unknown" || r.state === "ask" ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
                   </Link>
                 </div>
                 {r.parts && (

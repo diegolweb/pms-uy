@@ -7,15 +7,17 @@
     and what the guest still owes is said apart. "Decide later" leaves it on
     the audit pack's list for the morning. */
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { X } from "lucide-react"
-import { call } from "../lib/api"
+import { call, type CardAsk } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { fmtMoney, useLocale } from "../lib/money"
 import { HomeMoneyNote } from "./ShownMoney"
 import { serverError } from "../lib/resource"
-import { useT } from "../lib/i18n"
+import { useT, useUILanguage } from "../lib/i18n"
+import { momentParts } from "../lib/localDates"
+import { CardAsks } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
 
 interface Preview {
@@ -29,6 +31,10 @@ interface Preview {
   credit_after: number
   /** to give back to the platform's virtual card, and what the guest owes then */
   card_after: number
+  /** to charge to that card then, a payment having been the guest's own card; `credit_after` goes back after it */
+  card_due_after?: number
+  /** whose a card payment was, asked first as on the booking's page (D-HR-169) */
+  ask?: CardAsk[]
   owes_after: number
   channel: string | null
   credit_default: CreditAction
@@ -52,6 +58,7 @@ export default function NoShowDialog(props: {
   onDone: () => void
 }) {
   const { t } = useT()
+  const lang = useUILanguage()
   const { withPin } = useCashierAuth()
   const { payment_modes } = useLocale()
   const [pre, setPre] = useState<Preview | null>(null)
@@ -63,7 +70,7 @@ export default function NoShowDialog(props: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
+  const preview = useCallback(() => {
     call<Preview>("kamra.night_audit.no_show_preview", { reservation: props.reservation })
       .then((p) => {
         setPre(p)
@@ -71,6 +78,7 @@ export default function NoShowDialog(props: {
       })
       .catch((e) => setError(serverError(e)))
   }, [props.reservation])
+  useEffect(() => preview(), [preview])
 
   async function run(fn: () => Promise<void>) {
     setBusy(true)
@@ -190,8 +198,20 @@ export default function NoShowDialog(props: {
           ) : pre ? (
             <>
               <p className="text-zinc-700">{feeLine}</p>
+              {pre.ask?.length ? (
+                <CardAsks asks={pre.ask} channel={channel} money={fmtMoney} onAnswered={preview}
+                  day={(v) => (v ? momentParts(v, lang)?.date ?? v : "")} />
+              ) : (
               <p className="text-zinc-700">
-                {pre.card_after > 0
+                {(pre.card_due_after ?? 0) > 0
+                  ? [
+                      t("Paid {paid}. To charge to {channel}'s virtual card: {card}.", {
+                        paid: fmtMoney(pre.paid), channel, card: fmtMoney(pre.card_due_after ?? 0),
+                      }),
+                      pre.credit_after > 0 && t("Then {amount} goes back to the guest.", { amount: fmtMoney(pre.credit_after) }),
+                      pre.owes_after > 0 && `${t("The guest owes {amount}", { amount: fmtMoney(pre.owes_after) })}.`,
+                    ].filter(Boolean).join(" ")
+                  : pre.card_after > 0
                   ? [
                       t("Paid {paid}. To refund to {channel}'s virtual card: {card}.", {
                         paid: fmtMoney(pre.paid), channel, card: fmtMoney(pre.card_after),
@@ -207,6 +227,7 @@ export default function NoShowDialog(props: {
                     : t("Paid {paid}. It goes against the fee.", { paid: fmtMoney(pre.paid) })
                   : t("Nothing paid in advance.")}
               </p>
+              )}
               <p className="text-zinc-500">{t("The room goes back on sale now, here and on the channels.")}</p>
               <input className={inputCls} placeholder={t("Note (optional)")} value={reason}
                 onChange={(e) => setReason(e.target.value)} />

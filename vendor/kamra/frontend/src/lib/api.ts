@@ -655,6 +655,13 @@ export function getCurrentProperty() {
   return currentProperty
 }
 
+/** False in a browser that has never chosen a property: until my_properties
+ *  answers, getCurrentProperty() is only DEMO_PROPERTY, which a real site does
+ *  not have - asking anything of it there is a 404. */
+export function hasChosenProperty() {
+  return localStorage.getItem("kamra_property") !== null
+}
+
 export function setCurrentProperty(p: string) {
   currentProperty = p
   localStorage.setItem("kamra_property", p)
@@ -2366,9 +2373,28 @@ export interface PlatformCollection {
   card_fee?: number
   /** what the card brings, or the guest pays the hotel, without it */
   card_holds?: number
+  /** what goes back to the guest: of a refund, their part; to collect, what they paid by their own card, once the card is charged */
+  guest_refund?: number
+  /** the card payments the desk is asked first whether they were the platform's virtual card (D-HR-169) */
+  ask?: CardAsk[]
 }
 
-export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming" | "unknown"
+/** A card payment taken without the virtual card's mark, asked whose it was (channel_payments.card_asks). */
+export interface CardAsk {
+  payment: string
+  folio: string
+  amount: number
+  /** YYYY-MM-DD: the day it was taken */
+  date: string | null
+  mode: string
+}
+
+/** The desk's answer: the payment was the platform's virtual card (`card`) or the guest's own card. */
+export const answerCardPayment = (payment: string, card: boolean) =>
+  call<{ reservation: string; card: number; asks: CardAsk[] }>("kamra.channel_payments.answer_card_payment",
+    { payment, card: card ? 1 : 0 })
+
+export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming" | "unknown" | "ask"
 
 export interface PlatformCollectionRow {
   name: string
@@ -2381,7 +2407,8 @@ export interface PlatformCollectionRow {
   nights: number
   charge_from: string | null
   free_cancel_until: string | null
-  /** the refund in a "refund" row, what is due in the others; null in an "unknown" one: its bill could not be read */
+  /** the refund in a "refund" row, what is due in the others; null in an "unknown" one (its bill could not be
+   *  read) and in an "ask" one (whose a card payment was is asked on its page first) */
   amount: number | null
   /** the refund's `amount` by whose it is, when some of it is the guest's and not the platform's virtual card's */
   parts?: RefundParts | null

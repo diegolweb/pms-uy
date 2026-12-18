@@ -109,6 +109,8 @@ export interface RoomDetail {
     departing_today: boolean
     /** the channel, when its virtual card pays the stay (HR-461g) */
     virtual_card?: string | null
+    /** what is left to charge to that card: a card payment of just that is asked whose card it was */
+    virtual_card_due?: number
     total?: number
     paid?: number
     balance_due?: number

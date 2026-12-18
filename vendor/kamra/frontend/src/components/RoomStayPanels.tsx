@@ -19,7 +19,7 @@ import type { RoomDetail } from "../lib/rooms"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { shownDate } from "../lib/shownDates"
-import VirtualCardCheck, { paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
+import VirtualCardCheck, { VirtualCardAsk, asksWhose, paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
 
 
 const inputCls =
@@ -268,6 +268,24 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
   // a card payment charged to the platform's virtual card carries its mark (HR-461g)
   const [toCard, setToCard] = useState(false)
   const toVirtualCard = useVirtualCard(stay.virtual_card, pay.mode, toCard)
+  // a card payment of just the card's part, unticked: whose card it was is asked first (D-HR-169)
+  const [askWhose, setAskWhose] = useState(false)
+  /** Record the payment in the form: `card`, the desk's answer to whose card it was (VirtualCardAsk). */
+  const recordPayment = (card?: boolean) =>
+    void act(async () => {
+      await call("kamra.api.add_folio_payment", {
+        folio: pay.folio,
+        mode: pay.mode,
+        kind: "Payment",
+        amount: Number(pay.amount),
+        reference: pay.reference || undefined,
+        ...cardArgs(pay.mode, pay.network, pay.last4),
+        idempotency_key: paymentKeyFor(payKey, toVirtualCard || card === true),
+        ...(card === false ? { guest_card: 1 } : {}),
+      })
+      setPayKey(newIdempotencyKey())
+      setPay({ ...pay, amount: "", reference: "", network: "", last4: "" })
+    }, t("Payment recorded."))
 
   useEffect(() => {
     loadLocale().then((l) => setRates(l.tax_rates))
@@ -556,23 +574,17 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
           className="min-h-11 px-4"
           disabled={busy || !pay.folio || !(Number(pay.amount) > 0) || !!cardProblem(pay.mode, pay.network, pay.last4)}
           onClick={() =>
-            act(async () => {
-              await call("kamra.api.add_folio_payment", {
-                folio: pay.folio,
-                mode: pay.mode,
-                kind: "Payment",
-                amount: Number(pay.amount),
-                reference: pay.reference || undefined,
-                ...cardArgs(pay.mode, pay.network, pay.last4),
-                idempotency_key: paymentKeyFor(payKey, toVirtualCard),
-              })
-              setPayKey(newIdempotencyKey())
-              setPay({ ...pay, amount: "", reference: "", network: "", last4: "" })
-            }, t("Payment recorded."))
+            asksWhose(stay.virtual_card, pay.mode, toCard, Number(pay.amount), stay.virtual_card_due, loc)
+              ? setAskWhose(true)
+              : recordPayment()
           }
         >
           {t("Record payment")}
         </Button>
+        {askWhose && stay.virtual_card && (
+          <VirtualCardAsk channel={stay.virtual_card} busy={busy} onClose={() => setAskWhose(false)}
+            onAnswer={(card) => { setAskWhose(false); recordPayment(card) }} />
+        )}
       </div>
     </div>
   )

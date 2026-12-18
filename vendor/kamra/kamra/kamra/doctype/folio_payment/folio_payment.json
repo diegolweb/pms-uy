@@ -20,7 +20,8 @@
   "transaction_code",
   "gl_code",
   "refund_of",
-  "idempotency_key"
+  "idempotency_key",
+  "guest_card"
  ],
  "fields": [
   {
@@ -128,13 +129,22 @@
    "read_only": 1,
    "no_copy": 1,
    "description": "The payment line this refund gives money back on."
+  },
+  {
+   "default": "0",
+   "description": "The desk said this card payment was the guest's own card, not the platform's virtual card (it was asked: channel_payments.card_asks).",
+   "fieldname": "guest_card",
+   "fieldtype": "Check",
+   "label": "Guest's Own Card",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-11-24 15:00:00.000000",
+ "modified": "2026-12-18 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Folio Payment",

@@ -1031,7 +1031,8 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
                    idempotency_key: str | None = None,
                    card_network: str | None = None,
                    card_last4: str | None = None,
-                   currency: str | None = None):
+                   currency: str | None = None,
+                   guest_card: int | str | None = None):
 	"""Take a deposit / advance on a booking before arrival (#114). Opens
 	the guest folio early so the money sits on the stay from day one and
 	the balance at check-in is right; recorded through add_folio_payment,
@@ -1075,7 +1076,7 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
 	folio = open_folio(res)
 	posted = add_folio_payment(folio, mode, amount,
 	                           reference=reference or f"deposit:{res.name}", pin=pin,
-	                           kind="Advance", idempotency_key=key, currency=currency,
+	                           kind="Advance", idempotency_key=key, currency=currency, guest_card=guest_card,
 	                           card_network=card_network, card_last4=card_last4)
 	if currency:
 		amount = float(posted["received"])  # its value in the hotel's currency
@@ -2017,7 +2018,8 @@ def add_folio_payment(folio: str, mode: str, amount: float,
                       kind: str = "Payment", currency: str | None = None,
                       idempotency_key: str | None = None,
                       card_network: str | None = None,
-                      card_last4: str | None = None):
+                      card_last4: str | None = None,
+                      guest_card: int | str | None = None):
 	"""Record money received on the stay ledger. kind labels WHY it came
 	in - Payment (against the bill), Advance (collected before/at
 	check-in) or Security Deposit (held, refundable). Refunds go through
@@ -2109,6 +2111,7 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 		if "Kamra Agent" not in frappe.get_roles() and \
 		   frappe.session.user != "Administrator":
 			raise
+	from kamra.channel_payments import is_virtual_card_payment
 	doc.append("payments", {
 		"posting_date": bd,
 		"payment_kind": kind,
@@ -2120,6 +2123,8 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 		"currency": currency,
 		**(fx or {}),  # an FX row keeps the foreign currency, amount and rate
 		"idempotency_key": key,
+		# the desk said it was the guest's own card, not the platform's virtual card (channel_payments.card_asks)
+		"guest_card": 1 if cint(guest_card) and not is_virtual_card_payment({"idempotency_key": key}) else 0,
 	})
 	from kamra.folio import _recalculate
 	_recalculate(doc)
@@ -4451,10 +4456,16 @@ def folio_invoice(folio: str):
 def _card_left(res, folio) -> float:
 	"""What to charge the platform's virtual card for this bill now
 	(channel_payments.card_due_today): never more than what the bill of a stay
-	that ended still owes."""
-	from kamra.channel_payments import ENDED, card_due_today
+	that ended still owes, unless a payment of it was the guest's own card
+	(channel_payments.card_first): the card is charged whole, theirs goes back. Nothing while a card payment of the stay is asked whose it was
+	(card_asks): that is answered first, on the booking."""
+	from kamra.channel_payments import ENDED, card_asks, card_due_today, card_first
 	due = card_due_today(res)
-	return max(0.0, min(due, flt(folio.balance))) if res.status in (*ENDED, "Checked Out") else due
+	if due > 0 and card_asks(res):
+		return 0.0
+	if res.status in (*ENDED, "Checked Out") and not card_first(res):
+		return max(0.0, min(due, flt(folio.balance)))
+	return due
 
 
 def _guest_left(res, folio) -> float | None:
@@ -6762,15 +6773,18 @@ def cancel_reservation(reservation: str, reason: str = "Guest request",
 @require_perm("Reservation", "handle_stays")
 def cancellation_letter(reservation: str):
 	"""Everything the printable cancellation confirmation needs, and the language to
-	print it in."""
+	print it in. While a card payment of the booking is asked whose it was (`ask`,
+	channel_payments.card_asks), it gives no figure of what the guest paid or gets back."""
 	res = frappe.get_doc("Reservation", reservation)
 	if res.status != "Cancelled":
 		frappe.throw(_("This reservation is not cancelled."))
 	prop = frappe.get_doc("Property", res.property)
 	guest = frappe.get_doc("Guest", res.guest)
-	from kamra.channel_payments import guests_advance
+	from kamra.channel_payments import card_asks, guests_advance
 	from kamra.guest_contact import _language
-	mine = guests_advance(res)
+	# a card payment asked whose it was (D-HR-169): no figure of the guest's until it is answered, on the booking
+	ask = bool(card_asks(res))
+	mine = {"paid": None, "back": None} if ask else guests_advance(res)
 	return {
 		"language": _language(res, prop.get("booking_language")),  # the guest's, as the mail
 		"property": {
@@ -6796,6 +6810,7 @@ def cancellation_letter(reservation: str):
 			"advance_paid": mine["paid"],
 			"refund_due": mine["back"],
 		},
+		"ask": ask,
 	}
 
 
@@ -7357,8 +7372,15 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 	first shortened to today with the property's early-departure charge
 	(early_departure, below). Without it, a property whose charge is not
 	"All Nights" refuses, so unused nights are never billed by accident;
-	under "All Nights" every booked night is billed as before."""
+	under "All Nights" every booked night is billed as before.
+
+	While a card payment of a stay the platform's virtual card pays is asked whose card it was
+	(card_asks, D-HR-169), it does not leave: out, Today would no longer ask it and the card could
+	stay uncharged. Several at once from Today (bulk_stays) and the automatic one go through here."""
 	doc = frappe.get_doc("Reservation", reservation)
+	from kamra.channel_payments import card_asks
+	if card_asks(doc):
+		frappe.throw(_("Answer first, on the booking, whose card the payment was."))
 	from kamra.checkout import apply_early_departure, early_departure_plan
 	if (early_reason or "").strip():
 		apply_early_departure(doc.name, early_reason, early_fee)
