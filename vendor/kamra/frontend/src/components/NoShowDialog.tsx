@@ -45,6 +45,8 @@ interface Over {
   card: number
   credit: number
   owes: number
+  /** what goes back to the guest besides `credit` once the virtual card is charged (HR-539b) */
+  guest_after?: number
 }
 
 type CreditAction = "Refund" | "Keep as forfeited deposit"
@@ -170,6 +172,11 @@ export default function NoShowDialog(props: {
               <p className="text-zinc-700">
                 {t("{amount} paid beyond the no-show fee is still on the folio.", { amount: fmtMoney(credit) })}
               </p>
+              {(over.guest_after ?? 0) > 0 && (
+                <p className="text-zinc-700">
+                  {t("After the card is charged, {amount} more goes back to the guest.", { amount: fmtMoney(over.guest_after ?? 0) })}
+                </p>
+              )}
               <div role="radiogroup" aria-label={t("What to do with it")} className="space-y-1.5">
                 {(["Refund", "Keep as forfeited deposit"] as const).map((a) => (
                   <label key={a} className="flex items-center gap-2">

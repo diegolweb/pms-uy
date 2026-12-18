@@ -4,10 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react"
-import { call, getCurrentProperty } from "./api"
+import { call, getCurrentProperty, hasChosenProperty } from "./api"
 import { useAuth } from "./auth"
 import { serverError } from "./resource"
 import { PinPad } from "../components/PinPad"
@@ -51,10 +52,13 @@ export function CashierAuthProvider({ children }: { children: ReactNode }) {
     reject: (e: Error) => void
   } | null>(null)
 
+  // the property the status was last asked for
+  const askedFor = useRef<string | null>(null)
   const refresh = useCallback(async () => {
+    askedFor.current = getCurrentProperty()
     try {
       const s = await call<PinStatus>("kamra.api.cashier_pin_status", {
-        property: getCurrentProperty(),
+        property: askedFor.current,
       })
       setStatus(s)
     } catch {
@@ -63,8 +67,22 @@ export function CashierAuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (authStatus === "authed") void refresh()
-    else setStatus(null)
+    if (authStatus !== "authed") {
+      askedFor.current = null
+      setStatus(null)
+      return
+    }
+    // a new browser knows its property only once the shell has it from
+    // my_properties (kamra:property-ready): asking now would be DEMO_PROPERTY
+    if (hasChosenProperty()) void refresh()
+  }, [refresh, authStatus])
+  useEffect(() => {
+    if (authStatus !== "authed") return
+    const on = () => {
+      if (getCurrentProperty() !== askedFor.current) void refresh()
+    }
+    window.addEventListener("kamra:property-ready", on)
+    return () => window.removeEventListener("kamra:property-ready", on)
   }, [refresh, authStatus])
 
   const finishOk = useCallback(() => {

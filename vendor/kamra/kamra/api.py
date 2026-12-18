@@ -9352,18 +9352,27 @@ def correct_charged_nights(reservation: str, reason: str | None = None,
 	edited. Only when the property's rate-change policy is Correct
 	back-dated rates; needs a reason and the PIN of the Finance / Hotel
 	Admin user approving it (supervisor, default the caller). dry_run=1
-	lists the nights without changing anything. Not an agent tool."""
+	lists the nights without changing anything, and none (no error) where
+	a correction does not apply. Not an agent tool."""
 	doc = frappe.get_doc("Reservation", reservation)
 	from kamra.crs import assert_property_access
 	assert_property_access(doc.property)
 	from kamra.settings import get_setting
+	refused = None
 	if get_setting(doc.property, "charged_night_rate_change") != "Correct back-dated rates":
-		frappe.throw(_("Correcting charged nights is off. Choose Correct back-dated "
-		               "rates under Settings, Stay policies, Rate changes in house."))
-	if not doc.get("auto_price") or not doc.room_type:
-		frappe.throw(_("This stay is priced by hand; its rates are not re-quoted."))
-	if doc.status not in ("Checked In", "Checked Out"):
-		frappe.throw(_("Only a stay with charged nights can be corrected."))
+		refused = _("Correcting charged nights is off. Choose Correct back-dated "
+		            "rates under Settings, Stay policies, Rate changes in house.")
+	elif not doc.get("auto_price") or not doc.room_type:
+		refused = _("This stay is priced by hand; its rates are not re-quoted.")
+	elif doc.status not in ("Checked In", "Checked Out"):
+		refused = _("Only a stay with charged nights can be corrected.")
+	if refused:
+		# the folio asks dry_run on every opening: a stay with nothing to
+		# correct is an empty list, not an error left on the network
+		if cint(dry_run):
+			return {"nights": [], "lines": 0,
+			        "current_amount": float(doc.amount_after_tax or 0)}
+		frappe.throw(refused)
 	q = doc.requote()
 	hold = doc.hold_charged_nights(doc.quote_night_rows(q), correct=True, quote=q)
 	corrected = [n for n in hold["nights"] if n["action"] == "corrected"]

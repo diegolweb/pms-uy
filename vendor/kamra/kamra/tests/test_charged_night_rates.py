@@ -203,6 +203,29 @@ class ChargedNightRatesTestCase(AuditTestCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "is off"):
 			api.correct_charged_nights(self.res.name, reason="x", pin="1")
 
+	def test_preview_is_empty_where_correction_does_not_apply(self):
+		"""The folio previews (dry_run) on every opening: where a correction
+		does not apply it gets no nights, not an error; the correction itself
+		is refused exactly as before and posts nothing."""
+		hand = make_reservation(PROP_A, self.rt, d(-1), d(1), status="Checked In",
+		                        room=make_room(PROP_A, self.rt, "102"), auto_price=0)
+		ahead = make_reservation(PROP_A, self.rt, d(0), d(2), status="Confirmed",
+		                         room=make_room(PROP_A, self.rt, "103"), auto_price=1)
+		cases = [("Keep charged nights", self.res, "is off"),
+		         ("Correct back-dated rates", hand, "priced by hand"),
+		         ("Correct back-dated rates", ahead, "Only a stay with charged nights")]
+		for policy, res, refusal in cases:
+			self.policy(policy)
+			before = frappe.db.count("Folio Charge")
+			dry = api.correct_charged_nights(res.name, dry_run=1)
+			self.assertEqual((dry["nights"], dry["lines"]), ([], 0), refusal)
+			self.assertEqual(dry["current_amount"],
+			                 float(frappe.db.get_value("Reservation", res.name, "amount_after_tax") or 0))
+			with self.assertRaisesRegex(frappe.ValidationError, refusal):
+				api.correct_charged_nights(res.name, reason="Wrong tariff", pin="1234")
+			self.assertEqual(frappe.db.count("Folio Charge"), before, refusal)
+		self.assertFalse(self.adjustments())
+
 	def test_rate_adjustment_cannot_be_hand_posted(self):
 		folio = frappe.db.get_value("Folio", {"reservation": self.res.name})
 		with self.assertRaises(frappe.ValidationError):

@@ -434,6 +434,10 @@ export default function AppShell() {
   const [property, setProperty] = useState(getCurrentProperty())
   // a new browser knows its property only once my_properties answers
   const [propertyKnown, setPropertyKnown] = useState(hasChosenProperty)
+  // my_properties has answered (even with none, or failed): until then a new
+  // browser shows nothing that would ask the server about DEMO_PROPERTY
+  const [listed, setListed] = useState(false)
+  const ready = propertyKnown || listed
   const [demoMode, setDemoMode] = useState(false)
   const [build, setBuild] = useState<string | null>(null)
   // co-branding: the hotel's name and logo on top, Kamra PMS kept beneath
@@ -468,6 +472,7 @@ export default function AppShell() {
 
   useEffect(() => {
     myProperties().then((props) => {
+      setListed(true)
       setProperties(props)
       if (props.length === 0) {
         // Fresh install / Frappe Cloud: force setup wizard, not empty Desk.
@@ -485,7 +490,7 @@ export default function AppShell() {
         setProperty(props[0].name)
       }
       setPropertyKnown(true)
-    })
+    }, () => setListed(true))
     call<{ demo_mode: boolean }>("kamra.public_api.site_info")
       .then((info) => setDemoMode(info.demo_mode))
       .catch(() => setDemoMode(false))
@@ -496,6 +501,8 @@ export default function AppShell() {
   // currency symbol + number locale follow the property's country pack
   useEffect(() => {
     if (!propertyKnown) return
+    // the cashier's PIN status (lib/cashierAuth.tsx) is this property's too
+    window.dispatchEvent(new CustomEvent("kamra:property-ready", { detail: property }))
     loadLocale().then(() => setRefreshKey((k) => k + 1))
   }, [property, propertyKnown])
 
@@ -518,6 +525,7 @@ export default function AppShell() {
   // answers, so nothing flashes in and then disappears
   const [modules, setModules] = useState<string[] | undefined>(undefined)
   useEffect(() => {
+    if (!ready) return
     const load = () =>
       enabledModules()
         .then(setModules)
@@ -526,7 +534,7 @@ export default function AppShell() {
     // Settings → Modules switches one on or off without a reload
     window.addEventListener("kamra:modules-changed", load)
     return () => window.removeEventListener("kamra:modules-changed", load)
-  }, [property])
+  }, [property, ready])
 
   const apps = visibleApps(roles, modules, can)
   // the app the desk was last in, kept across reloads of a shared page
@@ -725,6 +733,10 @@ export default function AppShell() {
       ) : null}
     </>
   )
+
+  // a new browser, before my_properties: every screen, the bell and the help
+  // panel would ask about DEMO_PROPERTY (and keep its offline copy)
+  if (!ready) return <p className="py-20 text-center text-sm text-zinc-400">{t("Loading…")}</p>
 
   return (
     // Floor pages (POS / Kitchen) get a bounded frame at lg+ so only pane

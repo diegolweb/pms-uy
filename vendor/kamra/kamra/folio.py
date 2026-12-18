@@ -2333,16 +2333,27 @@ def no_show_money(reservation: str) -> dict:
 	it pays for, goes back to that card whole, whatever the guest owes; `credit`, the
 	guest's own; `owes`, what the guest still owes then (channel_payments.over_on_card).
 	What the desk charged to that card without its mark is the card's by the one rule of
-	whose each payment is (channel_payments.card_over)."""
+	whose each payment is (channel_payments.card_over). `guest_after`, what goes back to
+	the guest besides `credit` once the virtual card is charged its part of the fee, when
+	the guest paid with money of their own (channel_payments.card_first): the bill gives
+	back only what is over the fee now, and `credit` + `guest_after` is what the booking's
+	page says goes back (collection's guest_refund), whatever is done with `credit`."""
 	from kamra.api import _stay_balance
-	from kamra.channel_payments import _guest_payments, card_over, card_paid_over, over_on_card
+	from kamra.channel_payments import (VIRTUAL_CARD, _guest_payments, card_over, card_paid_over, collection,
+	                                    over_on_card)
 	res = frappe.get_doc("Reservation", reservation)
 	pays = _guest_payments(res)
 	credit, card = no_show_credit(res.name), card_over(res, pays)
 	if card <= 0.01:
-		return {"card": 0.0, "credit": credit, "owes": 0.0}
+		after = 0.0
+		if res.ota_collect == VIRTUAL_CARD:
+			told = collection(res, _stay_balance(res.name)) or {}
+			if told.get("state") == "to_collect":
+				after = round(max(0.0, float(told.get("guest_refund") or 0) - credit), 2)
+		return {"card": 0.0, "credit": credit, "owes": 0.0, "guest_after": after}
 	owes = over_on_card(res, _stay_balance(res.name))[1] if card_paid_over(res, pays) > 0.01 else card - credit
-	return {"card": card, "credit": round(max(0.0, credit - card), 2), "owes": round(max(0.0, owes), 2)}
+	return {"card": card, "credit": round(max(0.0, credit - card), 2), "owes": round(max(0.0, owes), 2),
+	        "guest_after": 0.0}
 
 
 def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None,

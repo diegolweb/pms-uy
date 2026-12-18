@@ -7626,6 +7626,7 @@
   "Charged to {channel}'s virtual card": "Cobrado no cartão virtual da {channel}",
   "Paid {paid}. To charge to {channel}'s virtual card: {card}.": "Pago {paid}. A cobrar no cartão virtual da {channel}: {card}.",
   "Then {amount} goes back to the guest.": "Depois, {amount} voltam para o hóspede.",
+  "After the card is charged, {amount} more goes back to the guest.": "Depois de cobrar o cartão, devolvem-se mais {amount} ao hóspede.",
   "Charge {card} to it; then {amount} goes back to the guest.": "Cobram-se {card} no cartão; depois, {amount} voltam para o hóspede.",
   "Is it {channel}'s virtual card?": "É o cartão virtual da {channel}?",
   "No, it is the guest's card": "Não, é o cartão do hóspede",
