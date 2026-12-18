@@ -3,7 +3,9 @@ Invalid link.,Enlace no válido.
 Cannot release access yet. Failed gates: {0},Todavía no se puede liberar el acceso. Controles pendientes: {0}
 Enter the deposit amount.,Ingrese el importe del pago.
 No deposit is due - enter the amount to request.,No hay pago pendiente: ingrese el importe a solicitar.
-"Hello {guest}, please pay the deposit of {cur} {amount} to secure your booking {ref} at {property} ({checkin} → {checkout}): {url}","Hola, {guest}: para garantizar su reserva {ref} en {property} ({checkin} → {checkout}), pague {cur} {amount} aquí: {url}"
+"Hello, {0}:","Hola, {0}:"
+"To secure your booking {ref} at {property} ({checkin} → {checkout}), please pay {amount} here:","Para garantizar tu reserva {ref} en {property} ({checkin} → {checkout}), paga {amount} aquí:"
+Check in online before you arrive and skip the front-desk queue:,Haz el check-in en línea antes de llegar y evita la espera en recepción:
 Only available while the payment gateway is in test mode.,Solo disponible mientras la pasarela de pago está en modo de prueba.
 No payment link has been sent for this booking.,No se envió ningún enlace de pago para esta reserva.
 Only a housekeeping supervisor can pass an inspection or verify a clean.,Solo un supervisor de pisos puede aprobar una inspección o verificar una limpieza.
@@ -1197,6 +1199,12 @@ Departures are not possible on {0}.,No se puede terminar la estadía el {0}.
 Arrivals are not possible on {0}.,No se puede llegar el {0}.
 These dates are closed to new bookings.,Estas fechas no están disponibles para reservar.
 The price of this room changed while you were booking. Go back to the search to see the current price.,El precio de esta habitación cambió mientras reservabas. Vuelve a la búsqueda para ver el precio actual.
+The price of these rooms changed while you were booking. Go back to the search to see the current price.,El precio de estas habitaciones cambió mientras reservabas. Vuelve a la búsqueda para ver el precio actual.
+No {0} is left for these dates.,Ya no hay {0} libre para estas fechas.
+Online bookings are for {0} people at most: please contact the hotel.,Las reservas en línea son para {0} personas como máximo: escribe al hotel.
+Book one room with book.,"Para una sola habitación, haz la reserva de una habitación."
+You hit the rate limit because of too many requests. Please try after sometime.,Demasiadas solicitudes seguidas: vuelve a intentarlo más tarde.
+"Either key, IP flag, or User flag is required.",No pudimos identificar tu conexión: vuelve a intentarlo.
 Booked by {0} outside the stay rules: {1},Reservada por {0} fuera de las restricciones de estadía: {1}
 maximum stay of 1 night,estadía máxima de 1 noche
 maximum stay of {0} nights,estadía máxima de {0} noches
@@ -1429,7 +1437,7 @@ Your food tasting for {0},Su degustación para {0}
 Pay {0} online,Pagar {0} en línea
 Reminder: {0} due for your event on {1},Recordatorio: vence {0} de su evento del {1}
 {0} for your event on {1},{0} de su evento del {1}
-{0} for your event on {1}: {2}. Pay here: {3},{0} de su evento del {1}: {2}. Pague aquí: {3}
+{0} for your event on {1}: {2}. Pay here:,{0} de tu evento del {1}: {2}. Paga aquí:
 Only {0} {1} - {2} are needed on {3} with the other confirmed functions.,Solo hay {0} {1}: se necesitan {2} el {3} con los otros eventos confirmados.
 We will serve:,Serviremos:
 "Set the ERPNext company in Settings, Finance, ERPNext books.","Defina la empresa de ERPNext en Configuración, Finanzas, Contabilidad de ERPNext."

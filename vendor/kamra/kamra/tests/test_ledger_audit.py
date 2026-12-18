@@ -220,6 +220,40 @@ class LedgerAuditTestCase(AuditTestCase):
 		                 "ledger charge write failed")
 		self.assertEqual(self.balances()[1]["Guest"]["debit"], 0.0)
 
+	def test_the_night_audit_restores_an_entry_that_was_never_written(self):
+		"""A charge, a payment and an advance stand on the bill without their ledger entry (its write failed): the night
+		audit writes each, on the line's own day, once however often it runs. A folio out of step for another reason is
+		left as it was, and still told."""
+		self.set_bd(YESTERDAY)
+		other = guest_folio(make_reservation(PROP_A, self.rt, d(-1), d(2), status="Checked In",
+		                                     room=self.room2).name)
+		self.charge(200, folio=other)
+		with patch("kamra.ledger.write_ledger_entry", side_effect=RuntimeError("ledger down")), \
+				patch.object(frappe, "log_error"):
+			self.charge(500)
+			self.pay(300)
+			self.pay(100, kind="Advance")
+			self.pay(50, folio=other)
+		frappe.db.delete("Folio Charge", {"parent": other})  # a line gone with its entry still there
+		doc = frappe.get_doc("Folio", other)
+		folio_mod._recalculate(doc)
+		doc.db_update()
+		self.assertEqual(self.folio_ledger_net(), 0.0)
+		folio_mod.run_night_audit(PROP_A)
+		self.assert_ledger_matches_folio()
+		lines = frappe.get_all("Folio Charge", {"parent": self.folio, "charge_type": "Laundry"}, pluck="name") \
+			+ frappe.get_all("Folio Payment", {"parent": self.folio}, pluck="name")
+		self.assertEqual({str(x) for x in frappe.get_all("Folio Ledger Entry", pluck="business_date", filters={
+			"source_name": ("in", lines), "reversal_of": ("is", "not set")})}, {YESTERDAY})
+		deposit = frappe.db.sql("""SELECT COALESCE(SUM(credit - debit), 0) FROM `tabFolio Ledger Entry`
+		                           WHERE folio = %s AND ledger = 'Deposit'""", self.folio)[0][0]
+		self.assertEqual(float(deposit), 0.0)  # the guest is in: the advance pays the stay
+		out = [f["folio"] for f in ledger.folio_reconciliation(PROP_A)["folios"]]
+		self.assertEqual(out, [other])
+		entries = frappe.db.count("Folio Ledger Entry")
+		self.assertEqual(ledger.restore_missing_entries(PROP_A), [])
+		self.assertEqual(frappe.db.count("Folio Ledger Entry"), entries)
+
 	# per business date -----------------------------------------------------
 
 	def test_entries_carry_the_business_date_not_the_calendar(self):

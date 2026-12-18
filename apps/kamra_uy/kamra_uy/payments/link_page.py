@@ -19,6 +19,9 @@ Las tres llamadas son públicas (sin sesión, solo POST, con su `rate_limit`) y 
   solo compara los pesos que vio el huésped (`charge_changed`, HR-366).
 - `wallet(token)`: la preferencia de Mercado Pago que solo admite el saldo; vuelve a la vuelta del enlace (/pago).
 
+HR-525: las tres sirven también a los enlaces de pago sueltos, que no son de ninguna reserva: un token con su forma va a
+`kamra_uy.payments.loose_link`, que no toca nada de Kamra.
+
 Antes de pedir nada a core, `pay` y `wallet` comprueban lo mismo que `view` (D-S418-3, en `_payable_link`): un enlace
 que no se puede pagar no llega nunca al cobro. Ni el token de la página, ni el de la tarjeta, ni el documento, ni el
 email salen en un Error Log.
@@ -47,6 +50,7 @@ from kamra.token_limit import rate_limit_token
 from kamra_uy.core.client import CoreError
 from kamra_uy.payments import card, mercadopago
 from kamra_uy.pure import link_page as rules
+from kamra_uy.pure import loose_link as loose_rules
 from kamra_uy.pure.payments import (
 	CURRENCIES,
 	EMAIL_MAX,
@@ -135,6 +139,12 @@ def _remember_payer_email(link: _Link, email: str) -> None:
 	frappe.db.set_value("Folio", link.folio.name, {PAYER_LINK_FIELD: link.link_id, PAYER_EMAIL_FIELD: email},
 	                    update_modified=False)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- el correo de quien paga, en el folio antes de cobrarlo
+
+
+def _loose():
+	from kamra_uy.payments import loose_link  # él usa esta página: no puede ir arriba
+
+	return loose_link
 
 
 def _key() -> str:
@@ -376,6 +386,8 @@ def view(token: str) -> dict:
 	tarjeta no carga, HR-478). `invalid`, `replaced`, `annulled` y `outdated`: 403 y {code}. Un
 	fallo inesperado: 503 y {code: unavailable}, con su Error Log sin el token (la página lo trata como el fallo del
 	servidor de hoy)."""
+	if loose_rules.is_token(token):
+		return _loose().view(token)
 	link = None
 	try:
 		with reading():  # mirar no guarda nada: si otro guarda a la vez, la cuenta se vuelve a calcular (kamra.reads)
@@ -392,20 +404,24 @@ def view(token: str) -> dict:
 def _view_of(link: _Link) -> dict:
 	"""La respuesta de `view` para un enlace ya inspeccionado."""
 	out = {"code": link.code, "language": rules.page_language(link.res.get(LANGUAGE_FIELD)),
-	       "reservation": _reservation(link), "link": _this_payment(link), "card": False, "public_key": None,
-	       "charge": None, "equivalents": [], "mp_url": None, "challenge": unsettled(link.core_link)[1]}
-	if link.code:
+	       "reservation": _reservation(link), "link": _this_payment(link), "challenge": unsettled(link.core_link)[1]}
+	return {**out, **ways_to_pay(None if link.code else link.core_link)}
+
+
+def ways_to_pay(core_link: dict | None) -> dict:
+	"""Cómo se paga un enlace de core: {card, public_key, charge, equivalents, mp_url}; sin enlace, de ninguna forma."""
+	out = {"card": False, "public_key": None, "charge": None, "equivalents": [], "mp_url": None}
+	if not core_link:
 		return out
-	core_card = link.core_link.get("card") if isinstance(link.core_link.get("card"), dict) else {}
+	out["mp_url"] = _http_url(core_link.get("url"))
+	core_card = core_link.get("card") if isinstance(core_link.get("card"), dict) else {}
 	key = core_card.get("public_key") or None
 	charge = card._charge_of(core_card.get("charge"))
 	if key and charge:
 		as_of = core_card["charge"].get("rate_as_of")
-		return {**out, "card": True, "public_key": key,
-		        "charge": {**charge, "rate_as_of": as_of if isinstance(as_of, str) else None},
-		        "equivalents": card._equivalents_of(core_card.get("equivalents")),
-		        "mp_url": _http_url(link.core_link.get("url"))}
-	return {**out, "mp_url": _http_url(link.core_link.get("url"))}
+		out.update(card=True, public_key=key, equivalents=card._equivalents_of(core_card.get("equivalents")),
+		           charge={**charge, "rate_as_of": as_of if isinstance(as_of, str) else None})
+	return out
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -419,6 +435,12 @@ def pay(token: str, card_token: str, payment_method_id: str, issuer_id: str = ""
 	Sin importe: core cobra el del enlace. `charge_amount`/`charge_currency` son los pesos que enseñó `view`, solo para
 	que core compare (`charge_changed` si cambiaron, sin cobrar). Si el enlace no se puede pagar, su código de D-S418-3
 	sin llamar al cobro; `invalid`, `replaced`, `annulled` y `outdated`, con 403."""
+	if loose_rules.is_token(token):
+		return _loose().pay(token, {
+			"card_token": card_token, "payment_method_id": payment_method_id, "issuer_id": issuer_id,
+			"payer_email": payer_email, "identification_type": identification_type,
+			"identification_number": identification_number, "device_id": device_id, "charge_amount": charge_amount,
+			"charge_currency": charge_currency})
 	secrets = (token, card_token, identification_number, payer_email)
 	link = None
 	try:
@@ -465,6 +487,8 @@ def wallet(token: str) -> dict:
 	"""La dirección de Mercado Pago para pagar este enlace con el saldo de la cuenta: {url, code}. Vuelve a la vuelta del
 	enlace (la página /pago de Kamra). Si el enlace no se puede pagar, su código sin pedir nada; `invalid`, `replaced`,
 	`annulled` y `outdated`, con 403."""
+	if loose_rules.is_token(token):
+		return _loose().wallet(token)
 	link = None
 	try:
 		link = _payable_link(token)

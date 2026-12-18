@@ -870,6 +870,12 @@ def day_restrictions(rules: list, date) -> dict:
 	        "stop_sell": any(r.stop_sell for r in on)}
 
 
+def _day_said(value) -> str:
+	"""A date in a reason the booking page shows the guest, as their language writes it."""
+	from kamra.guest_text import guest_date
+	return guest_date(value, frappe.local.lang)
+
+
 def stay_restriction_error(property: str, room_type: str, rate_plan: str | None,
                            check_in, check_out) -> str | None:
 	"""Why this stay breaks a restriction, or None when it doesn't."""
@@ -883,18 +889,18 @@ def stay_restriction_error(property: str, room_type: str, rate_plan: str | None,
 		d = add_days(check_in, i)
 		if day_restrictions(rules, d)["stop_sell"]:
 			return _("{0} is closed for sale on {1}.").format(
-				rate_plan or _("This room type"), d)
+				rate_plan or _("This room type"), _day_said(d))
 	arrival = day_restrictions(rules, check_in)
 	if arrival["closed_to_arrival"]:
-		return _("Arrivals are closed on {0}.").format(check_in)
+		return _("Arrivals are closed on {0}.").format(_day_said(check_in))
 	if arrival["min_nights"] > nights:
 		return _("A stay arriving on {0} needs at least {1} nights.").format(
-			check_in, arrival["min_nights"])
+			_day_said(check_in), arrival["min_nights"])
 	if arrival["max_nights"] and nights > arrival["max_nights"]:
 		return _("A stay arriving on {0} can be at most {1} nights.").format(
-			check_in, arrival["max_nights"])
+			_day_said(check_in), arrival["max_nights"])
 	if day_restrictions(rules, check_out)["closed_to_departure"]:
-		return _("Departures are closed on {0}.").format(check_out)
+		return _("Departures are closed on {0}.").format(_day_said(check_out))
 	return None
 
 
@@ -1176,7 +1182,7 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date) -> tupl
 	need = max(int(rules.get("minimum_nights") or 0),
 	           int(prop.get("minimum_nights") or 1))
 	season = rules.get("season") if rules.get("minimum_rule") == rules.get("season") else None
-	ci_date, co_date = formatdate(check_in_date), formatdate(check_out_date)
+	ci_date, co_date = _day_said(check_in_date), _day_said(check_out_date)
 	if rules.get("stop_sell"):
 		return _("These dates are closed to new bookings."), None
 	if rules.get("closed_to_arrival"):
@@ -1195,7 +1201,7 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date) -> tupl
 
 
 def room_type_sellable(property: str, room_type: str, check_in_date, check_out_date,
-                       adults: int, children: int, exclude: str | None = None) -> bool:
+                       adults: int, children: int, exclude: str | list | None = None) -> bool:
 	"""Whether the booking page would offer `room_type` for this stay and party:
 	a stay left (`exclude`'s hold not counted), the party within what it sleeps,
 	no stay restriction, a price on every night and the stay rules of the dates
@@ -1225,7 +1231,7 @@ def room_type_sellable(property: str, room_type: str, check_in_date, check_out_d
 
 
 def priced_party(property: str, rt, adults: int, children: int, check_in_date, check_out_date,
-                 exclude: str | None = None) -> tuple[int, int]:
+                 exclude: str | list | None = None) -> tuple[int, int]:
 	"""The (adults, children) the room nights of `rt` are priced for (HR-483):
 	a type marked full_price_while_smaller_free prices a party smaller than it
 	sleeps as the full room, (full occupancy, 0), while a smaller room type
@@ -1281,9 +1287,14 @@ def quote(
 	levy_free_children: int = 0,
 	require_price: bool = True,
 	smaller_room_rule: bool = True,
-	smaller_room_exclude: str | None = None,
+	smaller_room_exclude: str | list | None = None,
+	voucher_amount: float | None = None,
 ) -> dict:
-	"""`require_price`: refuse a stay with a night whose price is 0 or less
+	"""`voucher_amount`: with a voucher of a fixed amount, the part of it this
+	room takes off when one booking of several rooms uses it once (its share,
+	never more than the voucher's value); None for the whole value.
+
+	`require_price`: refuse a stay with a night whose price is 0 or less
 	before any discount (NightWithoutPrice). A voucher or a rate plan may still
 	bring a priced stay to 0. Only a booking a platform already sold passes
 	False.
@@ -1292,8 +1303,8 @@ def quote(
 	prices a smaller party as a full room while a smaller room type that
 	sleeps it can be sold for the stay (HR-483). The channel sync and a booking
 	a platform already sold pass False. `smaller_room_exclude`: a reservation
-	whose hold does not count when looking for that smaller room (the guest's
-	own hold); `exclude_reservation` by default. "priced_guests" in the result
+	(or several: the rooms of one booking) whose hold does not count when looking
+	for that smaller room (the guest's own hold); `exclude_reservation` by default. "priced_guests" in the result
 	is the party the room was priced for."""
 	# a stay for a company is priced on the plan the company negotiated,
 	# unless the caller named a plan of its own
@@ -1601,7 +1612,10 @@ def quote(
 		if v.discount_type == "Percent":
 			discount = subtotal * _dec(v.value) / Decimal(100)
 		else:
-			discount = min(_dec(v.value), subtotal)
+			value = _dec(v.value)
+			if voucher_amount is not None:
+				value = min(value, max(Decimal(0), _dec(voucher_amount)))
+			discount = min(value, subtotal)
 		# ponytail: the floor guard covers long-stay stays only; a voucher
 		# or rate plan alone keeps its old behaviour
 		discount = min(discount, max(Decimal(0), subtotal - los_floor))

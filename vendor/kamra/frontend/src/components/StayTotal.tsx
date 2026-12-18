@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { Button } from "./ui/button"
 import { call } from "../lib/api"
 import { cur, fmtAmount, moneyDigits, withCur } from "../lib/money"
+import { HomeMoneyNote } from "./ShownMoney"
 import { maxPriceDigits, parsePrice } from "../lib/nightPrices"
 import { serverError } from "../lib/resource"
 import { t as translate, useT } from "../lib/i18n"
@@ -122,6 +123,7 @@ export default function StayTotal({
           {t("Total now: {amount}", { amount: money(preview?.current_amount ?? total.current_amount) })}
         </p>
       </div>
+      <HomeMoneyNote />
 
       <label className="block text-sm">
         <span className="text-zinc-600">{t("New total, tax included")}</span>

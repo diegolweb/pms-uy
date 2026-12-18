@@ -26,6 +26,16 @@ def test_the_three_events_parse(event) -> None:
     assert parse_core_event(_raw(event)) == event
 
 
+def test_an_extra_link_charged_twice_parses_without_a_folio_but_not_without_the_payment_number() -> None:
+    event = {**{k: v for k, v in BASE.items() if k != "folio"}, "type": "payment.extra_not_refunded",
+             "link_id": APPROVED["link_id"], "refund_id": REFUNDED["refund_id"], "provider_payment_id": "1325987001",
+             "charged": {"amount": "5109.23", "currency": "UYU", "exchange_rate": "40.710400"}}
+    assert parse_core_event(_raw(event)) == event
+    del event["provider_payment_id"]
+    with pytest.raises(ValueError):
+        parse_core_event(_raw(event))
+
+
 @pytest.mark.parametrize("raw", [b"", b"not json", b"[]", b'"x"', b"\xff"])
 def test_a_body_that_is_not_a_json_object_is_refused(raw) -> None:
     with pytest.raises(ValueError):

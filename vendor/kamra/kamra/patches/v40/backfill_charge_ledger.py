@@ -19,31 +19,31 @@ Bring the per-line ledger in step with the folio lines:
    would show guests owing money they had already paid.
 
 Idempotent: a re-run finds every line already in step and does nothing.
-All entries go through kamra.ledger.write_ledger_entry."""
+1 and 4 are kamra.ledger.write_missing_entries, which the night audit also
+uses. All entries go through kamra.ledger.write_ledger_entry."""
 
 import frappe
 
 
-def _charges_without_ledger():
-	return frappe.db.sql(
+def _folios_with_lines_off_the_ledger():
+	return frappe.db.sql_list(
 		"""
-		SELECT fc.name, fc.parent, fc.posting_date
+		SELECT fc.parent
 		FROM `tabFolio Charge` fc
 		WHERE fc.parenttype = 'Folio'
 		  AND NOT EXISTS (
 			SELECT 1 FROM `tabFolio Ledger Entry` e
 			WHERE e.source_doctype = 'Folio Charge' AND e.source_name = fc.name
 			  AND e.folio = fc.parent)
-		  -- an open-folio credit note posted its allowance line and booked
-		  -- the Guest credit itself (source Credit Note)
-		  AND NOT (fc.charge_type = 'Allowance' AND EXISTS (
-			SELECT 1 FROM `tabFolio Ledger Entry` cn
-			WHERE cn.folio = fc.parent AND cn.source_doctype = 'Credit Note'
-			  AND fc.description LIKE CONCAT(cn.description, ':%%')))
-		ORDER BY fc.parent, fc.idx
-		""",
-		as_dict=True,
-	)
+		UNION
+		SELECT p.parent
+		FROM `tabFolio Payment` p
+		WHERE p.parenttype = 'Folio'
+		  AND NOT EXISTS (
+			SELECT 1 FROM `tabFolio Ledger Entry` e
+			WHERE e.source_doctype = 'Folio Payment' AND e.source_name = p.name)
+		ORDER BY 1
+		""")
 
 
 def _orphaned_entries():
@@ -123,7 +123,7 @@ def _true_up(folio, source_name, diff, label):
 def execute():
 	if not frappe.db.table_exists("Folio Ledger Entry"):
 		return
-	from kamra.ledger import record_charge_ledger, record_payment_ledger
+	from kamra.ledger import write_missing_entries
 
 	for row in _orphaned_entries():
 		_true_up(row.folio, row.source_name, row.net, "BACKFILL line gone")
@@ -132,38 +132,5 @@ def execute():
 		_true_up(row.folio, row.name, float(row.net) - float(row.total or 0),
 		         "BACKFILL split")
 
-	folio = None
-	for row in _charges_without_ledger():
-		if folio is None or folio.name != row.parent:
-			folio = frappe.get_doc("Folio", row.parent)
-		charge = next((c for c in folio.charges if c.name == row.name), None)
-		if not charge:
-			continue
-		record_charge_ledger(folio, charge.as_dict(),
-		                     business_date=str(row.posting_date)
-		                     if row.posting_date else None)
-
-	for row in frappe.db.sql(
-		"""
-		SELECT p.name, p.parent, p.posting_date
-		FROM `tabFolio Payment` p
-		WHERE p.parenttype = 'Folio'
-		  AND NOT EXISTS (
-			SELECT 1 FROM `tabFolio Ledger Entry` e
-			WHERE e.source_doctype = 'Folio Payment' AND e.source_name = p.name)
-		ORDER BY p.parent, p.idx
-		""",
-		as_dict=True,
-	):
-		if folio is None or folio.name != row.parent:
-			folio = frappe.get_doc("Folio", row.parent)
-		payment = next((p for p in folio.payments if p.name == row.name), None)
-		if not payment:
-			continue
-		record_payment_ledger(folio, payment.as_dict())
-		if row.posting_date:
-			entry = frappe.db.get_value(
-				"Folio Ledger Entry",
-				{"source_doctype": "Folio Payment", "source_name": row.name})
-			frappe.db.set_value("Folio Ledger Entry", entry, "business_date",
-			                    row.posting_date, update_modified=False)
+	for folio in _folios_with_lines_off_the_ledger():
+		write_missing_entries(folio)

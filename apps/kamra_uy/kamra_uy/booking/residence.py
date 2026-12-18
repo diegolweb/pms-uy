@@ -37,7 +37,7 @@ from decimal import Decimal
 import frappe
 from frappe.utils import flt, getdate
 
-from kamra_uy.booking import bloqueo
+from kamra_uy.booking import bloqueo, grupo
 from kamra_uy.fiscal import agency, connector, model
 from kamra_uy.fiscal.texts import desk_text
 from kamra_uy.notifications import confirmation
@@ -166,6 +166,28 @@ def book(property: str, uy_resident=None, **kwargs):
 	return with_breakdown(data)
 
 
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def book_rooms(property: str, uy_resident=None, **kwargs):
+	"""HR-524: kamra.public_api.book_rooms (varias habitaciones de una vez) como `book`: en Uruguay, la residencia
+	declarada, UNA para todas las habitaciones, antes de cotizar ni retener nada; cada habitación nace con el IVA de cada
+	noche de lo declarado, y el enlace de pago de Kamra (la suma de lo guardado) ya lo lleva. La respuesta trae el
+	desglose del grupo (la suma de los de sus habitaciones). La que nace confirmada (un cupón del 100 %), su correo, uno,
+	desde la principal; la que queda esperando el pago, a la campana de bloqueos como las de `book`. El límite de
+	book_rooms (rate_limit de Kamra) sigue contando en su función."""
+	from kamra import public_api
+
+	declared = require(property, uy_resident)
+	with declaring(declared):
+		data = frappe.call(public_api.book_rooms, property=property, **kwargs)
+	if isinstance(data, dict):
+		from kamra_uy.notifications import confirmation
+
+		confirmation.tras_reservar(data.get("reservation"), repetida=bool(data.get("idempotent_replay")))
+		if data.get("status") == "Pending Payment" and not data.get("idempotent_replay"):
+			bloqueo.tras_reservar_varias(property, data.get("reservation"))
+	return with_breakdown(data)
+
+
 @contextmanager
 def declaring(declared: str | None):
 	"""La declaración, en frappe.flags mientras Kamra crea la reserva (act_as vacía form_dict)."""
@@ -233,7 +255,30 @@ def on_reservation_validate(doc, method=None) -> None:
 
 def breakdown(res) -> dict | None:
 	"""El desglose de lo que se cobra: sin IVA, IVA, total, la tasa, cuántas noches la llevan y el vale (su descuento y
-	su código). None sin declaración."""
+	su código). None sin declaración. HR-524: el de la principal de una reserva de varias habitaciones es el de todas:
+	la suma de los de cada una (`_group_breakdown`)."""
+	rooms = grupo.habitaciones(res)
+	if rooms:
+		return _group_breakdown(rooms)
+	return _room_breakdown(res)
+
+
+def _group_breakdown(rooms: list) -> dict | None:
+	"""HR-524: los importes, la suma de los desgloses de las habitaciones (lo que cobra el enlace de la principal); la
+	tasa y sus noches, las de la estadía (todas tienen las mismas fechas y la misma declaración); el vale, el de la
+	reserva. None si alguna no lleva declaración."""
+	parts = [_room_breakdown(r) for r in rooms]
+	if not parts or any(p is None for p in parts):
+		return None
+	out = dict(parts[0])
+	for key in ("amount_before_tax", "tax_amount", "amount_after_tax", "discount_amount"):
+		out[key] = round(sum(flt(p[key]) for p in parts), 2)
+	out["iva_pct"] = max(p["iva_pct"] for p in parts)
+	out["iva_nights"] = max(p["iva_nights"] for p in parts)
+	return out
+
+
+def _room_breakdown(res) -> dict | None:
 	declared = res.get(FIELD) if _has_field() else None
 	if declared not in (uy_tax.RESIDENT, uy_tax.NON_RESIDENT):
 		return None
@@ -263,7 +308,21 @@ def booking_status(token: str) -> dict:
 		res = frappe.get_doc("Reservation", data["reservation"])
 		data["uy_iva"] = breakdown(res)
 		data["room_type"] = res.room_type or None
+		if data.get("group_booking"):
+			data["reservation"] = _referencia_conocida(token, data["group_booking"], res)
 	return data
+
+
+def _referencia_conocida(token: str, group: str, res) -> str:
+	"""HR-534: con varias habitaciones, la referencia que el huésped conoce, la de su confirmación, aunque recepción
+	cancelara esa habitación y la principal pasara a otra: la página no le enseña un número que nunca recibió. La del
+	enlace si fue ella la que mandó la confirmación; si no, la primera de ese huésped que la mandó; si ninguna, `res`."""
+	del_enlace = (token or "").strip().rpartition(".")[0]  # el token ya lo validó kamra.public_api.booking_status
+	fila = frappe.db.get_value("Reservation", del_enlace, ["group_booking", confirmation.SENT_FIELD], as_dict=True) \
+		if del_enlace else None
+	if fila and fila.group_booking == group and fila.get(confirmation.SENT_FIELD):
+		return del_enlace
+	return grupo.referencia(group, res.guest) or res.name
 
 
 def with_breakdown(data):

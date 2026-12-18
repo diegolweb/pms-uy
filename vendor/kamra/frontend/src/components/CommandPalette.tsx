@@ -185,13 +185,15 @@ export function CommandPalette() {
     let cancelled = false
     setSearching(true)
     const handle = setTimeout(async () => {
+      // reservations and invoices are per property: without one, ask nothing
+      const property = getCurrentProperty()
       try {
         const [g, r, inv] = await Promise.all([
           call<{ name: string; full_name: string; phone?: string }[]>(
             "kamra.api.guest_search",
             { q: searchQ },
           ).catch(() => []),
-          call<{
+          property ? call<{
             name: string
             guest?: string
             guest_name: string
@@ -200,10 +202,10 @@ export function CommandPalette() {
             room?: string | null
             room_number?: string | null
           }[]>("kamra.api.find_reservations", {
-            property: getCurrentProperty(),
+            property,
             query: searchQ,
-          }).catch(() => []),
-          call<{
+          }).catch(() => []) : Promise.resolve([]),
+          property ? call<{
             name: string
             invoice_number: string
             reservation?: string
@@ -212,9 +214,9 @@ export function CommandPalette() {
             grand_total: number
             status: string
           }[]>("kamra.api.find_invoices", {
-            property: getCurrentProperty(),
+            property,
             query: searchQ,
-          }).catch(() => []),
+          }).catch(() => []) : Promise.resolve([]),
         ])
         if (cancelled) return
         setGuests((g || []).slice(0, 5))

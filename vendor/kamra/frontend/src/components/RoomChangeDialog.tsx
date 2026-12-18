@@ -9,6 +9,7 @@ import { call } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { fmtAmount, withCur } from "../lib/money"
+import { HomeMoneyNote } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { Button } from "./ui/button"
@@ -277,6 +278,7 @@ export default function RoomChangeDialog(props: {
         </div>
 
         <footer className="space-y-3 border-t border-zinc-200 bg-zinc-50 px-5 py-4">
+          <HomeMoneyNote />
           {pick && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
               <span className="font-medium text-zinc-900">

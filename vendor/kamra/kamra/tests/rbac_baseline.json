@@ -2988,6 +2988,15 @@
 "Night Auditor",
 "System Manager"
 ],
+"ledger.rate_to_show": [
+"Administrator",
+"Finance",
+"Front Desk",
+"Hotel Admin",
+"Kamra Agent",
+"Revenue Manager",
+"System Manager"
+],
 "ledger.record_folio_reprint": [
 "Administrator",
 "Finance",

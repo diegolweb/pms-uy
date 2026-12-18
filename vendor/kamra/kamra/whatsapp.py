@@ -433,6 +433,17 @@ def has_connection(property: str) -> bool:
 		 "provider": "Meta Business", "active": 1}))
 
 
+def _another_room_of_a_web_booking(res) -> bool:
+	"""A room, not the main one, of a web booking of several rooms
+	(public_api.book_rooms): the guest made one booking and is told once, by its
+	main room. Sent after commit, when the group already has its main room."""
+	group = res.get("group_booking")
+	if not group or res.get("source") != "Website":
+		return False
+	main = frappe.db.get_value("Group Booking", group, "master_reservation")
+	return bool(main) and main != res.name and frappe.db.get_value("Reservation", main, "source") == "Website"
+
+
 def notify_booking_confirmed(reservation: str) -> dict:
 	"""Booking confirmation template + the self check-in link.
 
@@ -443,6 +454,8 @@ def notify_booking_confirmed(reservation: str) -> dict:
 	conn = _conn(res.property)
 	if not conn:
 		return {"sent": False, "reason": "no_meta_connection"}
+	if _another_room_of_a_web_booking(res):
+		return {"sent": False, "reason": "main_room_tells"}
 	phone = frappe.db.get_value("Guest", res.guest, "phone")
 	if not phone:
 		return {"sent": False, "reason": "guest_has_no_phone"}
@@ -450,10 +463,12 @@ def notify_booking_confirmed(reservation: str) -> dict:
 	if not template:
 		return {"sent": False, "reason": "no_template_configured"}
 	prop_name = frappe.db.get_value("Property", res.property, "property_name")
+	from kamra.guest_text import guest_date
+	lang = conn.get("meta_language") or "en"  # the template's own language
 	out = send_template(
 		res.property, phone, template,
 		[res.guest_name or "Guest", prop_name or res.property,
-		 str(res.check_in_date), str(res.check_out_date)],
+		 guest_date(res.check_in_date, lang), guest_date(res.check_out_date, lang)],
 		guest=res.guest, reservation=res.name)
 	# follow with the self check-in link when that template exists too
 	tpl_pre = conn.get("tpl_precheckin")
@@ -564,9 +579,12 @@ def send_payment_request(reservation: str, amount, note: str = "") -> dict:
 	from kamra.api import _guest_link_amount, stay_due
 	_guest_link_amount(res.name, stay_due(res.name), frappe.utils.flt(amount))
 	link = None if note else _payment_link(res, amount)
+	from kamra.guest_text import guest_money
+	from kamra.ledger import home_currency
+	asked = guest_money(amount, home_currency(res.property), conn.get("meta_language") or "en")
 	out = send_template(
 		res.property, phone, conn.tpl_payment_request,
-		[res.guest_name or "Guest", str(amount), note or link or "at the front desk"],
+		[res.guest_name or "Guest", asked, note or link or "at the front desk"],
 		guest=res.guest, reservation=res.name)
 	if link:
 		out["payment_link"] = link

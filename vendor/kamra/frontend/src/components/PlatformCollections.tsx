@@ -141,6 +141,16 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                     {r.state === "unknown" ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
                   </Link>
                 </div>
+                {r.parts && (
+                  <p className="mt-0.5 flex flex-wrap gap-x-1 text-xs tabular-nums text-zinc-700" data-testid="refund-parts">
+                    {r.parts.card > 0 && (
+                      <span className="whitespace-nowrap">
+                        {t("{amount} to {channel}'s card", { amount: money(r.parts.card), channel: r.channel || t("The OTA") })} ·
+                      </span>
+                    )}
+                    <span className="whitespace-nowrap">{t("{amount} to the guest", { amount: money(r.parts.guest) })}</span>
+                  </p>
+                )}
               </li>
             )
           })}

@@ -13,6 +13,7 @@ import { call } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { fmtMoney, useLocale } from "../lib/money"
+import { HomeMoneyNote } from "./ShownMoney"
 import { serverError } from "../lib/resource"
 import { useT } from "../lib/i18n"
 import { Button } from "./ui/button"
@@ -144,6 +145,7 @@ export default function NoShowDialog(props: {
           </Button>
         </header>
         <div className="space-y-3 px-5 py-4 text-sm">
+          <HomeMoneyNote />
           {over ? (
             <>
               {card > 0 && (

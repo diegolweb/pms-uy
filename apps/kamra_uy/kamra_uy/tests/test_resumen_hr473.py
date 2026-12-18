@@ -210,6 +210,19 @@ class TestResumenHR473(AuditTestCase):
 		self.assertEqual(filas["a_favor"], col["refund"])
 		self.assertEqual(filas["a_favor"], 1000.0)
 
+	def test_8b_a_tu_favor_no_lleva_lo_que_vuelve_a_la_tarjeta_de_la_plataforma(self):  # HR-530
+		for efectivo in (0, 40):
+			with self.subTest(efectivo=efectivo):
+				res = self.book("ota", "credit_card", 0 if efectivo else 1, nights=2, rate=500)
+				if efectivo:
+					api.record_advance(res.name, efectivo, "Cash", reference="UT HR530")
+				api.record_advance(res.name, 1000, "Bank Transfer", reference="UT HR530",
+				                   idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut530:{res.name}")
+				res = self.cancel(res, fee=0)
+				filas, _, col, out = self.cifras(res.name)
+				self.assertEqual((col["state"], col["refund"]), ("refund_due", 1000.0 + efectivo))
+				self.assertEqual((filas, out["nota"]), ({"a_favor": 40.0} if efectivo else {}, "nota_plataforma"))
+
 	def test_9_la_habitacion_la_paga_el_grupo_sin_importes(self):
 		out = api.create_group_booking(PROP, "UT Grupo 473", d(20), d(22),
 		                               [{"room_type": self.rt, "count": 2, "adults": 2}],

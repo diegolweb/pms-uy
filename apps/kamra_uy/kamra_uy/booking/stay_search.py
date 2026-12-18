@@ -31,6 +31,12 @@ El que pasa de uno u otro recibe el 429 de Frappe («demasiadas peticiones»), q
 intentos seguidos…» (error.limite) sin texto nuevo. Lo rechazado no gasta presupuesto ni deja plaza tomada; la plaza
 de un proceso muerto caduca sola (2 min las de hasta 400 unidades, 15 min las pesadas).
 
+HR-524: search_rooms (varias habitaciones) pasa por lo mismo, con su coste: cotiza cada tipo para cada número de personas
+hasta lo que caben (o hasta el grupo), solo la habitación y sin el cupón. Medido el 17-12 en el banco (4 tipos x 3
+planes, `local/hr/ola4/lote58/medidas/coste_search_rooms.py`): el tiempo sigue a las cotizaciones, igual que en
+search_stay (2 personas: 8 cotizaciones, x0,66-0,69 de search_stay; 7 y 20: 12, x0,94-1,00). Una unidad es una noche de
+12 cotizaciones (`QUOTES_PER_UNIT`, las de search_stay con 4 tipos x 3 planes), así que search_rooms gasta sus noches por
+cada 12 cotizaciones o parte (`rooms_units`): en el hotel, lo mismo que search_stay.
 Solo cuenta en peticiones HTTP (como el rate_limit de Frappe): recepción, el MCP por consola, las pruebas y la propia
 Kamra que llamen a la función por dentro no pasan por aquí. La IP es frappe.local.request_ip, que en producción es la de
 la conexión (el borde reescribe X-Forwarded-For: lo prueba deploy/prod/hardening/tests/nivel3.sh)."""
@@ -41,7 +47,7 @@ import time
 from contextlib import ExitStack, contextmanager
 
 import frappe
-from frappe.utils import date_diff
+from frappe.utils import cint, date_diff
 
 WINDOW_SECONDS = 3600
 BUDGET_PER_IP = 60_000  # unidades por IP y hora
@@ -52,6 +58,7 @@ FREE_UNITS = 14  # hasta aquí una búsqueda no cuenta en vuelo (dos semanas, ~0
 IN_FLIGHT_PER_IP = 400  # unidades calculándose a la vez desde una IP
 SEARCHES_PER_IP = 6  # y búsquedas a la vez desde una IP: las 6 cercanas que la web abre juntas
 IN_FLIGHT_SITE = 1_200  # unidades calculándose a la vez en todo el sitio
+QUOTES_PER_UNIT = 12  # HR-524: las cotizaciones de una unidad (una noche de search_stay con 4 tipos x 3 planes)
 FLIGHT_TTL = 120  # la plaza en vuelo de una búsqueda no pesada (~4 s) de un proceso muerto
 
 # Comprobar y tomar de una vez, en Redis: con dos procesos, dos búsquedas a la vez no pueden pasar las dos por el mismo
@@ -87,6 +94,20 @@ def units(check_in_date, check_out_date, voucher_code=None) -> int:
 	if nights < 1:
 		return 0
 	return nights * (2 if (voucher_code or "").strip() else 1)
+
+
+def rooms_units(property: str, check_in_date, check_out_date, guests) -> int:
+	"""HR-524: lo que cuesta search_rooms: sus noches por cada QUOTES_PER_UNIT cotizaciones o parte, una por tipo y por
+	número de personas hasta lo que caben (o hasta el grupo, de 1 a 20). 0 si las fechas no sirven, como `units`."""
+	from kamra import public_api
+
+	nights = units(check_in_date, check_out_date)
+	if not nights:
+		return 0
+	party = min(max(cint(guests), 1), public_api.MOST_GUESTS_ONLINE)
+	quotes = sum(min(public_api._sleeps(frappe.get_cached_doc("Room Type", rt)), party)
+	             for rt in frappe.get_all("Room Type", filters=public_api._room_type_filters(property), pluck="name"))
+	return nights * max(1, -(-quotes // QUOTES_PER_UNIT))
 
 
 def _refuse():
@@ -182,3 +203,18 @@ def search_stay(property: str, check_in_date: str, check_out_date: str, **kwargs
 	with guard(ip, cost):
 		return frappe.call(public_api.search_stay, property=property, check_in_date=check_in_date,
 		                   check_out_date=check_out_date, **kwargs)
+
+
+@frappe.whitelist(allow_guest=True)
+def search_rooms(property: str, check_in_date: str, check_out_date: str, guests: int = 2, **kwargs):
+	"""HR-524: kamra.public_api.search_rooms tal cual, con el presupuesto, la ráfaga y las noches en vuelo de search_stay,
+	por lo que cuesta (`rooms_units`), en las peticiones HTTP."""
+	from kamra import public_api
+
+	# lo que pasa del tope técnico se rechaza con su mensaje, sin gastar presupuesto ni ocupar plaza (HR-513g)
+	public_api._within_online_stay(frappe.get_cached_doc("Property", property), date_diff(check_out_date, check_in_date))
+	ip = getattr(frappe.local, "request_ip", None) if getattr(frappe.local, "request", None) else None
+	cost = rooms_units(property, check_in_date, check_out_date, guests) if ip else 0
+	with guard(ip, cost):
+		return frappe.call(public_api.search_rooms, property=property, check_in_date=check_in_date,
+		                   check_out_date=check_out_date, guests=guests, **kwargs)

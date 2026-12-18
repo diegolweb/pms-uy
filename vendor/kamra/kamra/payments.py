@@ -291,10 +291,15 @@ def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False,
 				_paid_per_gateway(row.name)
 				raise
 		# it no longer charges there, whatever comes of this request here
-		user = frappe.session.user
-		if_lost(lambda: _annulled(frappe.get_doc(RECORD, name), state, keep_hold, outdated, user))
+		if_lost("kamra.payments.keep_annulled", name=name, state=state, keep_hold=keep_hold, outdated=outdated,
+		        by=frappe.session.user)
 	_annulled(row, state, keep_hold, outdated, frappe.session.user)
 	return row.as_dict()
+
+
+def keep_annulled(name: str, state: str, keep_hold: bool, outdated: bool, by: str) -> None:
+	"""A link the gateway no longer charges is not Open here either, though what annulled it was lost (if_lost)."""
+	_annulled(frappe.get_doc(RECORD, name), state, keep_hold, outdated, by)
 
 
 def _annulled(row, state: str, keep_hold: bool, outdated: bool, user: str) -> None:

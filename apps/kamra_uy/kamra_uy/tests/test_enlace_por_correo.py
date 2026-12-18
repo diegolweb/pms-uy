@@ -146,9 +146,9 @@ class TestEnlacePorCorreo(CobrosCase):
 		self.assertNotIn(mail["subject"], texto)  # el asunto, solo como asunto
 		lineas = texto.splitlines()
 		for linea in (f"{t['referencia']}: {res.name}", f"{t['llegada']}: {formato.fecha_corta(res.check_in_date, 'es')}",
-		              f"{t['salida']}: {formato.fecha_corta(res.check_out_date, 'es')}", f"{e['a_pagar']}: US$ 1.260",
-		              f"{e['boton']}: {url}"):  # un dato por línea y la página de pago con su URL entera
-			self.assertIn(linea, lineas)
+		              f"{t['salida']}: {formato.fecha_corta(res.check_out_date, 'es')}", f"{e['a_pagar']}: US$ 1.260"):
+			self.assertIn(linea, lineas)  # un dato por línea
+		self.assertIn(f"\n\n{e['boton']}:\n\n{url}\n\n", texto)  # HR-528: la página de pago, entera y sola en su línea
 		# en texto no hay botón: ni «Si el botón no funciona…» ni la URL repetida
 		self.assertNotIn(e["enlace"], texto)
 		self.assertEqual(texto.count(url), 1)

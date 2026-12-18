@@ -300,6 +300,38 @@ class TestCoreEvent(CobrosCase):
 		(bell,) = self.bells(folio)
 		self.assertIn(texts.ACTION_REFUND_REJECTED, bell)
 
+	# --- un enlace de pago extra cobrado dos veces (HR-525) -------------------
+
+	def extra(self, **over) -> dict:
+		body = event("payment.extra_not_refunded", None, amount="100.00", refund_id=str(uuid.uuid4()),
+		             provider_payment_id="1325987001", paid_at="2031-03-12T12:00:00Z",
+		             charged={"amount": "4071.04", "currency": "UYU", "exchange_rate": "40.7104"}, **over)
+		del body["folio"]
+		return body
+
+	def test_an_extra_link_charged_twice_mails_finance_once_and_leaves_nothing_else(self):
+		self.outbox()
+		untouched = ("Folio", "Folio Payment", "Payment Link Record", "UY Cash Movement", "Kamra Notification")
+		before = {doctype: frappe.db.count(doctype) for doctype in untouched}
+		body = self.extra()
+		self.assertEqual(self.receive(body)["status"], "Needs attention")
+		self.assertEqual(self.receive(body), {"duplicate": True})
+		(mail,) = frappe.get_all("Email Queue", {"reference_doctype": "UY Core Event", "reference_name": body["event_id"]},
+		                         pluck="name")
+		raw = quopri.decodestring(frappe.db.get_value("Email Queue", mail, "message").encode()).decode("utf-8", "replace")
+		for text in ("Un enlace de pago extra se pagó dos veces", "$ 4.071,04 (US$ 100)", "1325987001",
+		             "devuelva ese pago desde Mercado Pago"):
+			self.assertIn(text, raw)
+		self.assertEqual({doctype: frappe.db.count(doctype) for doctype in untouched}, before)
+
+	def test_an_extra_link_charged_twice_rings_the_bell_when_no_mail_can_go_out(self):
+		self.outbox()
+		body = self.extra()
+		with patch.object(frappe, "sendmail", side_effect=frappe.OutgoingEmailError):
+			self.assertEqual(self.receive(body)["status"], "Needs attention")
+		(bell,) = frappe.get_all("Kamra Notification", {"property": PROP, "module": "finance"}, pluck="subject")
+		self.assertIn("se cobró dos veces", bell)
+
 	def test_a_late_payment_on_a_closed_folio_is_flagged_and_not_posted(self):
 		self.outbox()
 		res, folio = self.expired()

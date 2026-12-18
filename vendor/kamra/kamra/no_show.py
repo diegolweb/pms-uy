@@ -252,18 +252,45 @@ def is_guaranteed(res) -> bool:
 	"""Is the room secured? Kamra has no card-on-file guarantee, so a stay
 	counts as guaranteed when money or a third party stands behind it: an
 	advance paid, a payment or deposit on any of its folios, an OTA /
-	channel booking, or a company (corporate) booking."""
+	channel booking, or a company (corporate) booking. A room of a group is
+	also guaranteed when its group's money stands behind it (`_group_guarantees`)."""
 	if float(res.get("advance_paid") or 0) > 0:
 		return True
 	if is_ota_booking(res):
 		return True
 	if res.get("company") or (res.get("booking_type") or "") == "Corporate":
 		return True
+	return _paid_on_folios_of(res.name) or _group_guarantees(res)
+
+
+def _paid_on_folios_of(reservation: str | None, folio: str | None = None) -> bool:
+	"""Any money taken on a folio of this stay (or on this folio)."""
+	if not (reservation or folio):
+		return False
 	return bool(frappe.db.sql(
 		"""SELECT 1 FROM `tabFolio Payment` fp
 		   JOIN `tabFolio` f ON fp.parent = f.name
-		   WHERE f.reservation = %s AND fp.amount > 0 LIMIT 1""",
-		res.name))
+		   WHERE (f.reservation = %(res)s OR f.name = %(folio)s) AND fp.amount > 0 LIMIT 1""",
+		{"res": reservation or None, "folio": folio or None}))  # NULL matches nothing
+
+
+def _group_guarantees(res) -> bool:
+	"""The group answers for a room: its company does, or the group pays the room
+	(the main room, or one its bill pays: kamra.group_money) and there is money in
+	the group - an advance of the main room, or a payment on the main room's folios
+	or on the group's bill. A room that pays its own, or a group with no money, no."""
+	group = res.get("group_booking")
+	if not group:
+		return False
+	if frappe.db.get_value("Group Booking", group, "company"):
+		return True
+	from kamra.group_money import Position
+	pos = Position(group)
+	if res.name != pos.main_name and res.name not in pos.covered:
+		return False
+	if pos.main_name and float(frappe.db.get_value("Reservation", pos.main_name, "advance_paid") or 0) > 0:
+		return True
+	return _paid_on_folios_of(pos.main_name, pos.bill and pos.bill.name)
 
 
 # --- release of non-guaranteed arrivals ----------------------------------------

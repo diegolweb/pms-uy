@@ -197,7 +197,7 @@ class TestDepositPaymentLink(DepositPolicyCase):
 		expected = round(float(res.amount_after_tax) / 3, 2)
 		self.assertEqual(link["amount"], expected)
 		self.assertEqual(link["deposit"]["link_amount"], expected)
-		self.assertIn(f"{expected:,.2f}", link["message"])
+		self.assertIn(f" {expected:,.2f}".removesuffix(".00") + " ", link["message"])
 
 	def test_the_link_of_an_unpaid_web_booking_asks_for_its_stored_advance(self):
 		res = self.web_booking()

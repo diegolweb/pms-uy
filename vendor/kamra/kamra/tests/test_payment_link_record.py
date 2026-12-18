@@ -150,3 +150,31 @@ class TestNewLinkReplacesTheOpenOne(WebDepositCase):
 		self.assertEqual(self.state(self.first), "Replaced")
 		self.assertIsNone(self.state("plr_new"))
 		self.assertFalse(frappe.db.get_value("Folio", self.folio_name, "payment_link_id"))
+
+	def test_an_old_link_annulled_there_reads_annulled_here_though_its_record_waited_too_long_twice(self):
+		"""The new link waited too long to be saved, and so did the old one's annulment after it: the gateway no longer
+		charges the old one, and Kamra says so, now or as soon as a worker can write it."""
+		real = payments._annulled
+		for later, ends_in in ((1, "Replaced"), (3, "Open")):
+			waited = []
+
+			def waits(*args, **kwargs):
+				waited.append(1)
+				if 1 < len(waited) <= 1 + later:  # the first one goes with the request; then each time it waits
+					raise frappe.QueryTimeoutError("1205")
+				return real(*args, **kwargs)
+
+			frappe.db.savepoint("ut_twice")
+			with patch.object(payments, "_annulled", waits), patch.object(frappe, "enqueue") as worker, \
+					self.assertRaisesRegex(frappe.ValidationError, NOTHING_SAVED):
+				self.asked("folio_payment_link", "kamra.payments._record_open", frappe.QueryTimeoutError,
+				           folio=self.folio_name, amount=25)
+			self.assertEqual(self.state(self.first), ends_in)
+			if ends_in == "Open":
+				self.assertEqual(worker.call_args.args, ("kamra.payments.keep_annulled",))
+				frappe.get_attr(worker.call_args.args[0])(**worker.call_args.kwargs)
+				self.assertEqual(self.state(self.first), "Replaced")
+			else:
+				worker.assert_not_called()
+			self.assertIsNone(self.state("plr_new"))
+			frappe.db.rollback(save_point="ut_twice")

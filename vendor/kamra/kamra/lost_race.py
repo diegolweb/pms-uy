@@ -61,10 +61,11 @@ def once(key: tuple, ask, only: str = ONLY_SENT):
 	return goes.answers[nth]
 
 
-def if_lost(fn) -> None:
-	"""`fn` writes what stays true outside though this go is lost: it runs only when no other go comes."""
+def if_lost(method: str, **kwargs) -> None:
+	"""`method` (its dotted name) writes what stays true outside though this go is lost: it runs only when no other go
+	comes, and may run more than once."""
 	if frappe.flags.kamra_goes is not None:
-		frappe.flags.kamra_goes.if_lost.append(fn)
+		frappe.flags.kamra_goes.if_lost.append((method, kwargs))
 
 
 @contextmanager
@@ -89,15 +90,23 @@ def went_out(goes) -> bool:
 
 def _keep_what_stays(goes) -> None:
 	"""The last go is lost and rolled back: what if_lost was told. Whoever asked has waited enough, so it waits little; if
-	it cannot either, it stays as it was."""
+	whatever was in the way is still there, a worker writes it (frappe's own makes a job that waited too long again)."""
 	if not goes.if_lost:
 		return
+	stays = list(goes.if_lost)
 	wait = frappe.db.sql("select @@innodb_lock_wait_timeout")[0][0]
 	frappe.db.sql("set session innodb_lock_wait_timeout = 3")
 	try:
-		for fn in list(goes.if_lost):
-			fn()
-		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the request was lost and ends in an error; this is already so outside
+		for _go in range(2):
+			try:
+				for method, kwargs in stays:
+					frappe.get_attr(method)(**kwargs)
+				frappe.db.commit()  # nosemgrep: frappe-manual-commit -- the request was lost and ends in an error; this is already so outside
+				return
+			except LOST:
+				frappe.db.rollback()
+		for method, kwargs in stays:
+			frappe.enqueue(method, **kwargs)
 	except Exception:
 		frappe.db.rollback()
 	finally:

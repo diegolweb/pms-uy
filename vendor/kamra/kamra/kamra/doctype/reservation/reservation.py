@@ -132,7 +132,7 @@ def villa_lockout_bookings(property: str, room_type: str | None, check_in,
 		SELECT r.name, r.check_in_date, r.check_out_date FROM `tabReservation` r
 		LEFT JOIN `tabRoom Type` rt ON r.room_type = rt.name
 		WHERE r.property = %(property)s
-		  AND r.name != %(name)s
+		  AND r.name NOT IN %(names)s
 		  AND r.status IN {_LIVE_SQL}
 		  AND {side}
 		  AND r.check_in_date < GREATEST(%(check_out)s, DATE_ADD(%(check_in)s, INTERVAL 1 DAY))
@@ -143,7 +143,9 @@ def villa_lockout_bookings(property: str, room_type: str | None, check_in,
 		""",
 		{
 			"property": property,
-			"name": exclude or "new",
+			# one reservation's name, or several (the rooms of one booking made together)
+			"names": tuple(exclude) if isinstance(exclude, (list, tuple, set)) and exclude
+			else (exclude or "new",),
 			"check_in": check_in,
 			"check_out": check_out,
 		},
@@ -285,7 +287,9 @@ class Reservation(Document):
 			"precheckin_token", frappe.generate_hash(length=24),
 			update_modified=False,
 		)
-		if self.voucher:
+		# the rooms of one web booking use its voucher once: public_api.book_rooms
+		# takes that use itself, once they are all saved
+		if self.voucher and not frappe.flags.kamra_voucher_used_once:
 			from kamra.pricing import consume_voucher_use
 			consume_voucher_use(self.voucher)
 		# WhatsApp booking confirmation - enqueued so a booking never
@@ -821,6 +825,10 @@ class Reservation(Document):
 		# made before pets existed stays the same and nothing re-prices
 		if cint(self.get("pets")) > 0:
 			inputs["pets"] = cint(self.get("pets"))
+		# a fixed-amount voucher one booking of several rooms used once: this
+		# room's share of it. Only when set, so every other rate-lock key stays
+		if self.voucher and flt(self.get("voucher_share")) > 0:
+			inputs["voucher_amount"] = flt(self.get("voucher_share"))
 		# same rule: only when set, so existing rate-lock keys stay put
 		if flt(self.get("agreed_rate")) > 0:
 			inputs["agreed_rate"] = flt(self.get("agreed_rate"))

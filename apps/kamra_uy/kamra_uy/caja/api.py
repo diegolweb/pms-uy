@@ -40,7 +40,7 @@ import frappe
 from frappe.utils import add_days, cint, cstr, flt, get_fullname, getdate, nowdate
 
 from kamra.authz import ADMIN, assert_property_access, require_roles, restricted_properties
-from kamra.lost_race import ATTEMPTS, LOST, retry_lost_race, stay_property, wait_turn
+from kamra.lost_race import ATTEMPTS, LOST, retry_lost_race, stay_property
 from kamra.reads import reads_only
 from kamra_uy.caja import rules
 from kamra_uy.caja.rules import DOCTYPE
@@ -409,8 +409,38 @@ def _whose(data, *args, **kwargs) -> str | None:
 	return stay_property(values["reservation"]) if values.get("reservation") else None
 
 
+def _leaves_a_trace(fn):
+	"""Un movimiento que no se guardó porque la base estaba ocupada (tres choques, o una espera agotada) deja una línea en el
+	registro de errores: si recepción cierra la hoja pese al aviso, es lo único que queda (HR-521b). Se escribe cuando ya se
+	deshizo todo y se confirma sola. Sin `frappe.log_error`, que añade el formulario entero, con el huésped y la descripción."""
+	@wraps(fn)
+	def wrapper(data, *args, **kwargs):
+		try:
+			return fn(data, *args, **kwargs)
+		except frappe.ValidationError as refused:
+			if isinstance(refused.__context__, LOST):  # lo que dice `retry_lost_race` al rendirse
+				try:
+					_log_not_saved(json.loads(data) if isinstance(data, str) else dict(data or {}))
+				except Exception:  # el aviso a recepción sale igual
+					frappe.db.rollback()
+			raise
+	return wrapper
+
+
+def _log_not_saved(values: dict) -> None:
+	name = cstr(values.get("name")).strip()
+	saved = name and frappe.db.get_value(DOCTYPE, name, ["reservation", "amount", "currency"], as_dict=True) or {}
+	reservation, amount, currency = (cstr(values.get(f) or saved.get(f)).strip() for f in ("reservation", "amount", "currency"))
+	frappe.get_doc({
+		"doctype": "Error Log", "method": "kamra_uy: movimiento de Caja Mayor sin guardar",
+		"error": f"Reserva {reservation or '-'} · {currency} {amount} · {name or 'nuevo'} · lo guardaba {frappe.session.user}",
+	}).insert(ignore_permissions=True)
+	frappe.db.commit()
+
+
 @frappe.whitelist(methods=["POST"])
 @caja_roles(*RES)
+@_leaves_a_trace
 @retry_lost_race(turn=_whose)
 def save_movement(data, confirm_mismatch=False):
 	"""Crea (sin `name`) o cambia un movimiento. D-SC-8/9: un manual, solo ADMIN; recepción cambia el de su reserva
@@ -461,6 +491,11 @@ def save_movement(data, confirm_mismatch=False):
 	doc.update(clean)
 	if reservation is None or "reservation" in clean:
 		doc.reservation = reservation or None
+	if reservation and doc.includes_paid and "paid_before" in values and (
+			doc.is_new() or before["currency"] != doc.currency or flt(before["amount"], 2) != flt(doc.amount, 2)):
+		from kamra_uy.caja import saldo
+
+		saldo.platform_came_meanwhile(doc)
 	if not doc.is_new() and rules.live_invoice(doc) and not confirm:
 		changed = any(cstr(before[f]) != cstr(doc.get(f)) if f != "amount" else
 		              flt(before[f], 2) != flt(doc.get(f), 2) for f in FISCAL)
@@ -485,11 +520,11 @@ def save_movement(data, confirm_mismatch=False):
 				"amount", "currency", "payment_method", "includes_paid", "paid_before"))) and frappe.db.get_value(
 				"Reservation", doc.reservation, "group_booking"):
 			doc.db_set("recheck_group", 1, update_modified=False)
-	# guardado y confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
-	frappe.db.commit()
 	movement = frappe.get_doc(DOCTYPE, saved)
 	if movement.reservation:
-		_settle_saved(movement.reservation, movement.recheck_group)
+		_settle_saved(movement)  # en la misma transacción: si choca, se repite entero o no se guarda nada (HR-521)
+	# confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
+	frappe.db.commit()
 	return _read_saved(movement)
 
 
@@ -510,40 +545,17 @@ def _read_saved(movement) -> dict:
 	        "settled": _settled(movement.name, movement.reservation, movement.currency)}
 
 
-def _settle_saved(reservation: str, corrected: bool = False) -> None:
-	"""Lo que salda un movimiento recién guardado cuya reserva ya no pasa por el check-out. Si choca con otra petición
-	(1020 o 1213), se deshace y se repite, tres veces como mucho: el movimiento ya está confirmado, así que guardar nunca
-	acaba en error por esto (HR-508b); si sigue chocando, queda en el registro y lo recoge la salida siguiente del grupo, también
-	lo que un movimiento `corrected` pagó de más (su marca, `recheck_group`, sigue puesta)."""
+def _settle_saved(movement) -> None:
+	"""Lo que salda un movimiento recién guardado cuya reserva ya no pasa por el check-out."""
 	from kamra_uy.caja import saldo
 
-	messages = len(frappe.local.message_log or [])
-	for attempt in range(1, ATTEMPTS + 1):
-		try:
-			if attempt > 1:
-				wait_turn(stay_property(reservation))  # detrás de quien esté saliendo o reservando, no en medio
-			# HR-490: una Cancelada o No Show no pasa por el check-out; el movimiento salda aquí su penalidad pendiente
-			res = frappe.db.get_value("Reservation", reservation, ["name", "status", "group_booking"], as_dict=True)
-			if corrected and res.group_booking:
-				saldo.give_back(res)
-			if res.status in saldo.ENDED:
-				saldo.settle(res.name)
-			if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):
-				saldo.pay_late(res)  # HR-508: su salida ya pasó; lo que pagó por el grupo se apunta aquí
-			frappe.db.commit()
-			return
-		except LOST as e:  # HR-518b: el que agotó la espera (1205) tampoco da un 500, con el movimiento ya guardado
-			frappe.db.rollback()
-			del frappe.local.message_log[messages:]
-			if attempt < ATTEMPTS and not isinstance(e, frappe.QueryTimeoutError):
-				time.sleep(random.uniform(0.02, 0.08) * attempt)
-				continue
-			from kamra.privacy import guest_traceback
-
-			frappe.log_error(title="kamra_uy: movimiento de caja guardado sin saldar por un choque",
-			                 message=guest_traceback(frappe.get_doc("Reservation", reservation)))
-			frappe.db.commit()
-			return
+	res = frappe.db.get_value("Reservation", movement.reservation, ["name", "status", "group_booking"], as_dict=True)
+	if movement.recheck_group and res.group_booking:
+		saldo.give_back(res)
+	if res.status in saldo.ENDED:  # HR-490: una Cancelada o No Show no pasa por el check-out: aquí salda su penalidad pendiente
+		saldo.settle(res.name)
+	if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):
+		saldo.pay_late(res)  # HR-508: su salida ya pasó; lo que pagó por el grupo se apunta aquí
 
 
 @frappe.whitelist(methods=["POST"])

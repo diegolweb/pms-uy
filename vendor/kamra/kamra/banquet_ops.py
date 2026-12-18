@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, now_datetime, nowdate
+from frappe.utils import add_days, get_datetime, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm, require_roles
+from kamra.guest_text import blocks, guest_date, guest_money
 from kamra.panel_language import kept_lang, kept_language
 
 BANQUET_ROLES = ("Front Desk", "Revenue Manager", "Kamra Agent")
@@ -321,14 +322,15 @@ def send_quotation(function: str, channels: str | list | None = None):
 		if phone:
 			try:
 				from kamra.agents_channels import send_outbound
+				lang = kept_lang() or frappe.local.lang
 				text = _(
 					"Quotation {num} for {event} on {date}: total {total}. "
 					"Please reply to confirm or request changes."
 				, lang=kept_lang()).format(
 					num=doc.quote_number or doc.name,
 					event=doc.event_name or doc.event_type or "your event",
-					date=doc.event_date,
-					total=frappe.format_value(float(doc.grand_total or 0), "Currency"),
+					date=guest_date(doc.event_date, lang),
+					total=_asked(doc.property, doc.grand_total, lang),
 				)
 				send_outbound(doc.property, "WhatsApp", phone, text)
 				sent.append("whatsapp")
@@ -489,6 +491,12 @@ def quote_no_response_alert(doc) -> dict | None:
 	}
 
 
+def _day_and_time(value, lang: str | None) -> str:
+	"""01-01-2027 18:00, without the seconds."""
+	when = get_datetime(value)
+	return f"{guest_date(when, lang)} {when:%H:%M}"
+
+
 @kept_language()
 def maybe_email_guest_quote_chase(doc, alert: dict) -> None:
 	"""Best-effort guest email when quote_no_response fires."""
@@ -507,7 +515,7 @@ def maybe_email_guest_quote_chase(doc, alert: dict) -> None:
 				"on WhatsApp so we can hold the hall for you.</p>"
 				"<p>Thank you.</p>"
 			).format(name=frappe.utils.escape_html(doc.customer_name or "Guest"),
-			         date=doc.event_date),
+			         date=guest_date(doc.event_date, frappe.local.lang)),
 			reference_doctype="Venue Booking",
 			reference_name=doc.name,
 			now=True,
@@ -596,7 +604,7 @@ def schedule_tasting(function: str, tasting_on: str, pax: int | None = None,
 				"<p>The calendar invite is attached. Reply to this email if "
 				"you need another time.</p>"
 			, lang=kept_lang()).format(name=frappe.utils.escape_html(doc.customer_name or "Guest"),
-			         when=doc.tasting_on, pax=doc.tasting_pax,
+			         when=_day_and_time(doc.tasting_on, kept_lang() or frappe.local.lang), pax=doc.tasting_pax,
 			         menu=("<p>" + _("We will serve:", lang=kept_lang()) + "</p><ul>"
 			               + "".join(f"<li>{frappe.utils.escape_html(m)}</li>" for m in menu)
 			               + "</ul>") if menu else ""),
@@ -699,27 +707,34 @@ def create_term_link(doc, row) -> dict:
 	        "test_mode": bool(settings.test_mode)}
 
 
+def _asked(property: str, amount, lang: str | None) -> str:
+	"""An amount of a function in the hotel's currency, as the guest reads it."""
+	from kamra.ledger import home_currency
+	return guest_money(amount, home_currency(property), lang)
+
+
 @kept_language()
 def _email_term(doc, row, url: str | None, reminder: bool) -> bool:
 	email = (doc.customer_email or "").strip()
 	if not email:
 		return False
-	amount = frappe.format_value(float(row.amount or 0), "Currency")
+	lang = frappe.local.lang
+	amount = _asked(doc.property, row.amount, lang)
 	pay = (f'<p><a href="{frappe.utils.escape_html(url)}">' + _("Pay {0} online").format(amount)
 	       + "</a></p>") if url else ""
 	frappe.sendmail(
 		recipients=[email],
 		subject=(_("Reminder: {0} due for your event on {1}") if reminder
-		         else _("{0} for your event on {1}")).format(row.milestone, doc.event_date),
+		         else _("{0} for your event on {1}")).format(row.milestone, guest_date(doc.event_date, lang)),
 		message=_(
 			"<p>Dear {name},</p><p>{milestone}: <strong>{amount}</strong> is due "
 			"{due} for {event} on {date}.</p>{pay}<p>If you have already paid, "
 			"thank you - please ignore this note.</p>"
 		).format(name=frappe.utils.escape_html(doc.customer_name or "Guest"),
 		         milestone=frappe.utils.escape_html(row.milestone), amount=amount,
-		         due=row.due_date or "", event=frappe.utils.escape_html(
+		         due=guest_date(row.due_date, lang), event=frappe.utils.escape_html(
 			         doc.event_name or doc.event_type or ""),
-		         date=doc.event_date, pay=pay),
+		         date=guest_date(doc.event_date, lang), pay=pay),
 		reference_doctype="Venue Booking", reference_name=doc.name, now=True)
 	return True
 
@@ -747,10 +762,11 @@ def send_payment_link(function: str, term: str, channels: str | list | None = No
 	if "whatsapp" in channels and (doc.customer_phone or "").strip():
 		try:
 			from kamra.agents_channels import send_outbound
-			send_outbound(doc.property, "WhatsApp", doc.customer_phone.strip(), _(
-				"{0} for your event on {1}: {2}. Pay here: {3}", lang=kept_lang()).format(
-				row.milestone, doc.event_date,
-				frappe.format_value(float(row.amount or 0), "Currency"), link["url"]))
+			lang = kept_lang() or frappe.local.lang
+			send_outbound(doc.property, "WhatsApp", doc.customer_phone.strip(), blocks(
+				_("{0} for your event on {1}: {2}. Pay here:", lang=lang).format(
+					row.milestone, guest_date(doc.event_date, lang), _asked(doc.property, row.amount, lang)),
+				link["url"]))
 			sent.append("whatsapp")
 		except Exception:
 			from kamra.privacy import guest_traceback

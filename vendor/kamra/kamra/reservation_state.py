@@ -193,7 +193,11 @@ def expire_holds() -> dict:
 	review does not lengthen the hold. A booking that is released has its open
 	links annulled, and the gateway cancels what was still pending on them. One
 	with no hold_expires_on is never released: nobody has sent its guest a link
-	to pay yet (kamra.link_watch tells the desk)."""
+	to pay yet (kamra.link_watch tells the desk).
+
+	The rooms of a web booking of several rooms (public_api.book_rooms) go with
+	their main room, whose payment is for all of them: while it waits, so do
+	they, and they are released with it."""
 	import frappe
 	from frappe.utils import add_to_date, get_datetime, now_datetime
 
@@ -221,12 +225,20 @@ def expire_holds() -> dict:
 		savepoint = "kamra_expire_hold"
 		try:
 			frappe.db.savepoint(savepoint)
+			# released with its main room earlier in this run, or one that its main room decides for
+			if frappe.db.get_value("Reservation", name, "status") not in WAITING or waits_on_main(name):
+				continue
 			if _hold_waits(row, now) or get_datetime(row.hold_expires_on) >= now:
 				continue
 			doc = _release(frappe.get_doc("Reservation", name), now)
+			rooms = [row] + [frappe._dict(name=n, property=row.property, hold_expires_on=row.hold_expires_on)
+			                 for n in waiting_with(name)]
+			for other in rooms[1:]:
+				_release(frappe.get_doc("Reservation", other.name), now)
 			# last: the gateway cannot be rolled back
-			if _annul_links_of_lapsed(row, now):
-				expired += 1
+			if all(_annul_links_of_lapsed(r, now) for r in rooms):
+				expired += len(rooms)
+				_close_emptied_group(name)
 				if doc.get("payment_review_since"):
 					_tell_released_in_review(doc)
 			else:
@@ -289,10 +301,60 @@ def replace_hold(name: str) -> None:
 	doc = frappe.get_doc("Reservation", name, for_update=True)
 	if doc.status not in ("Held", "Pending Payment") or flt(doc.advance_paid):
 		return
-	_release(doc, now_datetime())
 	from kamra.panel_language import kept_lang
-	doc.add_comment("Comment", frappe._(
-		"Released: the guest went back and made another booking instead of paying this one.", lang=kept_lang()))
+	# the main room of a web booking of several rooms takes its other rooms with it
+	for room in [doc] + [frappe.get_doc("Reservation", n, for_update=True) for n in waiting_with(name)]:
+		if flt(room.advance_paid):
+			continue
+		_release(room, now_datetime())
+		room.add_comment("Comment", frappe._(
+			"Released: the guest went back and made another booking instead of paying this one.", lang=kept_lang()))
+	_close_emptied_group(name)
+
+
+WAITING = ("Held", "Pending Payment")
+
+
+def waiting_with(main: str) -> list[str]:
+	"""The other rooms, still waiting for its payment, of the web booking of
+	several rooms whose main room is `main` (public_api.book_rooms), by name;
+	[] for any other booking."""
+	import frappe
+
+	group = frappe.db.get_value("Group Booking", {"master_reservation": main}, "name")
+	if not group or frappe.db.get_value("Reservation", main, "source") != "Website":
+		return []
+	return frappe.get_all("Reservation", filters={
+		"group_booking": group, "name": ("!=", main), "source": "Website",
+		"status": ("in", list(WAITING))}, pluck="name", order_by="name asc")
+
+
+def _close_emptied_group(main: str) -> None:
+	"""The Group Booking of a web booking of several rooms whose rooms were all
+	released, cancelled with them."""
+	import frappe
+
+	group = frappe.db.get_value("Group Booking", {"master_reservation": main}, "name")
+	if (group and frappe.db.get_value("Reservation", main, "source") == "Website"
+			and not frappe.db.exists("Reservation", {"group_booking": group, "status": ("!=", "Cancelled")})):
+		frappe.db.set_value("Group Booking", group, "status", "Cancelled")
+
+
+def waits_on_main(name: str) -> str | None:
+	"""The main room a room of a web booking of several rooms waits on: while
+	the main room waits for the payment that is for all of them, its other rooms
+	are neither released nor kept on their own. None for any other booking, and
+	once the main room stopped waiting (paid, cancelled at the desk)."""
+	import frappe
+
+	row = frappe.db.get_value("Reservation", name, ["group_booking", "source"], as_dict=True)
+	if not row or not row.group_booking or row.source != "Website":
+		return None
+	main = frappe.db.get_value("Group Booking", row.group_booking, "master_reservation")
+	if not main or main == name:
+		return None
+	state = frappe.db.get_value("Reservation", main, ["status", "source"], as_dict=True)
+	return main if state and state.source == "Website" and state.status in WAITING else None
 
 
 def _hold_waits(row, now) -> bool:

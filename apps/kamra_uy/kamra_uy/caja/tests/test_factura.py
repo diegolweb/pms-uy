@@ -195,6 +195,28 @@ class TestFactura(FiscalCase):
 				body = self.sent()[-1][0]
 				self.assertEqual([(ln["rate"], ln["unit_amount"]) for ln in body["lines"]], [(rate, charged)])
 
+	def test_in_a_group_each_room_proposes_what_its_own_guest_was_charged(self):
+		"""HR-533 (L56-B2, dev): en un grupo, cada habitación propone lo de su huésped. El extranjero que declaró no residente
+		y se aloja sin la foto de su documento pagó el IVA del residente (D-HR-74: sin la copia no hay exportación): «Sí»;
+		con la foto, «No»; antes del check-in y sin documento, lo declarado; sin nada, «Sí»."""
+		home, abroad = uy_tax.RESIDENT, uy_tax.NON_RESIDENT
+		cases = (("Checked In", home, "Uruguay", False, "Sí"), ("Checked In", abroad, "Brazil", True, "No"),
+		         ("Checked In", abroad, "Brazil", False, "Sí"), ("Confirmed", abroad, None, False, "No"),
+		         ("Confirmed", home, None, False, "Sí"), ("Confirmed", None, None, False, "Sí"))
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT Propuesta",
+		                        "status": "Confirmed", "check_in_date": d(0), "check_out_date": d(2)}
+		                       ).insert(ignore_permissions=True).name
+		got, rates = [], []
+		for i, (status, declared, country, photo, _) in enumerate(cases):
+			self.room = make_room(PROP, self.rt, f"UYF-47{i}")
+			res = self.stay_of(status, declared, country, photo)
+			frappe.db.set_value("Reservation", res, "group_booking", group)
+			got.append(self.proposed(res))
+			if status == "Checked In":  # en temporada: lo propuesto es con lo que se le cobró
+				rates.append({float(r.gst_rate) for r in frappe.get_doc("Reservation", res).night_rates})
+		self.assertEqual(got, [c[-1] for c in cases])
+		self.assertEqual(rates, [{10.0}, {0.0}, {10.0}])
+
 	def test_off_season_a_photo_discarded_after_the_departure_still_counts(self):
 		# fuera de temporada las noches de los dos van sin IVA: lo dice la marca de la foto descartada
 		self.core.season = set()

@@ -13,6 +13,7 @@ import { useAuth } from "../lib/auth"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { useLocale, fmtAmount, withCur } from "../lib/money"
+import { HomeMoneyNote, useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
 import { shownDate } from "../lib/shownDates"
 import { Button } from "./ui/button"
@@ -83,6 +84,7 @@ export default function SecurityDepositPanel(props: {
 }) {
   const { t } = useT()
   const loc = useLocale()
+  const shown = useShownMoney()
   const { allowed: may } = useAuth()
   const { ensureUnlocked, status: pinStatus } = useCashierAuth()
   const d = props.deposit
@@ -186,23 +188,23 @@ export default function SecurityDepositPanel(props: {
           <div>
             <dt className="text-xs text-zinc-400">{t("Required")}</dt>
             <dd className="font-semibold tabular-nums text-zinc-900">
-              {d.required > 0 ? fmt(d.required) : "-"}
+              {d.required > 0 ? shown(d.required) : "-"}
             </dd>
           </div>
           <div>
             <dt className="text-xs text-zinc-400">{t("Held")}</dt>
-            <dd className="font-semibold tabular-nums text-violet-700">{fmt(d.held)}</dd>
+            <dd className="font-semibold tabular-nums text-violet-700">{shown(d.held)}</dd>
           </div>
           <div>
             <dt className="text-xs text-zinc-400">{t("Withheld")}</dt>
             <dd className={"font-semibold tabular-nums " + (d.withheld > 0 ? "text-rose-600" : "text-zinc-400")}>
-              {fmt(d.withheld)}
+              {shown(d.withheld)}
             </dd>
           </div>
           <div>
             <dt className="text-xs text-zinc-400">{t("Refunded")}</dt>
             <dd className={"font-semibold tabular-nums " + (d.refunded > 0 ? "text-emerald-700" : "text-zinc-400")}>
-              {fmt(d.refunded)}
+              {shown(d.refunded)}
             </dd>
           </div>
         </dl>
@@ -224,7 +226,7 @@ export default function SecurityDepositPanel(props: {
                 {h.mode ? ` · ${t(h.mode)}` : ""}
                 {h.note ? ` · ${h.note}` : ""}
               </span>
-              <span className="shrink-0 tabular-nums">{fmt(h.amount)}</span>
+              <span className="shrink-0 tabular-nums">{shown(h.amount)}</span>
             </li>
           ))}
         </ul>
@@ -263,6 +265,7 @@ export default function SecurityDepositPanel(props: {
 
       {mode && (
         <div className="mt-3 space-y-3 rounded-lg bg-zinc-50 p-3">
+          {mode !== "waive" && <HomeMoneyNote />}
           {mode !== "waive" && (
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-zinc-600">

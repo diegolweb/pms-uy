@@ -16,6 +16,7 @@ import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { fmtMoney, sellsAlcohol } from "../lib/money"
+import { HomeMoneyNote, ShownMoney } from "./ShownMoney"
 import { useT, t as translateUI, useUILanguage } from "../lib/i18n"
 import { momentParts, stayDates } from "../lib/localDates"
 import { cn } from "../lib/utils"
@@ -949,6 +950,7 @@ export default function CheckInDialog(props: {
         <div className="space-y-5">
           <StepFlowHeader steps={headerSteps} current={nav.current}
             onSelect={(key) => key !== nav.current && leave(() => nav.goTo(key))} />
+          <HomeMoneyNote />
 
           {r.vip ? (
             <p className="flex items-center gap-1.5 text-sm font-semibold text-amber-700">
@@ -1437,6 +1439,8 @@ export default function CheckInDialog(props: {
               {!flow.deposit.satisfied && (
                 <TillCard till={flow.till} onOpened={load} purpose={securityDue ? t("to take the deposit") : t("to take the payment")} />
               )}
+              {/* money changes hands here: all of it in the hotel's currency, whatever the booking window shows */}
+              <ShownMoney.Provider value={null}>
               {flow.deposit.security.status !== "None" && (
                 <SecurityDepositPanel
                   reservation={r.name}
@@ -1454,6 +1458,7 @@ export default function CheckInDialog(props: {
                   onChanged={() => load()}
                 />
               )}
+              </ShownMoney.Provider>
               {securityDue ? (
                 <p className="text-sm font-medium text-rose-700">
                   {t("Take the security deposit or waive it with a reason to continue.")}

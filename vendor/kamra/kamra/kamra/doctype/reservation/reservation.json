@@ -80,6 +80,7 @@
   "is_pay_at_hotel",
   "voucher",
   "discount_amount",
+  "voucher_share",
   "auto_price",
   "agreed_rate",
   "price_kept_for",
@@ -563,6 +564,14 @@
    "fieldtype": "Currency",
    "label": "Discount",
    "read_only": 1
+  },
+  {
+   "fieldname": "voucher_share",
+   "fieldtype": "Currency",
+   "label": "Voucher share",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The part of a fixed-amount voucher this room takes off, when one booking of several rooms used it once"
   },
   {
    "default": "1",
@@ -1084,7 +1093,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-09 06:00:00.000000",
+ "modified": "2026-12-17 20:30:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

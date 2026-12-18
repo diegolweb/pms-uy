@@ -431,7 +431,11 @@ doc_events["Reservation"] = {
 	              "kamra.channel_manager.on_reservation_change",
 	              "kamra.webhooks.on_reservation_update",
 	              "kamra.notifications.on_reservation_update",
-	              "kamra.group_money.on_reservation_update"],
+	              "kamra.group_money.on_reservation_update",
+	              # after it: the main room of a web booking of several rooms hands over (book_rooms)
+	              "kamra.public_api.on_room_ended",
+	              # after it: the last room cancelled, the group with it
+	              "kamra.api.on_room_cancelled"],
 	"on_trash": ["kamra.realtime.notify",
 	             "kamra.channel_manager.on_reservation_change"],
 }

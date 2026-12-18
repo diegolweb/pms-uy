@@ -87,6 +87,40 @@ class GroupActionsTestCase(IntegrationTestCase):
 		self.assertTrue(r2_room)
 		self.assertNotEqual(r2_room, self.rooms[0])
 
+	def test_a_check_in_lost_after_giving_the_rooms_is_made_again_whole(self):
+		"""A room without a number is given one, and then the database drops the check-in (another request saved at the
+		same moment): it starts over with no room given, and the rooms go in once."""
+		from unittest.mock import patch
+
+		from kamra import api
+
+		gb, (r1, r2, _r3) = self.group()
+		frappe.db.set_value("Reservation", r1, "room", self.rooms[0])
+		frappe.db.set_value("Reservation", r2, "room", None)
+		cmd = "kamra.api.group_check_in"
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		frappe.local.request = frappe._dict(path=f"/api/method/{cmd}")
+		frappe.local.form_dict = frappe._dict(cmd=cmd)
+		goes, real, undo = [], api.check_in, frappe.db.rollback
+
+		def lost_once(name, *args, **kwargs):
+			goes.append(name)
+			if len(goes) == 2:  # the second room of the first go
+				raise frappe.QueryDeadlockError("1213")
+			return real(name, *args, **kwargs)
+
+		frappe.db.savepoint("ut_gci")
+		with patch.object(api, "check_in", lost_once), \
+				patch.object(frappe.db, "commit", lambda: frappe.db.after_commit.run()), \
+				patch.object(frappe.db, "rollback", lambda *, save_point=None, chain=False: undo(
+					save_point=save_point or "ut_gci")):
+			out = group_check_in(gb, [r1, r2])
+		self.assertEqual(len(goes), 4)
+		self.assertEqual(sorted(x["reservation"] for x in out["checked_in"]), sorted([r1, r2]))
+		self.assertEqual([self.status(r) for r in (r1, r2)], ["Checked In", "Checked In"])
+		self.assertTrue(frappe.db.get_value("Reservation", r2, "room"))
+
 	def test_assign_rooms_gives_each_room_its_own_number(self):
 		gb, created = self.group()
 		for r in created:

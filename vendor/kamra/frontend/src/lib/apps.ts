@@ -159,6 +159,10 @@ export const APPS: AppDef[] = [
       { to: "/caja-mayor", label: "Cash Ledger", icon: Landmark, group: "Accounts",
         roles: ["Hotel Admin", "System Manager", "Administrator"],
         keywords: ["Caja Mayor", "Cash movements", "Movimientos de caja", "Cash book"] },
+      // a payment link of no booking (HR-525), the admin's only (kamra_uy.payments.loose_link)
+      { to: "/extra-payments", label: "Extra payment link", icon: Link2, group: "Accounts",
+        roles: ["Hotel Admin", "System Manager", "Administrator"],
+        keywords: ["Payment link", "Mercado Pago", "Enlace de pago"] },
       { to: "/billing", label: "Billing", icon: Receipt,
         keywords: ["Folios", "Bills", "Invoices"] },
       { to: "/end-of-day", label: "Night Audit", icon: MoonStar,

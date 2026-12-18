@@ -10,7 +10,8 @@ import { useCallback, useEffect, useState } from "react"
 import { Check, Copy, Link2 } from "lucide-react"
 import { call } from "../lib/api"
 import { serverError } from "../lib/resource"
-import { fmtAmount, moneyLocale, withCur } from "../lib/money"
+import { moneyLocale } from "../lib/money"
+import { useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "./ui/button"
 import type { DepositState } from "./DepositPanel"
@@ -29,8 +30,6 @@ export interface PaymentLinkRow {
   status: string | null
   expires_at: string | null
 }
-
-const fmt = (n: number) => withCur(fmtAmount(n || 0))
 
 /** A server date (naive, the hotel's time) or an ISO one, short and local. */
 function when(s: string | null): string {
@@ -108,6 +107,8 @@ export default function PaymentLinks(props: {
       setError(serverError(e))
     }
   }
+
+  const fmt = useShownMoney()
 
   async function annul(row: PaymentLinkRow) {
     if (!window.confirm(t("Annul this link of {amt}? Whoever opens it will see it is no longer valid.", { amt: fmt(row.amount) }))) return

@@ -40,8 +40,8 @@ describe("HR-474: booking link to the hotel's website", () => {
 
   test("the message carries the link, in the website's language", () => {
     const link = "https://hotelrooseveltpunta.com/reservar?cupon=VERANO10&src=a$&b"
-    assert.equal(mensajeReserva("es", link), `Hola, te paso el enlace para reservar en el Hotel Roosevelt: ${link}`)
-    assert.equal(mensajeReserva("pt", link), `Olá, segue o link para reservar no Hotel Roosevelt: ${link}`)
-    assert.equal(mensajeReserva("en", link), `Hello, here is the link to book at Hotel Roosevelt: ${link}`)
+    assert.equal(mensajeReserva("es", link), `Hola, te paso el enlace para reservar en el Hotel Roosevelt:\n\n${link}`)
+    assert.equal(mensajeReserva("pt", link), `Olá, segue o link para reservar no Hotel Roosevelt:\n\n${link}`)
+    assert.equal(mensajeReserva("en", link), `Hello, here is the link to book at Hotel Roosevelt:\n\n${link}`)
   })
 })

@@ -9,6 +9,7 @@ import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount, withCur } from "../lib/money"
+import { HomeMoneyNote, useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
 import VirtualCardCheck, { isCardMode, paymentKeyFor, useVirtualCard, virtualCardMode } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
@@ -60,6 +61,7 @@ export default function DepositPanel(props: {
 }) {
   const { t } = useT()
   const loc = useLocale()
+  const shown = useShownMoney()
   const { ensureUnlocked, status: pinStatus } = useCashierAuth()
   // what a role that cannot see or bill the folio (a Revenue Manager) is not shown, nor asked for (HR-479)
   const { allowed } = useAuth()
@@ -244,12 +246,12 @@ export default function DepositPanel(props: {
             {deposit.pct > 0 ? t("Expected ({pct}%)", { pct: deposit.pct }) : t("Expected")}
           </dt>
           <dd className="font-semibold tabular-nums text-zinc-900">
-            {deposit.expected > 0 ? fmt(deposit.expected) : "-"}
+            {deposit.expected > 0 ? shown(deposit.expected) : "-"}
           </dd>
         </div>
         <div>
           <dt className="text-xs text-zinc-400">{t("Received")}</dt>
-          <dd className="font-semibold tabular-nums text-emerald-700">{fmt(deposit.paid)}</dd>
+          <dd className="font-semibold tabular-nums text-emerald-700">{shown(deposit.paid)}</dd>
         </div>
         <div>
           <dt className="text-xs text-zinc-400">{t("Still due")}</dt>
@@ -259,7 +261,7 @@ export default function DepositPanel(props: {
               (deposit.due > 0 ? "text-rose-600" : "text-zinc-400")
             }
           >
-            {fmt(deposit.due)}
+            {shown(deposit.due)}
           </dd>
         </div>
       </dl>
@@ -303,6 +305,7 @@ export default function DepositPanel(props: {
 
       {mode && (
         <div className="mt-3 space-y-3 rounded-lg bg-zinc-50 p-3">
+          {!currency && <HomeMoneyNote />}
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-zinc-600">{t("Amount")}</span>
             <input

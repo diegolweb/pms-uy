@@ -2342,6 +2342,13 @@ export const emailBookingSummary = (reservation: string) =>
 
 export type PlatformCollector = "Hotel" | "Virtual card" | "OTA"
 
+/** kamra.channel_payments.refund_parts */
+export interface RefundParts {
+  /** 0: none of it is the card's */
+  card: number
+  guest: number
+}
+
 /** kamra.channel_payments.collection: the reservation drawer's money notice. */
 export interface PlatformCollection {
   collector: PlatformCollector
@@ -2353,6 +2360,8 @@ export interface PlatformCollection {
   state: "ota_paid" | "to_collect" | "collected" | "refund_due" | "settled"
   due: number
   refund: number
+  /** `refund` by whose it is, when some of it is the guest's and not the platform's virtual card's */
+  refund_parts?: RefundParts | null
   /** the commission the platform kept of the price, whoever pays the rest: its virtual card or, at the hotel, the guest (0: none) */
   card_fee?: number
   /** what the card brings, or the guest pays the hotel, without it */
@@ -2374,6 +2383,8 @@ export interface PlatformCollectionRow {
   free_cancel_until: string | null
   /** the refund in a "refund" row, what is due in the others; null in an "unknown" one: its bill could not be read */
   amount: number | null
+  /** the refund's `amount` by whose it is, when some of it is the guest's and not the platform's virtual card's */
+  parts?: RefundParts | null
   folio: string | null
   state: PlatformCollectionState
 }

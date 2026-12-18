@@ -51,12 +51,13 @@ export function avisosCupon(c: Cupon, noches?: number): AvisoCupon[] {
 }
 
 const MENSAJES: Record<Idioma, string> = {
-  es: 'Hola, te paso el enlace para reservar en el Hotel Roosevelt: {enlace}',
-  pt: 'Olá, segue o link para reservar no Hotel Roosevelt: {enlace}',
-  en: 'Hello, here is the link to book at Hotel Roosevelt: {enlace}',
+  es: 'Hola, te paso el enlace para reservar en el Hotel Roosevelt:\n\n{enlace}',
+  pt: 'Olá, segue o link para reservar no Hotel Roosevelt:\n\n{enlace}',
+  en: 'Hello, here is the link to book at Hotel Roosevelt:\n\n{enlace}',
 }
 
-/** El mensaje para copiar o mandar por WhatsApp, en el idioma elegido para el mensaje (HR-482). */
+/** El mensaje para copiar o mandar por WhatsApp, en el idioma elegido para el mensaje (HR-482):
+ *  el enlace, solo en su línea tras una en blanco, para poder copiarlo (HR-528). */
 export function mensajeReserva(idioma: Idioma, enlace: string): string {
   return MENSAJES[idioma].replace('{enlace}', () => enlace)
 }

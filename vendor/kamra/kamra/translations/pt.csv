@@ -54,6 +54,12 @@ Departures are not possible on {0}.,Não é possível encerrar a estadia no dia 
 Arrivals are not possible on {0}.,Não é possível chegar no dia {0}.
 These dates are closed to new bookings.,Essas datas não estão disponíveis para reserva.
 The price of this room changed while you were booking. Go back to the search to see the current price.,O preço deste quarto mudou enquanto você reservava. Volte à busca para ver o preço atual.
+The price of these rooms changed while you were booking. Go back to the search to see the current price.,O preço destes quartos mudou enquanto você reservava. Volte à busca para ver o preço atual.
+No {0} is left for these dates.,Não há mais {0} livre para essas datas.
+Online bookings are for {0} people at most: please contact the hotel.,As reservas online são para no máximo {0} pessoas: escreva para o hotel.
+Book one room with book.,"Para um só quarto, faça a reserva de um quarto."
+You hit the rate limit because of too many requests. Please try after sometime.,Muitas solicitações seguidas: tente novamente mais tarde.
+"Either key, IP flag, or User flag is required.",Não conseguimos identificar sua conexão: tente novamente.
 Cannot move reservation from {0} to {1}.,Não é possível passar a reserva de {0} para {1}.
 Invalid status change,Mudança de status inválida
 {0}: returned count must be between 0 and {1}.,{0}: a quantidade devolvida deve estar entre 0 e {1}.
@@ -192,7 +198,10 @@ Only a housekeeping supervisor can assign tasks.,Só um supervisor de governanç
 Only a housekeeping supervisor can pass an inspection or verify a clean.,Só um supervisor de governança pode aprovar uma inspeção ou verificar uma limpeza.
 No payment link has been sent for this booking.,Nenhum link de pagamento foi enviado para esta reserva.
 Only available while the payment gateway is in test mode.,Disponível só enquanto o gateway de pagamento está em modo de teste.
-"Hello {guest}, please pay the deposit of {cur} {amount} to secure your booking {ref} at {property} ({checkin} → {checkout}): {url}","Olá, {guest}! Para garantir sua reserva {ref} em {property} ({checkin} → {checkout}), pague {cur} {amount} aqui: {url}"
+"Hello, {0}:","Olá, {0}:"
+"To secure your booking {ref} at {property} ({checkin} → {checkout}), please pay {amount} here:","Para garantir sua reserva {ref} em {property} ({checkin} → {checkout}), pague {amount} aqui:"
+Check in online before you arrive and skip the front-desk queue:,Faça o check-in on-line antes de chegar e evite a espera na recepção:
+{0} for your event on {1}: {2}. Pay here:,{0} do seu evento de {1}: {2}. Pague aqui:
 No deposit is due - enter the amount to request.,Não há pagamento pendente: informe o valor a solicitar.
 Enter the deposit amount.,Informe o valor do pagamento.
 Cannot release access yet. Failed gates: {0},Ainda não é possível liberar o acesso. Verificações pendentes: {0}
@@ -1300,7 +1309,7 @@ Deposit amounts cannot be negative.,Os valores do depósito não podem ser negat
 Unit Name is required.,O nome da unidade é obrigatório.
 Individual sellable units need at least one physical Room.,Uma unidade individual precisa de pelo menos um quarto físico.
 Composite sellable units need at least two Rooms.,Uma unidade composta precisa de pelo menos dois quartos.
-{0} is not {1}'s account at this property.,{0} não é a conta de {1} nesta propriedade.
+{0} is not {1}'s account at this property.,{0} não é a conta de {1} neste hotel.
 {0} is listed twice.,{0} está duas vezes na lista.
 {0} has nothing open on this city ledger account.,{0} não tem nada pendente nesta conta a receber.
 Allocation amounts must be positive.,Os valores a aplicar devem ser positivos.

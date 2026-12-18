@@ -32,7 +32,7 @@ LOGIN_PATHS = frozenset({"/", "/login", "/api/method/login", "/api/v2/method/log
 PAGE_COMMANDS = frozenset({"login", "frappe.core.doctype.user.user.reset_password", "frappe.www.login.send_login_link"})
 
 # Lo que el panel pide por GET con la sesión abierta: el token CSRF, los audios y fotos de las conversaciones y la
-# plantilla de la lista de huéspedes; las dos lecturas de la factura y el contexto de «Enlaces de reserva» (HR-474),
+# plantilla de la lista de huéspedes; las dos lecturas de la factura y las dos de «Enlaces de reserva» (HR-474, HR-529),
 # que solo admiten GET. Solo leen. Una nueva se añade aquí y en test_puerta.py.
 READS = frozenset({
 	"kamra.api.csrf_token",
@@ -40,6 +40,7 @@ READS = frozenset({
 	"kamra.channel_messages.attachment",
 	"kamra.whatsapp.media_file",
 	"kamra_uy.booking.enlace.contexto",
+	"kamra_uy.booking.enlace.importe",
 	"kamra_uy.fiscal.api.folio_cfe",
 	"kamra_uy.fiscal.api.preview",
 })

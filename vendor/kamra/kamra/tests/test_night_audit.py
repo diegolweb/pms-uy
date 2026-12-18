@@ -36,6 +36,8 @@ from kamra.tests.audit_fixtures import (
 	make_room,
 	make_room_type,
 )
+from kamra.tests.test_web_rooms import PROP as WEB_PROP
+from kamra.tests.test_web_rooms import WebRoomsCase
 
 
 class NightAuditTestCase(AuditTestCase):
@@ -988,6 +990,85 @@ class NoShowPolicyTestCase(AuditTestCase):
 		                    f"{TODAY} 18:30:00", update_modified=False)
 		self.assertEqual(self.release("19:00"), [])
 		self.assertEqual(self.status(res), "Confirmed")
+
+	# a group's money guarantees the rooms the group pays (HR-535) ----------
+
+	def group_due(self, count=3):
+		"""A group booked at the desk arriving today, every room confirmed; its
+		bill hangs from the first room."""
+		from kamra import api
+		out = api.create_group_booking(PROP_A, "UT Release Group", TODAY, d(2),
+		                               [{"room_type": self.rt, "count": count, "adults": 2}],
+		                               guest_name="UT Release Group", phone="+910000053501")
+		self.assertEqual(len(out["created"]), count, out["skipped"])
+		for name in out["created"]:
+			if frappe.db.get_value("Reservation", name, "status") == "Pending Payment":
+				api.confirm_pending_reservation(name)
+		self.assertEqual(self.statuses(out["created"]), {"Confirmed"})
+		return out["group_booking"], out["created"]
+
+	def statuses(self, names):
+		return {frappe.db.get_value("Reservation", n, "status") for n in names}
+
+	def pay_bill(self, group, amount=500):
+		from kamra import api
+		bill = api.group_master_folio(group)["folio"]
+		api.add_folio_payment(bill, "Card", amount, kind="Advance")
+
+	def test_a_group_paid_on_its_bill_keeps_every_room(self):
+		self.policy(non_guaranteed_release_time="18:00")
+		group, stays = self.group_due()
+		self.pay_bill(group)
+		self.assertEqual(self.release("19:00"), [])
+		self.assertEqual(self.statuses(stays), {"Confirmed"})
+
+	def test_a_room_that_pays_its_own_without_money_is_released(self):
+		self.policy(non_guaranteed_release_time="18:00")
+		group, stays = self.group_due()
+		frappe.db.set_value("Reservation", stays[2], "pays_own_charges", 1)
+		self.pay_bill(group)
+		self.assertEqual(self.release("19:00"), [stays[2]])
+		self.assertEqual(self.statuses(stays[:2]), {"Confirmed"})
+		self.assertEqual(self.statuses(stays[2:]), {"Cancelled"})
+
+	def test_a_group_without_money_is_released(self):
+		self.policy(non_guaranteed_release_time="18:00")
+		_group, stays = self.group_due()
+		self.assertEqual(sorted(self.release("19:00")), sorted(stays))
+		self.assertEqual(self.statuses(stays), {"Cancelled"})
+
+	def test_a_group_of_a_company_keeps_its_rooms_without_money(self):
+		from kamra.tests.test_bill_settlement import _corp
+		self.policy(non_guaranteed_release_time="18:00")
+		group, stays = self.group_due()
+		frappe.db.set_value("Group Booking", group, "company", _corp("UT Release Co", credit=0))
+		self.assertEqual(self.release("19:00"), [])
+		self.assertEqual(self.statuses(stays), {"Confirmed"})
+
+
+class ReleaseOfAPaidWebGroupTestCase(WebRoomsCase):
+	"""A web booking of several rooms paid with its one link (HR-524): the money
+	is on the main room only, and it guarantees every room (HR-535)."""
+
+	def setUp(self):
+		super().setUp()
+		self.ci, self.co = TODAY, d(2)
+
+	def test_none_of_its_rooms_is_released(self):
+		from kamra import payments
+		from kamra.no_show import release_for_property
+		out = self.book_rooms([(self.dbl, 2), (self.trp, 3), (self.apt, 4)])
+		folio = self.folio(out["reservation"])
+		self.assertTrue(payments.settle_payment_link(folio.name, folio.payment_link_id,
+		                                             float(folio.payment_link_amount)))
+		rooms = [r.name for r in self.rooms_of(out)]
+		self.assertEqual(self.statuses(out), {"Confirmed"})
+		# the others have no money of their own: the main room paid for all of them
+		self.assertEqual([n for n in rooms if flt(frappe.db.get_value("Reservation", n, "advance_paid")) > 0],
+		                 [out["reservation"]])
+		frappe.db.set_value("Property", WEB_PROP, "non_guaranteed_release_time", "18:00")
+		self.assertEqual(release_for_property(WEB_PROP, now=at_time(TODAY, "19:00")), [])
+		self.assertEqual(self.statuses(out), {"Confirmed"})
 
 
 class RateLockTestCase(AuditTestCase):

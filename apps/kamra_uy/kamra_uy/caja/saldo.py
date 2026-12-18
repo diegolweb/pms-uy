@@ -35,9 +35,10 @@ folio y libro cuadran.
   donde alcance, con las noches por venir (`pay_group`); lo que falte se le pide a las que quedan. Y lo de una habitación sin
   movimiento lo paga el de otra hasta donde alcance (`_settle_with_another`). Si al corregir un movimiento resulta que
   pagó de más a la cuenta del grupo, y sigue abierta, se le quita con una línea en contra: se le pide a las que quedan y la
-  hoja dice que falta (`give_back`, HR-515). De una cuenta cerrada no se quita nada. El movimiento corregido lleva una marca
-  (`recheck_group`) hasta que eso se mira: si un choque lo impidió al guardar, lo hace la próxima hoja de salida del grupo
-  que se abra, o el próximo guardado (HR-517).
+  hoja dice que falta (`give_back`, HR-515). De una cuenta cerrada no se quita nada. Se hace al guardarlo, en la misma
+  transacción: si choca, se repite, y al tercer choque no se guarda nada (HR-521). El movimiento corregido lleva una marca
+  (`recheck_group`) hasta que eso se mira: si falta la cotización del día, lo hace la próxima hoja de salida del grupo que se
+  abra, o el próximo guardado (HR-517).
 - La última en salir con movimiento propio (HR-510, D-HR-165) salda sus cuentas como una reserva suelta, sin mirar el
   importe; la del grupo y los cargos de las que no vinieron, solo hasta donde alcance lo que le queda (`_settle_rest`),
   con la misma cuenta que las demás. Lo que falte se le pide, y no sale sola. Hasta 1 dólar de diferencia no se pide, ni
@@ -112,7 +113,7 @@ def settle(reservation, keep: dict | None = None) -> list[str]:
 	if not movements or not (own or res.status == STAY):
 		return []
 	for m in movements:
-		if m.recheck_group:  # se corrigió y, por un choque, lo que pagó de más sigue sin quitar (HR-517)
+		if m.recheck_group:  # se corrigió y, sin cotización, lo que pagó de más sigue sin quitar (HR-517)
 			give_back(frappe._dict(name=m.reservation, group_booking=res.group_booking))
 	gone = [m for m in movements if m is not own and m.status == GONE]
 	worth = _worth([own, *gone]) if own else {}  # antes de bloquear: puede preguntar al BCU
@@ -253,26 +254,30 @@ def _left(movement, group: str, amount: float, margin: float) -> float:
 
 
 def give_back(res) -> None:
-	"""Lo que el movimiento de esta habitación pagó a la cuenta del grupo y, con el importe o la respuesta que tiene ahora, no
-	le alcanzaba. Lo que saldó de cuentas propias no, que esas se saldan sin mirar el importe. Una vez mirado, quita la marca de
-	corregido (`recheck_group`); sin cotización no se puede mirar, y la deja para la próxima."""
+	"""Lo que el movimiento de esta habitación pagó por el grupo y, con el importe o la respuesta que tiene ahora, no le
+	alcanzaba: a la cuenta del grupo o, en la suya, a otra habitación (HR-521). Todo se quita de la del grupo, que es la que se le
+	pide a la última en salir; si hay una empresa, solo lo que pagó en ella. Lo que saldó de cuentas propias no, que esas se saldan
+	sin mirar el importe. Una vez mirado, quita la marca de corregido (`recheck_group`); sin cotización no se puede mirar, y la
+	deja para la próxima."""
 	movement = next(m for m in _movements(res) if m.reservation == res.name)
 	worth = _worth([movement]).get(movement.name)  # antes de bloquear: puede preguntar al BCU
 	if not worth:
 		return
-	_position, bill = _group_bill(res.group_booking)
+	position, bill = _group_bill(res.group_booking)
 	if bill:
 		_lock_group(res.group_booking)
 	if movement.recheck_group:
 		frappe.db.set_value(DOCTYPE, movement.name, "recheck_group", 0, update_modified=False)
 	if not bill:
 		return
-	there = sum(map(flt, frappe.get_all("Folio Payment", filters={
-		"idempotency_key": ("like", f"{key_prefix(movement.name, bill)}%")}, pluck="amount")))
+	own = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": ("!=", "Group")}, pluck="name")
+	paid = sum(flt(p.amount) for p in frappe.get_all("Folio Payment", filters={
+		"idempotency_key": ("like", f"{KEY}{movement.name}:%")}, fields=["parent", "amount"])
+		if p.parent == bill or not (position.company or p.parent in own))
 	amount, margin = worth
 	over = -_left(movement, res.group_booking, amount, margin)
-	if there > CENT and over > amount * (margin - 1) + ROUNDING:
-		_settle_folio(bill, movement, amount=-min(there, over), back=True)
+	if paid > CENT and over > amount * (margin - 1) + ROUNDING:
+		_settle_folio(bill, movement, amount=-min(paid, over), back=True)
 
 
 def _settle_with_another(res, movements: list) -> list[str]:
@@ -417,20 +422,24 @@ def asks_includes(res, values: dict) -> dict | None:
 	"""Lo que la hoja pregunta en una habitación de un grupo (HR-512): cuánto se cobró en Kamra antes de ponerle ese importe al
 	movimiento y la respuesta que se propone (None sin importe o sin moneda); sin nada cobrado, 0 y «No». Con el importe que ya
 	tenía, lo que vio quien contestó o, sin respuesta, hasta que se le puso; con otro, hasta ahora, y lo que ya incluía (`earlier`)
-	si es menos. Si el importe nuevo no cuadra con nada, se propone lo que se contestó para el de antes."""
+	si es menos: si se contestó «Sí»; si no, se ofrece igual lo que enseñó la hoja con el importe de antes, por si se contestó mal
+	(HR-521). Si el importe nuevo no cuadra con nada, se propone lo que se contestó para el de antes."""
 	if not res.group_booking:
 		return None
 	saved = next((m for m in _movements(res) if m.reservation == res.name), None)
 	movement = frappe._dict(values, name=saved.name if saved else "", property=res.property, reservation=res.name)
 	same = saved and flt(saved.amount, 2) == flt(movement.amount, 2) and saved.currency == movement.currency
-	at = _collected_at(saved) if same else now_datetime()
+	at, shown = _amount_set(saved) if same else (now_datetime(), flt(saved.paid_before) if saved else 0.0)
 	position, bill = _group_bill(res.group_booking)
 	paid = _paid_apart(res.name, bill if res.name == position.main_name else None, at)[0]
 	if same:
 		paid = flt(saved.paid_before) or paid
 	if paid <= CENT:
 		return {"paid": 0.0, "includes": NO}  # no pregunta, y lo que entre con la hoja abierta no va dentro (HR-515b)
-	earlier = None if same or not saved or saved.includes_paid != YES else _included(saved, res.group_booking, 0, 1)
+	inside = bool(saved) and not same and saved.includes_paid == YES
+	earlier = 0.0 if inside else shown
+	if inside or (shown and not same):  # con lo que la plataforma puso después, que siempre va dentro
+		earlier += _included(saved, res.group_booking, 0, 1)
 	if not earlier or earlier >= paid - CENT:
 		earlier = None
 	if flt(movement.amount) <= 0 or not movement.currency:
@@ -438,10 +447,37 @@ def asks_includes(res, values: dict) -> dict | None:
 	worth = _worth([movement]).get(movement.name)  # sin cotización no se compara: lo de siempre, que va dentro
 	seems = seems_included(res.name, *worth, position, bill, at) if worth else None
 	if seems is None:
-		says = "earlier" if earlier else (saved and saved.paid_before and saved.includes_paid) or YES
+		says = "earlier" if earlier and inside else (saved and saved.paid_before and saved.includes_paid) or YES
 	else:
 		says = YES if seems else NO
 	return {"paid": paid, "includes": says, "earlier": earlier}
+
+
+def platform_came_meanwhile(movement) -> None:
+	"""Lo que la plataforma apuntó (al llegar el huésped) con la hoja abierta, que no iba en la cifra que enseñó (`paid_before`):
+	va dentro del importe, como si hubiera llegado después de guardarlo (`_included`), y así queda en la respuesta (HR-521).
+	Salvo si la cifra es la que la hoja ofrece ahora como «de antes»: ya la lleva, y lo que coincide al céntimo con lo de la
+	plataforma es otra cosa, cobrada después en el mostrador (HR-521b)."""
+	res = frappe.db.get_value("Reservation", movement.reservation, ["name", "property", "group_booking"], as_dict=True)
+	position, bill = _group_bill(res.group_booking)
+	if not position:
+		return
+	room, bill = movement.reservation, bill if movement.reservation == position.main_name else None
+	if not _paid_apart(room, bill)[1]:
+		return
+	shown, folios = flt(movement.paid_before), frappe.get_all("Folio", filters={"reservation": room}, pluck="name")
+	earlier = asks_includes(res, {}).get("earlier")  # sin importe: solo las cifras, sin comparar nada
+	if earlier and movement.includes_paid == YES and abs(earlier - shown) <= CENT:
+		return
+	moments = frappe.get_all("Folio Ledger Entry", filters={"folio": ("in", [*folios, bill or ""])}, pluck="creation",
+	                         order_by="creation desc")
+	for at in (*moments, get_datetime("2000-01-01")):  # el último en que lo cobrado era lo que enseñó
+		paid, _platform, later = _paid_apart(room, bill, at)
+		if abs(paid - shown) <= CENT:
+			if later:
+				movement.paid_before = round(later + (shown if movement.includes_paid == YES else 0.0), 2)
+				movement.includes_paid = YES
+			return
 
 
 def _paid_apart(room: str, bill: str | None, until=None) -> tuple[float, bool, float]:
@@ -708,11 +744,19 @@ def _money_there(property: str, left: float, total: float, movements: list) -> s
 
 def _collected_at(movement):
 	"""Cuándo se puso el importe que tiene el movimiento: al crearlo o en su último cambio de monto."""
+	return _amount_set(movement)[0]
+
+
+def _amount_set(movement) -> tuple:
+	"""(cuándo se puso el importe que tiene el movimiento; la cifra que había enseñado la hoja con el de antes, si ahí cambió)."""
+	from kamra_uy.caja.api import _plain  # el registro guarda los importes con formato
+
 	for v in frappe.get_all("Version", filters={"ref_doctype": DOCTYPE, "docname": movement.name},
 	                        fields=["creation", "data"], order_by="creation desc, name desc"):
-		if any(change[0] in ("amount", "currency") for change in json.loads(v.data or "{}").get("changed") or []):
-			return get_datetime(v.creation)
-	return get_datetime(frappe.db.get_value(DOCTYPE, movement.name, "creation"))
+		was = {field: old for field, old, _new in json.loads(v.data or "{}").get("changed") or []}
+		if "amount" in was or "currency" in was:
+			return get_datetime(v.creation), flt(_plain("paid_before", was.get("paid_before")))
+	return get_datetime(frappe.db.get_value(DOCTYPE, movement.name, "creation")), 0.0
 
 
 def _later(rows: list, at) -> set:

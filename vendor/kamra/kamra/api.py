@@ -1109,24 +1109,21 @@ def deposit_payment_link(reservation: str, amount: float | None = None):
 	_guest_link_amount(res.name, left, amount)
 	_check_link_amount(res.property, left, amount)
 	from kamra.folio import open_folio
-	from kamra.ledger import home_currency
+	from kamra.guest_text import blocks, guest_date, guest_language, guest_money
 	from kamra.payments import create_payment_link
-	from kamra.pricing import advance_digits
 	from kamra.settings import get_setting
 	link = create_payment_link(open_folio(res), amount=amount,
 	                           purpose="Booking deposit", guest_page=True)
-	digits = advance_digits(home_currency(res.property))
 	prop = frappe.get_cached_value("Property", res.property, "property_name")
-	link["message"] = _(
-		"Hello {guest}, please pay the deposit of {cur} {amount} to secure "
-		"your booking {ref} at {property} ({checkin} → {checkout}): {url}"
-	, lang=kept_lang()).format(guest=res.guest_name, cur=link["currency"],
-	         amount=f"{amount:,.{digits}f}", ref=res.name, property=prop,
-	         checkin=res.check_in_date, checkout=res.check_out_date,
-	         url=link["url"])
+	lang = guest_language(res)  # the guest reads it, not whoever pressed the button
 	minutes = cint(get_setting(res.property, "desk_hold_minutes"))
-	if minutes >= 60:
-		link["message"] += "\n" + _("The link is valid for {0} hours.", lang=kept_lang()).format(minutes // 60)
+	link["message"] = blocks(
+		_("Hello, {0}:", lang=lang).format(res.guest_name),
+		_("To secure your booking {ref} at {property} ({checkin} → {checkout}), please pay {amount} here:",
+		  lang=lang).format(ref=res.name, property=prop, amount=guest_money(amount, link["currency"], lang),
+		                    checkin=guest_date(res.check_in_date, lang), checkout=guest_date(res.check_out_date, lang)),
+		link["url"],
+		_("The link is valid for {0} hours.", lang=lang).format(minutes // 60) if minutes >= 60 else None)
 	link["deposit"] = deposit_state(res)
 	return link
 
@@ -2170,8 +2167,8 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 		from kamra.group_deposit import money_came_in
 		if money_came_in(doc.name):
 			doc.reload()
-		from kamra.channel_payments import follow_card, is_virtual_card_payment
-		if doc.reservation and is_virtual_card_payment(pay) and follow_card(doc.reservation):
+		from kamra.channel_payments import follow_card, pays_by_the_card
+		if doc.reservation and pays_by_the_card(doc.reservation, pay) and follow_card(doc.reservation):
 			doc.reload()  # the commission the platform kept, on the bill
 	return {**doc.as_dict(), "received": float(amount)}
 
@@ -5627,11 +5624,14 @@ def find_reservations(property: str, query: str | None = None,
 
 @frappe.whitelist()
 @require_perm("Folio", "find_invoices")
-def find_invoices(property: str, query: str | None = None, limit: int = 8):
+def find_invoices(property: str | None = None, query: str | None = None,
+                  limit: int = 8):
 	"""Resolve an invoice number (or partial) to its folio and stay, so the
-	command palette can jump straight from 'INV-KDP-26-00042' to the bill."""
+	command palette can jump straight from 'INV-KDP-26-00042' to the bill.
+	Without a property there is nothing to search: an empty list, not an
+	error, so a caller without one leaves nothing in the error log."""
 	q = (query or "").strip()
-	if not q:
+	if not q or not property:
 		return []
 	rows = frappe.get_all(
 		"Folio",
@@ -6687,7 +6687,14 @@ def _do_cancel(res, reason: str = "Guest request", note: str | None = None,
 	voucher_code = None
 	if int(issue_credit_note or 0) == 1:
 		# read again: a group's main room may just have paid the others' (kamra.group_money)
-		credit_amount = max(0.0, flt(frappe.db.get_value("Reservation", res.name, "advance_paid")) - fee)
+		paid = flt(frappe.db.get_value("Reservation", res.name, "advance_paid"))
+		from kamra.group_deposit import money_on_bill
+		if money_on_bill(res.get("group_booking")) > 0:
+			# money on the group's bill is given back from there (group_money): only
+			# what was paid on its own folio
+			own = _guest_folio_sums([res.name]).get(res.name)
+			paid = min(paid, float(own.paid) if own else 0.0)
+		credit_amount = max(0.0, paid - fee)
 		if credit_amount > 0:
 			import random
 			import string
@@ -6761,8 +6768,9 @@ def cancellation_letter(reservation: str):
 		frappe.throw(_("This reservation is not cancelled."))
 	prop = frappe.get_doc("Property", res.property)
 	guest = frappe.get_doc("Guest", res.guest)
-	from kamra.channel_payments import advance_over
+	from kamra.channel_payments import guests_advance
 	from kamra.guest_contact import _language
+	mine = guests_advance(res)
 	return {
 		"language": _language(res, prop.get("booking_language")),  # the guest's, as the mail
 		"property": {
@@ -6785,8 +6793,8 @@ def cancellation_letter(reservation: str):
 			"cancellation_reason": res.cancellation_reason,
 			"cancellation_fee": float(res.cancellation_fee or 0),
 			"cancelled_on": str(res.cancelled_on or ""),
-			"advance_paid": float(res.advance_paid or 0),
-			"refund_due": advance_over(res),
+			"advance_paid": mine["paid"],
+			"refund_due": mine["back"],
 		},
 	}
 
@@ -7799,11 +7807,14 @@ def send_precheckin_link(reservation: str, channel: str = "WhatsApp"):
 	if phone:
 		try:
 			from kamra.agents_channels import send_outbound
+			from kamra.guest_text import blocks, guest_language
+			lang = guest_language(frappe.get_doc("Reservation", reservation))
 			# send_outbound reports a dropped message ({"sent": False}) rather
 			# than raising, e.g. when no channel is connected
-			out = send_outbound(res.property, channel, phone,
-			                    f"Hi {res.guest_name}, check in early and skip the "
-			                    f"front-desk queue for your stay: {link}")
+			out = send_outbound(res.property, channel, phone, blocks(
+				_("Hello, {0}:", lang=lang).format(res.guest_name),
+				_("Check in online before you arrive and skip the front-desk queue:", lang=lang),
+				link))
 			sent = bool(out and out.get("sent"))
 		except LOST:
 			raise  # it may have gone out: never told as not sent
@@ -10080,7 +10091,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
                    marketing_consent: int = 0,
                    market_segment: str | None = None,
                    night_prices=None, tax_resident=None,
-                   email: str | None = None):
+                   email: str | None = None, voucher_share: float = 0):
 	"""One-call booking: attach to an existing guest profile when given,
 	else reuse a profile whose phone and full name both match (a
 	blacklisted phone always resolves to its profile) / create one.
@@ -10112,6 +10123,10 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 	each typed night is locked in night_rates and logged. Only a Revenue
 	Manager or Hotel Admin may; a voucher, rate plan, company plan, OTA
 	total or group block rate with typed nights is refused.
+
+	voucher_share: with a voucher of a fixed amount, the part of it this room
+	takes off (pricing.quote voucher_amount), when the web booking of several
+	rooms uses it once (public_api.book_rooms). Never more than its value.
 
 	tax_resident ("1" / "0"): where the guest lives, asked on the phone
 	where the country taxes by it; the booking is priced with it
@@ -10279,6 +10294,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 		"meal_plan": meal_plan or None,
 		"rate_plan": rate_plan or None,
 		"voucher": voucher,
+		"voucher_share": max(0.0, float(voucher_share or 0)) if voucher else 0,
 		"booking_type": booking_type,
 		# corporate business defaults to the Corporate segment
 		"market_segment": market_segment or ("Corporate" if company else None),
@@ -11756,16 +11772,34 @@ def group_cancel(group_booking: str, reservations=None,
 		_group_rooms(group_booking, reservations, ("Confirmed", "Pending Payment")),
 		lambda r: {"cancelled": 1, **(cancel_reservation(
 			r.name, reason=reason, waive_fee=cint(waive_fee)) or {})})
-	if any(x.get("cancelled") for x in out["results"]) and not frappe.db.exists(
-			"Reservation", {"group_booking": group_booking,
-			                "status": ("in", ["Confirmed", "Pending Payment", "Checked In", "Checked Out"])}):
-		# saved, not set: its doc_events queue the block's nights to the ARI
-		# outbox (kamra.channel_ari). The roles and the group's property were
-		# checked above, so no more permission is asked than before.
-		gb = frappe.get_doc("Group Booking", group_booking)
-		gb.status = "Cancelled"
-		gb.save(ignore_permissions=True)
+	if any(x.get("cancelled") for x in out["results"]):
+		_close_group_left_empty(group_booking)
 	return out
+
+
+# a room in one of these still stands, or has stayed: its group is not cancelled
+_GROUP_STANDS = ("Confirmed", "Pending Payment", "Held", "Checked In", "Checked Out", "No Show")
+
+
+def _close_group_left_empty(group_booking: str) -> None:
+	"""The group is marked Cancelled once no room of it stands or has stayed."""
+	if not group_booking or frappe.db.get_value("Group Booking", group_booking, "status") == "Cancelled" \
+			or frappe.db.exists("Reservation", {"group_booking": group_booking, "status": ("in", _GROUP_STANDS)}):
+		return
+	# saved, not set: its doc_events queue the block's nights to the ARI
+	# outbox (kamra.channel_ari). Whoever cancelled the room was allowed to,
+	# so no more permission is asked than before.
+	gb = frappe.get_doc("Group Booking", group_booking)
+	gb.status = "Cancelled"
+	gb.save(ignore_permissions=True)
+
+
+def on_room_cancelled(doc, method=None) -> None:
+	"""Reservation on_update: the last room of a group cancelled one by one (the
+	reservation's own cancel, not group_cancel) leaves no group standing."""
+	before = doc.get_doc_before_save()
+	if doc.get("group_booking") and doc.status == "Cancelled" and before and before.status != "Cancelled":
+		_close_group_left_empty(doc.group_booking)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -11868,7 +11902,7 @@ def group_check_in(group_booking: str, reservations=None):
 	in (no free room) does not stop the rest. IDs, deposits and the
 	registration card stay open per room to finish later, as with any
 	check-in. `reservations` limits it to some of the group."""
-	from kamra.allocation import apply_allocation, suggest_allocation
+	from kamra.allocation import give_rooms, suggest_allocation
 	from kamra.business_date import get_business_date
 
 	gb = frappe.get_doc("Group Booking", group_booking)
@@ -11889,9 +11923,7 @@ def group_check_in(group_booking: str, reservations=None):
 		pairs = [{"reservation": p["reservation"], "room": p["suggested_room"]}
 		         for p in plan["proposals"] if p["reservation"] in mine]
 		if pairs:
-			apply_allocation(gb.property, pairs)
-			# saved, and nothing asked outside: from here it can start over (the rooms given are found given)
-			frappe.flags.kamra_no_way_back = False
+			give_rooms(gb.property, pairs)
 	from kamra.localization import guest_residence, pack_for
 	pack = pack_for(gb.property)
 	checked_in, skipped, to_finish, needs_document_country = [], [], 0, []
@@ -12521,7 +12553,7 @@ def _booking_summary_amounts(res, money: dict, col: dict | None) -> list:
 	else:
 		rows += [("Total", flt(money.get("total"))), ("Paid", flt(money.get("paid"))), ("Due", flt(money.get("due")))]
 	if col and col["state"] == "refund_due":
-		rows.append(("In your favour", flt(col["refund"])))
+		rows.append(("In your favour", flt(col["guest_refund"])))
 	return [(label, amount) for label, amount in rows if amount > 0.005]
 
 

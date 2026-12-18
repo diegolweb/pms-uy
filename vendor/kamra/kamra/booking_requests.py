@@ -270,6 +270,7 @@ def _notify_guest(res, *, accepted: bool, reason: str | None = None) -> list[str
 	channels used. OTA guests are the OTA's to message - skipped. One email:
 	none here when the country app wrote to them as the booking was saved."""
 	from kamra.guest_email import of_booking
+	from kamra.guest_text import guest_date
 
 	if res.source == "OTA":
 		return []
@@ -277,7 +278,7 @@ def _notify_guest(res, *, accepted: bool, reason: str | None = None) -> list[str
 	email = of_booking(res)
 	prop_name = frappe.db.get_value(
 		"Property", res.property, "property_name") or res.property
-	ci, co = str(res.check_in_date), str(res.check_out_date)
+	ci, co = (guest_date(d, frappe.local.lang) for d in (res.check_in_date, res.check_out_date))
 	if accepted:
 		subject = _("Your stay at {0} is confirmed").format(prop_name)
 		body = _("Good news, {0}: {1} accepted your booking request for "

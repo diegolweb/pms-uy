@@ -10,7 +10,9 @@ bajo cerrojo: kamra.pricing.consume_voucher_use). Aquí, lo que le faltaba a la 
   · normalize: el código se guarda en mayúsculas y sin espacios. Kamra lo busca así (voucher_code.strip().upper()) y
     nada lo normalizaba al guardarlo: un vale escrito «verano10» en «Ingresos → Vales» no casaba nunca.
   · on_reservation_update: la reserva web que caduca sin pagar (kamra.reservation_state.expire_holds) devuelve el uso
-    del vale; si no, un vale de 1 uso se gastaba con un intento de pago abandonado.
+    del vale; si no, un vale de 1 uso se gastaba con un intento de pago abandonado. HR-524: la de varias habitaciones
+    gastó UN uso (Kamra, book_rooms) y devuelve uno, el de su principal; las demás habitaciones llevan el mismo vale y no
+    devuelven nada.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import frappe
 from frappe.rate_limiter import rate_limit
 from frappe.utils import date_diff, getdate, nowdate
 
+from kamra_uy.booking import grupo
 from kamra_uy.pure.voucher import motivo
 
 FIELDS = ["disabled", "valid_from", "valid_to", "max_uses", "times_used", "min_nights"]
@@ -69,6 +72,8 @@ def on_reservation_update(doc, method=None) -> None:
 		return
 	before = doc.get_doc_before_save()
 	if not before or before.status not in ("Held", "Pending Payment"):
+		return
+	if grupo.principal_de(doc):  # HR-524: otra habitación de una reserva de varias: el uso lo devuelve su principal
 		return
 	frappe.db.sql(
 		"""UPDATE `tabDiscount Voucher` SET times_used = GREATEST(COALESCE(times_used, 0) - 1, 0) WHERE name = %s""",

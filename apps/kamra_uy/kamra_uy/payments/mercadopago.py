@@ -124,6 +124,12 @@ def create_link(settings, *, amount: float, currency: str, reference: str, descr
 	return link["link_id"], link["url"]
 
 
+def loose_link(settings, body: dict, idempotency_key: str) -> dict:
+	"""Un enlace suelto (HR-525): {link_id, url…}. CoreError si core no lo crea. Kamra no guarda nada de él."""
+	with estado.intento():
+		return _client(settings).post(LINKS_PATH, body, idempotency_key)
+
+
 def _guest_page_url(link_id: str, folio) -> str | None:
 	"""La dirección de «Pagar tu reserva» del enlace (HR-418) en el idioma de la reserva, o None sin `hr_payment_page_url`
 	o si core dio un enlace que no tiene la forma de los suyos (entonces, la página de Mercado Pago)."""

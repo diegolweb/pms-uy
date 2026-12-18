@@ -1029,7 +1029,9 @@ export function ResourceScreen({
                   value={nearestFirst ? "nearest" : "farthest"}
                   onChange={(e) => setNearestFirst(e.target.value === "nearest")}
                   aria-label={t("Arrival order")}
-                  className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+                  // the longest order (es, pt) fits its card whole down to 320 px: below 360, smaller and tighter letters and less
+                  // room inside; never wider than the card (HR-534)
+                  className="max-w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600 max-[359px]:px-2 max-[359px]:text-xs max-[359px]:tracking-tight"
                 >
                   <option value="nearest">{t("Nearest arrival first")}</option>
                   <option value="farthest">{t("Farthest arrival first")}</option>

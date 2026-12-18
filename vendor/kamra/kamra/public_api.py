@@ -563,6 +563,156 @@ def _usable_voucher(property: str, code: str | None, nights: int) -> str | None:
 	return code.strip()
 
 
+# ── several rooms in one web booking (search_rooms, book_rooms) ──────────────
+
+# The most people one web booking takes, in one room or several: a bigger
+# party is the property's to arrange (and every room is priced for each
+# party size, so the work grows with it).
+MOST_GUESTS_ONLINE = 20
+
+
+def _web_party(guests) -> int:
+	guests = cint(guests)
+	if guests < 1:
+		frappe.throw(frappe._("At least one adult is required."))
+	if guests > MOST_GUESTS_ONLINE:
+		frappe.throw(frappe._("Online bookings are for {0} people at most: please contact the hotel.").format(
+			MOST_GUESTS_ONLINE))
+	return guests
+
+
+def _sleeps(rtd) -> int:
+	"""The most guests a room of the type takes without beds by arrangement
+	(capacity_overflow), up to MOST_GUESTS_ONLINE; 0 when not even one."""
+	from kamra.pricing import capacity_overflow
+
+	most = 0
+	while most < MOST_GUESTS_ONLINE and capacity_overflow(rtd, most + 1, 0)[0] == 0:
+		most += 1
+	return most
+
+
+def _room_only_plan(property: str) -> str | None:
+	"""The plan the price of the room alone is quoted with, as search_stay's first
+	plan: the property's free plan (EP) when it has one, else none."""
+	free = frappe.get_all("Meal Plan", filters={"property": property, "disabled": 0},
+	                      fields=["name", "price_per_adult", "price_per_child"], order_by="price_per_adult asc")
+	free = [m.name for m in free if not (m.price_per_adult or m.price_per_child)]
+	return free[0] if free else None
+
+
+def _money(property: str, amount) -> float:
+	"""An amount in the decimals a booking keeps it (Reservation._money_digits)."""
+	from kamra.ledger import home_currency, round_to
+	from kamra.pricing import advance_digits
+
+	return round_to(round(float(amount or 0), 6), advance_digits(home_currency(property)))
+
+
+def _held_rooms(held) -> list[str] | None:
+	"""The names of the rooms of the guest's own unpaid booking: one, or all of a
+	booking of several rooms (its main room first). None without one."""
+	if not held:
+		return None
+	from kamra.reservation_state import waiting_with
+
+	return [held.name, *waiting_with(held.name)]
+
+
+def _voucher_terms(property: str, code: str | None) -> dict | None:
+	if not code:
+		return None
+	v = frappe.db.get_value("Discount Voucher", {"property": property, "voucher_code": code.strip().upper()},
+	                        ["discount_type", "value"], as_dict=True)
+	if not v:
+		return None
+	return {"code": code.strip().upper(), "kind": "percent" if v.discount_type == "Percent" else "amount",
+	        "value": float(v.value or 0)}
+
+
+@frappe.whitelist(allow_guest=True)
+def search_rooms(property: str, check_in_date: str, check_out_date: str, guests: int = 2,
+                 voucher_code: str = "", held_token: str = ""):
+	"""What the booking page needs to let a party of `guests` take one room or
+	several: per room type, the rooms `free` to sell for the stay, the guests a
+	room `sleeps` (without beds by arrangement) and its price for each party size
+	up to that, `by_guests` {"1": {amount, priced_guests}, ...}: the room only,
+	taxes in, WITHOUT the voucher, in the decimals a booking keeps (what
+	search_stay quotes for that party, as its first plan's list_amount). The page
+	adds the rooms up and book_rooms prices them all again.
+
+	`voucher`: a valid `voucher_code` as {code, kind: "percent" | "amount",
+	value}, or None: a percent one is taken off each room, an amount one once for
+	the booking (book_rooms). `stay_rules` and `late_cancel_days` as in
+	search_stay; a type the dates refuse has `free` 0 and the `reason` (and
+	`minimum_nights` when the stay is too short).
+
+	`held_token`: the status token of the guest's own unpaid booking (one room
+	or several): its rooms are not sold to anybody else."""
+	from kamra import sold_terms
+	from kamra.localization import default_currency, pack_for
+	from kamra.pricing import NightWithoutPrice, quote, stay_restriction_error, stay_rules_refusal
+	from kamra.siu.availability import stays_left
+
+	nights = date_diff(check_out_date, check_in_date)
+	if nights < 1:
+		frappe.throw(frappe._("Check-out must be after check-in."))
+	prop = _public_property(frappe.get_cached_doc("Property", property))
+	_within_online_stay(prop, nights)
+	guests = _web_party(guests)
+
+	held = _unpaid_hold(held_token, property)
+	mine = _held_rooms(held)
+	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
+	voucher = _usable_voucher(property, voucher_code, nights)
+	plan = _room_only_plan(property)
+	policy, tiers = {f: prop.get(f) for f in sold_terms.POLICY_FIELDS}, sold_terms.tiers_of(property)
+	types = []
+	for rt in frappe.get_all("Room Type", filters=_room_type_filters(property), pluck="name",
+	                         order_by="base_price asc"):
+		rtd = frappe.get_cached_doc("Room Type", rt)
+		row = {"room_type": rt, "free": 0, "sleeps": _sleeps(rtd), "by_guests": {}, "stay_rules": {},
+		       "late_cancel_days": None}
+		types.append(row)
+		left = stays_left(property, rt, check_in_date, check_out_date, exclude=mine) if row["sleeps"] else 0
+		blocked = left and stay_restriction_error(property, rt, None, check_in_date, check_out_date)
+		if blocked:
+			row["reason"] = blocked
+			continue
+		if not left:
+			continue
+		try:
+			for party in range(1, min(row["sleeps"], guests) + 1):
+				q = quote(property, rt, check_in_date, check_out_date, party, 0, plan,
+				          smaller_room_exclude=mine)
+				row["by_guests"][str(party)] = {"amount": _money(property, q["amount_after_tax"]),
+				                                "priced_guests": q["priced_guests"]}
+		except NightWithoutPrice:
+			frappe.clear_last_message()  # the desk's reason is not for the guest
+			row.update(by_guests={}, reason=frappe._("These dates are closed to new bookings."))
+			continue
+		except Exception:
+			frappe.clear_last_message()
+			row["by_guests"] = {}  # still listed, as search_stay lists a type it cannot quote
+			continue
+		rules = q.get("stay_rules") or {}
+		row["stay_rules"] = rules
+		row["late_cancel_days"] = sold_terms.late_cancel_days(
+			sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
+		refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date)
+		if refused:
+			row.update(by_guests={}, reason=refused, **({"minimum_nights": need} if need else {}))
+			continue
+		row["free"] = left
+	return {
+		"currency": prop.get("currency") or default_currency(pack_for(property)),
+		"nights": nights,
+		"max_guests": MOST_GUESTS_ONLINE,
+		"voucher": _voucher_terms(property, voucher),
+		"types": types,
+	}
+
+
 def _res_by_token(token: str):
 	if not token or len(token) < 20:
 		frappe.throw(frappe._("Invalid link."))
@@ -1200,10 +1350,13 @@ def _hold_is_live(res) -> bool:
 
 def _deposit_left(res) -> float:
 	"""What is left of the advance the booking page asked for, never more than
-	what is left to pay on the booking now."""
+	what is left to pay on the booking now. The main room of a web booking of
+	several rooms (book_rooms) is asked for all of them: what its group still
+	needs (stay_due counts the rooms it pays for)."""
 	from kamra.api import stay_due
 
-	left = round(float(res.advance_due or 0) - float(res.advance_paid or 0), 2)
+	rooms = _web_group(res) or [res]
+	left = round(sum(float(r.advance_due or 0) - float(r.advance_paid or 0) for r in rooms), 2)
 	if left <= 0:
 		return left
 	due = stay_due(res.name)
@@ -1335,8 +1488,48 @@ def _kept_booking(res) -> dict:
 	}
 
 
+# book's rate limit (Frappe's rate_limit, per address): rooms held an hour.
+# book_rooms counts its rooms on the same counter (_count_rooms_on_book_limit).
+BOOK_LIMIT, BOOK_LIMIT_SECONDS = 20, 3600
+BOOK_LIMIT_COUNTER = "kamra.public_api.book"  # rate_limit's counter: the module and name of book
+
+
+def _rooms_asked(rooms) -> int:
+	"""How many rooms a book_rooms request asks for, before anything is checked;
+	one for a list that cannot be read (it is refused further on)."""
+	if isinstance(rooms, str):
+		try:
+			rooms = frappe.parse_json(rooms or "[]")
+		except ValueError:
+			return 1
+	return max(1, len(rooms)) if isinstance(rooms, list) else 1
+
+
+def _count_rooms_on_book_limit(rooms: int) -> None:
+	"""book_rooms on book's rate limit: one budget per address for both, of
+	BOOK_LIMIT rooms an hour, not requests. Every web room is held for a while
+	before it is paid, and book_rooms holds up to twenty at once: with its own
+	count of requests, two of them left the property without a free room. book
+	counts one (Frappe's rate_limit, as before); book_rooms, the rooms it asks
+	for, on the same counter and the same way (only HTTP requests, the same
+	refusal: 429). A request that would go over is refused and does not count,
+	so whatever is left of the budget can still be booked."""
+	if not getattr(frappe.local, "request", None):
+		return
+	ip = frappe.local.request_ip
+	if not ip:
+		frappe.throw(frappe._("Either key, IP flag, or User flag is required."))
+	key = frappe.cache.make_key(f"rl:{BOOK_LIMIT_COUNTER}:{ip}") + f":{BOOK_LIMIT_SECONDS}".encode()
+	if not frappe.cache.get(key):
+		frappe.cache.setex(key, BOOK_LIMIT_SECONDS, 0)
+	if frappe.cache.incrby(key, rooms) > BOOK_LIMIT:
+		frappe.cache.incrby(key, -rooms)
+		frappe.throw(frappe._("You hit the rate limit because of too many requests. Please try after sometime."),
+		             frappe.RateLimitExceededError)
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-@rate_limit(limit=20, seconds=3600)
+@rate_limit(limit=BOOK_LIMIT, seconds=BOOK_LIMIT_SECONDS)  # its counter: BOOK_LIMIT_COUNTER
 def book(property: str, room_type: str, check_in_date: str,
          check_out_date: str, guest_name: str, phone: str,
          email: str = "", adults: int = 2, children: int = 0,
@@ -1652,19 +1845,457 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	}
 
 
+def _web_rooms(property: str, rooms) -> list[tuple[str, int]]:
+	"""book_rooms' rooms, [(room_type, guests)] in the order asked: two or more,
+	of the property's room types on sale, each with at least one guest and no
+	more than it sleeps, MOST_GUESTS_ONLINE at most in all."""
+	if isinstance(rooms, str):
+		rooms = frappe.parse_json(rooms or "[]")
+	if not isinstance(rooms, list) or not all(isinstance(r, dict) for r in rooms):
+		frappe.throw(frappe._("This booking link is not valid."))
+	if len(rooms) < 2:
+		frappe.throw(frappe._("Book one room with book."))
+	on_sale = set(frappe.get_all("Room Type", filters=_room_type_filters(property), pluck="name"))
+	lines = []
+	for r in rooms:
+		room_type, guests = r.get("room_type"), cint(r.get("guests"))
+		if room_type not in on_sale:
+			frappe.throw(frappe._("This booking link is not valid."))
+		if guests < 1:
+			frappe.throw(frappe._("At least one adult is required."))
+		lines.append((room_type, guests))
+	_web_party(sum(g for _rt, g in lines))
+	for room_type, guests in lines:
+		if guests > _sleeps(frappe.get_cached_doc("Room Type", room_type)):
+			frappe.throw(TOO_MANY_GUESTS)
+	return lines
+
+
+def _web_group(res, everyone: bool = False) -> list | None:
+	"""The rooms of the web booking of several rooms whose main room is `res`
+	(book_rooms), the main room first; None for any other booking. Rooms the
+	property cancelled on their own are left out while the main room stands
+	(`everyone`: in all)."""
+	group = res.get("group_booking")
+	if (not group or res.get("source") != "Website"
+			or frappe.db.get_value("Group Booking", group, "master_reservation") != res.name):
+		return None
+	names = frappe.get_all("Reservation", filters={"group_booking": group, "source": "Website",
+	                                               "name": ("!=", res.name)}, pluck="name", order_by="name asc")
+	rooms = [res] + [frappe.get_doc("Reservation", n) for n in names]
+	if everyone or res.status == "Cancelled":
+		return rooms
+	return [r for r in rooms if r.status != "Cancelled"]
+
+
+def on_room_ended(doc, method=None) -> None:
+	"""Reservation on_update, after kamra.group_money: the main room of a web
+	booking of several rooms is cancelled (or does not come) while others
+	stand. group_money has just put the money of the others on the group's
+	bill, which hangs from one of them; that room becomes the main one, so the
+	booking keeps one and nothing is paid or counted twice. Only a confirmed
+	one: a hold that ends, or is replaced, takes its rooms with it. Not before: made
+	main while its money was still on the old main room, that money would be
+	the old room's own and all of it would be given back."""
+	before = doc.get_doc_before_save()
+	group = doc.get("group_booking")
+	if (not before or before.status != "Confirmed" or doc.status not in ("Cancelled", "No Show")
+			or not group or doc.get("source") != "Website"
+			or frappe.db.get_value("Group Booking", group, "master_reservation") != doc.name):
+		return
+	live = frappe.get_all("Reservation", filters={
+		"group_booking": group, "source": "Website", "name": ("!=", doc.name),
+		"status": ("in", ("Confirmed", "Pending Payment", "Held", "Checked In"))}, pluck="name", order_by="name asc")
+	if not live:
+		return
+	bill = frappe.db.get_value("Folio", {"group_booking": group, "folio_type": "Group", "status": "Open"},
+	                           "reservation")
+	new = bill if bill in live else live[0]
+	frappe.db.set_value("Group Booking", group, "master_reservation", new)
+	_hand_over_advance(doc, before, new, live)
+
+
+def _hand_over_advance(doc, before, new: str, live: list) -> None:
+	"""The main room's advance_paid counts what was paid for every room of the
+	booking: with the main room, what it paid for the rooms that stand goes to
+	the new main room, so the booking still shows it paid (booking_status) and
+	nothing reads the new main room as unpaid. group_money has just moved that
+	money off the old room's folio, taking it off its advance_paid; what is
+	left there is the old room's own (to give back, or its fee). Money that was
+	already on the group's bill (a main room that took over) did not move: of
+	what the old room carried, the part of the rooms that stand goes on."""
+	now = float(frappe.db.get_value("Reservation", doc.name, "advance_paid") or 0)
+	rows = frappe.get_all("Reservation", filters={"name": ("in", live)}, fields=["amount_after_tax", "advance_paid"])
+	need = round(sum(max(0.0, float(r.amount_after_tax or 0) - float(r.advance_paid or 0)) for r in rows), 2)
+	moved = round(float(before.advance_paid or 0) - now, 2)
+	if moved >= 0.01:
+		give = round(min(moved, need), 2)
+	else:
+		# nothing moved: only what advance_paid counts beyond the room's own folio
+		# is on the group's bill (a main room that took over); a main room that
+		# paid only its own keeps it, to give back
+		from kamra.api import _guest_folio_sums
+		own = _guest_folio_sums([doc.name]).get(doc.name)
+		give = round(min(now - (float(own.paid) if own else 0.0), need), 2)
+	if give < 0.01:
+		return
+	if moved < 0.01:
+		frappe.db.set_value("Reservation", doc.name, "advance_paid", round(now - give, 2), update_modified=False)
+	doc.advance_paid = frappe.db.get_value("Reservation", doc.name, "advance_paid")
+	paid = float(frappe.db.get_value("Reservation", new, "advance_paid") or 0)
+	frappe.db.set_value("Reservation", new, "advance_paid", round(paid + give, 2), update_modified=False)
+
+
+def _rooms_said(rooms: list) -> list[dict]:
+	"""The rooms of a booking as the page lists them: per room type, in the order
+	search_rooms lists the types (by price), how many, each one's guests and
+	their price together."""
+	out: dict[str, dict] = {}
+	for r in rooms:
+		row = out.setdefault(r.room_type, {
+			"room_type": r.room_type,
+			"room_type_name": frappe.get_cached_value("Room Type", r.room_type, "room_type_name"),
+			"count": 0, "guests": [], "amount": 0.0})
+		row["count"] += 1
+		row["guests"].append(cint(r.adults) + cint(r.children))
+		row["amount"] = round(row["amount"] + float(r.amount_after_tax or 0), 2)
+	return sorted(out.values(), key=lambda row: (
+		float(frappe.get_cached_value("Room Type", row["room_type"], "base_price") or 0), row["room_type"]))
+
+
+def _group_totals(rooms: list) -> dict:
+	total = round(sum(float(r.amount_after_tax or 0) for r in rooms), 2)
+	due = round(sum(float(r.advance_due or 0) for r in rooms), 2)
+	paid = round(sum(float(r.advance_paid or 0) for r in rooms), 2)
+	return {"amount_after_tax": total, "advance_due": due, "advance_paid": paid,
+	        "balance_at_hotel": round(max(0.0, total - max(due, paid)), 2)}
+
+
+def _kept_group(main) -> dict:
+	"""book_rooms' answer with the booking already made: the same one again."""
+	rooms = _web_group(main) or [main]
+	totals = _group_totals(rooms)
+	live = _hold_is_live(main)
+	folio = _guest_folio(main.name) if live else None
+	return {
+		"reservation": main.name,
+		"group_booking": main.group_booking,
+		"amount_after_tax": totals["amount_after_tax"],
+		"advance_due": totals["advance_due"],
+		"pay_at_hotel": totals["advance_due"] <= 0,
+		"status": main.status,
+		"needs_confirmation": False,
+		"idempotent_replay": 1,
+		"status_token": booking_status_token(main.name),
+		"payment_url": (folio.payment_link_url or None) if folio else None,
+		"payment_expires_on": _zoned(main.hold_expires_on) if live else None,
+		"payment_gateway": _online_payment(main.property),
+		"payment_error": False,
+		"rooms": _rooms_said(rooms),
+	}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def book_rooms(property: str, rooms, check_in_date: str, check_out_date: str, guest_name: str, phone: str,
+               email: str = "", meal_plan: str = "", special_requests: str = "", voucher_code: str = "",
+               idempotency_key: str = "", marketing_consent: int = 0, return_url: str = "",
+               source_tag: str = "", replaces: str = "", seen_total=None):
+	"""Book several rooms at once for one party, as book does one: all of them or
+	none. `rooms` = [{room_type, guests}, ...] (JSON ok), two or more, one per
+	room, the first the main room. Each room is its own reservation, all of them
+	in one Group Booking named after the guest whose main room pays for every
+	room (master_pays "Room only"), held until the same moment; the gateway's
+	link is the main room's, for the deposit of all of them, and its status
+	token is the booking's (booking_status lists the rooms).
+
+	In one transaction: the guest's own unpaid booking (`replaces`, a status
+	token: one room or all of a booking of several) gives way; with the
+	property's inventory locked, every room's stock is checked, then every room
+	is priced before any is saved - saving one first could change the price of
+	another (a smaller room sold, pricing.priced_party) -; the total must be
+	`seen_total`, what the page added up from search_rooms (the rooms' `amount`,
+	without the voucher, or with it as priced here) to the cent, else nothing is
+	booked (PriceChanged); a room that is no longer free, InventoryRefused. A
+	percent voucher is taken off each room; an amount one once, split over the
+	rooms in proportion to their price (the last takes the rounding), and the
+	voucher is used once. A retry with the same `idempotency_key` gets the same
+	booking. The rest as book. Its rooms count on book's rate limit, one each
+	(_count_rooms_on_book_limit)."""
+	_count_rooms_on_book_limit(_rooms_asked(rooms))
+	if not guest_name.strip() or not phone.strip():
+		frappe.throw(frappe._("Name and phone are required."))
+	_return_url(return_url, "")  # an unlisted origin is refused before anything is booked
+	_within_online_stay(_public_property(frappe.get_cached_doc("Property", property)),
+	                    date_diff(check_out_date, check_in_date))
+	lines = _web_rooms(property, rooms)
+	if seen_total in (None, ""):
+		frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the search to "
+		                      "see the current price."), exc=PriceChanged)
+
+	held, free = _ask_about_the_hold(replaces, property, idempotency_key)
+	answer = _book_rooms(
+		held, free, property, lines, check_in_date, check_out_date, guest_name, phone, email=email,
+		meal_plan=meal_plan, special_requests=special_requests, voucher_code=voucher_code,
+		idempotency_key=idempotency_key, marketing_consent=marketing_consent, source_tag=source_tag,
+		seen_total=seen_total)
+	if answer.pop("wants_link", False):
+		answer.update(_link_of_a_new_booking(answer["reservation"], answer["advance_due"], return_url))
+	return answer
+
+
+def _voucher_shares(amount: float, weights: list[float]) -> list[float]:
+	"""A fixed voucher's value split over the rooms in proportion to their price,
+	to the cent; the last room takes what the rounding leaves."""
+	whole = sum(weights)
+	if not whole:
+		weights, whole = [1.0] * len(weights), float(len(weights))
+	shares = [round(amount * w / whole, 2) for w in weights[:-1]]
+	return [*shares, round(amount - sum(shares), 2)]
+
+
+@retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
+def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str, check_out_date: str,
+                guest_name: str, phone: str, *, email, meal_plan, special_requests, voucher_code, idempotency_key,
+                marketing_consent, source_tag, seen_total):
+	"""book_rooms, once the hold it takes the place of was asked about (_book)."""
+	import json
+	from collections import Counter
+
+	from kamra.api import create_booking
+	from kamra.kamra.doctype.reservation.reservation import InventoryRefused, lock_property_for_inventory
+	from kamra.pricing import (
+		NightWithoutPrice,
+		advance_amount,
+		consume_voucher_use,
+		full_occupancy,
+		quote,
+		stay_restriction_error,
+		stay_rules_refusal,
+	)
+	from kamra.reservation_state import find_by_idempotency, replace_hold, resolve_instant_status
+	from kamra.siu.availability import stays_left
+
+	def same_stay(res) -> bool:
+		rooms = _web_group(res)
+		return bool(rooms) and (str(res.check_in_date), str(res.check_out_date)) == (
+			str(check_in_date), str(check_out_date)) and sorted(
+			(r.room_type, cint(r.adults) + cint(r.children)) for r in rooms) == sorted(lines)
+
+	if held and not free:
+		if same_stay(held):
+			return _kept_group(frappe.get_doc("Reservation", held.name))
+		held = None
+	# before the price is read: a booking made at the same moment waits here
+	lock_property_for_inventory(property)
+	key = (idempotency_key or "").strip() or None
+	again = find_by_idempotency(property, key) if key else None
+	if again:  # a retry: the booking it made, whatever the rooms free now
+		return _kept_group(frappe.get_doc("Reservation", again))
+	if held:
+		other = _hold_in_place_of(booking_status_token(held.name), property, key)
+		if other and other.name != held.name:
+			# saved from another tab while this one waited, and its link is being made: it is not released now
+			if same_stay(other):
+				return _kept_group(frappe.get_doc("Reservation", other.name))
+			frappe.throw(frappe._(NOTHING_BOOKED), title=frappe._("Try again"))
+		with act_as(GUEST_AGENT):  # the whole of it, one room or several; and before the price too
+			replace_hold(held.name)
+
+	prop = _public_property(frappe.get_cached_doc("Property", property))
+	nights = date_diff(check_out_date, check_in_date)
+	# every room's stock, before any price
+	for room_type, wanted in Counter(rt for rt, _g in lines).items():
+		if stays_left(property, room_type, check_in_date, check_out_date) < wanted:
+			frappe.throw(frappe._("No {0} is left for these dates.").format(
+				frappe.get_cached_value("Room Type", room_type, "room_type_name") or room_type), InventoryRefused)
+		blocked = stay_restriction_error(property, room_type, None, check_in_date, check_out_date)
+		if blocked:
+			frappe.throw(blocked)
+
+	# every room priced before any is saved: a smaller room saved first would lower a bigger one's price (priced_party)
+	voucher = (voucher_code or "").strip() or None
+	terms = _voucher_terms(property, voucher) if voucher else None
+	listed, priced = [], []
+	try:
+		for room_type, guests in lines:
+			listed.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None))
+		shares = [None] * len(lines)
+		if terms and terms["kind"] == "amount":
+			shares = _voucher_shares(terms["value"], [_money(property, q["amount_after_tax"]) for q in listed])
+		for (room_type, guests), share in zip(lines, shares, strict=True):
+			priced.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
+			                    voucher_code=voucher, voucher_amount=share) if voucher else None)
+	except NightWithoutPrice:
+		frappe.clear_last_message()  # the desk's reason is not for the guest
+		frappe.throw(frappe._("These dates are closed to new bookings."))
+	priced = [p or q for p, q in zip(priced, listed, strict=True)]
+	for q in priced:
+		refused, _need = stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date)
+		if refused:
+			frappe.throw(refused)
+	list_total = round(sum(_money(property, q["amount_after_tax"]) for q in listed), 2)
+	total_seen = round(sum(_money(property, q["amount_after_tax"]) for q in priced), 2)
+	if all(abs(frappe.utils.flt(seen_total) - t) >= 0.005 for t in (list_total, total_seen)):
+		frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the search to "
+		                      "see the current price."), exc=PriceChanged)
+
+	mode = getattr(prop, "booking_mode", None) or "Instant"
+	hold_minutes = cint(getattr(prop, "hold_minutes", None) or 120)
+	gateway = _online_payment(property)
+	if gateway:
+		hold_minutes = max(hold_minutes, ONLINE_HOLD_MINUTES)
+	advance = sum(_advance_terms(prop, float(q["amount_after_tax"] or 0), q.get("stay_rules"), nights)[0]
+	              for q in priced)
+	hold_expires_on, assign_room = None, 1
+	if mode == "Request to Book":
+		status, assign_room = "Requested", 0
+	else:
+		status, hold_expires_on = resolve_instant_status(advance_due=advance, hold_minutes=hold_minutes)
+
+	# the bigger rooms first: what a room is priced at only looks at the smaller ones still free
+	order = sorted(range(len(lines)), key=lambda i: -full_occupancy(frappe.get_cached_doc("Room Type", lines[i][0])))
+	made = [None] * len(lines)
+	with act_as(GUEST_AGENT):
+		guest = None
+		for hook in frappe.get_hooks("kamra_public_booking_guest") or []:
+			guest = frappe.get_attr(hook)(property=property, guest_name=guest_name,
+			                              phone=phone, email=email) or guest
+		group = frappe.get_doc({
+			"doctype": "Group Booking", "property": property, "group_name": guest_name.strip()[:140],
+			"check_in_date": check_in_date, "check_out_date": check_out_date, "status": "Confirmed",
+		}).insert(ignore_permissions=True)
+		frappe.flags.kamra_public_booking = True
+		frappe.flags.kamra_voucher_used_once = True
+		started = frappe.utils.now_datetime()  # creation keeps microseconds
+		try:
+			for i in order:
+				room_type, guests = lines[i]
+				made[i] = create_booking(
+					property=property, room_type=room_type, check_in_date=check_in_date,
+					check_out_date=check_out_date, guest=guest, guest_name=guest_name, phone=phone,
+					adults=guests, children=0, meal_plan=meal_plan or None, voucher_code=voucher,
+					voucher_share=shares[i] or 0, source="Website", booking_type="Group",
+					group_booking=group.name, assign_room=assign_room, status=status,
+					idempotency_key=key if i == 0 else None,
+					hold_expires_on=str(hold_expires_on) if hold_expires_on else None)
+				guest = made[i]["guest"]
+		finally:
+			frappe.flags.kamra_public_booking = False
+			frappe.flags.kamra_voucher_used_once = False
+		names = [m["reservation"] for m in made]
+		# still inside the inventory lock, before anything is committed: a room
+		# priced otherwise than the rest were (pricing.priced_party) undoes the whole booking
+		for name, q in zip(names, priced, strict=True):
+			snap = json.loads(frappe.db.get_value("Reservation", name, "quote_snapshot") or "{}")
+			if cint(snap.get("priced_guests")) != cint(q["priced_guests"]):
+				frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the "
+				                      "search to see the current price."), exc=PriceChanged)
+		group.db_set({"master_reservation": names[0], "master_pays": "Room only"})
+		if voucher:
+			consume_voucher_use(frappe.db.get_value("Reservation", names[0], "voucher"))
+		tag = clean_source_tag(property, source_tag)
+		due_all = 0.0
+		for i, (name, q) in enumerate(zip(names, priced, strict=True)):
+			# the advance owed from the policy in force RIGHT NOW, on the total saved
+			total = float(frappe.db.get_value("Reservation", name, "amount_after_tax") or 0)
+			due, policy = _advance_terms(prop, total, q.get("stay_rules") or {}, nights)
+			due_all += due
+			updates = {"advance_due": due, "payment_policy": policy, "is_pay_at_hotel": 1 if due < total else 0}
+			if special_requests and i == 0:
+				updates["special_requests"] = special_requests
+			if tag:
+				updates["source_tag"] = tag
+			frappe.db.set_value("Reservation", name, updates)
+		if mode == "Instant" and status == "Pending Payment" and due_all <= 0:
+			# the pre-insert peek overestimated the advance: nothing is due now
+			frappe.flags.kamra_status_transition = True
+			try:
+				for name in names:
+					frappe.db.set_value("Reservation", name, {"status": "Confirmed", "hold_expires_on": None})
+			finally:
+				frappe.flags.kamra_status_transition = False
+		guest_email, created = frappe.db.get_value("Guest", guest, ["email", "creation"])
+		new_guest = created >= started
+		if email and (new_guest or not guest_email):
+			frappe.db.set_value("Guest", guest, "email", email)
+		if cint(marketing_consent) and new_guest:
+			from kamra.privacy import set_marketing_consent
+			set_marketing_consent(guest, 1, "Booking Page", property)
+		no_way_back()
+		if held and held.name != names[0]:
+			frappe.cache.set_value(f"kamra_replaced_hold:{booking_status_token(held.name)}",
+			                       booking_status_token(names[0]), expires_in_sec=86400)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
+
+	main = frappe.get_doc("Reservation", names[0])
+	rooms = _web_group(main) or [main]
+	totals = _group_totals(rooms)
+	wants_link = bool(gateway and main.status == "Pending Payment" and totals["advance_due"] > 0)
+	return {
+		"reservation": main.name,
+		"group_booking": group.name,
+		"amount_after_tax": totals["amount_after_tax"],
+		"advance_due": totals["advance_due"],
+		"balance_at_hotel": advance_amount(property, max(0.0, totals["amount_after_tax"] - totals["advance_due"])),
+		"payment_policy": main.payment_policy,
+		"pay_at_hotel": totals["advance_due"] <= 0,
+		"status": main.status,
+		"needs_confirmation": False,
+		"confirmation_reason": None,
+		"is_holiday": any(bool(q.get("is_holiday")) for q in priced),
+		"idempotent_replay": 0,
+		"cleaning_fee": float(frappe.db.get_value("Property", property, "cleaning_fee") or 0),
+		"security_deposit_amount": float(frappe.db.get_value("Property", property, "security_deposit_amount") or 0),
+		"status_token": booking_status_token(main.name),
+		"payment_url": None,
+		"payment_expires_on": _zoned(main.hold_expires_on) if main.status == "Pending Payment" else None,
+		"payment_gateway": gateway,
+		"payment_error": False,
+		"wants_link": wants_link,
+		"rooms": _rooms_said(rooms),
+	}
+
+
+def _standing_main(res):
+	"""The room booking_status answers for: for a room of a web booking of several
+	rooms (book_rooms), its main room while that one stands. The property may
+	cancel the main room the guest's link was made for, and another room of the
+	booking becomes the main one (on_room_ended): the link then shows the booking
+	that stands, its rooms and money, not a cancelled booking. Nothing of
+	another guest's: the main room of the same group, a web one of the same
+	guest (the property may put two guests' web bookings in one group). `res`
+	itself for any other booking, and once no room of it stands (its main room
+	cancelled)."""
+	group = res.get("group_booking")
+	if not group or res.get("source") != "Website":
+		return res
+	main = frappe.db.get_value("Group Booking", group, "master_reservation")
+	if not main or main == res.name:
+		return res
+	row = frappe.db.get_value("Reservation", main, ["group_booking", "source", "status", "guest"], as_dict=True)
+	if (not row or row.group_booking != group or row.source != "Website" or row.status == "Cancelled"
+			or not row.guest or row.guest != res.get("guest")):
+		return res
+	return frappe.get_doc("Reservation", main)
+
+
 @frappe.whitelist(allow_guest=True)
 @rate_limit(limit=1200, seconds=3600)
 @rate_limit_token(240)
 def booking_status(token: str) -> dict:
 	"""What the booking page shows a guest back from paying: the state of
 	their booking and, while it is still held, the link to pay its deposit.
-	Nothing about who the guest is. `expired`: the hold ran out before the
-	deposit arrived (released, or about to be by expire_holds)."""
+	Nothing about who the guest is. For the main room of a web booking of
+	several rooms (book_rooms), the money is that of all of them and `rooms`
+	lists them (as book_rooms answers). `expired`: the hold ran out before the
+	deposit arrived (released, or about to be by expire_holds). The token of
+	any room of such a booking answers as its main room while one stands
+	(_standing_main)."""
 	from kamra import sold_terms
 	from kamra.localization import default_currency, pack_for
 	from kamra.reservation_state import HOLD_EXPIRY_NOTE
 
-	res = _res_by_status_token(token)
+	res = _standing_main(_res_by_status_token(token))
 	sold = sold_terms.of(res)
 	total = float(res.amount_after_tax or 0)
 	due, paid = float(res.advance_due or 0), float(res.advance_paid or 0)
@@ -1694,6 +2325,9 @@ def booking_status(token: str) -> dict:
 		"hold_expires_on": _zoned(res.hold_expires_on) if live else None,
 		"payment_url": (folio.payment_link_url or None) if folio else None,
 		"payment_gateway": _online_payment(res.property),
+		# a web booking of several rooms (book_rooms): its rooms, and the money of all of them
+		**({**_group_totals(rooms), "group_booking": res.group_booking, "rooms": _rooms_said(rooms)}
+		   if (rooms := _web_group(res)) else {}),
 	}
 
 

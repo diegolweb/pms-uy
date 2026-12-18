@@ -81,6 +81,11 @@ HR-454 (la auditoría del 08-12):
   sin confirmar») y no al confirmarla.
 - Un pago en la cuenta común de un grupo no dice «Total», «Pagado» ni «Pagaste el total»: es de varias habitaciones.
 
+HR-524: la reserva web de varias habitaciones (Kamra, book_rooms; kamra_uy.booking.grupo) es una para el huésped: UN
+correo y UNA copia al hotel, de la principal (donde está el pago de todas y su recibo), con una línea por tipo en
+«Habitaciones» (texts.GRUPO: cuántas, el nombre y quiénes van), todos los huéspedes, el total de todas y lo pagado. Las demás
+habitaciones, al confirmarse con ella, no mandan nada. Con una habitación, todo como antes.
+
 Los campos `uy_booking_language`, `uy_confirmation_mail_on`, `uy_confirmation_mail_hash`, `uy_hotel_mail_on` y
 `uy_ota_cancel_penalties` (HR-423) los crea `ensure_fields` (after_install y after_migrate).
 """
@@ -102,6 +107,7 @@ from frappe.utils import (cint, date_diff, flt, get_datetime, get_system_timezon
 from kamra import guest_email as correo_de_la_reserva
 from kamra.channel_payments import PENALTIES_FIELD
 
+from kamra_uy.booking import grupo
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import cancelacion, formato
 from kamra_uy.notifications import texts
@@ -223,7 +229,7 @@ def tras_reservar(reservation: str | None, repetida: bool = False) -> None:
 	if repetida or not reservation or _loading():
 		return
 	res = frappe.get_doc("Reservation", reservation)
-	if res.source != SOURCE or res.status != "Confirmed":
+	if res.source != SOURCE or res.status != "Confirmed" or grupo.principal_de(res):
 		return
 	if not res.get(SENT_FIELD) and not _quiet():
 		send(res)
@@ -295,6 +301,8 @@ def on_reservation_update(doc, method=None) -> None:
 	se confirma, también (HR-374). Y el hotel, su copia (HR-408), con su propia marca."""
 	from kamra_uy.notifications import pago
 
+	if doc.get("source") == SOURCE and grupo.principal_de(doc):
+		return  # HR-524: otra habitación de una reserva de varias: el correo y la copia, uno, los de su principal
 	hotel = _hotel_copy_due(doc)  # antes de `send`, que marca la reserva
 	if pago.a_mano(doc.name) or (pago.en_el_mostrador() and not de_plataforma(doc)):
 		return  # HR-413: durante un pago a mano, el correo y la copia los decide pago.tras_pago, con el pago asentado
@@ -427,6 +435,11 @@ def compose_for_the_hotel(res, cancelada: str | None = None, modificada: dict | 
 		datos["cancelacion"] = _cancelacion_de_la_plataforma(res, datos["moneda"])
 	if cancelada:
 		datos["cancelada"] = cancelada
+		if datos.get("habitaciones"):
+			# HR-524D: cada habitación cancelada de una reserva web de varias lleva su copia: la suya, no la lista
+			datos.update(habitaciones=[], habitacion=room_name(res, "es"), total=flt(res.get("amount_after_tax")),
+			             huespedes=cint(res.get("adults")) + cint(res.get("children")),
+			             con_iva=flt(res.get("tax_amount")) > 0.005)
 	elif res.get("status") == "Requested":  # HR-454: vendida y sin confirmar
 		from kamra.channel_manager import OVERBOOKED
 
@@ -734,7 +747,39 @@ def _datos(res, prop, idioma: str) -> dict:
 		"recepcion": res.get("source") != SOURCE or pagado <= 0.005,
 		# HR-454: a quien ya lleva el IVA en su total no se le dice que tendrá que pagarlo
 		"con_iva": flt(res.get("tax_amount")) > 0.005,
+		**_del_grupo(res, idioma),
 	}
+
+
+def _del_grupo(res, idioma: str) -> dict:
+	"""HR-524: lo que cambia en el correo de la principal de una reserva web de varias habitaciones: una línea por tipo
+	(`habitaciones`, y juntas en `habitacion`, la del asunto de la copia al hotel), todos los huéspedes, el total de
+	todas y si alguna lleva IVA. Lo pagado ya es el de todas: el pago está en la cuenta de la principal. {} con otra."""
+	rooms = grupo.habitaciones(res)
+	if not rooms:
+		return {}
+	lineas = lineas_de(rooms, idioma)
+	return {
+		"habitaciones": lineas,
+		"habitacion": " · ".join(lineas),
+		"huespedes": sum(cint(r.get("adults")) + cint(r.get("children")) for r in rooms),
+		"total": round(sum(flt(r.get("amount_after_tax")) for r in rooms), 2),
+		"con_iva": any(flt(r.get("tax_amount")) > 0.005 for r in rooms),
+	}
+
+
+def lineas_de(rooms: list, idioma: str) -> list[str]:
+	"""HR-524: una línea por tipo de las habitaciones `rooms` (reservas, o dicts con room_type, adults, children y
+	amount_after_tax), en el orden de la web: «1 × Apartamento, 5 personas»."""
+	from kamra import public_api
+
+	g = texts.GRUPO[idioma]
+	lineas = []
+	for row in public_api._rooms_said(rooms):
+		codigo = frappe.db.get_value("Room Type", row["room_type"], "room_type_code")
+		nombre = texts.habitacion(row["room_type_name"] or row["room_type"], codigo, idioma)
+		lineas.append(g["linea"].format(n=row["count"], habitacion=nombre, personas=texts.van(row["guests"], idioma)))
+	return lineas
 
 
 def _pagado(reservation: str) -> float:
@@ -806,7 +851,10 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		(t["llegada"], formato.fecha_corta(datos["llegada"], idioma)),
 		(t["salida"], formato.fecha_corta(datos["salida"], idioma)),
 		(t["noches"], str(datos["noches"])),
-		(t["habitacion"], datos["habitacion"]),
+		# HR-524: con varias habitaciones, «Habitaciones» y una línea por tipo
+		*([(texts.GRUPO[idioma]["habitaciones"] if i == 0 else "", linea)
+		   for i, linea in enumerate(datos["habitaciones"])] if datos.get("habitaciones")
+		  else [(t["habitacion"], datos["habitacion"])]),
 		(t["huespedes"], str(datos["huespedes"])),
 		*datos.get("estadia", ()),
 	]

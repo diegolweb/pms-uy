@@ -112,7 +112,7 @@ def importes(res, money: dict, col: dict | None, de_grupo: bool | None = None) -
 		filas += [("total", guest_total(money)), ("pagado", flt(money.get("paid"))),
 		          ("pendiente", flt(money.get("due")))]
 	if col and col.get("state") == "refund_due":
-		filas.append(("a_favor", flt(col.get("refund"))))
+		filas.append(("a_favor", flt(col.get("guest_refund"))))  # HR-530: nunca lo que vuelve a la tarjeta de la plataforma
 	return {"filas": [(clave, valor) for clave, valor in filas if valor > _CENT], "nota": nota}
 
 

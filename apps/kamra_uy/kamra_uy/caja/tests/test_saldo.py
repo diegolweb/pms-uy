@@ -965,6 +965,26 @@ class TestSaldoGroup(AuditTestCase):
 				self.assertEqual(self.balance(self.bill), missing)
 				frappe.db.rollback(save_point="ut_otra")
 
+	def test_what_a_correction_takes_back_counts_the_extras_paid_for_another_room(self):  # HR-521
+		"""Cuesta 153 (la noche de A, y 43 de la B, de Airbnb), seña de 100. A puso 110 «No» y pagó los 10 del grupo y los 43 de
+		B; eran «Sí»: son 10 nuevos y faltan 43, con las dos fuera o con la B todavía alojada."""
+		a, b = self.rooms(link=100, airbnb=1, nights=1, day=1)
+		for gone in (True, False):
+			with self.subTest(gone=gone):
+				frappe.db.savepoint("ut_extras")
+				mov = self.pays(a, 110, says="No")
+				self.leaves(a)
+				self.assertEqual(self.asked(b), 0)
+				if gone:
+					self.leaves(b)
+				api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "Sí"}))
+				self.assertEqual(self.balance(self.bill), 43)
+				if not gone:
+					self.assertEqual(self.asked(b), 43)
+				api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "No"}))
+				self.assertEqual(self.balance(self.bill), 0)
+				frappe.db.rollback(save_point="ut_extras")
+
 	def test_what_the_sheet_showed_is_what_the_answer_takes_off(self):  # HR-515
 		"""Cuesta 253. Seña de 100: entra un enlace de 20 con la hoja abierta; y 160, se cobran 20 y el monto sube a 200 o a 220."""
 		from kamra import api as hotel
@@ -992,6 +1012,87 @@ class TestSaldoGroup(AuditTestCase):
 				self.leaves(b)
 				self.leaves(a)
 				frappe.db.rollback(save_point="ut_hoja")
+
+	def test_what_the_platform_puts_with_the_sheet_open_is_inside_as_if_it_came_after(self):  # HR-521
+		"""Airbnb cobró las dos noches de la A, la principal (200), y los apunta al llegar el huésped, con la hoja de la A abierta.
+		Los 240 que se ponen son la venta entera: no pagan además lo de la B, y se le piden los 200 que faltan; con 50 de seña que sobran
+		a la A en sus extras, 190. Lo mismo que si llega antes de abrirla o después de guardarla."""
+		from kamra import api as hotel
+		from kamra.folio import open_folio
+
+		real, come = hotel.check_in, []
+		with patch.object(hotel, "check_in", lambda stay, room=None: come.append((stay, room))):
+			a, b = self.rooms(airbnb=0, extra=0, day=0)
+		arrives = lambda: [real(stay, room=room) for stay, room in come]  # noqa: E731
+		for before, missing in ((0, 200), (50, 190)):
+			with self.subTest(before=before):
+				frappe.db.savepoint("ut_llega")
+				if before:
+					hotel.add_folio_payment(open_folio(frappe.get_doc("Reservation", a)), "Cash", before)
+				saved = self.answers(a, 240, while_open=arrives)
+				self.assertEqual((saved["includes_paid"], float(saved["paid_before"]) > before), ("Sí", True))
+				sheet = api.paid_before(a, "240", "USD")
+				self.assertEqual(sheet["paid"], saved["paid_before"])
+				self.at(d(2), *self.CLOCK)
+				self.leaves(a)
+				self.assertEqual(self.asked(b), missing)
+				frappe.db.rollback(save_point="ut_llega")
+
+	def test_only_what_was_there_before_stays_even_if_the_counter_took_what_the_platform_did(self):  # HR-521b
+		"""La A, de Airbnb, con una seña de 100 dentro de sus 320. Entran 199, 200 o 201 en el mostrador y después Airbnb apunta sus
+		200. Al subir a 340 con «Solo los US$ 300 de antes» quedan 300 las tres veces, y a la B no se le pide nada."""
+		from kamra import api as hotel
+		from kamra.checkout import checkout_context
+		from kamra.folio import open_folio
+
+		real = hotel.check_in
+		for later in (199, 200, 201):
+			with self.subTest(later=later):
+				frappe.db.savepoint("ut_casual")
+				come = []
+				with patch.object(hotel, "check_in", lambda stay, room=None, come=come: come.append((stay, room))):
+					a, b = self.rooms(airbnb=0, extra=30, day=0)
+				folio = open_folio(frappe.get_doc("Reservation", a))
+				hotel.add_folio_payment(folio, "Cash", 100)
+				self.answers(a, 320, "Sí")
+				self.at(d(1), *self.CLOCK)
+				hotel.add_folio_payment(folio, "Cash", later)
+				self.at(d(0), *self.CLOCK)
+				for stay, room in come:
+					real(stay, room=room)
+				sheet = api.paid_before(a, "340", "USD")
+				self.assertEqual((sheet["paid"], sheet["earlier"]), (f"{300 + later}.00", "300.00"))
+				with patch.object(frappe, "in_test", False):  # en las pruebas, Frappe no guarda el registro de cambios
+					self.assertEqual(self.answers(a, 340, "earlier")["paid_before"], "300.00")
+				self.at(d(2), *self.CLOCK)
+				self.asked(a)
+				for row in checkout_context(a)["refunds"]:  # lo que pagó de más en el mostrador
+					hotel.refund_folio_payment(row["folio"], row["amount"], row["mode"], "UT")
+				self.leaves(a)
+				self.assertEqual(self.asked(b), 0)
+				frappe.db.rollback(save_point="ut_casual")
+
+	def test_after_a_wrong_answer_the_sheet_still_offers_only_what_was_there_before(self):  # HR-521
+		"""Cuesta 253, seña de 100. 160 con los 100 dentro, contestado «No»; se cobran 20 y sube a 200, también mal («Sí», 120). La
+		hoja ofrece los 100 de antes las dos veces, sin proponerlos, y con ellos no se debe ni sobra nada."""
+		from kamra import api as hotel
+
+		a, b = self.rooms(link=100, nights=1, day=1)
+		self.pays(b, 33)
+		self.answers(a, 160, "No")
+		hotel.add_folio_payment(self.bill, "Cash", 20)
+		sheet = api.paid_before(a, "200", "USD")
+		self.assertEqual((sheet["paid"], sheet["earlier"]), ("120.00", "100.00"))
+		self.assertNotEqual(sheet["includes"], "earlier")
+		with patch.object(frappe, "in_test", False):  # en las pruebas, Frappe no guarda el registro de cambios
+			self.answers(a, 200, "Sí")
+		sheet = api.paid_before(a, "200", "USD")
+		self.assertEqual((sheet["paid"], sheet["earlier"], sheet["includes"]), ("120.00", "100.00", "Sí"))
+		self.answers(a, 200, "earlier")
+		self.assertIsNone(api.paid_before(a, "200", "USD")["earlier"])
+		self.leaves(b)
+		self.assertEqual((self.asked(a), self.left(a)), (0, []))
+		self.leaves(a)
 
 	def test_what_is_collected_with_a_sheet_that_showed_nothing_is_not_inside(self):  # HR-515b
 		"""Cuesta 253. Con la hoja de B abierta sin nada cobrado, entran 20 por ella en el mostrador: sus 233 son aparte."""
@@ -1057,49 +1158,60 @@ class TestSaldoGroup(AuditTestCase):
 
 	# --- (10) guardar el de quien ya salió, si choca con otra petición (HR-508b) ---------------------------------------------
 
-	def test_saving_the_movement_of_a_gone_room_survives_a_clash(self):
-		clash, real = frappe.QueryDeadlockError("UT 1020"), saldo.pay_late
-		for tries, after in (([clash, clash, real], [(True, 440)]), ([clash] * 3, [])):
-			with self.subTest(clashes=tries.count(clash)):
-				frappe.db.savepoint("ut_choque")
-				a, b = self.rooms()
-				self.leaves(a)
-				# sin deshacer de verdad: aquí se llevaría también el grupo, que no está confirmado
-				with patch.object(frappe.db, "rollback") as undone, patch.object(
-						saldo, "pay_late", side_effect=lambda res, left=iter(tries): self.next_try(next(left), res)):
-					saved = self.pays(a, 440)
-				self.assertEqual(saved["amount"], "440.00")
-				self.assertEqual(undone.call_count, tries.count(clash))
-				self.assertEqual(self.lines(), after)
-				self.assertEqual(self.asked(b), 33)  # y si no se pudo, lo recoge la salida siguiente
-				frappe.db.rollback(save_point="ut_choque")
+	def test_a_movement_whose_settling_clashes_is_saved_whole_or_not_at_all(self):  # HR-508b, HR-518b y HR-521
+		"""Las dos ya salieron. Seña de 100 y 220 «No», que pagaron los 320 del grupo; eran «Sí». Con dos choques, se repite y quedan
+		quitados los 100; con tres, o si agota la espera (1205), no se guarda nada, se dice y queda una línea en el registro de
+		errores, sin el huésped (HR-521b). Igual al subir el monto."""
+		from kamra import api as hotel
 
-	def test_a_correction_that_kept_clashing_is_done_by_the_next_check_out_sheet(self):  # HR-517
-		"""Seña de 100 y 220 «No», que pagaron los 320 de la cuenta del grupo; eran «Sí». Tres choques: guardado sin quitarle
-		los 100 de más. Los quita la hoja de salida de la B, una vez."""
 		a, b = self.rooms(link=100)
 		mov = self.pays(a, 220, says="No")
 		self.leaves(a)
 		self.pays(b, 33)
-		with patch.object(frappe.db, "rollback"), patch.object(
-				saldo, "give_back", side_effect=frappe.QueryDeadlockError("UT 1020")):
+		hotel.add_folio_payment(self.bill, "Cash", self.asked(b))
+		self.leaves(b)
+		clash, late = frappe.QueryDeadlockError("UT 1020"), frappe.QueryTimeoutError("UT 1205")
+		undo, real = frappe.db.rollback, saldo.pay_late
+		lines = {"method": "kamra_uy: movimiento de Caja Mayor sin guardar", "error": ("like", f"%{a}%")}
+		self.addCleanup(frappe.db.delete, "Error Log", lines)  # su tabla no se deshace
+		for tries, saved in (([clash, clash, real], True), ([clash] * 3, False), ([late], False)):
+			with self.subTest(tries=len(tries), saved=saved):
+				frappe.db.savepoint("ut_choque")
+				# deshace hasta aquí: entero se llevaría también el grupo, que no está confirmado
+				with patch.object(frappe.db, "rollback", lambda *, save_point=None, **_k: undo(save_point=save_point or "ut_choque")), \
+						patch("kamra.lost_race._is_the_request", return_value=True), patch.object(
+						saldo, "pay_late", side_effect=lambda res, left=iter(tries): self.next_try(next(left), res)) as settles:
+					corrects = lambda: api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "Sí"}))  # noqa: E731
+					if saved:
+						corrects()
+					else:
+						self.assertRaisesRegex(frappe.ValidationError, "Nothing was saved", corrects)
+				self.assertEqual(settles.call_count, len(tries))
+				self.assertEqual(frappe.db.get_value("UY Cash Movement", mov["name"], ["includes_paid", "recheck_group"]),
+				                 ("Sí" if saved else "No", 0))
+				self.assertEqual(self.balance(self.bill), 100 if saved else 0)
+				undo(save_point="ut_choque")
+				logged = frappe.get_all("Error Log", filters=lines, fields=["error", "metadata"])
+				self.assertEqual([(x.error, x.metadata) for x in logged], [] if saved else [
+					(f"Reserva {a} · USD 220.0 · {mov['name']} · lo guardaba {frappe.session.user}", None)])
+				frappe.db.delete("Error Log", lines)
+
+	def test_a_correction_without_the_day_s_rate_is_done_by_the_next_check_out_sheet(self):  # HR-517
+		"""Seña de 100 y 8800 pesos (220) «No», que pagaron los 320 de la cuenta del grupo; eran «Sí», y al corregirlo no hay
+		cotización. Los 100 de más los quita la hoja de salida de la B, una vez."""
+		from kamra_uy.fiscal import fx
+
+		a, b = self.rooms(link=100)
+		with patch.object(fx, "quote", return_value=("40", None)):
+			mov = self.pays(a, 8800, currency="UYU", says="No")
+			self.leaves(a)
+			self.pays(b, 33)
+		with patch.object(fx, "quote", side_effect=fx.FxPendingError("UT")):
 			api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "Sí"}))
 		self.assertEqual(sum(amount for _bill, amount in self.lines()), 220)
-		self.assertEqual([self.asked(b), self.asked(b)], [220, 220])
+		with patch.object(fx, "quote", return_value=("40", None)):
+			self.assertEqual([self.asked(b), self.asked(b)], [220, 220])
 		self.assertEqual(sum(amount for _bill, amount in self.lines()), 153)
-
-	def test_a_movement_saved_while_its_settling_waited_too_long_is_not_an_error(self):  # HR-518b
-		"""El 1205 al saldar: el movimiento ya está guardado, así que ni error ni otra espera; lo recoge la salida siguiente."""
-		a, b = self.rooms(link=100)
-		mov = self.pays(a, 220, says="No")
-		self.leaves(a)
-		self.pays(b, 33)
-		with patch.object(frappe.db, "rollback"), patch.object(
-				saldo, "give_back", side_effect=frappe.QueryTimeoutError("UT 1205")) as settles:
-			api.save_movement(json.dumps({"name": mov["name"], "includes_paid": "Sí"}))
-		self.assertEqual(settles.call_count, 1)
-		self.assertEqual(frappe.db.get_value("UY Cash Movement", mov["name"], "includes_paid"), "Sí")
-		self.assertEqual(self.asked(b), 220)
 
 	@staticmethod
 	def next_try(one, res):

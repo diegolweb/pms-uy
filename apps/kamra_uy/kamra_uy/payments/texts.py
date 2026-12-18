@@ -63,4 +63,27 @@ ACTION_SECOND_PAYMENT = (
     "el huésped pagó dos veces el mismo enlace: los dos cobros están en el folio. Devuelve uno de los dos desde el folio."
 )
 ACTION_REFUND_REJECTED = "el dinero no salió: vuelve a pedir la devolución desde el folio."
+# HR-525: un enlace de pago extra cobrado dos veces, con el segundo pago sin devolver a las 24 horas (idioma de recepción)
+EXTRA_SUBJECT = {
+    "es": "Mercado Pago: un enlace de pago extra se cobró dos veces en {property}",
+    "pt": "Mercado Pago: um link de pagamento extra foi cobrado duas vezes em {property}",
+    "en": "Mercado Pago: an extra payment link was charged twice at {property}",
+}
+EXTRA_BODY = {
+    "es": (
+        "<p>Un enlace de pago extra se pagó dos veces y el segundo pago sigue sin devolverse.</p>"
+        "<p>Importe: {amount}<br>Número del pago en Mercado Pago: {payment}</p>"
+        "<p>Qué hacer: devuelva ese pago desde Mercado Pago.</p>"
+    ),
+    "pt": (
+        "<p>Um link de pagamento extra foi pago duas vezes e o segundo pagamento ainda não foi devolvido.</p>"
+        "<p>Valor: {amount}<br>Número do pagamento no Mercado Pago: {payment}</p>"
+        "<p>O que fazer: devolva esse pagamento pelo Mercado Pago.</p>"
+    ),
+    "en": (
+        "<p>An extra payment link was paid twice and the second payment has still not been refunded.</p>"
+        "<p>Amount: {amount}<br>Payment number in Mercado Pago: {payment}</p>"
+        "<p>What to do: refund that payment from Mercado Pago.</p>"
+    ),
+}
 BELL = "{reservation}: {kind} de Mercado Pago para revisar ({amount}): {action}"

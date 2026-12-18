@@ -3,6 +3,7 @@ import { Button } from "./ui/button"
 import StayTotal, { type StayTotalState } from "./StayTotal"
 import { call } from "../lib/api"
 import { cur, fmtAmount, moneyDigits, moneyLocale, withCur } from "../lib/money"
+import { HomeMoneyNote } from "./ShownMoney"
 import {
   isOverride,
   maxPriceDigits,
@@ -314,6 +315,7 @@ export default function StayRates({
   return (
     <div className="mt-3 space-y-3 rounded-xl border border-zinc-200 p-4" data-stay-rates>
       <h3 className="text-sm font-semibold text-zinc-800">{t("Rates for these dates")}</h3>
+      <HomeMoneyNote />
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
         <span className="inline-flex items-center gap-2">

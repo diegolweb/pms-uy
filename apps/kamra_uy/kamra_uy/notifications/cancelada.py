@@ -29,6 +29,7 @@ import frappe
 from frappe.utils import flt, get_datetime, get_system_timezone, now_datetime
 from kamra.lost_race import LOST
 
+from kamra_uy.booking import grupo
 from kamra_uy.branding import correo, marca
 from kamra_uy.notifications import confirmation, formato, texts
 from kamra_uy.notifications.texts import TEXTOS
@@ -68,6 +69,8 @@ def _cancelled_now(doc) -> bool:
 		return False
 	if doc.get("status") != "Cancelled" or doc.get(SENT_FIELD) or confirmation._quiet():
 		return False
+	if grupo.de_varias(doc):
+		return False  # HR-524D: una habitación de una reserva web de varias: UN correo, de la principal (grupo_cambio)
 	if doc.flags.get("kamra_assistant_change"):
 		from kamra.assistant_changes import holder_email
 
@@ -162,7 +165,10 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 	filas += [
 		(t["llegada"], formato.fecha_corta(datos["llegada"], idioma)),
 		(t["salida"], formato.fecha_corta(datos["salida"], idioma)),
-		(t["habitacion"], datos["habitacion"]),
+		# HR-524D: la reserva web de varias habitaciones que se queda sin ninguna, «Habitaciones» y una línea por tipo
+		*([(texts.GRUPO[idioma]["habitaciones"] if i == 0 else "", linea)
+		   for i, linea in enumerate(datos["habitaciones"])] if datos.get("habitaciones")
+		  else [(t["habitacion"], datos["habitacion"])]),
 	]
 	if datos["cargo"] > 0.005:
 		filas.append((b["cargo_cancelacion"], formato.importe(datos["cargo"], datos["moneda"], idioma)))

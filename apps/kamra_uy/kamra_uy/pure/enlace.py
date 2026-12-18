@@ -9,6 +9,8 @@ El generador de la pantalla «Motor de reservas → Enlaces» arma un enlace a l
 - `vigentes`: los cupones (Discount Voucher) que se pueden ofrecer hoy. Las reglas son las de `pure.voucher.motivo`
   (no se copian): fuera los desactivados, vencidos y agotados; dentro los que empiezan más adelante. El descuento lo
   valida y calcula siempre Kamra al buscar y al reservar; aquí solo se elige qué cupón poner en el enlace.
+
+Y para el importe que pagará el huésped (HR-529): `fuera_de_la_web` y `sin_sitio`, por qué no lo hay.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ _ORIGEN = re.compile(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1
 
 # un número de estadía que ninguna reserva alcanza: así `motivo` no descarta un cupón por sus noches mínimas
 _SIN_TOPE_NOCHES = 10**6
+MAX_ANTELACION = 730  # días: el tope del buscador de la web (web/src/booking/reglas.ts)
 
 
 def paginas(origenes) -> dict[str, str] | None:
@@ -70,3 +73,25 @@ def vigentes(vales: list[dict], hoy: date) -> list[dict]:
 			"times_used": int(v.get("times_used") or 0),
 		})
 	return sorted(salida, key=lambda c: c["code"])
+
+
+def fuera_de_la_web(llegada: date, hoy: date) -> dict | None:
+	"""HR-529: las llegadas que la web no busca (web/src/booking/reglas.ts, motivosDe): pasadas o a más de MAX_ANTELACION
+	días. {"code": "past" | "far"} o None."""
+	if llegada < hoy:
+		return {"code": "past"}
+	return {"code": "far"} if (llegada - hoy).days > MAX_ANTELACION else None
+
+
+def sin_sitio(filas: list[dict], capacidad: dict[str, int], personas: int, una: bool) -> dict:
+	"""HR-529: por qué no se puede reservar, como lo dice la web (reglas.ts, impedimentoDe y nadaLibre): no caben, la estadía
+	mínima, el motivo de Kamra (una fecha cerrada) o que no quedan. `filas`, las de search_stay; `una`, la habitación del
+	enlace ya elegida. {"code": "capacity" | "party" | "nights" | "closed" | "full", "n"?, "text"?}."""
+	caben = [f for f in filas if personas <= capacidad.get(f["room_type"], 0)]
+	if filas and not caben:
+		return {"code": "capacity" if una else "party", "n": max(capacidad.get(f["room_type"], 0) for f in filas)}
+	minimos = [int(f["minimum_nights"]) for f in caben if f.get("minimum_nights")]
+	if minimos:
+		return {"code": "nights", "n": min(minimos)}
+	motivo_ = next((f["reason"].strip() for f in caben if f.get("rooms_left") and (f.get("reason") or "").strip()), None)
+	return {"code": "closed", "text": motivo_} if motivo_ else {"code": "full"}

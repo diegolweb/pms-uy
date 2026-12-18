@@ -286,7 +286,7 @@ CAMBIO = {
 		"vigencia": "El enlace vale 24 horas y una sola vez.",
 		"no_lo_pediste": "Si no lo pediste tú, no hagas nada: tu reserva sigue igual. Y si quieres, escríbenos.",
 		"whatsapp_dates": "Para confirmar el cambio de fechas de tu reserva {referencia}, abre este enlace (vale 24 horas "
-		                  "y una sola vez): {enlace}",
+		                  "y una sola vez):\n\n{enlace}",
 		"asunto_aplicado": "Cambio aplicado en tu reserva en {hotel}",
 		"titulo_aplicado": "Cambio aplicado",
 		"intro_aplicado_dates": "Cambiamos las fechas de tu reserva, como confirmaste.",
@@ -320,7 +320,7 @@ CAMBIO = {
 		"no_lo_pediste": "Se não foi você que pediu, não faça nada: a sua reserva continua igual. E, se quiser, fale "
 		                 "com a gente.",
 		"whatsapp_dates": "Para confirmar a troca de datas da sua reserva {referencia}, abra este link (vale por 24 horas "
-		                  "e uma única vez): {enlace}",
+		                  "e uma única vez):\n\n{enlace}",
 		"asunto_aplicado": "Alteração feita na sua reserva no {hotel}",
 		"titulo_aplicado": "Alteração feita",
 		"intro_aplicado_dates": "Trocamos as datas da sua reserva, como você confirmou.",
@@ -354,7 +354,7 @@ CAMBIO = {
 		"no_lo_pediste": "If you did not ask for this, do nothing: your booking stays as it is. And if you like, get "
 		                 "in touch.",
 		"whatsapp_dates": "To confirm the new dates of your booking {referencia}, open this link (it works for 24 hours "
-		                  "and only once): {enlace}",
+		                  "and only once):\n\n{enlace}",
 		"asunto_aplicado": "Change made to your booking at {hotel}",
 		"titulo_aplicado": "Change made",
 		"intro_aplicado_dates": "We changed the dates of your booking, as you confirmed.",
@@ -400,6 +400,54 @@ PAGO = {
 		"pendiente": "Balance due",
 	},
 }
+
+
+# HR-524 (varias habitaciones en una reserva web), los textos del correo de la reserva de varias: la fila «Habitaciones»
+# con una línea por tipo (`linea`: cuántas, el nombre y quiénes van), con las palabras de la web (resumen.habitaciones, reparto.una,
+# reparto.varias de web/content/{es,pt,en}/reservar.md). Como PAGO, aparte de los aprobados (TEXTOS): fuente «HR-524»,
+# D-HR-48 (los aprueba el hub). «{n}», cuántas de ese tipo; «{habitacion}», su nombre en el idioma del correo
+# (`habitacion`); «{personas}», quiénes van en ellas (`van`, con reparto.cada y reparto.lista de la web).
+GRUPO_FUENTE = "HR-524"
+GRUPO = {
+	"es": {"habitaciones": "Habitaciones", "linea": "{n} × {habitacion}, {personas}", "una": "1 persona",  # noqa: RUF001 (el signo de multiplicar es el del texto)
+	       "varias": "{n} personas", "cada": "{personas} en cada una", "lista": "{lista} y {personas}"},
+	"pt": {"habitaciones": "Quartos", "linea": "{n} × {habitacion}, {personas}", "una": "1 pessoa",  # noqa: RUF001 (el signo de multiplicar es el del texto)
+	       "varias": "{n} pessoas", "cada": "{personas} em cada um", "lista": "{lista} e {personas}"},
+	"en": {"habitaciones": "Rooms", "linea": "{n} × {habitacion}, {personas}", "una": "1 person",  # noqa: RUF001 (el signo de multiplicar es el del texto)
+	       "varias": "{n} people", "cada": "{personas} in each", "lista": "{lista} and {personas}"},
+}
+
+
+# HR-524D: el correo de la principal cuando recepción cancela o cambia alguna de las habitaciones y otras siguen
+# (notifications/grupo_cambio.py). Lo demás, con las palabras de TEXTOS, BORRADORES, CAMBIO, RESUMEN y GRUPO.
+GRUPO_CAMBIO_FUENTE = "HR-524"
+GRUPO_CAMBIO = {
+	"es": {"asunto": "Cambios en tu reserva en {hotel}", "titulo": "Cambios en tu reserva",
+	       "intro": "Hicimos estos cambios en tu reserva. Lo demás sigue igual.", "cancelada": "Cancelada",
+	       "queda": "Así queda tu reserva"},
+	"pt": {"asunto": "Alterações na sua reserva no {hotel}", "titulo": "Alterações na sua reserva",
+	       "intro": "Fizemos estas alterações na sua reserva. O resto continua igual.", "cancelada": "Cancelado",
+	       "queda": "Assim fica a sua reserva"},
+	"en": {"asunto": "Changes to your booking at {hotel}", "titulo": "Changes to your booking",
+	       "intro": "We made these changes to your booking. Everything else stays the same.", "cancelada": "Cancelled",
+	       "queda": "Your booking now"},
+}
+
+
+def van(gente: list[int], idioma: str) -> str:
+	"""HR-524: quiénes van en las habitaciones de un tipo, como lo dice la web (`van` de web/src/booking/flujo.ts): «5
+	personas», «2 personas en cada una» o «3, 2 y 2 personas»."""
+	g = GRUPO[idioma]
+	lista = sorted(gente, reverse=True)
+
+	def personas(n: int) -> str:
+		return g["una"] if n == 1 else g["varias"].format(n=n)
+
+	if len(lista) == 1:
+		return personas(lista[0])
+	if len(set(lista)) == 1:
+		return g["cada"].format(personas=personas(lista[0]))
+	return g["lista"].format(lista=", ".join(str(n) for n in lista[:-1]), personas=personas(lista[-1]))
 
 
 # HR-427 (D-HR-112, el fundador, 05-12: «Opcion 1»), los textos NUEVOS del correo «pago» al huésped ya alojado que paga

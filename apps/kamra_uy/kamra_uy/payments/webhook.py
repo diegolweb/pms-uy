@@ -5,7 +5,8 @@ Respuestas: cuerpo que no es un aviso → 400; firma mala, propiedad desconocida
 otra propiedad → 403; aviso ya recibido → 200 {"duplicate": true}; lo que no se arregla reintentando (folio cerrado,
 otra moneda, folio que no existe, todo contracargo, el pago que llega con la reserva ya cancelada, el cobro de un
 enlace que recepción anuló —que se asienta igual, HR-429—, el segundo cobro de un enlace y la devolución que no se hizo
-—HR-444—) → 200, «Needs attention», un correo a Finanzas y la campana de recepción. Un error inesperado no guarda nada y da 500: el servicio reintenta todo lo que no
+—HR-444—) → 200, «Needs attention», un correo a Finanzas y la campana de recepción. El segundo pago sin devolver de un
+enlace de pago extra (HR-525), que no es de ningún folio: solo el correo a Finanzas. Un error inesperado no guarda nada y da 500: el servicio reintenta todo lo que no
 sea 2xx.
 
 Cada aviso queda en UY Core Event (una vez por `event_id`); cada pago y cada devolución, una vez por su referencia.
@@ -22,7 +23,7 @@ from kamra.lost_race import wait_turn
 from kamra_uy.payments import payer, texts
 from kamra_uy.payments.mercadopago import GATEWAY, refund_settled
 from kamra_uy.pure.core_signature import verify
-from kamra_uy.pure.payments import amount_to_float, charged_fx, parse_core_event
+from kamra_uy.pure.payments import EXTRA_NOT_REFUNDED, amount_to_float, charged_fx, parse_core_event
 from kamra_uy.savepoint import deshaz_hasta
 
 EVENT_DOCTYPE = "UY Core Event"
@@ -82,6 +83,8 @@ def receive(payload: bytes, headers: dict) -> dict:
 	wait_turn(prop)
 	if frappe.db.exists(EVENT_DOCTYPE, event["event_id"]):
 		return {"duplicate": True}
+	if event["type"] == EXTRA_NOT_REFUNDED:
+		return _extra_not_refunded(event, prop)
 	folio_property = frappe.db.get_value("Folio", event["folio"], "property")
 	if folio_property and folio_property != prop:
 		frappe.throw("This event belongs to another property", frappe.PermissionError)
@@ -99,6 +102,42 @@ def receive(payload: bytes, headers: dict) -> dict:
 	if event["type"] in ("payment.refunded", "payment.refund_rejected"):
 		refund_settled(event["payment_id"], event["amount"], event.get("refund_id"))
 	return {"ok": True, "status": status}
+
+
+def _extra_not_refunded(event: dict, prop: str) -> dict:
+	"""HR-525: un enlace de pago extra se cobró dos veces y, a las 24 horas, Mercado Pago no devolvió el segundo pago. Lo
+	devuelve una persona en Mercado Pago: un correo a Finanzas y nada más (ni folio, ni caja, ni campana: de esos enlaces solo
+	saben los administradores). Si no hay a quién o no se puede mandar, la campana, para que no se quede callado."""
+	doc = frappe.get_doc({
+		"doctype": EVENT_DOCTYPE, "event_id": event["event_id"], "event_type": event["type"],
+		"core_property": event["property"], "property": prop, "payment_id": event["payment_id"],
+		"refund_id": event["refund_id"], "status": NEEDS_ATTENTION,
+		"detail": f"extra link paid twice: refund it in Mercado Pago ({event['provider_payment_id'][:60]})",
+		"received_at": now_datetime(),
+	}).insert(ignore_permissions=True)
+	from frappe.utils import escape_html
+	from kamra.notifications import in_desk_language, record
+
+	from kamra_uy.fiscal.texts import desk_text
+
+	subject = in_desk_language(prop, lambda: desk_text(texts.EXTRA_SUBJECT)).format(
+		property=frappe.get_cached_value("Property", prop, "property_name") or prop)
+	body = in_desk_language(prop, lambda: desk_text(texts.EXTRA_BODY)).format(
+		amount=escape_html(in_desk_language(prop, lambda: _extra_amount(event))),
+		payment=escape_html(event["provider_payment_id"]))
+	if not _send_finance(doc, subject, body):
+		record(prop, "finance", subject)
+	return {"ok": True, "status": NEEDS_ATTENTION}
+
+
+def _extra_amount(event: dict) -> str:
+	"""Lo que falta por devolver como se ve en Mercado Pago (en lo que cobró) y, si es otra moneda, lo que pedía el enlace."""
+	from kamra_uy.notifications.formato import importe
+	from kamra_uy.pure.contact import language
+
+	lang = language(frappe.local.lang)
+	asked, charged = importe(event["amount"], event["currency"], lang), event.get("charged")
+	return f"{importe(charged['amount'], charged['currency'], lang)} ({asked})" if charged else asked
 
 
 def _settings_for(core_property: str):
@@ -284,9 +323,6 @@ def _ring_the_desk(doc, event: dict, action: str) -> None:
 
 
 def _mail_finance(doc, event: dict, action: str) -> None:
-	recipients = _finance_users()
-	if not recipients:
-		return
 	from frappe.utils import escape_html
 
 	prop_name = frappe.get_cached_value("Property", doc.property, "property_name") or doc.property
@@ -295,6 +331,14 @@ def _mail_finance(doc, event: dict, action: str) -> None:
 		kind=_KIND[event["type"]], folio=escape_html(event["folio"]),
 		amount=escape_html(_amount_text(doc, event)),
 		action=escape_html(action))
+	_send_finance(doc, subject, message)
+
+
+def _send_finance(doc, subject: str, message: str) -> bool:
+	"""Si el correo quedó en la cola de alguien de Finanzas."""
+	recipients = _finance_users()
+	if not recipients:
+		return False
 	# El aviso vale más que su correo: si no se puede encolar (sin cuenta saliente, sendmail LANZA OutgoingEmailError,
 	# HTTP 501), se deshace solo el correo, el aviso se guarda y queda en «Needs attention», y el porqué va al Error Log
 	# del aviso. Antes, el error tumbaba la transacción entera y core reintentaba un aviso que nunca entraba (HR-224).
@@ -307,5 +351,6 @@ def _mail_finance(doc, event: dict, action: str) -> None:
 		deshaz_hasta(savepoint)
 		frappe.log_error(title="kamra_uy cobros: correo a Finanzas sin enviar",  # sin traza: ni destinatarios ni locales
 		                 message=f"{type(e).__name__}: {e}", reference_doctype=EVENT_DOCTYPE, reference_name=doc.name)
-	else:
-		frappe.db.release_savepoint(savepoint)
+		return False
+	frappe.db.release_savepoint(savepoint)
+	return True

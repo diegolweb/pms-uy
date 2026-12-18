@@ -5,7 +5,7 @@ import { bareFeeText } from "../lib/feeText"
 import { serverError } from "../lib/resource"
 import type { Row } from "../lib/resource"
 import { Button } from "./ui/button"
-import { fmtAmount, withCur } from "../lib/money"
+import { useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
 
 
@@ -40,9 +40,6 @@ interface Preview {
 // Not yet paid or confirmed, or on the waitlist: they cancel too, with no fee (api.CANCELS_FREE)
 export const CANCELLABLE = ["Confirmed", "Pending Payment", "Held", "Waitlist"]
 
-const inr = (n: number) =>
-  fmtAmount(n)
-
 /** `status` is the open reservation's own: the row may be just a name (?open=) or an old list. */
 /** `beside`: the sibling action shown next to "Cancel this stay…" while the
  * panel is closed - "Delete reservation", where the booking may be deleted. */
@@ -50,6 +47,7 @@ export default function CancelPanel({ row, status, reload, beside }: {
   row: Row; status: string; reload: () => void; beside?: ReactNode
 }) {
   const { t, tn } = useT()
+  const money = useShownMoney()
   const [open, setOpen] = useState(false)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [reason, setReason] = useState(REASONS[0])
@@ -79,7 +77,7 @@ export default function CancelPanel({ row, status, reload, beside }: {
         <p className="mt-0.5">
           {done.fee > 0
             ? t("Cancellation fee {amount} posted to the folio.", {
-                amount: withCur(inr(done.fee)),
+                amount: money(done.fee),
               })
             : t("No fee applied.")}{" "}
           {t("Give the guest the cancellation number.")}
@@ -111,14 +109,14 @@ export default function CancelPanel({ row, status, reload, beside }: {
                 t("It is not paid yet - cancelling is free.")
               ) : preview.non_refundable ? (
                 t("Sold as non-refundable - the whole stay ({amount}) will be charged.", {
-                  amount: withCur(inr(preview.estimated_fee)),
+                  amount: money(preview.estimated_fee),
                 })
               ) : preview.inside_window && preview.fee_basis !== "None" ? (
                 <>
                   {t("Inside the {days}-day window - the {basis} ({amount}) will be charged.", {
                     days: preview.free_cancel_days,
                     basis: bareFeeText(preview.fee_basis),
-                    amount: withCur(inr(preview.estimated_fee)),
+                    amount: money(preview.estimated_fee),
                   })}
                 </>
               ) : (

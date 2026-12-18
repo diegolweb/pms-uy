@@ -340,7 +340,8 @@ Invalid link.,Ungültiger Link.
 Cannot release access yet. Failed gates: {0},Der Zugang kann noch nicht freigegeben werden. Nicht bestandene Prüfungen: {0}
 Enter the deposit amount.,Den Betrag der Anzahlung eingeben.
 No deposit is due - enter the amount to request.,Es ist keine Anzahlung fällig – den anzufordernden Betrag eingeben.
-"Hello {guest}, please pay the deposit of {cur} {amount} to secure your booking {ref} at {property} ({checkin} → {checkout}): {url}","Guten Tag {guest}, bitte die Anzahlung von {cur} {amount} zahlen, um die Buchung {ref} bei {property} ({checkin} → {checkout}) zu sichern: {url}"
+"Hello, {0}:","Guten Tag {0},"
+"To secure your booking {ref} at {property} ({checkin} → {checkout}), please pay {amount} here:","Um die Buchung {ref} bei {property} ({checkin} → {checkout}) zu sichern, bitte hier {amount} zahlen:"
 Only available while the payment gateway is in test mode.,"Nur verfügbar, solange sich das Zahlungsgateway im Testmodus befindet."
 No payment link has been sent for this booking.,Für diese Buchung wurde kein Zahlungslink gesendet.
 Only a housekeeping supervisor can pass an inspection or verify a clean.,Nur eine Housekeeping-Aufsicht kann eine Kontrolle bestehen oder eine Reinigung bestätigen.

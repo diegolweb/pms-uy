@@ -1022,7 +1022,7 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				self.assertEqual((self.collection(res.name)["refund"], self.listed(res.name)["amount"], self.fees(res),
 				                  -float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))), (over, over, 25.0, over))
 				if not no_show:
-					self.assertEqual(api.cancellation_letter(res.name)["reservation"]["refund_due"], over)
+					self.assertEqual(api.cancellation_letter(res.name)["reservation"]["refund_due"], 0.0)  # the card's, not the guest's
 				self.assertRaisesRegex(frappe.ValidationError, "is due back", self.give_back, res, over + 1)
 				self.give_back(res, over)
 				self.assertEqual((self.collection(res.name)["state"], self.fees(res), cp.card_due(res.name),
@@ -1044,7 +1044,7 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				                                              ("Hotel", "no_show" if no_show else "cancelled", 12.5)])
 				self.assertEqual((inv["refundable"][0]["over"], inv["stay"]["guest_due"]), (part, 12.5))
 				if not no_show:
-					self.assertEqual(api.cancellation_letter(res.name)["reservation"]["refund_due"], part)
+					self.assertEqual(api.cancellation_letter(res.name)["reservation"]["refund_due"], 0.0)  # the card's, not the guest's
 				self.assertRaisesRegex(frappe.ValidationError, "is due back", self.give_back, res, part + 1)
 				self.give_back(res, part)
 				c = self.collection(res.name)
@@ -1156,7 +1156,7 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				res, back = self.ends(res, said), card + credit
 				letter = lambda: api.cancellation_letter(res.name)["reservation"]["refund_due"]
 				self.assertEqual((self.collection(res.name)["refund"], self.listed(res.name)["amount"], letter(),
-				                  -float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))), (back, back, back, back))
+				                  -float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))), (back, back, credit, back))
 				if card:
 					self.give_back(res, card)
 					self.assertEqual((self.collection(res.name)["refund"], self.listed(res.name)["amount"]), (credit, credit))
@@ -1179,6 +1179,226 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 				res = self.ends(res, no_show=no_show)
 				state = deposit_state(res)
 				self.assertEqual((state["due"], state["expected"], api.stay_due(res.name)), (due, 0.0, due))
+
+	def test_n26_a_refund_says_what_is_the_cards_and_what_is_the_guests(self):  # HR-530
+		# 2 nights of 125, all on the card, and the fee of one: half of it goes back to the card, and what the guest paid here to them
+		for channel, charged in (("Booking.com", 250), ("Expedia", 250), ("Despegar", 200)):
+			for no_show in (False, True):
+				for cash in (0, 31.25):
+					with self.subTest(channel=channel, no_show=no_show, cash=cash):
+						res, card = self.net(channel=channel), charged / 2
+						if cash:
+							api.record_advance(res.name, cash, "Cash", reference="UT HR530")
+						self.charge_advance(res, charged)
+						res = self.ends(res, no_show=no_show)
+						c, row, bill = self.collection(res.name), self.listed(res.name), api.folio_invoice(guest_folio(res.name))
+						self.assertEqual((c["state"], c["refund"], row["amount"]), ("refund_due", card + cash, card + cash))
+						self.assertEqual((c["refund_parts"], row["parts"]), ({"card": card, "guest": cash},) * 2 if cash else (None, None))
+						# what the guest is told is theirs, by mail and in the letter, never has the card's
+						mail = lambda c: dict(api._booking_summary_amounts(res, api._stay_balance(res.name), c)).get("In your favour", 0.0)
+						self.assertEqual((c["guest_refund"], mail(c)), (cash, cash))
+						if not no_show:
+							self.assertEqual(self.letter(res), (cash, cash))
+						self.assertEqual([x["over"] for x in bill["refundable"] if x.get("over")], [card])
+						self.give_back(res, card)
+						c, row = self.collection(res.name), self.listed(res.name) or {}
+						left = {"card": 0.0, "guest": cash} if cash else None
+						self.assertEqual((c["refund"], c["refund_parts"], row.get("amount", 0), row.get("parts")), (cash, left, cash, left))
+						self.assertEqual((c["guest_refund"], mail(c)), (cash, cash))
+						if not no_show:  # the same once the card has its own
+							self.assertEqual(self.letter(res), (cash, cash))
+
+	def letter(self, res):
+		out = api.cancellation_letter(res.name)["reservation"]
+		return out["advance_paid"], out["refund_due"]
+
+	def says(self, res, refund, parts, guest, letter=None):
+		"""What the page, Today and, with `letter`, the cancellation letter say there is to give back."""
+		c, rows = self.collection(res.name), [r for r in cp.to_collect(PROP)["rows"] if r["name"] == res.name]
+		self.assertEqual((c["refund"], c["refund_parts"], c["guest_refund"]), (refund, parts, guest))
+		if letter:
+			self.assertEqual(self.letter(res), letter)
+		self.assertEqual(sum(r["amount"] for r in rows if r["state"] == "refund"), refund)
+		self.assertEqual([r["parts"] for r in rows], [parts] * bool(refund))
+
+	def test_n27_whose_each_payment_is_is_one_rule_for_the_desk_and_the_guest(self):  # HR-530
+		says = self.says
+		for channel, card in (("Booking.com", 250.0), ("Despegar", 200.0)):
+			with self.subTest(channel=channel):
+				frappe.db.savepoint("ut_n27")
+
+				def booked(*pays):
+					res = self.net(channel=channel, arrive_in=30)
+					for mode, amount in pays:
+						api.record_advance(res.name, amount, mode, reference="UT HR530")
+					return res
+
+				def mine(x):
+					return {"card": 0.0, "guest": x}
+
+				# given back to the card in two goes, one before it was cancelled
+				res = booked(("Cash", 40))
+				self.charge_advance(res, card)
+				self.give_back(res, card / 2)
+				res = self.cancel(res, ota_name=channel)
+				says(res, card / 2 + 40, {"card": card / 2, "guest": 40.0}, 40.0, (40.0, 40.0))
+				self.give_back(res, card / 2)
+				says(res, 40.0, mine(40.0), 40.0, (40.0, 40.0))
+				# nothing on the card: cash, or cash and the guest's own card
+				says(self.cancel(booked(("Cash", 40)), ota_name=channel), 40.0, mine(40.0), 40.0, (40.0, 40.0))
+				says(self.cancel(booked(("Cash", 40), ("Card", 60)), ota_name=channel), 100.0, mine(100.0), 100.0, (100.0, 100.0))
+				# one by card at the desk, not marked, of just what the card brings: it is the platform's
+				says(self.cancel(booked(("Card", card)), ota_name=channel), card, None, 0.0, (0.0, 0.0))
+				says(self.cancel(booked(("Cash", 40), ("Card", card)), ota_name=channel), card + 40,
+				     {"card": card, "guest": 40.0}, 40.0, (40.0, 40.0))
+				# cancelled late, and the card charged since: the guest's went on the fee
+				res = self.net(channel="Booking.com")
+				api.record_advance(res.name, 40, "Cash", reference="UT HR530")
+				res = self.ends(res)
+				self.charge_card(res, 85)
+				self.assertEqual(self.letter(res), (40.0, 0.0))
+				# paid on the group's bill, and one of its rooms cancelled
+				res, other = booked(), booked()
+				group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR530",
+					"status": "Confirmed"}).insert(ignore_permissions=True, ignore_mandatory=True).name
+				for r in (res, other):
+					frappe.db.set_value("Reservation", r.name, "group_booking", group)
+				bill = open_group_folio(group)
+				api.add_folio_payment(bill, "Cash", 60, reference="UT HR530", kind="Advance")
+				says(self.cancel(frappe.get_doc("Reservation", res.name), ota_name=channel), 60.0, mine(60.0), 60.0, (0.0, 0.0))
+				frappe.db.rollback(save_point="ut_n27")  # its two rooms are for sale again
+
+	def test_n28_one_not_marked_is_the_cards_after_the_platform_sold_other_nights(self):  # HR-531
+		for channel, rate in (("Booking.com", 125), ("Despegar", 100)):
+			for nights, late in ((1, False), (3, False), (1, True), (3, True)):
+				with self.subTest(channel=channel, nights=nights, late=late):
+					res = self.net(channel=channel, arrive_in=0 if late else 30)
+					api.record_advance(res.name, 40, "Cash", reference="UT HR531")
+					api.record_advance(res.name, 2 * rate, "Card", reference="UT HR531")
+					with patch.object(frappe, "in_test", False):  # with its history, as outside the tests
+						self.modify(res, nights, rate, ptype="credit_card", channel=channel)
+					self.assertTrue(frappe.db.exists("Version", {"ref_doctype": "Reservation", "docname": res.name}))
+					# the guest pays another night with their own card: it is not what the card brought
+					api.record_advance(res.name, 125, "Card", reference="UT HR531")
+					res = self.ends(res) if late else self.cancel(res, ota_name=channel)
+					card = float(rate if late else 2 * rate)
+					self.says(res, card + 165, {"card": card, "guest": 165.0}, 165.0, (165.0, 165.0))
+
+	def test_n29_of_two_not_marked_the_whole_one_is_the_cards(self):  # HR-531
+		# the guest's own card pays just what the platform's pays of the fee, and the platform's is charged whole after
+		for channel, rate in (("Booking.com", 125.0), ("Despegar", 100.0)):
+			for pays in ((rate, 2 * rate), (2 * rate, rate)):
+				for no_show in (False, True):
+					with self.subTest(channel=channel, pays=pays, no_show=no_show):
+						res = self.net(channel=channel)
+						for amount in pays:
+							api.record_advance(res.name, amount, "Card", reference="UT HR531")
+						res = self.ends(res, no_show=no_show)
+						self.says(res, 2 * rate, {"card": rate, "guest": rate}, rate, None if no_show else (rate, rate))
+
+	def test_n30_the_commission_is_on_the_bill_of_one_that_ended_also_when_it_is_not_marked(self):  # HR-531
+		from kamra import night_audit
+		for cash in (0.0, 40.0):
+			for no_show in (False, True):
+				with self.subTest(cash=cash, no_show=no_show):
+					res = self.net()
+					if cash:
+						api.record_advance(res.name, cash, "Cash", reference="UT HR531")
+					api.record_advance(res.name, 200, "Card", reference="UT HR531")
+					pre = night_audit.no_show_preview(res.name) if no_show else None
+					res = self.ends(res, no_show=no_show)
+					if pre:
+						self.assertEqual(pre["card_after"] + pre["credit_after"], 100.0 + cash)
+					letter = None if no_show else (cash, cash)
+					self.assertEqual(self.fees(res), 25.0)
+					self.says(res, 100.0 + cash, {"card": 100.0, "guest": cash} if cash else None, cash, letter)
+					folio = frappe.get_doc("Folio", guest_folio(res.name))
+					api.refund_folio_payment(folio.name, amount=100, reason="UT",
+					                         payment_row=next(p.name for p in folio.payments if p.mode == "Card"))
+					self.assertEqual((self.fees(res), float(frappe.db.get_value("Folio", folio.name, "balance"))), (25.0, -cash))
+					self.says(res, cash, {"card": 0.0, "guest": cash} if cash else None, cash, letter)
+		# charged once it was cancelled: nothing is left to ask for
+		res = self.ends(self.net())
+		api.add_folio_payment(guest_folio(res.name), "Card", 100, reference="UT HR531")
+		self.assertEqual((self.fees(res), self.collection(res.name)["state"], self.listed(res.name)), (25.0, "settled", None))
+
+	def test_n31_the_letter_gives_back_what_the_page_says_is_the_guests(self):  # HR-531
+		# what their group still owes is kept for it
+		res, other = self.net(channel="Booking.com", arrive_in=30), self.net(channel="Booking.com", arrive_in=30)
+		api.record_advance(res.name, 40, "Cash", reference="UT HR531")
+		self.charge_advance(res, 250)
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR531",
+			"status": "Confirmed"}).insert(ignore_permissions=True, ignore_mandatory=True).name
+		for r in (res, other):
+			frappe.db.set_value("Reservation", r.name, "group_booking", group)
+		res = self.cancel(frappe.get_doc("Reservation", res.name))
+		self.says(res, 250.0, None, 0.0, (40.0, 0.0))
+		self.charge_advance(other, 250)  # and theirs again once it owes nothing
+		self.says(res, 290.0, {"card": 250.0, "guest": 40.0}, 40.0, (40.0, 40.0))
+
+	def test_n32_the_letter_counts_what_was_charged_to_the_bill_since(self):  # HR-531
+		res = self.net()
+		api.record_advance(res.name, 40, "Cash", reference="UT HR531")
+		self.charge_advance(res, 100)
+		res = self.ends(res)
+		self.says(res, 40.0, {"card": 0.0, "guest": 40.0}, 40.0, (40.0, 40.0))
+		api.add_folio_charge(guest_folio(res.name), "Laundry", "UT HR531", 22.4)
+		left = -float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))
+		self.assertTrue(0 < left < 40)
+		self.says(res, left, {"card": 0.0, "guest": left}, left, (40.0, left))
+		api.add_folio_charge(guest_folio(res.name), "Laundry", "UT HR531", 40)
+		self.assertEqual(self.letter(res), (40.0, 0.0))
+
+	def test_n33_today_asks_the_card_only_what_it_was_not_charged_without_its_mark(self):  # HR-531b
+		# in house, the card charged at the desk without its mark for 2 nights, and the platform sells 3
+		for channel, rate, room in (("Booking.com", 125.0, self.room), ("Despegar", 100.0, self.room2)):
+			with self.subTest(channel=channel):
+				res = self.net(channel=channel, room=room)
+				api.add_folio_payment(guest_folio(res.name), "Card", 2 * rate, reference="UT HR531b")
+				with patch.object(frappe, "in_test", False):  # with its history, as outside the tests
+					self.modify(res, 3, rate, ptype="credit_card", channel=channel)
+				self.assertEqual(cp.card_due(res.name), rate)
+				row = self.listed(res.name)
+				self.assertEqual((row["collector"], row["amount"]), (cp.VIRTUAL_CARD, rate))
+
+	def test_n34_the_no_show_window_gives_the_card_what_was_charged_to_it_without_its_mark(self):  # HR-531b
+		from kamra import night_audit
+		for channel, charged, card in (("Booking.com", 250, 125.0), ("Despegar", 200, 100.0)):
+			for action in ("Keep as forfeited deposit", "Refund"):
+				with self.subTest(channel=channel, action=action):
+					frappe.db.savepoint("ut_n34")
+					res = self.net(channel=channel)
+					api.record_advance(res.name, 40, "Cash", reference="UT HR531b")
+					api.record_advance(res.name, charged, "Card", reference="UT HR531b")
+					pre = night_audit.no_show_preview(res.name)
+					out = night_audit.eod_mark_no_show(res.name)
+					self.assertEqual((pre["card_after"], pre["credit_after"], pre["owes_after"]), (card, 40.0, 0.0))
+					self.assertEqual((out["card"], out["credit"], out["owes"]), (card, 40.0, 0.0))
+					self.says(res, card + 40, {"card": card, "guest": 40.0}, 40.0)
+					night_audit.settle_no_show_credit(res.name, action, "UT", mode="Cash")
+					folio = frappe.get_doc("Folio", guest_folio(res.name))
+					paid = next(p.name for p in folio.payments if p.mode == "Card" and p.amount > 0)
+					# what goes back to the card is set against its payment, and only the guest's is kept
+					self.assertEqual([-p.amount for p in folio.payments if p.refund_of == paid], [card])
+					self.assertEqual(float(folio.balance), 0.0)
+					self.assertIsNone(self.listed(res.name))
+					frappe.db.rollback(save_point="ut_n34")
+
+	def test_n35_without_a_virtual_card_the_letter_keeps_what_the_group_still_owes(self):  # HR-531b
+		res, other = (self.book("property", "bank_transfer", 30, rate=125) for _ in range(2))
+		self.assertNotEqual(res.ota_collect, cp.VIRTUAL_CARD)
+		api.record_advance(res.name, 250, "Card", reference="UT HR531b")
+		api.record_advance(res.name, 40, "Cash", reference="UT HR531b")
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT HR531b",
+			"status": "Confirmed"}).insert(ignore_permissions=True, ignore_mandatory=True).name
+		for r in (res, other):
+			frappe.db.set_value("Reservation", r.name, "group_booking", group)
+		res = self.cancel(frappe.get_doc("Reservation", res.name))
+		self.assertEqual(self.collection(res.name)["guest_refund"], 250.0)
+		self.assertEqual(self.letter(res), (290.0, 250.0))
+		api.record_advance(other.name, 250, "Cash", reference="UT HR531b")  # and all of it once it owes nothing
+		self.assertEqual(self.collection(res.name)["guest_refund"], 290.0)
+		self.assertEqual(self.letter(res), (290.0, 290.0))
 
 	def give_back(self, res, amount):
 		folio = frappe.get_doc("Folio", guest_folio(res.name))

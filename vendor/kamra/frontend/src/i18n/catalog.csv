@@ -6313,7 +6313,19 @@ Show {n} deactivated,Show {n} deactivated,عرض {n} معطّلين,Mostrar pers
 Show a reservation from,Show a reservation from,عرض حجز من,Mostrar una reserva desde,Mostrar uma reserva de,显示以下来源的预订,,,translated
 Show closed,Show closed,إظهار المغلق,Mostrar cerrados,Mostra encerrada,显示已关闭,,,translated
 Show guest name and phone,Show guest name and phone,إظهار اسم النزيل وهاتفه,Mostrar nombre y teléfono del huésped,Mostrar nome e telefone do hóspede,显示客人姓名和电话,screens/UnitOwners.tsx,,translated
-Show in,Show in,عرض بـ,Mostrar en,Mostrar em,显示于,screens/FolioView.tsx,,translated
+Show in,Show in,عرض بـ,Mostrar en,Mostrar em,显示于,components/ShownMoney.tsx|screens/FolioView.tsx,,translated
+Amount to convert,Amount to convert,,Importe a convertir,Valor a converter,,components/CurrencyConverter.tsx,,translated
+Convert,Convert,,Convertir,Converter,,components/CurrencyConverter.tsx,,translated
+Convert currency,Convert currency,,Convertir moneda,Converter moeda,,components/CurrencyConverter.tsx,,translated
+Convert to,Convert to,,Convertir a,Converter para,,components/CurrencyConverter.tsx,,translated
+"Type an amount, for example {example}.","Type an amount, for example {example}.",,"Escriba un importe, por ejemplo {example}.","Digite um valor, por exemplo {example}.",,components/CurrencyConverter.tsx,example,translated
+There is no rate kept for today.,There is no rate kept for today.,,No hay cotización guardada para hoy.,Não há cotação salva para hoje.,,components/CurrencyConverter.tsx,,translated
+There is no rate kept for today: the amounts stay in {cur}.,There is no rate kept for today: the amounts stay in {cur}.,,No hay cotización guardada para hoy: los importes siguen en {cur}.,Não há cotação salva para hoje: os valores continuam em {cur}.,,components/ShownMoney.tsx,cur,translated
+The amounts here are still in {cur}.,The amounts here are still in {cur}.,,Aquí los importes siguen en {cur}.,Aqui os valores continuam em {cur}.,,components/ShownMoney.tsx,cur,translated
+Rate of {date}: {rate},Rate of {date}: {rate},,Cotización del {date}: {rate},Cotação de {date}: {rate},,components/ShownMoney.tsx,date rate,translated
+Dollars,Dollars,,Dólares,Dólares,,lib/secondCurrency.ts,,translated
+Pesos,Pesos,,Pesos,Pesos,,lib/secondCurrency.ts,,translated
+Euros,Euros,,Euros,Euros,,lib/secondCurrency.ts,,translated
 Show menus / exit full screen,Show menus / exit full screen,إظهار القوائم / الخروج من ملء الشاشة,Mostrar menús o salir de pantalla completa,Mostrar menus / sair da tela cheia,显示菜单 / 退出全屏,,,translated
 Show more bills,Show more bills,عرض فواتير أكثر,Mostrar más cuentas,Exibir mais faturas,显示更多账单,screens/pos/OrderHistory.tsx,,translated
 Show on the public booking page,Show on the public booking page,العرض في صفحة الحجز العامة,Mostrar en la página pública de reservas,Mostrar na página de reserva pública,显示在公开预订页,,,translated
@@ -7805,6 +7817,8 @@ The guest paid {channel}; {channel} pays the hotel.,The guest paid {channel}; {c
 Collected by the hotel,Collected by the hotel,,Cobrada por el hotel,Cobrada pelo hotel,,screens/ReservationDetail.tsx,,translated
 To refund: {amount} to the guest,To refund: {amount} to the guest,,Por devolver: {amount} al huésped,A devolver: {amount} ao hóspede,,screens/ReservationDetail.tsx,amount,translated
 To refund: {amount} to {channel},To refund: {amount} to {channel},,Por devolver: {amount} a {channel},A devolver: {amount} à {channel},,screens/ReservationDetail.tsx,amount channel,translated
+{amount} to {channel}'s card,{amount} to {channel}'s card,,{amount} a la tarjeta de {channel},{amount} ao cartão da {channel},,screens/ReservationDetail.tsx; components/PlatformCollections.tsx,amount channel,translated
+{amount} to the guest,{amount} to the guest,,{amount} al huésped,{amount} ao hóspede,,screens/ReservationDetail.tsx; components/PlatformCollections.tsx,amount,translated
 "Cancelled with credit. Refund it from the folio, by the same means it was charged.","Cancelled with credit. Refund it from the folio, by the same means it was charged.",,"Cancelada con saldo a favor. Se devuelve desde el folio, por el mismo medio con que se cobró.","Cancelada com saldo a favor. Devolve-se pelo fólio, pelo mesmo meio da cobrança.",,screens/ReservationDetail.tsx,,translated
 Not charged before arrival,Not charged before arrival,,No se cobró antes de la llegada,Não foi cobrada antes da chegada,,components/CheckInDialog.tsx,,translated
 Charge the guest for the stay by card and record it in “Record payment”.,Charge the guest for the stay by card and record it in “Record payment”.,,Cóbrale la estadía al huésped con tarjeta y apúntala en «Registrar pago».,Cobre a estadia do hóspede com cartão e registre em «Registrar pagamento».,,components/CheckInDialog.tsx,,translated
@@ -7920,6 +7934,21 @@ No stay may include a night on these dates,No stay may include a night on these 
 "minimum {n} nights","minimum {n} nights","","mínimo {n} noches","mínimo de {n} noites","","components/HotelBookingLinks.tsx","n","translated"
 "This voucher has no limit on uses: anyone who gets the link can use it.","This voucher has no limit on uses: anyone who gets the link can use it.","","Este cupón no tiene límite de usos: cualquiera que reciba el enlace puede usarlo.","Este cupom não tem limite de usos: qualquer pessoa que receber o link pode usá-lo.","","components/HotelBookingLinks.tsx","","translated"
 "The link's dates fall short of this voucher's minimum nights.","The link's dates fall short of this voucher's minimum nights.","","Las fechas del enlace no llegan al mínimo de noches de este cupón.","As datas do link não chegam ao mínimo de noites deste cupom.","","components/HotelBookingLinks.tsx","","translated"
+"The guest will have to pay:","The guest will have to pay:","","El huésped deberá pagar:","O hóspede deverá pagar:","","components/HotelBookingLinkAmount.tsx","","translated"
+"Calculating…","Calculating…","","Calculando…","Calculando…","","components/HotelBookingLinkAmount.tsx","","translated"
+"about {amount}","about {amount}","","aprox. {amount}","aprox. {amount}","","components/HotelBookingLinkAmount.tsx","amount","translated"
+"Uruguayan document (with 10% VAT)","Uruguayan document (with 10% VAT)","","Documento uruguayo (con 10 % de IVA)","Documento uruguaio (com 10% de IVA)","","components/HotelBookingLinkAmount.tsx","","translated"
+"It is the price right now: if it changes before the guest books, they pay the new one.","It is the price right now: if it changes before the guest books, they pay the new one.","","Es el precio de ahora: si cambia antes de que el huésped reserve, pagará el nuevo.","É o preço de agora: se mudar antes de o hóspede reservar, ele pagará o novo.","","components/HotelBookingLinkAmount.tsx","","translated"
+"The arrival date has already passed.","The arrival date has already passed.","","La fecha de llegada ya pasó.","A data de chegada já passou.","","components/HotelBookingLinkAmount.tsx","","translated"
+"The website takes arrivals up to two years ahead.","The website takes arrivals up to two years ahead.","","La web admite llegadas hasta dentro de dos años.","O site aceita chegadas até daqui a dois anos.","","components/HotelBookingLinkAmount.tsx","","translated"
+"No room sleeps that many people: {n} at most.","No room sleeps that many people: {n} at most.","","Ninguna habitación admite tantas personas: {n} como máximo.","Nenhum quarto acomoda tantas pessoas: {n} no máximo.","","components/HotelBookingLinkAmount.tsx","n","translated"
+"These dates need a stay of at least {n} nights.","These dates need a stay of at least {n} nights.","","Estas fechas requieren una estadía de al menos {n} noches.","Estas datas exigem uma estadia de pelo menos {n} noites.","","components/HotelBookingLinkAmount.tsx","n","translated"
+"This room is not available on those dates.","This room is not available on those dates.","","Esta habitación no está disponible en esas fechas.","Este quarto não está disponível nessas datas.","","components/HotelBookingLinkAmount.tsx","","translated"
+"No rooms are available on those dates.","No rooms are available on those dates.","","No hay habitaciones disponibles en esas fechas.","Não há quartos disponíveis nessas datas.","","components/HotelBookingLinkAmount.tsx","","translated"
+"The voucher needs at least {n} nights: this is the price without it.","The voucher needs at least {n} nights: this is the price without it.","","El cupón requiere al menos {n} noches: este es el precio sin el cupón.","O cupom exige pelo menos {n} noites: este é o preço sem o cupom.","","components/HotelBookingLinkAmount.tsx","n","translated"
+"The voucher cannot be used before {date}: this is the price without it.","The voucher cannot be used before {date}: this is the price without it.","","El cupón no se puede usar antes del {date}: este es el precio sin el cupón.","O cupom não pode ser usado antes de {date}: este é o preço sem o cupom.","","components/HotelBookingLinkAmount.tsx","date","translated"
+"The voucher has no uses left: this is the price without it.","The voucher has no uses left: this is the price without it.","","El cupón ya no tiene usos: este es el precio sin el cupón.","O cupom não tem mais usos: este é o preço sem o cupom.","","components/HotelBookingLinkAmount.tsx","","translated"
+"The voucher is not valid: this is the price without it.","The voucher is not valid: this is the price without it.","","El cupón no es válido: este es el precio sin el cupón.","O cupom não é válido: este é o preço sem o cupom.","","components/HotelBookingLinkAmount.tsx","","translated"
 Source tag (optional),Source tag (optional),,Etiqueta de origen (opcional),Etiqueta de origem (opcional),,components/HotelBookingLinks.tsx,,translated
 The website's address is missing from the site configuration (booking_return_origins).,The website's address is missing from the site configuration (booking_return_origins).,,Falta la dirección de la web en la configuración del sitio (booking_return_origins).,Falta o endereço da web na configuração do site (booking_return_origins).,,components/HotelBookingLinks.tsx,,translated
 "Messages","Messages","","Mensajes","Mensagens","","AppShell.tsx","","translated"

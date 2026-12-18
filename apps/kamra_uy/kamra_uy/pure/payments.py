@@ -26,13 +26,17 @@ MAX_EXPIRY = timedelta(days=30)
 PAYER_NAME_MAX = 150
 EMAIL_MAX = 254
 
-EVENT_TYPES = ("payment.approved", "payment.refunded", "payment.refund_rejected", "payment.charged_back")
+# HR-525: el único de un enlace suelto, que no es de ningún folio: se cobró dos veces y el segundo pago no se devolvió
+EXTRA_NOT_REFUNDED = "payment.extra_not_refunded"
+EVENT_TYPES = ("payment.approved", "payment.refunded", "payment.refund_rejected", "payment.charged_back",
+               EXTRA_NOT_REFUNDED)
 _COMMON = ("event_id", "type", "property", "folio", "payment_id", "amount", "currency")
 _BY_TYPE = {
     "payment.approved": ("link_id",),
     "payment.refunded": ("refund_id", "refunded_total"),
     "payment.refund_rejected": ("refund_id",),
     "payment.charged_back": ("charged_back_at",),
+    EXTRA_NOT_REFUNDED: ("link_id", "refund_id", "provider_payment_id"),
 }
 
 _MONEY = re.compile(r"\d+(\.\d{1,2})?")
@@ -112,6 +116,12 @@ def link_request(
     return body
 
 
+def loose_link_request(*, property_code: str, amount, currency: str, return_url: str, expires_at: datetime) -> dict:
+    """El cuerpo de `POST /v1/payments/links` de un enlace suelto (HR-525): sin folio, sin reserva y sin pagador."""
+    return {"property": property_code, "amount": money_text(amount), "currency": currency, "purpose": "other",
+            "return_url": return_url, "expires_at": _instant(expires_at)}
+
+
 def amount_to_float(value: str) -> float:
     """El importe de un aviso ("125.50") como número. ValueError si no es dinero positivo."""
     if not isinstance(value, str) or not _MONEY.fullmatch(value) or Decimal(value) <= 0:
@@ -131,6 +141,8 @@ def parse_core_event(body: bytes) -> dict:
     if kind not in EVENT_TYPES:
         raise ValueError(f"tipo de aviso no admitido: {kind!r}")
     for field in (*_COMMON, *_BY_TYPE[kind]):
+        if field == "folio" and kind == EXTRA_NOT_REFUNDED:
+            continue
         value = event.get(field)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"al aviso le falta {field}")
@@ -139,7 +151,7 @@ def parse_core_event(body: bytes) -> dict:
         amount_to_float(event["refunded_total"])
     if event["currency"] not in CURRENCIES:
         raise ValueError(f"moneda no admitida: {event['currency']!r}")
-    if kind in ("payment.approved", "payment.refunded") and event.get("charged") is not None:
+    if kind in ("payment.approved", "payment.refunded", EXTRA_NOT_REFUNDED) and event.get("charged") is not None:
         charged_fx(event)
     return event
 

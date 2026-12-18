@@ -1,7 +1,16 @@
-import { useEffect } from "react"
+import { createContext, useContext, useEffect, useState } from "react"
+import { createPortal } from "react-dom"
 import { X } from "lucide-react"
 import { Button } from "./button"
 import { t as translate, useUILanguage } from "../../lib/i18n"
+
+const TitleSlot = createContext<HTMLElement | null>(null)
+
+/** What a panel inside the sheet puts beside its title (the code of a booking, say). */
+export function BesideTitle({ children }: { children: React.ReactNode }) {
+  const slot = useContext(TitleSlot)
+  return slot && createPortal(children, slot)
+}
 
 /**
  * Right-side drawer for create/edit forms - Kamra's standard form surface.
@@ -17,6 +26,7 @@ export function Sheet(props: {
   wide?: boolean
 }) {
   useUILanguage()
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") props.onClose()
@@ -46,7 +56,10 @@ export function Sheet(props: {
       >
         <div className="flex items-start justify-between border-b border-zinc-100 px-6 py-4">
           <div>
-            <h2 className="text-lg font-semibold">{props.title}</h2>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <h2 className="text-lg font-semibold">{props.title}</h2>
+              <div ref={setSlot} className="empty:hidden" />
+            </div>
             {props.description && (
               <p className="mt-0.5 text-sm text-zinc-400">
                 {props.description}
@@ -58,7 +71,9 @@ export function Sheet(props: {
           </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">{props.children}</div>
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          <TitleSlot.Provider value={slot}>{props.children}</TitleSlot.Provider>
+        </div>
 
         {props.footer && (
           <div className="border-t border-zinc-100 bg-zinc-50 px-6 py-4">

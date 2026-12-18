@@ -50,6 +50,22 @@ class MultiCurrencyTestCase(AuditTestCase):
 		self.assertEqual(ledger.home_to_fx(1000, 83.10), 12.04)
 		self.assertGreaterEqual(ledger.fx_to_home(12.04, 83.10), 1000)
 
+	def test_rate_to_show_is_the_one_the_till_takes(self):
+		self.assertIsNone(ledger.rate_to_show(PROP_A), "a hotel with no rate has no second currency")
+		self.rate(buy=83.105)
+		shown = ledger.rate_to_show(PROP_A)
+		self.assertEqual((shown["currency"], shown["home_currency"], shown["rate_date"]), ("USD", "INR", TODAY))
+		self.assertEqual(shown["rate"], ledger.payment_rate(PROP_A, "USD")["rate"])
+		# a new business date with no rate yet: the currency is known, the rate is not (never yesterday's)
+		frappe.db.set_value("Exchange Rate", {"property": PROP_A, "currency": "USD"}, "rate_date", YESTERDAY)
+		shown = ledger.rate_to_show(PROP_A)
+		self.assertEqual((shown["currency"], shown["rate"], shown["rate_date"]), ("USD", None, None))
+		with self.assertRaises(frappe.ValidationError):
+			ledger.payment_rate(PROP_A, "USD")
+		# one it stopped keeping over a month ago is no longer its second currency
+		frappe.db.set_value("Exchange Rate", {"property": PROP_A, "currency": "USD"}, "rate_date", d(-40))
+		self.assertIsNone(ledger.rate_to_show(PROP_A))
+
 	def test_rate_entry_is_checked(self):
 		for cur, buy in (("INR", 1), ("US", 83), ("USD", 0)):
 			with self.assertRaises(frappe.ValidationError):

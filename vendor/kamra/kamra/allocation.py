@@ -244,7 +244,14 @@ def apply_allocation(property: str, assignments):
 	recorded in the action log."""
 	if isinstance(assignments, str):
 		assignments = frappe.parse_json(assignments)
+	out = give_rooms(property, assignments)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
+	return out
 
+
+def give_rooms(property: str, assignments) -> dict:
+	"""apply_allocation, saved with the rest of what its caller is doing: a group
+	check-in the database drops halfway starts over whole, with no room given."""
 	from kamra.api import available_rooms
 	from kamra.savings import log_action
 	executed, skipped = [], []
@@ -291,6 +298,4 @@ def apply_allocation(property: str, assignments):
 		           minutes_saved=2,
 		           rationale=f"→ room {room}. {a.get('why') or ''}".strip())
 		executed.append({"reservation": res, "room": room})
-
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- persists the completed operation before returning to an external/public caller; reviewed as intentional
 	return {"executed": executed, "skipped": skipped}

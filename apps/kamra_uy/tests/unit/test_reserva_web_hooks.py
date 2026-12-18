@@ -44,6 +44,9 @@ def test_book_y_su_estado_pasan_por_la_residencia() -> None:
         "kamra.public_api.book": "kamra_uy.booking.residence.book",
         "kamra.public_api.booking_status": "kamra_uy.booking.residence.booking_status",
         "kamra.public_api.search_stay": "kamra_uy.booking.stay_search.search_stay",
+        # HR-524: varias habitaciones en una reserva web, con su presupuesto y la residencia, como las de una.
+        "kamra.public_api.search_rooms": "kamra_uy.booking.stay_search.search_rooms",
+        "kamra.public_api.book_rooms": "kamra_uy.booking.residence.book_rooms",
         "kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",
         # HR-470: la clave de API personal que no caduca, cerrada.
         "kamra.api.my_connector_credentials": "kamra_uy.closed.my_connector_credentials",
@@ -111,7 +114,9 @@ def test_el_iva_de_lo_declarado_va_antes_que_el_del_check_in() -> None:
     events = _hooks()["doc_events"]["Reservation"]
     assert events["validate"] == ["kamra_uy.booking.residence.require_at_check_in",
                                   "kamra_uy.booking.residence.on_reservation_validate",
-                                  "kamra_uy.fiscal.events.on_reservation_validate"]
+                                  "kamra_uy.fiscal.events.on_reservation_validate",
+                                  # HR-524D: y, de una reserva web de varias, cómo estaba antes de cancelar o cambiar una
+                                  "kamra_uy.notifications.grupo_cambio.on_reservation_validate"]
     # el último, el de Caja Mayor (HR-508): solo actúa al salir una habitación de un grupo
     assert events["on_update"][-2:] == ["kamra_uy.booking.residence.on_reservation_update",
                                         "kamra_uy.caja.saldo.on_reservation_update"]

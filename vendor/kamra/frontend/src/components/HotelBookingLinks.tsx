@@ -16,6 +16,7 @@ import { serverError } from "../lib/resource"
 import { fmtMoney } from "../lib/money"
 import { t as translate, uiDateLocale, useUILanguage } from "../lib/i18n"
 import { avisosCupon, enlaceReserva, mensajeReserva, type Cupon, type Idioma } from "../lib/hotelBookingLink"
+import HotelBookingLinkAmount from "./HotelBookingLinkAmount"
 import { Button } from "./ui/button"
 
 const inputCls =
@@ -25,7 +26,7 @@ const labelCls = "mb-1 block text-sm font-medium text-zinc-600"
 const amberCls = "rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
 
 type Contexto = { paginas: Record<Idioma, string> | null; cupones: Cupon[] }
-type Showcase = { room_types: { name: string; room_type_name: string; adults_capacity?: number }[] }
+type Showcase = { room_types: { name: string; room_type_name: string }[] }
 type Sources = {
   enabled: boolean
   rows: { tag: string; bookings: number; room_nights: number; amount: number }[]
@@ -95,8 +96,6 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
 
   const datesOk = Boolean(checkIn && checkOut && checkOut > checkIn)
   const nights = datesOk ? nightsBetween(checkIn, checkOut) : undefined
-  const roomType = datesOk ? show?.room_types.find((r) => r.name === room) : undefined
-  const capacity = Number(roomType?.adults_capacity) || 0
   const cupon = ctx?.cupones.find((c) => c.code === code)
   // the address without a language prefix: the website opens it in the guest's browser language (HR-482)
   const pagina = ctx?.paginas?.es
@@ -165,11 +164,6 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
             {(show?.room_types ?? []).map((r) => <option key={r.name} value={r.name}>{r.room_type_name}</option>)}
           </select>
         </label>
-        {capacity > 0 && guests > capacity ? (
-          <p className="text-sm text-amber-800 sm:col-span-2">
-            {translate("This room type sleeps {n} adults at most.", { n: capacity })}
-          </p>
-        ) : null}
         <div className="block sm:col-span-2">
           <label className="block">
             <span className={labelCls}>{translate("Voucher")}</span>
@@ -236,6 +230,9 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
             </div>
           ) : null}
         </div>
+      ) : null}
+      {link && datesOk ? (
+        <HotelBookingLinkAmount property={property} checkIn={checkIn} checkOut={checkOut} guests={guests} room={room} voucher={code} />
       ) : null}
 
       {withSources ? <div>

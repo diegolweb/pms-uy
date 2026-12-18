@@ -18,13 +18,16 @@ servicio de cobros aparte y recibe de él avisos firmados. Este módulo es la mi
    no completado), en español, portugués o inglés según su navegador. **No confirma nada**: lo confirma el aviso.
 3. **Aviso.** El servicio de cobros manda un `POST` a `/api/method/kamra_uy.payments.webhook.core_event` con
    `X-HR-Signature: t=<segundos>,v1=<hex>` (HMAC-SHA256 de `"<t>." + cuerpo crudo` con el secreto de la propiedad,
-   ±300 s), `X-HR-Event-Id` y `X-HR-Event-Type`. Tres tipos:
+   ±300 s), `X-HR-Event-Id` y `X-HR-Event-Type`. Los tipos:
    - `payment.approved` → una fila de cobro en el folio con `reference` = `payment_id` y el `mode` del aviso
      (`Tarjeta local`, `Tarjeta extranjera` o `Payment Link`); antes de la llegada es una seña (`Advance`) y confirma
      una reserva retenida.
    - `payment.refunded` → una fila `Refund` negativa con `reference` = `refund:<payment_id>:<refund_id>`.
    - `payment.charged_back` → una fila `Refund` por lo que quedaba del pago (lo cobrado menos lo ya devuelto), con
      `reference` = `chargeback:<payment_id>`; siempre queda para que lo revise una persona.
+   - `payment.extra_not_refunded` (HR-525) → el único de un enlace de pago extra, sin folio: se cobró dos veces y a las 24
+     horas Mercado Pago no devolvió el segundo pago. Un correo a Finanzas (la campana, solo si no pudo salir); no apunta
+     ni folio ni caja.
 4. **Folio.** Lo asienta Kamra (`kamra.payments.settle_payment_link` y `kamra.payments.record_gateway_refund`), sin
    caja (no pasó por el cajón) y sin el límite de saldo a favor de una devolución de mostrador: el dinero ya se movió.
 
@@ -133,6 +136,14 @@ Tres métodos públicos (`/api/method/kamra_uy.payments.card.<método>`, sin ses
   token y el documento tachados (lo prueba `test_card` con valores centinela).
 - Lo que se importa de `kamra.public_api` (`_res_by_status_token`, `_hold_is_live`, `_guest_folio`, `_deposit_link`,
   `_return_url`) es código del hotel (HR-31); un test fija sus firmas.
+
+## Enlaces de pago extra, sin reserva (HR-525)
+
+«Enlace de Pagos Extra» del panel (solo administradores): `loose_link.create(property, amount, currency)` pide a core un
+enlace **sin folio** que vale 72 horas y un pago, y devuelve `https://<web>/es/pago#t=<link_id>.<firma>`. La web es la de
+`hr_payment_page_url` (sin otra clave que poner): `/{lang}/reserva/pagar` → `/{lang}/pago`. La página usa los mismos
+`link_page.view`, `pay` y `wallet`, que mandan ahí los tokens con esa forma. Kamra no guarda nada y core no le avisa de nada:
+si se pagó, se mira en Mercado Pago.
 
 ## Qué queda para otras fichas
 

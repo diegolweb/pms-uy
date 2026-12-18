@@ -7,6 +7,9 @@ aún guardada, o `MISMO` de la misma conexión, teléfono o correo; y no vuelve 
 
 La conexión de cada reserva se guarda un día en redis, como huella (solo sirve para compararlas). Lo llama
 `residence.book` tras cada reserva nueva. Nunca lanza.
+HR-524: la de varias habitaciones (`residence.book_rooms`) guarda una habitación por reserva de Kamra, y así cuenta: cada
+una es una habitación retenida sin pagar, con la misma conexión, teléfono y correo. Una familia que pide 4 o más hace
+sonar la campana una vez (el aviso ya dice que pueden estar pagando); 20 personas de una vez sin pagar, también.
 """
 
 from __future__ import annotations
@@ -41,6 +44,19 @@ def tras_reservar(property: str, reservation: str | None) -> None:
 			_avisa(property)
 	except Exception as e:
 		# sin traza: lleva el teléfono y el correo del huésped
+		frappe.log_error(title="kamra_uy: aviso de reservas sin pagar", message=type(e).__name__)
+
+
+def tras_reservar_varias(property: str, main: str | None) -> None:
+	"""HR-524: la reserva de varias habitaciones: la conexión de cada una y, después, el aviso, una vez."""
+	try:
+		if main:
+			from kamra_uy.booking import grupo
+
+			for room in grupo.habitaciones(frappe.get_doc("Reservation", main)) or [frappe._dict(name=main)]:
+				_recuerda(room.name)
+			_avisa(property)
+	except Exception as e:
 		frappe.log_error(title="kamra_uy: aviso de reservas sin pagar", message=type(e).__name__)
 
 

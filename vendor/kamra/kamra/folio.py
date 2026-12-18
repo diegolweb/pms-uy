@@ -2331,15 +2331,18 @@ def no_show_money(reservation: str) -> dict:
 	"""What a No Show's open guest folio holds beyond the fee, by whose it is, as the
 	booking's page says it: `card`, charged to the platform's virtual card beyond what
 	it pays for, goes back to that card whole, whatever the guest owes; `credit`, the
-	guest's own; `owes`, what the guest still owes then (channel_payments.over_on_card)."""
+	guest's own; `owes`, what the guest still owes then (channel_payments.over_on_card).
+	What the desk charged to that card without its mark is the card's by the one rule of
+	whose each payment is (channel_payments.card_over)."""
 	from kamra.api import _stay_balance
-	from kamra.channel_payments import _guest_payments, card_paid_over, over_on_card
+	from kamra.channel_payments import _guest_payments, card_over, card_paid_over, over_on_card
 	res = frappe.get_doc("Reservation", reservation)
-	credit, card = no_show_credit(res.name), card_paid_over(res, _guest_payments(res))
+	pays = _guest_payments(res)
+	credit, card = no_show_credit(res.name), card_over(res, pays)
 	if card <= 0.01:
 		return {"card": 0.0, "credit": credit, "owes": 0.0}
-	return {"card": card, "credit": round(max(0.0, credit - card), 2),
-	        "owes": max(0.0, over_on_card(res, _stay_balance(res.name))[1])}
+	owes = over_on_card(res, _stay_balance(res.name))[1] if card_paid_over(res, pays) > 0.01 else card - credit
+	return {"card": card, "credit": round(max(0.0, credit - card), 2), "owes": round(max(0.0, owes), 2)}
 
 
 def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None,
@@ -2375,10 +2378,11 @@ def settle_no_show_credit(res, action: str, reason: str, mode: str | None = None
 	from kamra.api import _refund_folio_payment
 	said, theirs = f"No-show credit refund: {reason.strip()}", []
 	if card > 0:
-		from kamra.channel_payments import paid_by_the_guest
+		from kamra.channel_payments import _cards_payments, _guest_payments, paid_by_the_guest
 		from kamra.checkout import _refund_sources, _set_against
 		doc = frappe.get_doc("Folio", folio)
-		theirs, cards = _refund_sources(res, doc, paid_by_the_guest(res, doc.payments))
+		theirs, cards = _refund_sources(res, doc, paid_by_the_guest(res, doc.payments),
+		                                _cards_payments(res, _guest_payments(res)))
 		for r in _set_against(card, cards, {"mode": "Card"}):
 			_refund_folio_payment(folio, r["amount"], r["mode"], said, pin=pin, refund_of=r.get("payment_row"))
 	if credit > 0 and action == "Refund":
@@ -2623,6 +2627,9 @@ def run_night_audit(property: str, business_date: str | None = None,
 	unacked = [c for c in blockers if c["key"] not in {a["key"] for a in acks}]
 	for c in unacked:
 		log_lines.append(f"exception: {c['title']} ({c['count']})")
+	from kamra.ledger import restore_missing_entries
+	for folio_name in restore_missing_entries(property):
+		log_lines.append(f"restored the missing ledger entries of {folio_name}")
 	trigger = {"manual": "Manual", "scheduled": "Scheduled"}.get(mode or "", "System")
 	summary = {
 		"room_charges_posted": charges_posted,

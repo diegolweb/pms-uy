@@ -252,7 +252,8 @@ def save_folio(folio_doc, session: str | None = None) -> None:
 
 
 def record_payment_ledger(folio_doc, payment_row, session: str | None = None,
-                          ledger: str | None = None):
+                          ledger: str | None = None,
+                          business_date: str | None = None):
 	"""ledger overrides where the row lands: a security-deposit refund is
 	stored as a Refund row on the folio but releases the Deposit ledger
 	(the liability), not the Guest ledger."""
@@ -278,7 +279,102 @@ def record_payment_ledger(folio_doc, payment_row, session: str | None = None,
 		session=session,
 		source_doctype="Folio Payment",
 		source_name=payment_row.get("name"),
+		business_date=business_date,
 	)
+
+
+def write_missing_entries(folio_name: str) -> list:
+	"""Every charge and payment line of the folio with no ledger entry of its own
+	gets it, dated to the line's posting_date. The lines it wrote; none on a
+	second call. Not a line that has none by design: an allowance its credit
+	note booked, or a line voided before it ever had one and its reversal."""
+	from kamra.folio import voided_rows
+	folio = frappe.get_doc("Folio", folio_name)
+	entries = frappe.get_all("Folio Ledger Entry", filters={"folio": folio.name},
+	                         fields=["source_doctype", "source_name", "description"])
+	have = {(e.source_doctype, e.source_name) for e in entries}
+	# an open-folio credit note posted its allowance line and booked the Guest
+	# credit itself (source Credit Note)
+	noted = tuple(f"{e.description}:" for e in entries if e.source_doctype == "Credit Note")
+	charges = {c.name: c for c in folio.charges if ("Folio Charge", c.name) not in have and not (
+		c.charge_type == "Allowance" and (c.description or "").startswith(noted))}
+	reversal = voided_rows(folio)
+	written = [c for c in charges.values()
+	           if c.get("reversal_of") not in charges and reversal.get(c.name) not in charges]
+	for c in written:
+		record_charge_ledger(folio, c.as_dict(), business_date=str(c.posting_date) if c.posting_date else None)
+	for p in folio.payments:
+		if ("Folio Payment", p.name) in have:
+			continue
+		record_payment_ledger(folio, p.as_dict(), ledger=_refund_ledger(folio, p),
+		                      business_date=str(p.posting_date) if p.posting_date else None)
+		written.append(p)
+	return written
+
+
+def _refund_ledger(folio, payment) -> str | None:
+	"""The ledger a refund leaves when it is not the one of its kind: what gives
+	back a security deposit, or an advance still held, leaves Deposit."""
+	if payment.payment_kind != "Refund":
+		return None
+	from kamra.api import _prearrival_advance_refund_ledger
+	from kamra.deposit import REFUND_REASON
+	if (payment.reference or "").startswith(REFUND_REASON):
+		return "Deposit"
+	return _prearrival_advance_refund_ledger(folio)
+
+
+def restore_missing_entries(property: str) -> list[str]:
+	"""The night audit, before it compares the bills with the ledger: a folio out
+	of step only because a line never reached the ledger (its write failed, and
+	the line stands) gets that entry, dated to the line. One that this would not
+	bring in step is left as it was, for folio_reconciliation to tell. The folios
+	brought in step."""
+	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
+	# two audits at once: the second waits, and reads what the first one wrote or starts over
+	lock_property_for_inventory(property)
+	restored = []
+	past = frappe.flags.allow_past_transaction
+	frappe.flags.allow_past_transaction = True  # the line's own day, whoever runs the audit
+	try:
+		for row in folio_reconciliation(property, limit=None)["folios"]:
+			frappe.db.savepoint("kamra_missing_entries")
+			try:
+				written = write_missing_entries(row["folio"])
+				if written and abs(_folio_off(row["folio"])) < OUT_OF_STEP:
+					_use_advances(row["folio"], written)
+					restored.append(row["folio"])
+				else:
+					frappe.db.rollback(save_point="kamra_missing_entries")
+			except frappe.QueryDeadlockError:
+				raise  # the whole audit is gone
+			except Exception:
+				from kamra.privacy import guest_traceback
+				frappe.db.rollback(save_point="kamra_missing_entries")
+				frappe.log_error(title="missing ledger entries not restored",
+				                 message=guest_traceback(frappe.get_doc("Folio", row["folio"])))
+	finally:
+		frappe.flags.allow_past_transaction = past
+	return restored
+
+
+def _folio_off(folio: str) -> float:
+	"""What the folio's balance and its Guest and Deposit entries differ by."""
+	return float(frappe.db.get_value("Folio", folio, "balance") or 0) - float(frappe.db.sql(
+		"""SELECT COALESCE(SUM(debit - credit), 0) FROM `tabFolio Ledger Entry`
+		   WHERE folio = %s AND ledger IN ('Guest', 'Deposit')""", folio)[0][0] or 0)
+
+
+def _use_advances(folio: str, written: list) -> None:
+	"""An advance that reached the ledger late pays the stay already, if the guest
+	came or a policy fee took it, as transfer_advances_to_guest did then."""
+	stay = frappe.db.get_value("Folio", folio, "reservation")
+	if not stay or not any(row.get("payment_kind") == "Advance" for row in written):
+		return
+	status = frappe.db.get_value("Reservation", stay, "status")
+	if status in ("Checked In", "Checked Out") or (status in ("No Show", "Cancelled") and frappe.db.exists(
+			"Folio Charge", {"parent": folio, "parenttype": "Folio", "auto_posted": 1, "charge_type": "Misc"})):
+		transfer_advances_to_guest(stay)
 
 
 ADVANCE_APPLIED = "Advance applied to the stay"
@@ -525,7 +621,11 @@ def ledger_detail(property: str, ledger: str, business_date: str | None = None,
 		for r in rows]}
 
 
-def folio_reconciliation(property: str, limit: int = 20) -> dict:
+# a folio and its ledger this far apart do not match
+OUT_OF_STEP = 0.02
+
+
+def folio_reconciliation(property: str, limit: int | None = 20) -> dict:
 	"""Guest + Deposit ledger postings per folio against the folio's own
 	balance (charges less payments). A folio whose ledger nets to something
 	else - a posting that never reached the ledger, or one the folio lost -
@@ -543,9 +643,9 @@ def folio_reconciliation(property: str, limit: int = 20) -> dict:
 			GROUP BY folio
 		) e ON e.folio = f.name
 		WHERE f.property = %(p)s
-		  AND ABS(COALESCE(f.balance, 0) - COALESCE(e.net, 0)) >= 0.02
+		  AND ABS(COALESCE(f.balance, 0) - COALESCE(e.net, 0)) >= %(off)s
 		ORDER BY f.creation DESC
-		""", {"p": property}, as_dict=True)
+		""", {"p": property, "off": OUT_OF_STEP}, as_dict=True)
 	ledger_net = float(frappe.db.sql(
 		"""SELECT COALESCE(SUM(debit - credit), 0) FROM `tabFolio Ledger Entry`
 		   WHERE property = %s AND ledger IN ('Guest', 'Deposit')""",
@@ -2626,17 +2726,59 @@ def payment_rate(property: str, currency: str) -> dict:
 	currency = (currency or "").strip().upper()
 	if currency == home_currency(property):
 		frappe.throw(_("{0} is this hotel's own currency.").format(currency))
-	bd = get_business_date(property)
+	row = _todays_rate(property, currency)
+	if not row:
+		frappe.throw(_("No {0} rate set for {1}. Finance fetches or types today's "
+			"rate on the Currency Desk first.").format(currency, get_business_date(property)))
+	return row
+
+
+def _todays_rate(property: str, currency: str) -> dict | None:
 	row = frappe.db.get_value(
 		"Exchange Rate",
-		{"property": property, "currency": currency, "rate_date": bd,
-		 "disabled": 0},
+		{"property": property, "currency": currency,
+		 "rate_date": get_business_date(property), "disabled": 0},
 		["buy_rate", "rate_date"], as_dict=True)
 	if not row or float(row.buy_rate or 0) <= 0:
-		frappe.throw(_("No {0} rate set for {1}. Finance fetches or types today's "
-			"rate on the Currency Desk first.").format(currency, bd))
+		return None
 	return {"currency": currency, "rate": float(row.buy_rate),
 	        "rate_date": str(row.rate_date)}
+
+
+def second_currency(property: str) -> str | None:
+	"""The currency the hotel also thinks in: the first of its foreign
+	currencies (Settings, Finance, Exchange rates) it has kept a rate for in
+	the past month. None for a hotel that only deals in its own."""
+	from kamra.settings import list_setting
+	home = home_currency(property)
+	kept = set(frappe.get_all(
+		"Exchange Rate",
+		filters={"property": property, "disabled": 0,
+		         "rate_date": (">", add_days(get_business_date(property), -30))},
+		pluck="currency"))
+	return next((c for c in map(str.upper, list_setting(property, "fx_currencies"))
+	             if c != home and c in kept), None)
+
+
+@frappe.whitelist()
+@require_perm("Reservation", "view_stays")
+def rate_to_show(property: str) -> dict | None:
+	"""The hotel's second currency and the rate its amounts are SHOWN at: the
+	one a payment in it converts at (payment_rate), so the desk reads what the
+	till would take. `rate` is None while the business date has none; the whole
+	answer is None for a hotel with no second currency. Nothing is stored."""
+	currency = second_currency(property)
+	if not currency:
+		return None
+	from kamra.localization import pack_for
+	pack = pack_for(property)
+	home = pack.locale(frappe.get_cached_doc("Property", property))["currency_symbol"]
+	symbol = (getattr(pack, "CURRENCY_SYMBOLS", {}).get(currency)
+	          or frappe.db.get_value("Currency", currency, "symbol") or f"{currency} ")
+	if symbol.strip() == home.strip():
+		symbol = f"{currency} "  # two "$" side by side say nothing
+	return {"currency": currency, "symbol": symbol, "home_currency": home_currency(property),
+	        **(_todays_rate(property, currency) or {"rate": None, "rate_date": None})}
 
 
 @frappe.whitelist()

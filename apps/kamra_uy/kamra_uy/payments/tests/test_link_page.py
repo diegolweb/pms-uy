@@ -89,7 +89,9 @@ class Core:
 		return [c for c in self.calls[since:] if c[0] == "POST" and c[1].rsplit("/", 1)[-1] in ("card-payments", "wallet")]
 
 
-class TestLinkPage(CobrosCase):
+class PageCase(CobrosCase):
+	"""La página con core de doble (también la de los enlaces sueltos, test_loose_link)."""
+
 	def setUp(self):
 		super().setUp()
 		frappe.local.lang = "en"
@@ -119,6 +121,8 @@ class TestLinkPage(CobrosCase):
 	def status_code(self):
 		return frappe.local.response.pop("http_status_code", None)
 
+
+class TestLinkPage(PageCase):
 	# --- 1. el token -----------------------------------------------------------------------------------------
 
 	def test_the_three_are_public_and_post_only(self):

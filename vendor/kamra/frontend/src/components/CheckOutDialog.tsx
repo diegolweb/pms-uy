@@ -8,6 +8,7 @@ import { useCashierAuth } from "../lib/cashierAuth"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
 import { useLocale, fmtAmount, sellsAlcohol, locale, type Locale, withCur } from "../lib/money"
+import { HomeMoneyNote } from "./ShownMoney"
 import { useT, t as translate, useUILanguage } from "../lib/i18n"
 import { listDate, stayDates } from "../lib/localDates"
 import { cn } from "../lib/utils"
@@ -837,6 +838,7 @@ export default function CheckOutDialog(props: {
               flow.goTo(k)
             }}
           />
+          <HomeMoneyNote />
 
           {ctx.sop.next_tip && !checkedOut && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">

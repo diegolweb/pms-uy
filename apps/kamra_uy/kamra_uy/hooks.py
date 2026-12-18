@@ -125,6 +125,7 @@ doc_events = {
 			"kamra_uy.booking.residence.require_at_check_in",
 			"kamra_uy.booking.residence.on_reservation_validate",
 			"kamra_uy.fiscal.events.on_reservation_validate",
+			"kamra_uy.notifications.grupo_cambio.on_reservation_validate",  # HR-524D: cómo estaba la reserva de varias
 		],
 		"on_update": [
 			"kamra_uy.contingency.alerts.on_reservation_change",
@@ -233,6 +234,10 @@ override_whitelisted_methods = {
 	"kamra.public_api.booking_status": "kamra_uy.booking.residence.booking_status",
 	# HR-337: la cotización pública con presupuesto por IP y ráfaga, medidos por noches (sin tope comercial: D-HR-49; el técnico, en Kamra)
 	"kamra.public_api.search_stay": "kamra_uy.booking.stay_search.search_stay",
+	# HR-524: varias habitaciones de una vez (la web, con dos o más): la búsqueda con el mismo presupuesto, por lo que
+	# cuesta, y la reserva con la residencia, UNA para todas, como book (kamra_uy/booking/stay_search.py y residence.py)
+	"kamra.public_api.search_rooms": "kamra_uy.booking.stay_search.search_rooms",
+	"kamra.public_api.book_rooms": "kamra_uy.booking.residence.book_rooms",
 	# HR-374: el formulario comercial de la empresa de Kamra, cerrado (kamra_uy/closed.py: sin lista blanca, 403)
 	"kamra.public_api.hosting_enquiry": "kamra_uy.closed.hosting_enquiry",
 	# HR-470: la clave personal que no caduca, cerrada (kamra_uy/closed.py): el MCP no está publicado y ninguna pantalla la usa

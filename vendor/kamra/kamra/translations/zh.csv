@@ -745,7 +745,8 @@ Handed Over To,交接给
 Handover Notes,交接备注
 "Have the guest sign on screen, or tick that they signed the printed card.",请宾客在屏幕上签名，或勾选已在打印卡上签名。
 Held for a group,已为团队保留
-"Hello {guest}, please pay the deposit of {cur} {amount} to secure your booking {ref} at {property} ({checkin} → {checkout}): {url}",{guest} 您好，请支付押金 {cur} {amount} 以确认您在 {property} 的预订 {ref}（{checkin} → {checkout}）：{url}
+"Hello, {0}:",{0} 您好：
+"To secure your booking {ref} at {property} ({checkin} → {checkout}), please pay {amount} here:",为确认您在 {property} 的预订 {ref}（{checkin} → {checkout}），请在此支付 {amount}：
 Hero Image,主图
 Hold Expires On,保留到期时间
 Hold Window (minutes),保留时限（分钟）

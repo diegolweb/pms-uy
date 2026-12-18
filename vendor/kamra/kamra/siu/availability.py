@@ -19,6 +19,16 @@ from frappe.utils import add_days, date_diff, getdate
 from kamra.reservation_state import LIVE_STATUSES
 
 
+def left_out(exclude) -> dict:
+	"""The filter that leaves `exclude` out of a count of stays: one reservation's
+	name, or several (the rooms of one booking made together); {} for none."""
+	if not exclude:
+		return {}
+	if isinstance(exclude, (list, tuple, set)):
+		return {"name": ("not in", sorted(exclude))}
+	return {"name": ("!=", exclude)}
+
+
 def availability(
 	property: str,
 	*,
@@ -177,7 +187,7 @@ def unsold_by_night(
 			"check_in_date": ("<=", nights[-1]),
 			# >= so a day-use stay on the first night is read too
 			"check_out_date": (">=", nights[0]),
-			**({"name": ("!=", exclude)} if exclude else {}),
+			**left_out(exclude),
 		},
 		fields=["check_in_date", "check_out_date"],
 	)
@@ -221,7 +231,8 @@ def stays_left(
 	the stays still to arrive are given other rooms: a room out of order, or
 	on some night blocked or with its guest in house, cannot; and the stays
 	already sold need rooms of their own too (_stays_that_fit). `exclude` is a
-	reservation left out of the count (the one being replaced or moved)."""
+	reservation left out of the count (the one being replaced or moved), or the
+	names of several (the rooms of one booking made together: left_out)."""
 	from kamra.group_blocks import block_hold_by_night
 	from kamra.kamra.doctype.reservation.reservation import villa_lockout_conflict
 
@@ -525,7 +536,7 @@ def _load_bookings(property: str, check_in_date: str, check_out_date: str,
 			"status": ("in", list(LIVE_STATUSES)),
 			"check_in_date": ("<", check_out_date),
 			"check_out_date": (">", check_in_date),
-			**({"name": ("!=", exclude)} if exclude else {}),
+			**left_out(exclude),
 		},
 		fields=fields,
 	)

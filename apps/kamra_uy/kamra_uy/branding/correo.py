@@ -292,7 +292,7 @@ class _ATexto(HTMLParser):
 
 	def texto(self) -> str:
 		self._cierra_bloque()
-		return "\n\n".join("\n".join(self._lineas(b)) for b in self.bloques)
+		return re.sub(r"\n{3,}", "\n\n", "\n\n".join("\n".join(self._lineas(b)) for b in self.bloques)).strip()
 
 	def _lineas(self, bloque: list[str]) -> list[str]:
 		out = []
@@ -303,13 +303,20 @@ class _ATexto(HTMLParser):
 		return out
 
 	def _con_enlaces(self, linea: str) -> str:
+		"""HR-528: cada URL, entera y sola en su línea, con una en blanco arriba y otra abajo, para poder copiarla: «Pagar:»
+		y debajo la URL; una frase con un enlace dentro, la frase entera y debajo la URL."""
 		solo = _MARCA_ENLACE.fullmatch(linea)
+		urls: list[str] = []
 		def pon(m: re.Match) -> str:
 			texto, href = self.enlaces[int(m.group(1))]
-			if href.startswith(("mailto:", "tel:")) or href == texto:
-				return texto  # el correo o el teléfono ya son el dato; una URL escrita, tal cual
-			return f"{texto}: {href}" if solo else f"{texto} ({href})"  # la URL entera
-		return _MARCA_ENLACE.sub(pon, linea)
+			if href.startswith(("mailto:", "tel:")):
+				return texto  # el correo o el teléfono ya son el dato
+			urls.append(href)
+			if href == texto:
+				return ""  # una URL escrita: baja a su línea
+			return f"{texto}:" if solo else texto
+		frase = _MARCA_ENLACE.sub(pon, linea).strip()
+		return "\n\n".join([frase, *urls, ""]) if urls else frase
 
 
 def a_texto(html: str) -> str:
@@ -323,7 +330,7 @@ def a_texto(html: str) -> str:
 def texto(cuerpo_html: str, idioma: str | None = None) -> str:
 	"""HR-425: el correo de `envolver(cuerpo_html, idioma)` en texto llano, con los mismos textos en el mismo orden: el
 	cuerpo y, con la marca aplicada, el pie (sin los logos). Un dato por línea («Etiqueta: valor»), una línea en blanco
-	entre bloques y cada enlace con su URL entera."""
+	entre bloques y cada enlace con su URL entera, sola en su línea (HR-528; los dos legales del pie, seguidos)."""
 	cuerpo = a_texto(cuerpo_html)
 	m = marca_.guardada()
 	pie = _pie_texto(m, marca_.idioma(idioma), cuerpo) if m else ""

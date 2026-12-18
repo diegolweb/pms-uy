@@ -9,7 +9,7 @@ import {
 } from "lucide-react"
 
 import { call } from "../lib/api"
-import { fmtAmount, withCur } from "../lib/money"
+import { useShownMoney } from "./ShownMoney"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { useAuth } from "../lib/auth"
 
@@ -59,6 +59,8 @@ export default function LinkedRecords({
   // a role that cannot see the bills (a Revenue Manager) gets no chips and no call (HR-479)
   const canSee = useAuth().allowed("Folio", "view_folio", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent", "Night Auditor"])
 
+  const money = useShownMoney()
+
   useEffect(() => {
     if (!canSee) {
       setLinks(null)
@@ -70,8 +72,6 @@ export default function LinkedRecords({
   }, [doctype, name, refresh, canSee])
 
   if (!links) return null
-  const inr = (n: number) =>
-    fmtAmount(n || 0)
 
   const chips: React.ReactNode[] = []
   if (links.guest && !exclude.includes("guest"))
@@ -100,7 +100,7 @@ export default function LinkedRecords({
               f.balance > 0 ? "text-amber-600" : "text-zinc-400"
             }
           >
-            {withCur(inr(f.balance))}
+            {money(f.balance)}
           </span>
         </button>,
       )

@@ -124,7 +124,7 @@ def _plazo(datos: dict, e: dict, idioma: str) -> str:
 def render(datos: dict, idioma: str, en_texto: bool = False) -> tuple[str, str]:
 	"""(asunto, cuerpo HTML) en `idioma`. Lo que viene de la reserva va escapado; el enlace, en el botón y como texto.
 	`en_texto` (HR-425, el de una plataforma): en texto no hay botón, así que sin «Si el botón no funciona…» ni la URL
-	repetida; el botón queda como «Pagar: <URL>»."""
+	repetida; el botón queda como «Pagar:» y la URL sola debajo."""
 	t, e = TEXTOS[idioma], texts.ENLACE[idioma]
 	filas = [
 		(t["referencia"], datos["referencia"]),
@@ -143,8 +143,9 @@ def render(datos: dict, idioma: str, en_texto: bool = False) -> tuple[str, str]:
 		+ "".join(confirmation._fila(r, v) for r, v in filas if v) + "</table>",
 		_plazo(datos, e, idioma),
 		correo.boton(e["boton"], datos["url"]),
-		"" if en_texto else (f'<p data-enlace>{escape(e["enlace"])}<br><span style="word-break:break-all;">'
-		                     f'{correo.enlace(datos["url"], datos["url"])}</span></p>'),
+		# HR-528: la URL, sola en su párrafo, para poder copiarla
+		"" if en_texto else (f'<p data-enlace>{escape(e["enlace"])}</p><p style="word-break:break-all;">'
+		                     f'{correo.enlace(datos["url"], datos["url"])}</p>'),
 	]
 	contacto = [escape(datos["telefono"])] if datos["telefono"] else []
 	if datos["correo"]:

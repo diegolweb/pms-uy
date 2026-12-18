@@ -96,3 +96,27 @@ class TestDeskHold(AuditTestCase):
 	def test_el_hotel_guarda_un_dia_mas_a_quien_pago_toda_la_estadia(self):
 		# HR-456 (D-HR-123): el ajuste de Kamra, encendido en las propiedades del hotel
 		self.assertEqual(no_show.policy(PROP).hold_paid, 1)
+
+	def test_el_mensaje_del_enlace_va_en_el_idioma_de_la_reserva_con_la_url_sola(self):
+		"""HR-528: el idioma, el de la reserva (no el de quien lo genera); las fechas y el importe, como se leen en él; y la URL
+		en su línea, con una en blanco arriba y otra abajo."""
+		gateway_settings(PROP, test_mode=1)
+		casos = {
+			"es": ("Hola, {0}:", "Para garantizar tu reserva {1} en {2} (01-01-2031 → 06-01-2031), paga US$ 1.210,50 aquí:",
+			       "El enlace vale 24 horas."),
+			"pt": ("Olá, {0}:", "Para garantir sua reserva {1} em {2} (01-01-2031 → 06-01-2031), pague US$ 1.210,50 aqui:",
+			       "O link vale por 24 horas."),
+			"en": ("Hello, {0}:",
+			       "To secure your booking {1} at {2} (1 Jan 2031 → 6 Jan 2031), please pay US$ 1,210.50 here:",
+			       "The link is valid for 24 hours."),
+		}
+		name = self.phone_booking(4)
+		frappe.db.set_value("Reservation", name, {"check_in_date": "2031-01-01", "check_out_date": "2031-01-06",
+		                                          "amount_after_tax": 1210.5}, update_modified=False)
+		for idioma, (saludo, cuerpo, plazo) in casos.items():
+			with self.subTest(idioma=idioma):
+				frappe.db.set_value("Reservation", name, "uy_booking_language", idioma, update_modified=False)
+				link = api.deposit_payment_link(name, amount=1210.5)
+				datos = ("UT Teléfono Retención 4", name, PROP)
+				self.assertEqual(link["message"], "\n\n".join(
+					[saludo.format(*datos), cuerpo.format(*datos), link["url"], plazo]))

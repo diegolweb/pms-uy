@@ -56,6 +56,7 @@ import { SourceCodeLink } from "./components/SourceCodeLink"
 import AlertSettings from "./components/AlertSettings"
 import NotificationHost from "./components/NotificationHost"
 import NotificationBell from "./components/NotificationBell"
+import CurrencyConverter from "./components/CurrencyConverter"
 import CashierPinDialog from "./components/CashierPinDialog"
 import { useCashierAuth } from "./lib/cashierAuth"
 
@@ -182,13 +183,13 @@ function AccountMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         title={user}
-        className="inline-flex max-w-[11rem] items-center gap-1.5 rounded-lg px-1.5 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+        className="inline-flex max-w-[11rem] items-center gap-1.5 rounded-lg px-1.5 py-1 text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 max-sm:px-0.5"
       >
         <Avatar name={user} className="size-7 text-[10px]" />
-        <span className="hidden min-w-0 truncate text-xs font-medium @3xl:inline">
+        <span className="hidden min-w-0 truncate text-xs font-medium @3xl:inline @max-7xl:group-has-data-converter/bar:hidden">
           {user}
         </span>
-        <ChevronDown className="size-3.5 shrink-0 text-zinc-400" aria-hidden />
+        <ChevronDown className="size-3.5 shrink-0 text-zinc-400 max-md:group-has-data-converter/bar:hidden" aria-hidden />
       </button>
       {open && (
         <div
@@ -285,13 +286,13 @@ function AccountMenu({
 }
 
 /** Language beside the account menu: switches every screen at once. */
-function LanguageToggle() {
+function LanguageToggle({ className }: { className?: string }) {
   const { t, lang } = useT()
   const langs = useOfferedLanguages()
   return (
     <label
       title={t("Language")}
-      className="relative flex items-center gap-1 rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+      className={cn("relative flex items-center gap-1 rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700", className)}
     >
       {/* in a narrow bar, just the globe: the select lies over it, unseen */}
       <Globe className="size-4 shrink-0" aria-hidden />
@@ -299,7 +300,11 @@ function LanguageToggle() {
         aria-label={t("Language")}
         value={lang}
         onChange={(e) => setLang(e.target.value)}
-        className="max-w-[6rem] cursor-pointer bg-transparent text-xs outline-none @max-md:absolute @max-md:inset-0 @max-md:w-full @max-md:p-0! @max-md:opacity-0"
+        className={cn(
+          "max-w-[6rem] cursor-pointer bg-transparent text-xs outline-none @max-md:absolute @max-md:inset-0 @max-md:w-full @max-md:p-0! @max-md:opacity-0",
+          // the converter takes its room: the search box is worth more than this label
+          "@max-7xl:group-has-data-converter/bar:absolute @max-7xl:group-has-data-converter/bar:inset-0 @max-7xl:group-has-data-converter/bar:w-full @max-7xl:group-has-data-converter/bar:p-0! @max-7xl:group-has-data-converter/bar:opacity-0",
+        )}
       >
         {langs.map((l) => (
           <option key={l.code} value={l.code}>
@@ -679,6 +684,22 @@ export default function AppShell() {
     </div>
   ) : null
 
+  const propertySelect = (className: string) => (
+    <select
+      className={cn("min-w-0 truncate rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm font-medium focus:outline-2 focus:outline-brand-600", className)}
+      value={property}
+      onChange={(e) => switchProperty(e.target.value)}
+      aria-label={t("Property")}
+    >
+      {properties.map((p) => (
+        <option key={p.name} value={p.name}>
+          {p.property_name}
+          {p.city ? ` · ${p.city}` : ""}
+        </option>
+      ))}
+    </select>
+  )
+
   const navFooter = (
     <>
       <div className="mt-auto pt-6">
@@ -745,6 +766,11 @@ export default function AppShell() {
                 <X className="size-5" aria-hidden />
               </button>
             </div>
+            {/* on a phone the bar keeps what is used all day; the hotel and the language, here */}
+            <div className="mb-4 flex min-w-0 flex-col items-start gap-1 px-1">
+              {properties.length > 1 && propertySelect("w-full")}
+              <LanguageToggle />
+            </div>
             {navAppLabel}
             <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto">{navGroups}</nav>
             {navFooter}
@@ -754,7 +780,7 @@ export default function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {!kiosk && (
-        <header className="@container sticky top-0 z-40 flex min-w-0 items-center gap-2 border-b max-[380px]:gap-1 border-zinc-200 bg-white/90 px-4 py-2.5 backdrop-blur">
+        <header className="group/bar @container sticky top-0 z-40 flex min-w-0 items-center gap-2 border-b max-[380px]:gap-1 border-zinc-200 bg-white/90 px-4 py-2.5 backdrop-blur max-md:has-data-converter:gap-1 max-md:has-data-converter:px-2">
           <button
             type="button"
             className="grid size-8 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 sm:hidden"
@@ -768,19 +794,7 @@ export default function AppShell() {
           {/* one app (a desk panel's front desk): nothing to switch to */}
           {apps.length > 1 && <AppSwitcher apps={apps} current={currentApp ?? apps[0]} />}
           {properties.length > 1 ? (
-            <select
-              className="min-w-0 max-w-[40vw] truncate rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-sm font-medium focus:outline-2 focus:outline-brand-600 lg:max-w-xs"
-              value={property}
-              onChange={(e) => switchProperty(e.target.value)}
-              aria-label={t("Property")}
-            >
-              {properties.map((p) => (
-                <option key={p.name} value={p.name}>
-                  {p.property_name}
-                  {p.city ? ` · ${p.city}` : ""}
-                </option>
-              ))}
-            </select>
+            propertySelect("max-w-[40vw] lg:max-w-xs max-sm:hidden")
           ) : (
             <span className="min-w-0 truncate text-sm font-medium text-zinc-600">
               {properties[0]?.property_name ?? ""}
@@ -803,8 +817,9 @@ export default function AppShell() {
           </div>
           <div className="flex shrink-0 items-center gap-1 @md:gap-2 @3xl:gap-3">
             <NotificationBell property={property} />
-            <LanguageToggle />
+            <LanguageToggle className="max-sm:hidden" />
             {user ? <AccountMenu user={user} onSignOut={signOut} /> : null}
+            {allowed("Reservation", "view_stays", BOOKING_ROLES) && <CurrencyConverter property={property} />}
             {canLink && (
               <Button variant="outline" onClick={() => setLinking(true)} aria-label={t("Booking link")}>
                 <Link2 className="size-4" aria-hidden />

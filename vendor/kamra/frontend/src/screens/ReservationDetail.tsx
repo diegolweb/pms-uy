@@ -63,7 +63,9 @@ import ChangeGuestDialog from "../components/ChangeGuestDialog"
 import { useAuth } from "../lib/auth"
 import CashMovementDialog from "../components/CashMovementDialog"
 import { invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
-import { fmtAmount, fmtMoney, withCur } from "../lib/money"
+import { moneyIn } from "../lib/secondCurrency"
+import { ShownMoney, useShowIn, useShownMoney } from "../components/ShownMoney"
+import { BesideTitle } from "../components/ui/sheet"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
 import { listDate, momentParts } from "../lib/localDates"
@@ -71,14 +73,11 @@ import { isoDate } from "../lib/stay"
 import type { PlatformCollection } from "../lib/api"
 import { shownDate, shownStamp } from "../lib/shownDates"
 
-const inr = (n: number) =>
-  withCur(fmtAmount(n || 0))
-
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
 /** «Tarifa confirmada / noche». Nights less than one unit apart are the
     total split over the nights, rounded: one price, the one most nights
     have. Further apart they are prices of their own: the range, spaced. */
-function nightRateLabel(rates: number[]): string {
+function nightRateLabel(rates: number[], inr: (n: number) => string): string {
   const lo = Math.min(...rates)
   const hi = Math.max(...rates)
   if (Math.round((hi - lo) * 100) >= 100) return `${inr(lo)} – ${inr(hi)}`
@@ -90,13 +89,14 @@ function nightRateLabel(rates: number[]): string {
 }
 
 function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang: string; cancelled: boolean }) {
+  const inr = useShownMoney()
   const channel = c.channel || translate("The OTA")
   const day = (v: string | null) => (v ? momentParts(v, lang)?.date ?? v : "")
   // the channel's free cancellation, while it lasts: a cancel by then gets the money back
   const freeCancel = c.free_cancel_until && c.free_cancel_until >= isoDate(new Date())
     ? translate("If the guest cancels by {date}, it is refunded.", { date: day(c.free_cancel_until) })
     : null
-  let tone = "", icon: React.ReactNode = null, title = "", line: string | null = null
+  let tone = "", icon: React.ReactNode = null, title: React.ReactNode = "", line: string | null = null
   if (c.state === "ota_paid") {
     tone = "border-emerald-200 bg-emerald-50 text-emerald-900"
     icon = <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -127,7 +127,12 @@ function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang:
   } else if (c.state === "refund_due") {
     tone = "border-sky-200 bg-sky-50 text-sky-900"
     icon = <RotateCcw className="mt-0.5 size-4 shrink-0" aria-hidden />
-    title = c.collector === "Virtual card"
+    title = c.refund_parts?.card
+      ? <>
+          {translate("To refund")}: {translate("{amount} to {channel}'s card", { amount: inr(c.refund_parts.card), channel })} ·{" "}
+          <span className="whitespace-nowrap">{translate("{amount} to the guest", { amount: inr(c.refund_parts.guest) })}</span>
+        </>
+      : c.collector === "Virtual card" && !c.refund_parts
       ? translate("To refund: {amount} to {channel}", { amount: inr(c.refund), channel })
       : translate("To refund: {amount} to the guest", { amount: inr(c.refund) })
     line = cancelled
@@ -499,6 +504,9 @@ export default function ReservationDetail({
   // about to ask for and the link it had sent are no longer valid
   const [totalSaves, setTotalSaves] = useState(0)
   const { allowed, roles } = useAuth()
+  // «Show in»: the second currency is only read; what is typed or charged stays in the hotel's
+  const { shown, control: showIn } = useShowIn()
+  const inr = moneyIn(shown)
   const [declineReason, setDeclineReason] = useState("")
   // the country of the guest's document (or home), in the desk's language
   const kept = d?.residence?.country ?? ""
@@ -651,6 +659,8 @@ export default function ReservationDetail({
   const cashDesk = isCashDesk(roles)
 
   return (
+    <ShownMoney.Provider value={shown}>
+    <BesideTitle>{showIn}</BesideTitle>
     <div className="space-y-4">
             <LinkedRecords doctype="Reservation" name={String(row.name)} refresh={d} />
       {/* status + provenance */}
@@ -870,7 +880,7 @@ export default function ReservationDetail({
             {d.night_rates && d.night_rates.length > 0 && (
               <Field
                 label={translate("Confirmed rate / night")}
-                value={nightRateLabel(d.night_rates.map((n) => n.rate))}
+                value={nightRateLabel(d.night_rates.map((n) => n.rate), inr)}
               />
             )}
             {d.precheckin_status && d.precheckin_status !== "Not Started" && (
@@ -1079,7 +1089,7 @@ export default function ReservationDetail({
           {!!d.residence.photo_missing_tax && (
             <p className="mt-2 text-sm font-medium text-amber-800" role="alert" data-testid="id-photo-missing">
               {translate("The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.", {
-                amount: fmtMoney(d.residence.photo_missing_tax),
+                amount: inr(d.residence.photo_missing_tax),
               })}
             </p>
           )}
@@ -1363,5 +1373,6 @@ export default function ReservationDetail({
         />
       )}
     </div>
+    </ShownMoney.Provider>
   )
 }

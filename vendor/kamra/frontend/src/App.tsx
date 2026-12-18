@@ -60,6 +60,7 @@ const ChannelRestrictions = lazy(() => import("./screens/ChannelRestrictions"))
 const RevenueReports = lazy(() => import("./screens/RevenueReports"))
 const Indicators = lazy(() => import("./screens/Indicators"))
 const CajaMayor = lazy(() => import("./screens/CajaMayor"))
+const ExtraPayments = lazy(() => import("./screens/ExtraPayments"))
 const OpsSLA = lazy(() => import("./screens/OpsSLA"))
 const Dashboard = lazy(() => import("./screens/Dashboard"))
 const Owner = lazy(() => import("./screens/Owner"))
@@ -362,6 +363,7 @@ export default function App() {
           <Route path="revenue-reports" element={<RevenueReports />} />
           <Route path="indicators" element={<Indicators />} />
           <Route path="caja-mayor" element={<CajaMayor />} />
+          <Route path="extra-payments" element={<ExtraPayments />} />
           <Route path="ops-sla" element={<OpsSLA />} />
           <Route path="whatsapp" element={<WhatsAppChat />} />
           <Route path="ota-messages" element={<OtaMessages />} />

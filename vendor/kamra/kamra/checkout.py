@@ -191,11 +191,11 @@ def _main_mode(payments, modes: list[str]) -> str | None:
 	return max(by_mode, key=by_mode.get) if by_mode else None
 
 
-def _refund_sources(res, doc, guests) -> tuple[list, list]:
+def _refund_sources(res, doc, guests, cards_of=()) -> tuple[list, list]:
 	"""For a stay the platform's virtual card pays, the payments a refund is set
 	against, newest first, as [(payment line, what is left of it, mode)]: the
 	guest's (their part of each, channel_payments.paid_by_the_guest) and the
-	card's (what check-out took as the card's). Set against nothing, a refund
+	card's (what check-out took as the card's, and the payments named in `cards_of`). Set against nothing, a refund
 	would take the newest payment of its mode, maybe the card's: the guest's
 	refund receipt would cite the charge to the platform. ([], []) otherwise."""
 	from kamra.channel_payments import VIRTUAL_CARD, is_virtual_card_payment
@@ -209,7 +209,7 @@ def _refund_sources(res, doc, guests) -> tuple[list, list]:
 			continue
 		left = _left_of_payment(doc, p)
 		mode = "Cash" if p.mode == "Foreign Cash" else p.mode
-		if is_virtual_card_payment(p):
+		if is_virtual_card_payment(p) or p.name in cards_of:
 			cards.append((p.name, left, mode))
 		elif guest.amount > 0:
 			theirs.append((p.name, round(min(left, guest.amount), 2), mode))
