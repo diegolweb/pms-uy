@@ -5234,9 +5234,9 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 				m["refund_due"] = adv
 		elif res.ota_collect == "OTA":
 			# an advance for the platform's money is that same money: counted once (checkin.py)
-			from kamra.channel_payments import _platform_line
+			from kamra.channel_payments import _platform_line, _reservation
 			total = round(total_booked + extras.get(name, 0.0), 2)
-			paid = round(max(0.0, _platform_line(frappe.get_doc("Reservation", name)))
+			paid = round(max(0.0, _platform_line(_reservation(name)))
 			             + (float(folio.paid) if folio else adv), 2)
 			m = {"total": total, "paid": paid, "due": max(0.0, round(total - paid, 2)),
 			     "has_folio": bool(folio), "source": "ota"}
@@ -5268,10 +5268,10 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 		else:
 			digits = advance_digits(home_currency(res.property))  # a dinar has three
 			total, paid = round(total_booked + extras.get(name, 0.0), digits), float(folio.paid) if folio else adv
-			from kamra.channel_payments import _card_fee, platform_keeps
+			from kamra.channel_payments import _card_fee, _reservation, platform_keeps
 			if res.ota_collect == "Virtual card" or platform_keeps(res):
 				# the commission the platform kept, on the bill from the check-in on
-				paid = round(paid + _card_fee(frappe.get_doc("Reservation", name)), digits)
+				paid = round(paid + _card_fee(_reservation(name)), digits)
 			m = {"total": total, "paid": paid, "due": max(0.0, round(total - paid, digits)),
 			     "has_folio": bool(folio), "source": "booking"}
 			if m["due"] and (res.company or res.group_booking) and res.status not in ("Checked In", "Checked Out") \
@@ -5367,14 +5367,16 @@ def _checkout_projection(names: list, docs: dict | None = None) -> dict:
 	makes the database undo the whole transaction and its savepoint, is worked
 	out again and at worst costs the projection. A caller that had written
 	something loses it in a deadlock, so its request still fails, as it must."""
+	from kamra.channel_payments import one_load
 	from kamra.reads import may_repeat, undo_everything
 
 	read, attempt = undo_everything(), 1
-	while True:
-		got, lost = _project_checkout(names, docs, read)
-		if not (read and lost and may_repeat(attempt)):
-			return got
-		attempt += 1
+	with one_load(None):  # what it posts is read as posted, not from a list's load (HR-541)
+		while True:
+			got, lost = _project_checkout(names, docs, read)
+			if not (read and lost and may_repeat(attempt)):
+				return got
+			attempt += 1
 
 
 def _project_checkout(names: list, docs: dict | None, read: bool) -> tuple[dict, bool]:
@@ -8635,8 +8637,9 @@ def _platform_total(res, rows) -> float:
 	"""The total the platform sold a booking at, put back together from its
 	nights: the inverse of channel_manager.split_held_night. The booking's own
 	total may hold more (the tax of a guest's document declared since)."""
+	from kamra.channel_payments import _room_type
 	from kamra.pricing import room_gst_rate
-	rt = frappe.get_doc("Room Type", res.room_type)
+	rt = _room_type(res.room_type)
 	total = sum(flt(r.rate) * (1 + float(room_gst_rate(
 		res.property, rt, Decimal(str(flt(r.rate))))) / 100) for r in rows)
 	# nights kept in cents may miss it by their rounding: then it is the booking's

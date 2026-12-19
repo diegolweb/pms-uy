@@ -77,7 +77,7 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 	the cash and bank to start from; without it, the cash in open tills.
 	Read-only."""
 	from kamra.api import _DEPOSIT_STATUSES, _guest_folio_sums, _stay_balances
-	from kamra.channel_payments import paid_there
+	from kamra.channel_payments import Load, one_load, paid_there
 	from kamra.folio import company_takes, paid_by_group
 	from kamra.group_deposit import deposit_state
 	from kamra.group_money import LIVE, in_the_end
@@ -120,13 +120,17 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 	masters = set(frappe.get_all("Group Booking", filters={
 		"name": ("in", [r.group_booking for r in arriving if r.group_booking] or [""])}, pluck="master_reservation"))
 	asked_for_all = {r.group_booking for r in arriving if r.name in masters and paid_by_group(r)}
-	for res in arriving:
-		if res.group_booking in asked_for_all and res.name not in masters and paid_by_group(res):
-			continue
-		# as the booking's page asks for it: nothing when its group's money secures it
-		due = flt(deposit_state(res)["due"])
-		deposits[res.name] = due
-		add("deposits", res.check_in_date, f"{res.guest_name} {res.name}", due, res.name)
+	# what each stay's helpers read of it is read once for all of them (channel_payments.one_load, HR-541)
+	load = Load()
+	load.add([r.name for r in arriving])
+	with one_load(load):
+		for res in arriving:
+			if res.group_booking in asked_for_all and res.name not in masters and paid_by_group(res):
+				continue
+			# as the booking's page asks for it: nothing when its group's money secures it
+			due = flt(deposit_state(res)["due"])
+			deposits[res.name] = due
+			add("deposits", res.check_in_date, f"{res.guest_name} {res.name}", due, res.name)
 
 	# what departing guests still owe. Of a stay a company pays on credit, only
 	# the guest's own extras: its bill reaches the city ledger and falls due later.
@@ -145,7 +149,9 @@ def cash_forecast(property: str, days: int = 5, opening: float | None = None):
 	# nor is a room a platform was paid for on any company's credit (folio.own_company_pays)
 	on_credit = {r.name for r in deps if not r.pays_own_charges and not paid_there(r)
 	             and _company_credit(r.company or group_co.get(r.group_booking), property)}
-	money = _stay_balances([r.name for r in deps])
+	load.add([r.name for r in deps])
+	with one_load(load):
+		money = _stay_balances([r.name for r in deps])
 	own_bill = _guest_folio_sums(list(on_credit))
 	# a room its group's bill pays owes its extras; the bill is settled once, when
 	# the last of them leaves (group_money)

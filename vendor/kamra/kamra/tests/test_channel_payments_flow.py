@@ -2828,5 +2828,50 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertEqual(len(seen), 1)
 		query, args, kwargs = seen[0]
 		plan = sql("EXPLAIN " + query, *args, **{**kwargs, "as_dict": True})
-		# only the voucher of a cancel (v) is looked up per stay, as before L60
-		self.assertEqual([p["table"] for p in plan if p["select_type"] == "DEPENDENT SUBQUERY" and p["table"] != "v"], [])
+		# only the voucher of a cancel (dv) is looked up per stay, as before L60; a void of a line (NOT_VOIDED's
+		# v), only through its own index (HR-541), never by reading every line again
+		self.assertEqual([p["table"] for p in plan if p["select_type"] == "DEPENDENT SUBQUERY" and p["table"] != "dv"
+		                  and not (p["table"] == "v" and p["key"])], [])
+
+	def test_hr541_todays_list_reads_each_stays_money_once_not_again_per_stay(self):
+		# HR-541: «Hoy» read each stay's booking, payments and bills again in every helper it asked (dev, 1.201
+		# stays: ~1.951 queries a load, 3 s; 3.240 stays: 23.000, 11 s): they are read once for the whole list,
+		# so twice the stays cost no more queries. Of each: a card to charge, one the guest paid with their own
+		# cash, one paid by a card at the desk and asked whose it was, one cancelled with the cash to give back.
+		sql, seen = frappe.local.db.sql, []
+
+		def spy(query, *args, **kwargs):
+			seen.append(query)
+			return sql(query, *args, **kwargs)
+
+		def stays(first):
+			out = []
+			for i in range(3):
+				arrive = first + 6 * i
+				out.append(self.net(arrive_in=arrive).name)
+				res = self.net(arrive_in=arrive)
+				self.own_money(res, "Cash", cp.card_due(res.name))
+				out.append(res.name)
+				res = self.net(arrive_in=arrive + 3)
+				self.unmarked(res, cp.card_due(res.name))
+				out.append(res.name)
+				res = self.net(arrive_in=arrive + 3)
+				self.own_money(res, "Cash", 60)
+				out.append(self.cancel(res).name)
+			return out
+
+		def listed():
+			seen.clear()
+			with patch.object(frappe.local.db, "sql", spy):
+				rows = cp.to_collect(PROP)["rows"]
+			return {r["name"]: r["state"] for r in rows}, len(seen)
+
+		first = stays(10)
+		listed()  # what is read once a process (the meta of each doctype) is not the list's
+		some, queries = listed()
+		self.assertEqual({some[n] for n in first}, {"upcoming", "ask", "refund"})
+		more = stays(40)
+		every, again = listed()
+		self.assertEqual({every[n] for n in more}, {"upcoming", "ask", "refund"})
+		self.assertEqual(len(every), len(some) + len(more))
+		self.assertEqual(again, queries)

@@ -254,9 +254,13 @@ def _with_held(money: dict) -> dict:
 	for r in frappe.get_all("Security Deposit", filters={
 			"reservation": ("in", list(money)), "balance": (">", 0)}, fields=["reservation", "balance"]):
 		held[r.reservation] = flt(r.balance)
-	for r in frappe.get_all("Reservation", filters={
-			"name": ("in", list(money)), "group_booking": ("is", "set")},
-			fields=["name", "group_booking", "status", "amount_after_tax", "ota_collect"]):
+	in_groups = frappe.get_all("Reservation", filters={
+		"name": ("in", list(money)), "group_booking": ("is", "set")},
+		fields=["name", "group_booking", "status", "amount_after_tax", "ota_collect"])
+	# what the others owe, and what an ended room paid, read at once for every room, not one by one (HR-541)
+	others = _others_owe_of({r.name: r.group_booking for r in in_groups})
+	pays = _guest_payments_of([r.name for r in in_groups if r.status in ENDED] or [""])
+	for r in in_groups:
 		if r.group_booking not in groups:
 			groups[r.group_booking] = in_the_end(r.group_booking)
 		group = groups[r.group_booking]
@@ -270,32 +274,40 @@ def _with_held(money: dict) -> dict:
 		elif group:
 			continue
 		elif r.status in (*_TO_COME, "Checked In"):
-			held[r.name] = held.get(r.name, 0.0) + _others_owe(r.name, r.group_booking)
+			held[r.name] = held.get(r.name, 0.0) + others[r.name]
 		elif r.status in ENDED:
 			# cancelled itself: only what it paid beyond its own price was the others'
-			paid = sum(flt(p) for p in frappe.get_all("Folio Payment", filters={
-				"parenttype": "Folio", "parent": ("in", frappe.get_all("Folio", filters={
-					"reservation": r.name, "folio_type": "Guest"}, pluck="name") or [""]),
-				"amount": (">", 0), "payment_kind": ("!=", "Security Deposit")}, pluck="amount"))
+			paid = sum(flt(p.amount) for p in pays[r.name]
+			           if flt(p.amount) > 0 and p.payment_kind != "Security Deposit")
 			held[r.name] = held.get(r.name, 0.0) + min(
-				max(0.0, paid - flt(r.amount_after_tax)), _others_owe(r.name, r.group_booking))
+				max(0.0, paid - flt(r.amount_after_tax)), others[r.name])
 	return {n: {**m, "held": held.get(n, 0.0), **out.get(n, {})} for n, m in money.items()}
 
 
 def _others_owe(reservation: str, group: str) -> float:
 	"""What the other rooms of a group cost beyond what was paid on them and on the
 	group's bill: the live ones their price, one that will not come its fee."""
-	return max(0.0, flt(frappe.db.sql(
-		"""SELECT COALESCE(SUM(GREATEST(0, IF(r.status IN ('Cancelled', 'No Show'), COALESCE(f.charged, 0),
+	return _others_owe_of({reservation: group})[reservation]
+
+
+def _others_owe_of(rooms: dict) -> dict:
+	"""{room: _others_owe} of these rooms ({room: its group}), worked out at once."""
+	if not rooms:
+		return {}
+	asked = " UNION ALL ".join(["SELECT %s AS room, %s AS grp"] * len(rooms))
+	return {room: max(0.0, flt(owe)) for room, owe in frappe.db.sql(
+		"""SELECT x.room,
+		          COALESCE(SUM(GREATEST(0, IF(r.status IN ('Cancelled', 'No Show'), COALESCE(f.charged, 0),
 		                                      COALESCE(r.amount_after_tax, 0)) - COALESCE(f.paid, 0))), 0)
-		          - COALESCE((SELECT SUM(g.payments_total) FROM `tabFolio` g
-		                      WHERE g.group_booking = %(g)s AND g.folio_type = 'Group'), 0)
-		   FROM `tabReservation` r
+		          - COALESCE(MAX(g.paid), 0)
+		   FROM (""" + asked + """) x
+		   LEFT JOIN (SELECT group_booking, SUM(payments_total) AS paid FROM `tabFolio`
+		              WHERE folio_type = 'Group' GROUP BY group_booking) g ON g.group_booking = x.grp
+		   LEFT JOIN `tabReservation` r ON r.group_booking = x.grp AND r.name != x.room
+		     AND r.status IN ('Confirmed', 'Pending Payment', 'Held', 'Checked In', 'Cancelled', 'No Show')
 		   LEFT JOIN (SELECT reservation, SUM(payments_total) AS paid, SUM(grand_total) AS charged FROM `tabFolio`
 		              WHERE folio_type = 'Guest' GROUP BY reservation) f ON f.reservation = r.name
-		   WHERE r.group_booking = %(g)s AND r.name != %(n)s
-		     AND r.status IN ('Confirmed', 'Pending Payment', 'Held', 'Checked In', 'Cancelled', 'No Show')""",
-		{"g": group, "n": reservation})[0][0]))
+		   GROUP BY x.room, x.grp""", [v for room, group in rooms.items() for v in (room, group)])}
 
 
 def _owes_refund(status: str | None, collector: str | None, due: float, money: dict) -> bool:
@@ -320,7 +332,7 @@ def card_due(reservation: str, guess: bool = True) -> float:
 	charged at the desk of just what the card brought then, before the platform sold other
 	nights (_charged_then), is not asked of it again either. Not `guess`: only what the desk said
 	was the card's counts (card_asks)."""
-	res = frappe.get_doc("Reservation", reservation)
+	res = _reservation(reservation)
 	pays = _guest_payments(res)
 	charged = _card_net(res, pays) or (_charged_then(res, pays) if guess else 0.0)
 	left = max(0.0, round(_card_holds(res) - charged, 2))
@@ -336,7 +348,7 @@ def _charged_then(res, pays) -> float:
 	the card brings now may be the guest's own while the stay goes on: the card is still asked."""
 	if res.get("ota_collect") != VIRTUAL_CARD or not (cards := _cards_payments(res, pays)):
 		return 0.0
-	whole = frappe.get_doc("Reservation", res.name)
+	whole = _reservation(res.name)
 	whole.status = OPEN[0]  # as in _cards_payments; never saved
 	then = {p.name for p in pays if p.name in cards and not is_virtual_card_payment(p)
 	        and any(abs(flt(p.amount) - x) <= _CENT for x in _brought_then(whole, p))}
@@ -352,7 +364,7 @@ def guest_part(res, due: float) -> float:
 	card = card_due(res.name) if res.get("ota_collect") == VIRTUAL_CARD else 0.0
 	if card <= _CENT or (flt(due) < card - _CENT and _taken_unmarked(res.name, card)):
 		return max(0.0, round(flt(due), 2))
-	doc = frappe.get_doc("Reservation", res.name)
+	doc = _reservation(res.name)
 	waits = _card_fee(doc) if doc.status in ENDED and not platform_payment_lines(doc.name) else 0.0
 	return max(0.0, round(flt(due) - card - waits, 2))
 
@@ -361,7 +373,7 @@ def _taken_unmarked(reservation: str, card: float) -> bool:
 	"""Whether one payment on the guest's bills of a stay, not marked as the
 	card's nor given back since, is of `card`, to the cent, and by a card at the
 	desk: cash, a transfer or a payment link is the guest's, however much it is."""
-	res = frappe.get_doc("Reservation", reservation)
+	res = _reservation(reservation)
 	pays = _guest_payments(res)
 	for p in _by_desk_card(res, pays):
 		kept = flt(p.amount) + sum(flt(x.amount) for x in pays if flt(x.amount) < 0 and x.refund_of == p.name)
@@ -391,7 +403,7 @@ def card_asks(res, doc=None, pays=None) -> list[dict]:
 	guest payments, when the caller has them already."""
 	if res.get("ota_collect") != VIRTUAL_CARD:
 		return []
-	doc = doc or frappe.get_doc("Reservation", res.get("name"))
+	doc = doc or _reservation(res.get("name"))
 	pays = _guest_payments(doc) if pays is None else pays
 	asks = [{"payment": p.name, "folio": p.parent, "amount": flt(p.amount), "date": _iso(p.posting_date),
 	         "mode": p.mode} for p in _by_desk_card(doc, pays) if _kept_of(pays, {p.name}) > _CENT]
@@ -476,11 +488,21 @@ def refuse_over_the_card(reservation: str, amount: float, balance: float) -> Non
 
 def _allowances(res) -> float:
 	"""What the hotel took off the guest's bills of a stay."""
+	load = frappe.flags.get(ONE_LOAD)
+	return load.allowances[res.name] if load and res.name in load.allowances else _allowances_of([res.name])[res.name]
+
+
+def _allowances_of(names) -> dict:
+	"""{stay: _allowances} of these stays, read at once."""
 	from kamra.folio import NOT_VOIDED
-	return -flt(frappe.db.sql(
-		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
-		   WHERE f.reservation = %s AND f.folio_type = 'Guest' AND fc.charge_type = 'Allowance'
-		     AND """ + NOT_VOIDED, res.name)[0][0])
+	out = dict.fromkeys(names, -0.0)  # as -flt() of a sum of nothing
+	for name, total in frappe.db.sql(
+			"""SELECT f.reservation, COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+			   WHERE f.reservation IN %s AND f.folio_type = 'Guest' AND fc.charge_type = 'Allowance'
+			     AND """ + NOT_VOIDED + """
+			   GROUP BY f.reservation""", (tuple(names),)):
+		out[name] = -flt(total)
+	return out
 
 
 def card_pending(name: str, status: str | None, collector: str | None, money: dict) -> float:
@@ -535,7 +557,7 @@ def card_first(res) -> bool:
 	bill owes (collection)."""
 	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") not in ENDED:
 		return False
-	doc = frappe.get_doc("Reservation", res.get("name"))
+	doc = _reservation(res.get("name"))
 	pays = _guest_payments(doc)  # read once: «Hoy» asks it of every stay of the card's that ended (L60-1)
 	if guests_own_money(doc, pays) <= _CENT:
 		return False
@@ -547,7 +569,7 @@ def back_after_card(res, due: float, card: float) -> float:
 	"""What goes back to the guest of a stay, at `due` (collection's, before the card) once its
 	virtual card is charged the `card` left to it, and the commission its bill gets then on a
 	card that comes without it (follow_card): what they paid beyond their own part."""
-	doc = frappe.get_doc("Reservation", res.get("name"))
+	doc = _reservation(res.get("name"))
 	waits = _card_fee(doc) if doc.status in ENDED and not platform_payment_lines(doc.name) else 0.0
 	return max(0.0, round(flt(card) + waits - flt(due), 2))
 
@@ -577,11 +599,96 @@ def pays_by_the_card(reservation: str, pay) -> bool:
 
 def _guest_payments(res) -> list:
 	"""The payments on every guest bill of a stay, in the order they were taken."""
-	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest"}, pluck="name")
-	return frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": ("in", folios or [""])},
-	                      fields=["name", "mode", "amount", "payment_kind", "idempotency_key", "refund_of", "guest_card",
-	                              "posting_date", "parent"],
-	                      order_by="creation asc, idx asc")
+	load = frappe.flags.get(ONE_LOAD)
+	if load and res.name in load.pays:
+		return [frappe._dict(p) for p in load.pays[res.name]]
+	return _guest_payments_of([res.name])[res.name]
+
+
+def _guest_payments_of(names) -> dict:
+	"""{stay: _guest_payments} of these stays, read at once."""
+	out = {n: [] for n in names}
+	for p in frappe.db.sql(
+			"""SELECT p.name, p.mode, p.amount, p.payment_kind, p.idempotency_key, p.refund_of, p.guest_card,
+			          p.posting_date, p.parent, f.reservation AS _stay
+			   FROM `tabFolio Payment` p JOIN `tabFolio` f ON f.name = p.parent
+			   WHERE p.parenttype = 'Folio' AND f.folio_type = 'Guest' AND f.reservation IN %s
+			   ORDER BY p.creation ASC, p.idx ASC""", (tuple(names),), as_dict=True):
+		out[p.pop("_stay")].append(p)
+	return out
+
+
+# frappe.flags: what a list of stays (to_collect) read once for every one of them (one_load)
+ONE_LOAD = "kamra_one_load"
+
+
+class Load:
+	"""What the helpers of a stay read of it - its document, its guest payments, what its guest bills
+	charged (_billed) and took off (_allowances), and its room type - read once for every stay a list looks at, not again for each
+	stay and each helper (HR-541). Each one asking for the document gets a copy of its own, as from
+	frappe.get_doc: one may change it (card_first's flags, _cards_payments' status), never another's.
+	Only for what reads: a write in between would not be seen."""
+
+	def __init__(self):
+		from frappe.model.utils import is_virtual_doctype
+		self.rows, self.kids, self.pays, self.billed, self.allowances, self.room_types = {}, {}, {}, {}, {}, {}
+		self.tables = [(d.fieldname, d.options) for d in frappe.get_meta("Reservation").get_table_fields()
+		               if not is_virtual_doctype(d.options)]
+
+	def add(self, names) -> None:
+		names = tuple(sorted({n for n in names if n and n not in self.rows}))
+		if not names:
+			return
+		for r in frappe.db.sql("SELECT * FROM `tabReservation` WHERE `name` IN %s", (names,), as_dict=True):
+			self.rows[r.name], self.kids[r.name] = r, {f: [] for f, _ in self.tables}
+		for field, child in self.tables:
+			for c in frappe.db.sql(
+					f"""SELECT * FROM `tab{child}` WHERE `parent` IN %s AND `parenttype` = 'Reservation'
+					    AND `parentfield` = %s ORDER BY `parent`, `idx` ASC""", (names, field), as_dict=True):
+				if c.parent in self.kids:
+					self.kids[c.parent][field].append(c)
+		self.pays.update(_guest_payments_of(names))
+		self.billed.update(_billed_of(names))
+		self.allowances.update(_allowances_of(names))
+
+	def doc(self, name: str) -> Document:
+		doc = frappe.get_doc({**self.rows[name], "doctype": "Reservation",
+		                      **{f: [dict(c) for c in kids] for f, kids in self.kids[name].items()}})
+		doc.flags.for_update = False  # as frappe.get_doc("Reservation", name) leaves it
+		return doc
+
+
+class one_load:
+	"""While it is on, the stays of `load` are read from it (_reservation, _guest_payments, _billed,
+	_allowances, _room_type). `None`: read from the database meanwhile (what posts to roll back reads
+	what it posted, api._checkout_projection)."""
+
+	def __init__(self, load: Load | None):
+		self.load = load
+
+	def __enter__(self) -> Load:
+		self.was = frappe.flags.get(ONE_LOAD)
+		frappe.flags[ONE_LOAD] = self.load
+		return self.load
+
+	def __exit__(self, *exc) -> None:
+		frappe.flags[ONE_LOAD] = self.was
+
+
+def _reservation(name: str) -> Document:
+	"""The booking's document, of its own (frappe.get_doc), from what this list read (one_load) if it did."""
+	load = frappe.flags.get(ONE_LOAD)
+	return load.doc(name) if load and name in load.rows else frappe.get_doc("Reservation", name)
+
+
+def _room_type(name: str):
+	"""A room type's document, read once for the list (one_load): only read, never changed."""
+	load = frappe.flags.get(ONE_LOAD)
+	if not load:
+		return frappe.get_doc("Room Type", name)
+	if name not in load.room_types:
+		load.room_types[name] = frappe.get_doc("Room Type", name)
+	return load.room_types[name]
 
 
 def _card_net(res, payments) -> float:
@@ -884,14 +991,25 @@ def _untaxed_share(res) -> float:
 def _billed(res) -> tuple[float, float]:
 	"""(the fee, what the desk typed) on the guest's bills of a booking that ended,
 	before any allowance. Typed: an extra, or an advance the guest forfeited."""
-	from kamra.folio import NOT_VOIDED
-	fee, typed = frappe.db.sql(
-		"""SELECT COALESCE(SUM(IF(fc.auto_posted = 1, fc.total, 0)), 0), COALESCE(SUM(IF(fc.auto_posted = 1, 0, fc.total)), 0)
-		   FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
-		   WHERE f.reservation = %s AND f.folio_type = 'Guest' AND fc.charge_type != 'Allowance'
-		     AND """ + NOT_VOIDED, res.name)[0]
+	load = frappe.flags.get(ONE_LOAD)
+	fee, typed = load.billed[res.name] if load and res.name in load.billed else _billed_of([res.name])[res.name]
 	flags = res.get("flags") or {}
 	return flt(flags.get(FEE_TO_COME)) + flt(fee), 0.0 if flags.get(FEE_ONLY) else flt(typed)
+
+
+def _billed_of(names) -> dict:
+	"""{stay: (the fee, what the desk typed)} of these stays, read at once (_billed, before its flags)."""
+	from kamra.folio import NOT_VOIDED
+	out = dict.fromkeys(names, (0.0, 0.0))
+	for name, fee, typed in frappe.db.sql(
+			"""SELECT f.reservation, COALESCE(SUM(IF(fc.auto_posted = 1, fc.total, 0)), 0),
+			          COALESCE(SUM(IF(fc.auto_posted = 1, 0, fc.total)), 0)
+			   FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+			   WHERE f.reservation IN %s AND f.folio_type = 'Guest' AND fc.charge_type != 'Allowance'
+			     AND """ + NOT_VOIDED + """
+			   GROUP BY f.reservation""", (tuple(names),)):
+		out[name] = (fee, typed)
+	return out
 
 
 def _fee_line(res, balance: float) -> float:
@@ -969,7 +1087,7 @@ def _document_tax(res) -> float:
 		return 0.0
 	from kamra.folio import _voucher_share
 	from kamra.pricing import room_gst_rate
-	rt = frappe.get_doc("Room Type", res.room_type)
+	rt = _room_type(res.room_type)
 	extra, left = Decimal(str(flt(res.get("over_capacity_charge")))), Decimal(str(1 - _voucher_share(res)))
 	rooms = extras = Decimal(0)
 	for r in rows:
@@ -1097,7 +1215,7 @@ def _cards_payments(res, pays) -> set:
 		return marked
 	if not (by_card := _by_desk_card(res, pays)):
 		return set()
-	whole = frappe.get_doc("Reservation", res.name)
+	whole = _reservation(res.name)
 	whole.status = OPEN[0]  # what it brought before the booking ended; never saved
 	now, fee = [_card_holds(whole)], [_card_holds(res)]
 	for brings in (lambda p: _brought_then(whole, p), lambda p: now, lambda p: fee):
@@ -1192,7 +1310,7 @@ def over_on_card(res, money: dict) -> tuple[float, float]:
 	if res.get("ota_collect") != VIRTUAL_CARD or "over" in money \
 			or res.get("status") not in (*_TO_COME, "Checked In", *ENDED):
 		return 0.0, due
-	doc = frappe.get_doc("Reservation", res.get("name"))
+	doc = _reservation(res.get("name"))
 	over = card_paid_over(doc, _guest_payments(doc))
 	if over <= _CENT or -due >= over - _CENT:
 		return 0.0, due
@@ -1206,7 +1324,7 @@ def refund_parts(res, refund: float) -> dict | None:
 	sent no card."""
 	if res.get("ota_collect") != VIRTUAL_CARD or flt(refund) <= _CENT:
 		return None
-	doc = frappe.get_doc("Reservation", res.get("name"))
+	doc = _reservation(res.get("name"))
 	pays = _guest_payments(doc)
 	cards = _cards_payments(doc, pays)
 	guest = flt(refund) - max(0.0, _kept_of(pays, cards) - _card_holds(doc))
@@ -1705,7 +1823,7 @@ def _over_on_cards(property: str, known: set) -> set:
 	bring, told from these figures (the booking without all its tax, the part of it that its bill
 	charges once it ended, and the commission), are worked out: the rest, every one that was charged
 	right, would make the list slower with each year."""
-	out = set()
+	out, maybe = set(), []
 	mark = f"{VIRTUAL_CARD_KEY}%"
 	for r in frappe.db.sql(
 			"""SELECT r.name, r.property, r.status, r.channel, r.ota_sent, r.amount_after_tax, r.tax_amount, r.commission_amount,
@@ -1729,9 +1847,13 @@ def _over_on_cards(property: str, known: set) -> set:
 			least = min(least, flt(r.charged) * (own / total if total else 0.0))
 		fee = least * flt(r.commission_amount) / (sold or own) if _nets_commission(r) and (sold or own) else 0.0
 		if flt(r.card) > least - max(fee, flt(r.kept)) + 0.01:
-			res = frappe.get_doc("Reservation", r.name)
-			if card_paid_over(res, _guest_payments(res)) > _CENT:
-				out.add(r.name)
+			maybe.append(r.name)
+	if (load := frappe.flags.get(ONE_LOAD)) is not None:
+		load.add(maybe)  # read at once, not one by one (HR-541)
+	for name in maybe:
+		res = _reservation(name)
+		if card_paid_over(res, _guest_payments(res)) > _CENT:
+			out.add(name)
 	return out
 
 
@@ -1747,7 +1869,6 @@ def to_collect(property: str) -> dict:
 	amount ("unknown"), and is in no total; so does one with a card payment the desk is asked
 	whose it was ("ask", card_asks), until it is answered."""
 	assert_property_access(property)
-	from kamra.api import _stay_balances
 	from kamra.localization import card_payment_modes, pack_for
 	from kamra.folio import NOT_VOIDED
 	from kamra.payments import GATEWAY_KEY
@@ -1820,8 +1941,8 @@ def to_collect(property: str) -> dict:
 		       OR (r.ota_collect = %(card)s AND r.status IN %(asked)s AND own.reservation IS NOT NULL)
 		       OR (r.status IN %(ended)s AND f.due < -%(cent)s
 		           AND (r.ota_collect = 'OTA' OR NOT EXISTS (
-		                SELECT 1 FROM `tabDiscount Voucher` v WHERE v.property = r.property
-		                  AND v.voucher_code LIKE CONCAT('CN-', SUBSTRING_INDEX(r.name, '-', -1), '-%%')))))
+		                SELECT 1 FROM `tabDiscount Voucher` dv WHERE dv.property = r.property
+		                  AND dv.voucher_code LIKE CONCAT('CN-', SUBSTRING_INDEX(r.name, '-', -1), '-%%')))))
 		   ORDER BY CASE WHEN r.status IN %(ended)s OR r.check_in_date <= %(today)s
 		                 THEN 0 ELSE 1 END,
 		            r.check_in_date, r.name
@@ -1831,12 +1952,25 @@ def to_collect(property: str) -> dict:
 		 "hotel": HOTEL, "card": VIRTUAL_CARD, "asked": (*OPEN, *ENDED), "mark": f"{VIRTUAL_CARD_KEY}%",
 		 "link": f"{GATEWAY_KEY}%", "plat": platform_payment_key(""),
 		 "cards": tuple(card_payment_modes(pack_for(property)))}, as_dict=True)
+	# what each stay's helpers read of it (its document, guest payments, bills, room type) is read once
+	# for all of them, not again for every stay and every helper (one_load, HR-541)
+	load = Load()
+	with one_load(load):
+		return _to_collect_load(load, property, rows, today)
+
+
+def _to_collect_load(load: Load, property: str, rows: list, today: date) -> dict:
+	"""to_collect out of its candidates `rows`, reading what each one's helpers read of it once (`load`)."""
+	from kamra.api import _stay_balances
 	more = _in_credit_in_groups(property)
 	more |= _over_on_cards(property, more | {r.name for r in rows})
 	rows += frappe.get_all("Reservation", filters={
 		"name": ("in", [n for n in more if n not in {r.name for r in rows}] or [""])}, fields=[
 		"name", "guest_name", "channel", "ota_ref", "status", "ota_collect", "check_in_date", "nights",
 		"ota_charge_from", "ota_free_cancel_until"], order_by="check_in_date, name")
+	load.add([r.name for r in rows])
+	# the bill of a guest in house is worked out by posting its nights and rolling them back: that reads
+	# what it posts, not the load (api._checkout_projection)
 	money = _with_held(_stay_balances([r.name for r in rows]))
 	folios = {}
 	if rows:
@@ -1845,6 +1979,16 @@ def to_collect(property: str) -> dict:
 				                  "folio_type": "Guest"},
 				fields=["name", "reservation"], order_by="creation asc"):
 			folios[f.reservation] = f.name  # the newest guest folio wins
+	# the bills money is over on: a refund from a group's own bill has none of the card's
+	kinds = dict(frappe.get_all("Folio", filters={"name": ("in", [
+		f for m in money.values() for f, _x in m.get("over") or () if f] or [""])}, fields=["name", "folio_type"],
+		as_list=True))
+	return _to_collect_rows(rows, money, folios, kinds, today)
+
+
+def _to_collect_rows(rows, money: dict, folios: dict, kinds: dict, today: date) -> dict:
+	"""to_collect's list out of its candidates `rows`, their `money` (_with_held), their newest guest
+	folio (`folios`) and the type of each bill money is over on (`kinds`)."""
 	out, owed, refunds, lines = [], [0, 0.0], [0, 0.0], []  # a booking may have money over on two folios
 	for r in rows:
 		mine = money.get(r.name) or {}
@@ -1886,7 +2030,7 @@ def to_collect(property: str) -> dict:
 			"free_cancel_until": _iso(r.ota_free_cancel_until),
 			"amount": amount, "folio": folio or folios.get(r.name), "state": state,
 			"parts": None if state != "refund" or r.ota_collect != VIRTUAL_CARD else refund_parts(r, amount) if (
-				not folio or frappe.db.get_value("Folio", folio, "folio_type") == "Guest")
+				not folio or kinds.get(folio) == "Guest")
 				else {"card": 0.0, "guest": amount},  # a group's own bill has none of the card's
 		})
 	return {"count": owed[0], "total": owed[1],
