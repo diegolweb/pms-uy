@@ -716,12 +716,12 @@ def _key(row) -> str:
 def _send(row, client) -> dict:
 	"""Como connector._send, con la clave de Caja Mayor."""
 	if row.kind == "Original":
-		return client.post("/v1/fiscal/cfe", json.loads(row.request_json), idempotency_key=_key(row))
+		return connector.post_cfe(client, "/v1/fiscal/cfe", json.loads(row.request_json), _key(row))
 	original = frappe.db.get_value(CFE, row.references_cfe, "core_cfe_id")
 	if not original:
 		raise WaitingForOriginal(WAITS_FOR_ORIGINAL)
 	body = {"reason": row.reason, "lines": model.credit_note_lines(_lines(row))}
-	return client.post(f"/v1/fiscal/cfe/{original}/credit-note", body, idempotency_key=_key(row))
+	return connector.post_cfe(client, f"/v1/fiscal/cfe/{original}/credit-note", body, _key(row))
 
 
 def _built(row) -> bool:

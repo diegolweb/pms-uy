@@ -12,6 +12,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 import frappe
+import requests
 from frappe.utils import add_days
 from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservation, make_room
 
@@ -732,6 +733,93 @@ class TestFactura(FiscalCase):
 
 	def originals(self, name: str) -> list[tuple]:
 		return [(r.reference_number.rsplit("-", 1)[1], r.status) for r in self.rows(name) if r.kind == "Original"]
+
+	@contextmanager
+	def slow_core(self, hold: float, deaf_from: float | None = None):
+		"""Core tarda `hold` s en contestar al CFE (lo intenta en línea y el proveedor no contesta): lo crea al recibirlo
+		y, mientras sigue, la misma clave contesta 409 `idempotency_in_progress` (services/core/src/app.ts); después,
+		el mismo CFE. El reloj es de mentira: lo adelantan el corte por tiempo del cliente y la espera de Kamra. Da la
+		lista de cada petición del CFE: (segundo, lo que contestó). `deaf_from`: desde ese segundo core ya no contesta
+		nada (cada petición se corta al agotar su tiempo)."""
+		real, clock, flying, posts = self.core.request, [0.0], {}, []
+
+		class Clock:
+			@staticmethod
+			def monotonic():
+				return clock[0]
+
+			@staticmethod
+			def sleep(seconds):
+				clock[0] += seconds
+
+		def request(method, url, data=None, headers=None, timeout=None):
+			key = (headers or {}).get("Idempotency-Key")
+			if method != "POST" or not url.endswith("/v1/fiscal/cfe") or not key:
+				return real(method, url, data=data, headers=headers, timeout=timeout)
+			if deaf_from is not None and clock[0] >= deaf_from:
+				posts.append((clock[0], "timeout"))
+				clock[0] += timeout
+				raise requests.exceptions.ReadTimeout("Read timed out")
+			if key in flying and clock[0] < flying[key]:
+				posts.append((clock[0], 409))
+				return _Resp(409, {"code": "idempotency_in_progress", "status": 409, "title": "x",
+				                   "type": "about:blank", "request_id": "r"})
+			resp = real(method, url, data=data, headers=headers, timeout=timeout)
+			if key in flying:
+				posts.append((clock[0], resp.status_code))
+				return resp
+			flying[key] = clock[0] + hold
+			if timeout < hold:
+				posts.append((clock[0], "timeout"))
+				clock[0] += timeout
+				raise requests.exceptions.ReadTimeout("Read timed out")
+			clock[0] += hold
+			posts.append((clock[0], resp.status_code))
+			return resp
+
+		self.slow_clock = clock
+		with patch.object(self.core, "request", request), patch.object(connector, "time", Clock, create=True):
+			yield posts
+
+	def test_with_core_slow_the_invoice_waits_and_keeps_the_id_of_the_cfe_core_made(self):
+		"""HR-554: Gsoft sin contestar, core retiene la respuesta 16 s (8 s por cada una de sus dos llamadas). Kamra
+		cortaba a los 4 s y su reintento llevaba la misma clave con la primera en curso: 409 y la fila «Pending» sin el
+		id del CFE que core sí creó. Ahora espera a core: una sola petición, y la fila con su id."""
+		name = self.movement(self.booking(), amount="242.00")["name"]
+		with self.slow_core(16) as posts:
+			self.generate(name, buyer=BUYER)
+		self.assertEqual([outcome for _at, outcome in posts], [202])
+		(row,) = self.rows(name)
+		self.assertEqual((len(self.core.cfes), row.status), (1, "Sent"))
+		self.assertIn(row.core_cfe_id, self.core.cfes)
+
+	def test_a_key_still_in_progress_is_waited_for_and_the_row_keeps_the_id(self):
+		"""HR-554: core todavía más lento (25 s): el cliente corta y su reintento recibe 409 `idempotency_in_progress`.
+		Kamra pregunta otra vez con la misma clave hasta que core contesta el CFE, y apunta su id y su estado; sin
+		repetir nada que core no haya terminado. La nota de crédito, igual."""
+		name = self.movement(self.booking(), amount="242.00")["name"]
+		with self.slow_core(25) as posts:
+			self.generate(name, buyer=BUYER)
+		self.assertEqual(posts[0][1], "timeout")
+		self.assertEqual({outcome for _at, outcome in posts[1:-1]}, {409})
+		self.assertGreaterEqual(posts[-1][0], 25)
+		(row,) = self.rows(name)
+		self.assertEqual((len(self.core.cfes), row.status), (1, "Sent"))
+		self.assertIn(row.core_cfe_id, self.core.cfes)
+		self.assertEqual(self.seen(name)["invoice"]["state"], "issued")
+
+	def test_waiting_for_core_never_takes_longer_than_its_30_seconds_in_all(self):
+		"""HR-554 (revisión del 64): el plazo de la espera es el TOTAL. Core sigue con el CFE y, desde el segundo 28, ya
+		no contesta nada: antes, la última pregunta llevaba sus 20 s y el reintento del cliente otros 20 (unos 70 s con el
+		movimiento cerrado); ahora la última pregunta lleva lo que queda y a los 30 s la fila queda «Pending» para el
+		barrido, con la misma clave."""
+		name = self.movement(self.booking(), amount="242.00")["name"]
+		with self.slow_core(100, deaf_from=28) as posts:
+			self.generate(name, buyer=BUYER)
+		self.assertEqual(posts[-1][1], "timeout")
+		self.assertLessEqual(self.slow_clock[0], connector.CFE_WAIT)
+		(row,) = self.rows(name)
+		self.assertEqual((row.status, row.core_cfe_id or None), ("Pending", None))
 
 	def seen(self, name: str, user: str = ADMIN_USER) -> dict:
 		return self.as_user(user, api._movement, frappe.get_doc(rules.DOCTYPE, name))

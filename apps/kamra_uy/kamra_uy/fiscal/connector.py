@@ -27,6 +27,7 @@ en core, `key_secret` = su clave con `fiscal:write`, `webhook_secret` = el secre
 from __future__ import annotations
 
 import json
+import time
 from decimal import ROUND_HALF_UP, Decimal
 
 import frappe
@@ -44,6 +45,18 @@ CURRENCIES = ("UYU", "USD")
 # el check-in espera a determineIva como mucho esto por intento (el cliente reintenta una vez)
 INLINE_TIMEOUT = 4
 JOB_TIMEOUT = 15
+# Pedir un CFE: core retiene la respuesta mientras lo intenta en línea, hasta `inline_timeout_ms` (8 s en
+# services/core/config/cfe.uy.yaml) por cada llamada al proveedor, y uno nuevo hace dos (pedir el número y mandarlo).
+# Kamra espera la respuesta entera: si cortara antes, el reintento del cliente llevaría la misma clave mientras la
+# primera sigue (409 `idempotency_in_progress`) y la fila quedaría sin el id del CFE que core sí creó (HR-554).
+CFE_SEND_TIMEOUT = 20
+# Si aun así core contesta que esa clave sigue en curso, se le vuelve a preguntar con la misma cada CFE_POLL s hasta
+# que diga qué hizo. Todo, las preguntas incluidas, cabe en CFE_WAIT s (el movimiento está cerrado mientras tanto);
+# después la fila queda «Pending» y la termina el barrido con la misma clave.
+CFE_POLL = 1
+CFE_WAIT = 30
+# la pregunta más corta que vale la pena hacer dentro del plazo
+CFE_MIN_ASK = 1
 ROOM_CHARGES = ("Room", "Extra Guests", "Discount")
 # lo que se cobra por noche, en la estancia (stay_lines) y en la cuenta: el descuento de la reserva se reparte entre
 # esas noches (HR-235)
@@ -1021,15 +1034,39 @@ def _run_task(task, res, client, core_property) -> None:
 		"error": texts.POSTED_AT_OTHER_RATE.format(count=other) if other else ""})
 
 
+def post_cfe(client, path: str, body: dict, key: str) -> dict:
+	"""Pide a core un CFE (o su nota) y espera lo que hizo, como mucho CFE_WAIT s EN TOTAL (con el movimiento o la
+	reserva cerrados mientras tanto): cada pregunta, con su tiempo (CFE_SEND_TIMEOUT) o lo que quede; si la misma clave
+	sigue en curso, otra vez con ella cada CFE_POLL s hasta que conteste el CFE (HR-554); sin respuesta o con un 5xx, una
+	vez más enseguida, como el cliente. Lo demás, y lo que no quepa en el plazo, el CoreError de siempre."""
+	deadline = time.monotonic() + CFE_WAIT
+	again = True  # la segunda pregunta tras un corte o un 5xx (la del cliente, aquí dentro del plazo)
+	while True:
+		left = deadline - time.monotonic()
+		try:
+			return client.post(path, body, idempotency_key=key, timeout=min(CFE_SEND_TIMEOUT, left), retry=False)
+		except CoreError as e:
+			if e.code == "idempotency_in_progress":
+				pause = CFE_POLL
+			elif again and (e.status is None or e.status >= 500):
+				again, pause = False, 0
+			else:
+				raise
+			if deadline - time.monotonic() < pause + CFE_MIN_ASK:  # no queda tiempo para otra pregunta
+				raise
+		if pause:
+			time.sleep(pause)
+
+
 def _send(row, client) -> dict:
 	key = model.idempotency_key(frappe.local.site, row.name)
 	if row.kind == "Original":
-		return client.post("/v1/fiscal/cfe", json.loads(row.request_json), idempotency_key=key)
+		return post_cfe(client, "/v1/fiscal/cfe", json.loads(row.request_json), key)
 	original = frappe.db.get_value(DOCTYPE, row.references_cfe, "core_cfe_id")
 	if not original:
 		raise FiscalError(f"el CFE {row.references_cfe} no tiene id en el servicio")
 	body = {"reason": row.reason or texts.REASON_CLOSE, "lines": model.credit_note_lines(_lines(row))}
-	return client.post(f"/v1/fiscal/cfe/{original}/credit-note", body, idempotency_key=key)
+	return post_cfe(client, f"/v1/fiscal/cfe/{original}/credit-note", body, key)
 
 
 def store_cfe(name: str, cfe: dict, status: str | None = None) -> None:

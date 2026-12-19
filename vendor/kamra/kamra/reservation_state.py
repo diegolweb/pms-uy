@@ -403,10 +403,13 @@ def _tell_paid_without_event(row, now) -> None:
 		return
 	else:
 		from kamra.notifications import record
-		text = frappe._("The guest already paid online, but the payment has not reached the booking. The room is "
-		                "kept: do not charge the guest again and tell the manager.")
-		frappe.get_doc("Reservation", row.name).add_comment("Comment", text)
-		record(row.property, "front-desk", f"{row.name}: {text}", doctype="Reservation", name=row.name,
+
+		def say():
+			return frappe._("The guest already paid online, but the payment has not reached the booking. The room "
+			                "is kept: do not charge the guest again and tell the manager.")
+
+		frappe.get_doc("Reservation", row.name).add_comment("Comment", say())
+		record(row.property, "front-desk", lambda: f"{row.name}: {say()}", doctype="Reservation", name=row.name,
 		       route=f"/reservations?open={row.name}")
 		seen["told"] = 1
 	frappe.cache.set_value(key, seen, expires_in_sec=30 * 24 * 3600)
@@ -457,16 +460,20 @@ def _keep_paid_hold(row, now) -> bool:
 		max(now, get_datetime(row.hold_expires_on)), hours=PAID_HOLD_HOURS), update_modified=False)
 	from kamra.localization import money_text
 	from kamra.notifications import record
-	if paid > 0:
-		text = frappe._("Its time to pay is over, but {0} is already paid on its bill, so it was not cancelled. "
-		                "Collect the rest or confirm it.").format(money_text(row.property, paid))
-	elif by_group > 0:
-		text = frappe._("Its time to pay is over, but {0} is already paid on the group's bill, so it was not "
-		                "cancelled. Collect the rest or confirm it.").format(money_text(row.property, by_group))
-	else:
-		text = frappe._("Its time to pay is over, but {0} is already recorded as paid outside the booking's bill, so "
-		                "it was not cancelled. Collect the rest or confirm it.").format(outside)
-	record(row.property, "front-desk", f"{row.name}: {text}", doctype="Reservation", name=row.name,
+
+	def say():  # in the desk's language, its amounts too: a job has no reader of its own
+		if paid > 0:
+			text = frappe._("Its time to pay is over, but {0} is already paid on its bill, so it was not cancelled. "
+			                "Collect the rest or confirm it.").format(money_text(row.property, paid))
+		elif by_group > 0:
+			text = frappe._("Its time to pay is over, but {0} is already paid on the group's bill, so it was not "
+			                "cancelled. Collect the rest or confirm it.").format(money_text(row.property, by_group))
+		else:
+			text = frappe._("Its time to pay is over, but {0} is already recorded as paid outside the booking's bill, "
+			                "so it was not cancelled. Collect the rest or confirm it.").format(outside)
+		return f"{row.name}: {text}"
+
+	record(row.property, "front-desk", say, doctype="Reservation", name=row.name,
 	       route=f"/reservations?open={row.name}")
 	return True
 
@@ -520,9 +527,11 @@ def _tell_released_in_review(doc) -> None:
 	import frappe
 
 	from kamra.notifications import record
-	text = frappe._("Released: the guest's payment was not approved in time. Its payment link was annulled.")
-	doc.add_comment("Comment", text)
-	record(doc.property, "front-desk", f"{doc.name}: {text}", doctype="Reservation", name=doc.name,
+	def say():
+		return frappe._("Released: the guest's payment was not approved in time. Its payment link was annulled.")
+
+	doc.add_comment("Comment", say())
+	record(doc.property, "front-desk", lambda: f"{doc.name}: {say()}", doctype="Reservation", name=doc.name,
 	       route=f"/reservations?open={doc.name}")
 	for method in frappe.get_hooks("kamra_hold_released_in_review"):
 		frappe.get_attr(method)(doc)

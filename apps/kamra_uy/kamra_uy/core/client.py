@@ -51,13 +51,17 @@ class CoreClient:
 
     __str__ = __repr__
 
-    def post(self, path: str, body: dict, idempotency_key: str) -> dict:
-        return self._call("POST", path, body, idempotency_key)
+    def post(self, path: str, body: dict, idempotency_key: str, timeout: float | None = None,
+             retry: bool = True) -> dict:
+        """`timeout`: el de esta petición, si no es el del cliente; `retry=False`: sin el segundo intento tras un corte o
+        un 5xx (pedir un CFE lleva su propio tope total y repregunta él: fiscal.connector.post_cfe)."""
+        return self._call("POST", path, body, idempotency_key, timeout, retry)
 
     def get(self, path: str) -> dict:
         return self._call("GET", path, None, None)
 
-    def _call(self, method: str, path: str, body: dict | None, idempotency_key: str | None) -> dict:
+    def _call(self, method: str, path: str, body: dict | None, idempotency_key: str | None,
+              timeout: float | None = None, retry: bool = True) -> dict:
         headers = {"Authorization": f"Bearer {self._key}", "Accept": "application/json"}
         data = None
         if body is not None:
@@ -66,9 +70,9 @@ class CoreClient:
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         url = f"{self.base_url}/{path.lstrip('/')}"
-        for attempt in (1, 2):
+        for attempt in (1, 2) if retry else (2,):
             try:
-                resp = self._session.request(method, url, data=data, headers=headers, timeout=self.timeout)
+                resp = self._session.request(method, url, data=data, headers=headers, timeout=timeout or self.timeout)
             except OSError:  # requests.RequestException (red, tiempo) es un OSError
                 if attempt == 2:
                     raise CoreError(None, "upstream_unavailable", f"{method} {path}: sin respuesta",

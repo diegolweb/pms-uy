@@ -383,6 +383,27 @@ class TestMoneyOnTheBillOfAHold(LinkCase):
 		self.pay(self.due - 100, "Cash")
 		self.assertEqual(self.field("status"), "Confirmed")
 
+	def test_the_bell_of_a_kept_hold_is_in_the_desk_s_language_and_its_amount_too(self):
+		"""The job has no reader: the line is written in the desk's language (here Spanish), with its separators, not
+		in the job's English ("₹100.00")."""
+		from kamra.localization import money_text
+		from kamra.panel_language import speaking
+		frappe.db.set_value("Property", PROP, "booking_language", "es")
+		frappe.clear_document_cache("Property", PROP)
+		self.addCleanup(frappe.clear_document_cache, "Property", PROP)
+		self.pay(100)
+		self.lapse()
+		before = set(frappe.get_all("Kamra Notification", {"reference_name": self.name}, pluck="name"))
+		frappe.local.lang = "en"
+		expire_holds()
+		(bell,) = [n.subject for n in frappe.get_all("Kamra Notification", {"reference_name": self.name},
+		                                             ["name", "subject"]) if n.name not in before]
+		with speaking("es"):
+			amount = money_text(PROP, 100)
+		self.assertIn(",00", amount)
+		self.assertEqual(bell, f"{self.name}: Se acabó el plazo para pagar, pero en su cuenta ya hay {amount}: no se "
+		                       "canceló. Cobre lo que falta o confírmela.")
+
 	def test_a_security_deposit_is_not_the_booking_s_payment(self):
 		self.pay(self.due, kind="Security Deposit")
 		self.assertEqual((self.field("status"), self.field("advance_paid")), ("Pending Payment", 0))

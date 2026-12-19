@@ -53,8 +53,8 @@ class TestMovimientos(AuditTestCase):
 			frappe.set_user("Administrator")
 
 	def of_reservation(self, res: str, user: str = DESK_USER, **values) -> dict:
-		return self.save(user, reservation=res, amount="350.00", currency="USD", payment_method="Tarjeta",
-		                 resident="Sí", **values)
+		return self.save(user, **{"reservation": res, "amount": "350.00", "currency": "USD", "payment_method": "Tarjeta",
+		                          "resident": "Sí", **values})
 
 	def manual(self, **values) -> dict:
 		body = {"amount": "100.00", "currency": "UYU", "payment_method": "Efectivo", "description": "UT manual",
@@ -84,11 +84,22 @@ class TestMovimientos(AuditTestCase):
 		res = self.booking()
 		first = self.of_reservation(res, description="el primer clic")
 		before = list(frappe.local.message_log)
-		second = self.of_reservation(res, description="el segundo clic")
+		second = self.of_reservation(res, description="el primer clic")
 		self.assertEqual(second["name"], first["name"])
 		self.assertEqual(frappe.db.count(rules.DOCTYPE, {"reservation": res}), 1)
-		self.assertEqual(second["description"], "el primer clic")
 		self.assertEqual(frappe.local.message_log, before)  # ni el «must be unique» de Frappe
+
+	def test_another_movement_for_a_reservation_that_has_one_is_refused_saying_which_and_saves_nothing(self):
+		"""HR-556: la pantalla abierta antes de que otra guardara el suyo manda otro importe (en dev, 40 tras 900): antes
+		respondía 200 con el de 900 y recepción creía apuntados sus 40. Ahora 409, con el que ya tiene la reserva."""
+		res = self.booking()
+		first = self.of_reservation(res, amount="900.00", description="Reserva")
+		with self.assertRaises(rules.CajaConflict) as told:
+			self.of_reservation(res, amount="40.00", description="otra cosa")
+		self.assertEqual(str(told.exception), rules.RESERVATION_HAS_ONE.format(
+			name=res, movement=first["name"], amount="US$900,00"))
+		self.assertEqual(frappe.get_all(rules.DOCTYPE, {"reservation": res}, ["name", "amount", "description"]),
+		                 [{"name": first["name"], "amount": 900.0, "description": "Reserva"}])
 
 	# --- (2) borrar ---------------------------------------------------------------------------------------------
 

@@ -21,6 +21,9 @@ NO_DELETE_RESERVATION = "Un movimiento de reserva no se borra."
 NO_DELETE_INVOICED = "Un movimiento que tuvo factura no se borra."
 INVOICE_MISMATCH = "La factura ya no coincide con el movimiento"  # del plan (D-SC-8)
 RESERVATION_TAKEN = "La reserva {name} ya tiene su movimiento de caja."
+# HR-556: otra pantalla, que no vio el que ya se guardó, manda otro distinto para la misma reserva
+RESERVATION_HAS_ONE = ("La reserva {name} ya tiene su movimiento de caja, {movement}, de {amount}: este no se guardó. "
+                       "Para cambiarlo, ábralo desde la reserva.")
 ONLY_ADMIN_MANUAL = "Solo el administrador ve y cambia los movimientos manuales."
 DESK_WITH_INVOICE = "El movimiento ya tiene factura: solo el administrador lo cambia."
 DESK_MOVES_RESERVATION = "Solo el administrador cambia la reserva de un movimiento."

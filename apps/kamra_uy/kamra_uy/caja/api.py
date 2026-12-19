@@ -371,9 +371,11 @@ def _clean(values: dict) -> dict:
 	return out
 
 
-def _insert(doc) -> str:
+def _insert(doc, asked: dict) -> str:
 	"""D-SC-3: inserta; si la reserva ya tiene movimiento (otro clic ganó la carrera), devuelve el suyo, nunca un
-	segundo. El intento fallido se deshace entero (también el número de la serie que tomó).
+	segundo. El intento fallido se deshace entero (también el número de la serie que tomó). Si lo pedido (`asked`, lo
+	que mandó el formulario) no es lo que ya está guardado, no es el mismo clic: no se guarda nada y se dice cuál tiene
+	la reserva (`_same_click`, HR-556).
 
 	Con dos conexiones de verdad (medido en el banco, MariaDB con `innodb_snapshot_isolation`), el clic que pierde no
 	llega siempre al «duplicado»: su transacción ya tiene instantánea y, al tomar la serie (o releer con cerrojo) que el
@@ -398,7 +400,27 @@ def _insert(doc) -> str:
 			existing = frappe.db.get_value(DOCTYPE, {"reservation": doc.reservation}, "name")
 		if not existing:
 			raise
+		_same_click(existing, asked)
 		return existing
+
+
+def _same_click(existing: str, asked: dict) -> None:
+	"""HR-556: el movimiento que ya tiene la reserva es este mismo clic repetido si lleva lo mismo en cada campo que
+	mandó el formulario. Si no (otra pantalla abierta antes de que se guardara el primero, con otro importe), devolverlo
+	como guardado haría creer a recepción que quedó apuntado lo suyo: 409 con el que ya hay, sin guardar nada."""
+	# lo que el formulario dejó vacío lo pone el servidor al guardar (la descripción por defecto…); la cifra de la hoja,
+	# también
+	fields = [f for f in asked if f in EDITABLE and f != "paid_before" and cstr(asked[f] or "")]
+	row = frappe.db.get_value(DOCTYPE, existing, list(dict.fromkeys(
+		["name", "reservation", "property", "amount", "currency", *fields])), as_dict=True)
+	if all(flt(row[f], 2) == flt(asked[f], 2) if f == "amount" else cstr(row[f] or "") == cstr(asked[f] or "")
+	       for f in fields):
+		return
+	from kamra_uy.caja import saldo
+
+	frappe.throw(rules.RESERVATION_HAS_ONE.format(name=row.reservation, movement=row.name,
+	                                              amount=saldo._money(row.property, flt(row.amount), row.currency)),
+	             rules.CajaConflict)
 
 
 def _whose(data, *args, **kwargs) -> str | None:
@@ -505,7 +527,7 @@ def save_movement(data, confirm_mismatch=False):
 			frappe.throw(rules.INVOICE_MISMATCH, rules.InvoiceMismatch)
 
 	if doc.is_new() and doc.reservation:
-		saved = _insert(doc)
+		saved = _insert(doc, clean)
 	elif doc.is_new():
 		doc.insert(ignore_permissions=True)
 		saved = doc.name

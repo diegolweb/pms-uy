@@ -83,3 +83,16 @@ def test_the_webhook_route_is_the_one_core_calls() -> None:
     openapi = (PACKAGE.parents[2] / "services" / "core" / "openapi.yaml").read_text()
     assert "x-hr-target-path: /api/method/kamra_uy.fiscal.webhook.core_event" in openapi
     assert _defined("kamra_uy.fiscal.webhook.core_event")
+
+
+def test_kamra_waits_for_core_longer_than_core_holds_a_new_cfe() -> None:
+    """HR-554: core retiene la respuesta de un CFE nuevo hasta dos llamadas al proveedor de `inline_timeout_ms` cada
+    una (pedir el número y mandarlo). Si Kamra cortara antes, su reintento iría con la primera en curso (409)."""
+    rules = (PACKAGE.parents[2] / "services/core/config/cfe.uy.yaml").read_text().splitlines()
+    (line,) = [ln for ln in rules if ln.strip().startswith("inline_timeout_ms:")]
+    inline_ms = int(line.split(":", 1)[1].split("#")[0])
+    module = ast.parse((PACKAGE / "fiscal/connector.py").read_text())
+    copies = {t.id: n.value.value for n in module.body if isinstance(n, ast.Assign)
+              and isinstance(n.value, ast.Constant) for t in n.targets if isinstance(t, ast.Name)}
+    assert copies["CFE_SEND_TIMEOUT"] * 1000 > 2 * inline_ms
+    assert copies["CFE_WAIT"] > copies["CFE_POLL"] > 0
