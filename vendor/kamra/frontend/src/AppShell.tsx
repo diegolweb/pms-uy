@@ -49,7 +49,7 @@ import { subscribeRealtime } from "./lib/realtime"
 import { getTheme, setTheme } from "./lib/theme"
 import { setLang } from "./lib/dir"
 import { useOfferedLanguages, useT } from "./lib/i18n"
-import { loadLocale } from "./lib/money"
+import { loadLocale, locale, localeKnown } from "./lib/money"
 import { cn } from "./lib/utils"
 import { useKiosk } from "./lib/kiosk"
 import { getSiteInfo, versionLabel } from "./lib/siteInfo"
@@ -430,6 +430,8 @@ export default function AppShell() {
   const [booking, setBooking] = useState<BookingInitial | null>(null)
   const [linking, setLinking] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  // a browser that has never had the property's pack (lib/money) shows the screen once it has it
+  const [localeReady, setLocaleReady] = useState(localeKnown)
   const [properties, setProperties] = useState<PropertyRow[]>([])
   const [property, setProperty] = useState(getCurrentProperty())
   // a new browser knows its property only once my_properties answers
@@ -503,7 +505,14 @@ export default function AppShell() {
     if (!propertyKnown) return
     // the cashier's PIN status (lib/cashierAuth.tsx) is this property's too
     window.dispatchEvent(new CustomEvent("kamra:property-ready", { detail: property }))
-    loadLocale().then(() => setRefreshKey((k) => k + 1))
+    // the screen has asked for its data already, in the money it was shown: it asks again only if the
+    // pack changes what it shows (another property, a pack changed since). The same pack again would
+    // ask for every list on the screen twice at once on each entry (HR-542).
+    const shown = JSON.stringify(locale())
+    loadLocale().then((l) => {
+      setLocaleReady(true)
+      if (JSON.stringify(l) !== shown) setRefreshKey((k) => k + 1)
+    })
   }, [property, propertyKnown])
 
   function switchProperty(name: string) {
@@ -871,7 +880,9 @@ export default function AppShell() {
           }
         >
           <ErrorBoundary>
-          {pathShown(location.pathname) ? (
+          {propertyKnown && !localeReady ? (
+            <p className="py-20 text-center text-sm text-zinc-400">{t("Loading…")}</p>
+          ) : pathShown(location.pathname) ? (
           <Outlet
             context={
               {

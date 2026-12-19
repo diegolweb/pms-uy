@@ -154,6 +154,8 @@ export function adoptUiLocale(ui?: {
 }
 
 export const locale = () => cache
+/** A property's pack is known (kept from an earlier visit, or loaded): until then money has no currency. */
+export const localeKnown = () => !!cache.currency
 /** What a guest's nationality starts with: the property country's own, except
  *  where the tax asks about the guest's document or home. Nobody assumes it there. */
 export const likelyNationality = (l: Locale = cache) => (l.asks_residence ? "" : l.default_nationality)
