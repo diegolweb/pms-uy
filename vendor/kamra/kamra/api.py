@@ -1252,15 +1252,53 @@ def confirm_pending_reservation(reservation: str):
 
 def _bill_at_checkout(folio) -> dict | None:
 	"""{"due", "credit"} the open bill of a guest in house will have at
-	check-out, its nights still come one by one. None for any other bill, whose
-	balance says it."""
+	check-out, its nights still come one by one; of a group's room still to
+	come, what of its credit is due back (_group_room_back), when that is less.
+	None for any other bill, whose balance says it."""
 	from kamra.channel_payments import over_on_card
 	from kamra.payments import in_house_bill
-	if folio.status == "Closed" or not in_house_bill(folio):
+	if folio.status == "Closed":
 		return None
+	if not in_house_bill(folio):
+		# a group's room still to come: what its bill has over beyond that, the group's other rooms pay with
+		back = _group_room_back(folio)
+		if back is None or back >= -flt(folio.balance) - 0.005:
+			return None
+		return {"due": round(max(0.0, flt(folio.balance)), 2), "credit": back}
 	over, due = over_on_card(frappe.db.get_value("Reservation", folio.reservation, [
 		"name", "status", "ota_collect"], as_dict=True), _stay_balance(folio.reservation))
 	return {"due": round(max(0.0, due), 2), "credit": over or round(max(0.0, -due), 2)}
+
+
+def _group_room_back(folio) -> float | None:
+	"""What may go back from the own bill of a group's room still to come: what its card and «Hoy»
+	say is due back (channel_payments.collection) - what was paid less what the group's rooms that
+	stand still cost, its own too; with a group whose bill pays its rooms, what of that is over on
+	this bill. None for any other bill: its balance and its payments say it (HR-547)."""
+	if folio.status == "Closed" or (folio.folio_type or "Guest") != "Guest" or not folio.reservation:
+		return None
+	from kamra.channel_payments import _TO_COME, _with_held, collection
+	group, status = frappe.db.get_value("Reservation", folio.reservation, ["group_booking", "status"])
+	if not group or status not in _TO_COME:
+		return None
+	res = frappe.get_doc("Reservation", folio.reservation)
+	money = _stay_balance(res.name)
+	if money.get("unknown"):
+		return None  # its bill could not be worked out now: its balance says it, as before
+	if "over" in (held := _with_held({res.name: money})[res.name]):
+		return round(sum(flt(x) for f, x in held["over"] if f in (folio.name, None)), 2)
+	# nothing told (None): nothing is due back
+	return round(flt((collection(res, money) or {}).get("refund")), 2)
+
+
+def _refuse_over_the_group(folio, amount: float) -> None:
+	"""A refund from the own bill of a group's room still to come gives back no more than is due
+	back (_group_room_back): the rest pays for the group's rooms that stand, its own too (HR-547)."""
+	back = _group_room_back(folio)
+	if back is not None and flt(amount) > back + 0.005:
+		from kamra.localization import money_text
+		frappe.throw(_("Only {0} is due back to the guest: the rest pays for the rooms of the group "
+		               "that are still booked.").format(money_text(folio.property, back)))
 
 
 @frappe.whitelist()
@@ -2318,6 +2356,7 @@ def refund_folio_payment(folio: str, amount: float | None = None,
 		mode = mode or ("Cash" if pay.mode == "Foreign Cash" else pay.mode)
 	if amount in (None, "") or not mode:
 		frappe.throw(_("Give the amount and the mode to refund."))
+	_refuse_over_the_group(frappe.get_doc("Folio", folio), amount)
 	return _refund_folio_payment(folio, amount, mode, reason, pin=pin,
 	                             reason_code=reason_code,
 	                             supervisor_pin=supervisor_pin,
@@ -2355,6 +2394,29 @@ def _left_of_payment(doc, pay) -> float:
 	if pay.reference:
 		back += refunded_for_payment(doc, pay.reference)
 	return round(float(pay.amount or 0) - back, 2)
+
+
+def _due_back(doc, amount: float, mode: str, refund_of: str | None) -> float:
+	"""What a refund of `amount` may give back from this bill: what it has in the guest's
+	favour (-balance), or what its card was charged over when the refund goes back to
+	that card (_over_on_its_card), whichever is more. The desk and the gateway alike."""
+	return max(-float(doc.balance or 0), _over_on_its_card(doc, amount, mode, refund_of))
+
+
+def _refuse_more_than_due(doc, amount: float, mode: str, refund_of: str | None) -> None:
+	"""Money goes back only when the guest is in credit; a guest who still owes settles
+	first (_due_back). A security deposit release has its own check (kamra.deposit)."""
+	if float(amount) <= -float(doc.balance or 0) + 0.005:
+		return
+	back = _due_back(doc, amount, mode, refund_of)
+	if float(amount) <= back + 0.005:
+		return
+	from kamra.localization import money_text
+	if back <= 0:
+		frappe.throw(_("The guest owes {0} - nothing is due back to refund.").format(
+			money_text(doc.property, doc.balance)))
+	frappe.throw(_("Only {0} is due back to the guest - can't refund more than that.").format(
+		money_text(doc.property, back)))
 
 
 def _payments_given_back(doc, amount: float, mode: str) -> list[tuple[str | None, float]]:
@@ -2474,15 +2536,8 @@ def _refund_folio_payment(folio: str, amount: float, mode: str, reason: str,
 	# money goes back only when the guest is in credit; a guest who still
 	# owes settles first. A security deposit release (ledger set) has its
 	# own balance check in kamra.deposit.
-	if not ledger and float(amount) > -float(doc.balance or 0) + 0.005 \
-			and float(amount) > (over := _over_on_its_card(doc, amount, mode, refund_of)) + 0.005:
-		from kamra.localization import money_text
-		back = max(over, -float(doc.balance or 0))
-		if back <= 0:
-			frappe.throw(_("The guest owes {0} - nothing is due back to refund.").format(
-				money_text(doc.property, doc.balance)))
-		frappe.throw(_("Only {0} is due back to the guest - can't refund more than that.").format(
-			money_text(doc.property, back)))
+	if not ledger:
+		_refuse_more_than_due(doc, amount, mode, refund_of)
 	# a security deposit release (ledger set) gives back money held for
 	# this stay; every other cash refund is capped per cashier
 	if mode in ("Cash", "Foreign Cash") and not ledger:
@@ -10296,7 +10351,11 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 		                       check_out_date, group_booking=group_booking)
 		if free and getdate(check_in_date) <= getdate(nowdate()):
 			# arriving today: hand out a room nobody is still checked in to
-			# before one whose guest departs today but has not left yet
+			# before one whose guest departs today but has not left yet. A
+			# guest still in past their departure date is not leaving today:
+			# their room is not handed out, as checking in would refuse it
+			overdue = overdue_rooms(property)
+			free = [r for r in free if r["name"] not in overdue]
 			occupied = in_house_rooms(property)
 			free = sorted(free, key=lambda r: r["name"] in occupied)
 		# SIU path returns plain dicts; legacy SQL returns frappe._dict.
@@ -11110,6 +11169,16 @@ def in_house_rooms(property: str) -> set[str]:
 		filters={"property": property, "status": "Checked In",
 		         "room": ("is", "set"),
 		         "check_in_date": ("<=", nowdate())},
+		pluck="room"))
+
+
+def overdue_rooms(property: str) -> set[str]:
+	"""Rooms a guest is still checked in to after their departure date."""
+	return set(frappe.get_all(
+		"Reservation",
+		filters={"property": property, "status": "Checked In",
+		         "room": ("is", "set"),
+		         "check_out_date": ("<", nowdate())},
 		pluck="room"))
 
 

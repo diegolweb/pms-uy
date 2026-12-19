@@ -65,6 +65,8 @@ class FakeCore:
 		# HR-345: lo que no se emite en un solo comprobante responde 422 split_required (aquí, líneas de más de un
 		# motivo); Kamra manda cada parte por separado (HR-346)
 		self.split = False
+		# HR-545: el tope del e-Ticket que da core (GET /v1/fiscal/cfe/eticket-threshold)
+		self.eticket_threshold_uyu = "32117.00"
 
 	def _high_season(self, day: str) -> bool:
 		if self.season is not None:
@@ -122,6 +124,10 @@ class FakeCore:
 		key = (headers or {}).get("Idempotency-Key")
 		if key and key in self.by_key:
 			return _Resp(202, self.by_key[key])
+		if method == "GET" and path == "/v1/fiscal/cfe/eticket-threshold":
+			# HR-545: el de services/core/config/cfe.uy.yaml (5000 UI × 6.4234)
+			return _Resp(200, {"threshold_ui": "5000", "ui_value": "6.4234", "ui_year_close": 2025,
+			                   "threshold_uyu": self.eticket_threshold_uyu})
 		if path == "/v1/fiscal/iva/determine":
 			out = []
 			for ln in body["lines"]:

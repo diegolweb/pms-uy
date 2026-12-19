@@ -23,6 +23,11 @@ kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
 kamra_before_auto_check_out = ["kamra_uy.caja.saldo.before_auto_check_out"]
 # HR-511: y, en cualquier check-out antes del día previsto, las noches que ese check-out publica; la hoja lo dice antes
 kamra_before_check_out = ["kamra_uy.caja.saldo.before_check_out"]
+# HR-548: el movimiento de Caja Mayor, que no apunta nada en el folio antes de la llegada, cuenta como dinero: una reserva
+# que espera su pago no se cancela al vencer el plazo, una llegada cuenta como garantizada, y el No Show de la auditoría
+# salda su penalidad con él (la cancelación, en on_reservation_update)
+kamra_paid_outside_bills = ["kamra_uy.caja.saldo.paid_outside"]
+kamra_after_no_show = ["kamra_uy.caja.saldo.after_no_show"]
 
 # HR-332: la reserva que toma recepción sin pagar queda en «Pago pendiente» y vence sola como la de la web
 # (kamra.api._desk_booking_waits_for_payment, kamra.reservation_state.expire_holds). HR-437 (el fundador, 07-12, en vez de
@@ -136,7 +141,7 @@ doc_events = {
 			"kamra_uy.notifications.modificada.on_reservation_update",
 			"kamra_uy.booking.voucher.on_reservation_update",
 			"kamra_uy.booking.residence.on_reservation_update",
-			"kamra_uy.caja.saldo.on_reservation_update",  # HR-508, el último: con la cuenta del grupo ya repartida
+			"kamra_uy.caja.saldo.on_reservation_update",  # HR-508 y HR-548, el último: con la cuenta del grupo ya repartida
 		],
 		"on_cancel": "kamra_uy.contingency.alerts.on_reservation_change",
 		"on_trash": "kamra_uy.contingency.alerts.on_reservation_change",

@@ -2305,6 +2305,10 @@ def apply_no_show(res, pol, decision, business_date) -> dict:
 	follow_card(res.name)  # a fee the platform's card had already paid
 	from kamra.group_money import settle
 	settle(res.get("group_booking"))
+	# an app that settles the fee its own way (the status write above skips the
+	# Reservation's doc events): before the group's bell and the audit pack's money
+	for method in frappe.get_hooks("kamra_after_no_show") or []:
+		frappe.get_attr(method)(res.name)
 	from kamra.over_paid import bell_if_group_left
 	left = bell_if_group_left(res, before)
 	if left:

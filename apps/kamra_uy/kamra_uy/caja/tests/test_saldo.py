@@ -5,7 +5,9 @@ nuevo tras saldar → otra línea con `:2`; (4) con `refund_due` → nada; (5) l
 (6) antes de la llegada → nada, y una No Show salda su penalidad al guardar el movimiento; (7) ni recibo ni correo;
 (8) sin movimiento → nada; (9) el día de la salida, la última noche sin publicar se publica y se salda, y el freno pasa;
 (10) R2-4, con `auto_check_out = 1`: con movimiento, el check-out automático salda y la saca; sin él, como siempre (se
-queda alojada, para recepción). `TestSaldoGroup` (HR-508 y HR-510): lo que una habitación paga por las demás de su
+queda alojada, para recepción); HR-548, lo pagado antes de llegar cuando la reserva cambia después: (11) una cancelación
+tardía y un No Show de la auditoría saldan su penalidad, una vez; (12) una reserva que espera su pago no se cancela al
+vencer el plazo ni la reemplaza otra reserva web del huésped; (13) una llegada cuenta como garantizada y no se libera. `TestSaldoGroup` (HR-508 y HR-510): lo que una habitación paga por las demás de su
 grupo, y lo que se le pide a la última."""
 
 from __future__ import annotations
@@ -443,6 +445,82 @@ class TestSaldo(AuditTestCase):
 		                                                      "reference_name": unpaid.name}))
 		self.assertFalse(frappe.db.exists("Agent Action Log", {"action_type": "auto_check_out_skipped",
 		                                                       "reference_name": paid.name}))
+
+	# --- (11)-(13) HR-548: lo pagado en Caja antes de llegar, cuando la reserva cambia después --------------------------
+
+	def fee_folio(self, res) -> str:
+		return frappe.db.get_value("Folio", {"reservation": res.name, "folio_type": "Guest"}, "name")
+
+	def test_a_late_cancellation_paid_in_caja_before_arriving_settles_its_fee_once(self):  # HR-548 C-1
+		from kamra.api import _do_cancel
+
+		res = make_reservation(PROP, self.rt, d(1), d(3), status="Confirmed", guest=make_guest("UT Saldo CXL"))
+		self.movement(res)  # pagado antes de llegar: Caja no apunta nada
+		self.assertEqual(saldo.settle(res.name), [])
+		_do_cancel(frappe.get_doc("Reservation", res.name), reason="Other", channel_fee=200)
+		folio = self.fee_folio(res)
+		status, fee = frappe.db.get_value("Reservation", res.name, ["status", "cancellation_fee"])
+		self.assertEqual(status, "Cancelled")
+		self.assertGreater(fee, 0)
+		lines = self.caja_lines(folio)
+		self.assertEqual([r.mode for r in lines], ["Other"])
+		self.assertAlmostEqual(lines[0].amount, fee, 2)
+		self.assertEqual(self.balance(folio), 0)
+		self.assertEqual(saldo.settle(res.name), [])  # guardarlo otra vez no lo cuenta dos veces
+		self.assertEqual(len(self.caja_lines(folio)), 1)
+
+	def test_a_no_show_of_the_audit_paid_in_caja_before_arriving_settles_its_fee(self):  # HR-548 C-1
+		from kamra.folio import apply_no_show
+
+		res = make_reservation(PROP, self.rt, d(-1), d(1), status="Confirmed", guest=make_guest("UT Saldo NSA"))
+		self.movement(res)
+		apply_no_show(frappe.get_doc("Reservation", res.name), frappe._dict(charge="Full Stay"),
+		              frappe._dict(fee="charge"), d(0))  # como la auditoría: el estado sin los ganchos de la reserva
+		folio = self.fee_folio(res)
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "No Show")
+		lines = self.caja_lines(folio)
+		self.assertEqual(len(lines), 1)
+		self.assertGreater(lines[0].amount, 0)
+		self.assertEqual(self.balance(folio), 0)
+
+	def test_a_hold_paid_in_caja_is_not_cancelled_when_its_time_to_pay_ends(self):  # HR-548 C-2
+		from frappe.utils import add_to_date
+		from kamra.reservation_state import expire_holds
+
+		lapsed = add_to_date(now_datetime(), minutes=-5)
+		paid, unpaid = (make_reservation(PROP, self.rt, d(3), d(5), status="Pending Payment", hold_expires_on=lapsed,
+		                                 guest=make_guest(f"UT Saldo PP{n}")) for n in (1, 2))
+		self.movement(paid, amount=300)
+		expire_holds()
+		self.assertEqual(frappe.db.get_value("Reservation", unpaid.name, "status"), "Cancelled")  # sin movimiento, como hoy
+		self.assertEqual(frappe.db.get_value("Reservation", paid.name, "status"), "Pending Payment")
+		self.assertGreater(frappe.db.get_value("Reservation", paid.name, "hold_expires_on"), now_datetime())
+		bell = frappe.get_all("Kamra Notification", filters={"reference_name": paid.name,
+		                                                     "subject": ("like", f"{paid.name}:%")}, pluck="subject")
+		self.assertEqual(len(bell), 1, bell)
+		self.assertIn("US$300", bell[0])
+		self.assertEqual(saldo.paid_outside(unpaid.name), "")
+
+	def test_a_new_web_booking_of_the_guest_does_not_replace_a_hold_paid_in_caja(self):  # HR-548
+		from kamra.reservation_state import may_replace_hold
+
+		paid, unpaid = (make_reservation(PROP, self.rt, d(3), d(5), status="Pending Payment", guest=make_guest(
+			f"UT Saldo WR{n}")) for n in (1, 2))
+		self.movement(paid, amount=300)
+		self.assertFalse(may_replace_hold(frappe.get_doc("Reservation", paid.name)))
+		self.assertTrue(may_replace_hold(frappe.get_doc("Reservation", unpaid.name)))  # sin movimiento, como hoy
+
+	def test_an_arrival_paid_in_caja_is_guaranteed_and_not_released(self):  # HR-548 C-3
+		from kamra.no_show import release_for_property
+
+		frappe.db.set_value("Property", PROP, "non_guaranteed_release_time", "18:00")
+		paid, unpaid = (make_reservation(PROP, self.rt, d(0), d(2), status="Confirmed", guest=make_guest(f"UT Saldo G{n}"))
+		                for n in (1, 2))
+		for res in (paid, unpaid):  # hechas antes de la hora de liberación
+			frappe.db.set_value("Reservation", res.name, "creation", add_days(now_datetime(), -2), update_modified=False)
+		self.movement(paid, amount=300)
+		self.assertEqual(release_for_property(PROP, now=datetime.combine(getdate(d(0)), time(23, 0))), [unpaid.name])
+		self.assertEqual(frappe.db.get_value("Reservation", paid.name, "status"), "Confirmed")
 
 
 class TestSaldoGroup(AuditTestCase):

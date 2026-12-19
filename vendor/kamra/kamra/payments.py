@@ -1043,13 +1043,17 @@ def gateway_refunds(folio: str) -> dict:
 	gateway = _refunding_provider(doc.property) if doc.status != "Closed" else None
 	if not gateway:
 		return {"gateway": None, "payments": []}
-	from kamra.api import _left_of_payment
+	from kamra.api import _due_back, _group_room_back, _left_of_payment
 	out = []
+	# a group's room still to come: no more than is due back of it, the rest pays the group's rooms (HR-547)
+	back = _group_room_back(doc)
 	for p in doc.payments:
 		if (p.payment_kind == "Refund" or float(p.amount or 0) <= 0 or not p.reference
 				or p.idempotency_key != gateway_payment_key(p.reference)):
 			continue
-		left = _left_of_payment(doc, p)
+		left = _left_of_payment(doc, p) if back is None else min(_left_of_payment(doc, p), back)
+		# no more than the bill has in the guest's favour, as at the desk: what it passed to the group's bill is not (HR-551)
+		left = round(min(left, _due_back(doc, left, p.mode, p.name)), 2)
 		if left > 0.005:
 			out.append({"reference": p.reference, "amount": float(p.amount), "left": left})
 	return {"gateway": gateway[0].gateway, "payments": out}
@@ -1086,6 +1090,8 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 		frappe.throw(frappe._("Refund amount must be positive."))
 	if not (reason or "").strip():
 		frappe.throw(frappe._("A refund reason is required."))
+	from kamra.group_money import settle_folio
+	settle_folio(folio)  # its balance as the desk's refund reads it
 	doc = frappe.get_doc("Folio", folio)
 	if doc.status == "Closed":
 		frappe.throw(frappe._("This folio is closed."))
@@ -1094,11 +1100,14 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 	             and float(p.amount or 0) > 0), None)
 	if not paid:
 		frappe.throw(frappe._("No gateway payment {0} on this folio.").format(reference))
-	from kamra.api import _left_of_payment
+	from kamra.api import _left_of_payment, _refuse_more_than_due, _refuse_over_the_group
 	left = _left_of_payment(doc, paid)
 	if amount > left + 0.005:
 		frappe.throw(frappe._("Only {0} of this payment is left to refund.").format(
 			loc.money_text(doc.property, left)))
+	_refuse_over_the_group(doc, amount)
+	# no more than the bill has in the guest's favour, as the desk's refund (HR-551)
+	_refuse_more_than_due(doc, amount, paid.mode, paid.name)
 	settings = _settings(doc.property)
 	provider = loc._provider(loc.pack_for(doc.property), settings.gateway)
 	refund = getattr(provider, "refund", None)

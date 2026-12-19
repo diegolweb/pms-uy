@@ -2046,6 +2046,7 @@ Delivery,Entrega a domicilio
 Room blocked,Habitación bloqueada
 "For another room of the same booking, use the reference {0}.","Para otra habitación de la misma reserva, use la referencia {0}."
 "Its time to pay is over, but {0} is already paid on its bill, so it was not cancelled. Collect the rest or confirm it.","Se acabó el plazo para pagar, pero en su cuenta ya hay {0}: no se canceló. Cobre lo que falta o confírmela."
+"Its time to pay is over, but {0} is already recorded as paid outside the booking's bill, so it was not cancelled. Collect the rest or confirm it.","Se acabó el plazo para pagar, pero ya hay {0} apuntado como pagado fuera de la cuenta de la reserva: no se canceló. Cobre lo que falta o confírmela."
 "It is too early to close {0}: the guests still to arrive ({1}) would be marked as no-shows. The day closes on its own at {2}; before that, only the hotel's administration can close it, with a reason.","Todavía no se puede cerrar el {0}: los huéspedes que faltan por llegar ({1}) quedarían como no presentados. El día se cierra solo a las {2}; antes, solo puede cerrarlo administración, con un motivo."
 Too early to close the day,Todavía no se puede cerrar el día
 No show - full stay fee,No presentado: se cobra la estadía completa
@@ -2322,3 +2323,4 @@ meal plan,plan de comidas
 rate plan,plan tarifario
 code,código
 name,nombre
+Only {0} is due back to the guest: the rest pays for the rooms of the group that are still booked.,Solo se le deben {0} al huésped: el resto paga las habitaciones del grupo que siguen reservadas.

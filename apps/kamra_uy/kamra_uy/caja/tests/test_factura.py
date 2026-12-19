@@ -391,6 +391,24 @@ class TestFactura(FiscalCase):
 		self.assertEqual((body["buyer"]["doc_number"], body["buyer"]["name"]), ("12345672", "UT Cliente"))
 		self.assertEqual(out["invoice"]["state"], "issued")
 
+	def test_the_e_ticket_threshold_is_the_one_core_gives(self):
+		"""HR-545: el tope sale de core (la UI se pone al día en su cfe.uy.yaml y solo allí); sin él, se identifica."""
+		key = f"kamra_uy:eticket_threshold:{PROP}"
+		frappe.cache.delete_value(key)
+		self.addCleanup(frappe.cache.delete_value, key)
+		mov = self.manual("20000.00")  # neto 16.393,44 pesos: por debajo de 5.000 UI con la UI de 2025
+		self.assertNotIn("doc", self.as_user(ADMIN_USER, factura.preview, mov["name"])["needs"])
+		self.assertEqual(sum(p == connector.ETICKET_THRESHOLD_PATH for _m, p, _b, _h in self.core.calls), 1)
+		# con un tope más bajo que el neto (otra UI en core), lo pide; pasada la hora de la caché
+		frappe.cache.delete_value(key)
+		self.core.eticket_threshold_uyu = "16000.00"
+		self.assertIn("doc", self.as_user(ADMIN_USER, factura.preview, mov["name"])["needs"])
+		# core no contesta: no se sabe el tope, se identifica
+		frappe.cache.delete_value(key)
+		self.core.down = True
+		self.assertIsNone(connector.eticket_threshold(PROP))
+		self.core.down = False
+
 	# --- (5 bis) el domicilio del comprador (HR-495) ------------------------------------------------------------------
 
 	def test_a_company_is_asked_for_its_tax_address_once_and_it_goes_in_every_invoice(self):

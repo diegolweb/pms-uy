@@ -253,14 +253,19 @@ def is_guaranteed(res) -> bool:
 	counts as guaranteed when money or a third party stands behind it: an
 	advance paid, a payment or deposit on any of its folios, an OTA /
 	channel booking, or a company (corporate) booking. A room of a group is
-	also guaranteed when its group's money stands behind it (`_group_guarantees`)."""
+	also guaranteed when its group's money stands behind it (`_group_guarantees`),
+	and any stay with money the desk took outside its bills, as an app records it
+	(kamra.reservation_state.paid_outside_bills)."""
 	if float(res.get("advance_paid") or 0) > 0:
 		return True
 	if is_ota_booking(res):
 		return True
 	if res.get("company") or (res.get("booking_type") or "") == "Corporate":
 		return True
-	return _paid_on_folios_of(res.name) or _group_guarantees(res)
+	if _paid_on_folios_of(res.name) or _group_guarantees(res):
+		return True
+	from kamra.reservation_state import paid_outside_bills
+	return bool(paid_outside_bills(res.name))
 
 
 def _paid_on_folios_of(reservation: str | None, folio: str | None = None) -> bool:

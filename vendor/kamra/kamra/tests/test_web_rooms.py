@@ -10,12 +10,12 @@ Runs with `bench run-tests --module kamra.tests.test_web_rooms`.
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.utils import add_to_date, now_datetime
 
-from kamra import api, payments, public_api
+from kamra import api, channel_payments, payments, public_api
 from kamra.kamra.doctype.reservation.reservation import InventoryRefused
 from kamra.reservation_state import expire_holds, replace_hold
 from kamra.tests.audit_fixtures import AuditTestCase, d, make_property, make_room, make_room_type
@@ -382,7 +382,7 @@ class TestPricedBeforeSaved(WebRoomsCase):
 	def test_the_triple_keeps_its_price_with_the_last_double_in_the_same_booking(self):
 		types = self.search(4)
 		full = types[self.trp]["by_guests"]["3"]["amount"]
-		self.assertEqual(types[self.trp]["by_guests"]["2"], {"amount": full, "priced_guests": 3})
+		self.assertEqual(types[self.trp]["by_guests"]["2"], {"amount": full, "priced_guests": 3, "advance_due": full})
 		for rooms in ([(self.dbl, 2), (self.trp, 2)], [(self.trp, 2), (self.dbl, 2)]):
 			out = self.book_rooms(rooms)
 			saved = {r.room_type: float(r.amount_after_tax) for r in self.rooms_of(out)}
@@ -547,3 +547,120 @@ class TestBookRoomsCountsRoomsOnBooksLimit(WebRoomsCase):
 		seen = self.seen([(self.dbl, 1)] * 20)
 		self.from_address(self.ip)
 		self.assertEqual(len(self.rooms_of(self.book_rooms([(self.dbl, 1)] * 20, seen_total=seen))), 20)
+
+
+class TestAGroupGivesBackOnlyWhatIsOver(WebRoomsCase):
+	"""HR-547: a web booking of two rooms, paid with its one link on the main room's bill; the
+	property cancels the other room without a fee. The card and «Hoy» say the cancelled room's
+	price is due back; the bill proposes that, not all the link paid, and the server gives back
+	no more: the main room, still booked, pays its own with the rest. With the main room
+	cancelled instead, its bill gives back as before (HR-524e moves the others' money)."""
+
+	def setUp(self):
+		super().setUp()
+		out = self.book_rooms([(self.dbl, 2), (self.trp, 3)])
+		self.main, self.group = out["reservation"], out["group_booking"]
+		self.other = next(r.name for r in self.rooms_of(out) if r.name != self.main)
+		link = self.folio(self.main)
+		self.bill, self.paid = link.name, float(link.payment_link_amount)
+		payments.settle_payment_link(self.bill, link.payment_link_id, self.paid, reference="pay_547")
+		self.provider = MagicMock()
+		self.provider.refund.return_value = {"status": "approved"}
+		for p in (patch("kamra.payments._settings", return_value=frappe._dict(gateway="Razorpay", property=PROP)),
+		          patch("kamra.localization._provider", return_value=self.provider)):
+			p.start()
+			self.addCleanup(p.stop)
+
+	def told(self, name):
+		res = frappe.db.get_value("Reservation", name, ["name", "property", "status", "ota_collect", "channel",
+		                                                 "ota_charge_from", "ota_free_cancel_until"], as_dict=True)
+		return channel_payments.collection(res, api._stay_balance(name))
+
+	def row(self):
+		return next(p.name for p in frappe.get_doc("Folio", self.bill).payments if p.reference == "pay_547")
+
+	def test_the_bill_proposes_and_gives_back_what_the_card_says(self):
+		api.group_cancel(self.group, reservations=json.dumps([self.other]), waive_fee=1)
+		over = float(frappe.db.get_value("Reservation", self.other, "amount_after_tax"))
+		told = self.told(self.main)
+		self.assertEqual((told["state"], told["refund"]), ("refund_due", over))
+		view = api.folio_invoice(self.bill)
+		self.assertEqual(view["at_checkout"]["credit"], over)  # «Reembolsar dinero»
+		self.assertEqual([p["left"] for p in payments.gateway_refunds(self.bill)["payments"]], [over])  # «Reembolso»
+		# the server lets go no more, by the gateway or at the desk
+		with self.assertRaisesRegex(frappe.ValidationError, "rooms of the group that are still booked"):
+			payments.refund_via_gateway(self.bill, "pay_547", self.paid, "Room cancelled")
+		with self.assertRaisesRegex(frappe.ValidationError, "rooms of the group that are still booked"):
+			api.refund_folio_payment(self.bill, round(over + 0.01, 2), "Bank Transfer", "Room cancelled",
+			                         payment_row=self.row())
+		self.provider.refund.assert_not_called()
+		self.assertEqual(payments.refund_via_gateway(self.bill, "pay_547", over, "Room cancelled")["status"], "approved")
+		self.assertEqual(self.provider.refund.call_args.kwargs["amount"], over)
+		# given back at the desk: nothing is over, nothing more goes
+		api.refund_folio_payment(self.bill, over, "Bank Transfer", "Room cancelled", payment_row=self.row())
+		self.assertIsNone(self.told(self.main))  # nothing due back, nothing to collect: the card says none
+		with self.assertRaisesRegex(frappe.ValidationError, "rooms of the group that are still booked"):
+			api.refund_folio_payment(self.bill, 1, "Bank Transfer", "Room cancelled", payment_row=self.row())
+
+	def test_the_main_room_cancelled_gives_back_as_before(self):
+		api.group_cancel(self.group, reservations=json.dumps([self.main]), waive_fee=1)
+		told = self.told(self.main)
+		self.assertEqual(told["refund"], float(frappe.db.get_value("Reservation", self.main, "amount_after_tax")))
+		# its bill keeps its own price and says it by its balance, as before
+		self.assertIsNone(api.folio_invoice(self.bill)["at_checkout"])
+		self.assertEqual(-float(frappe.db.get_value("Folio", self.bill, "balance")), told["refund"])
+		api.refund_folio_payment(self.bill, told["refund"], "Bank Transfer", "Room cancelled", payment_row=self.row())
+		self.assertIsNone(self.told(self.main))
+
+	def test_the_main_room_cancelled_gives_back_by_the_gateway_only_what_its_bill_has_over(self):
+		"""HR-551: the other room's part went to the group's bill (no refund_of): the gateway is asked no
+		more than the bill has over, as at the desk; then nothing more."""
+		api.group_cancel(self.group, reservations=json.dumps([self.main]), waive_fee=1)
+		over = -float(frappe.db.get_value("Folio", self.bill, "balance"))
+		self.assertEqual(over, self.told(self.main)["refund"])
+		self.assertLess(over, self.paid - 1)  # the other room's price stays paid on the group's bill
+		self.assertEqual([p["left"] for p in payments.gateway_refunds(self.bill)["payments"]], [over])  # «Reembolso»
+		with self.assertRaisesRegex(frappe.ValidationError, "is due back to the guest - can't refund more"):
+			payments.refund_via_gateway(self.bill, "pay_547", self.paid, "Room cancelled")
+		self.provider.refund.assert_not_called()
+		self.assertEqual(payments.refund_via_gateway(self.bill, "pay_547", over, "Room cancelled")["status"], "approved")
+		self.assertEqual(self.provider.refund.call_args.kwargs["amount"], over)
+		# the gateway's notice posts it: nothing is over, nothing more is offered or let go
+		payments.record_gateway_refund(self.bill, payments.gateway_refund_reference("refund", "pay_547", "r551"),
+		                               over, "Payment Link", "Room cancelled")
+		self.assertEqual(payments.gateway_refunds(self.bill)["payments"], [])
+		with self.assertRaisesRegex(frappe.ValidationError, "nothing is due back to refund"):
+			payments.refund_via_gateway(self.bill, "pay_547", 1, "Room cancelled")
+
+
+class TestAdvanceOfEachRoom(WebRoomsCase):
+	"""search_rooms says what each room asks online now (advance_due), the
+	figure book_rooms then asks of it: the page adds those up, not the total."""
+
+	def policy(self, **values):
+		frappe.db.set_value("Property", PROP, values)
+		frappe.clear_document_cache("Property", PROP)
+
+	def asked(self, rooms: list[tuple[str, int]]) -> tuple[list, dict]:
+		types = self.search(sum(g for _rt, g in rooms))
+		return [types[rt]["by_guests"][str(g)] for rt, g in rooms], self.book_rooms(rooms)
+
+	def test_full_online_asks_the_whole_price_of_each_room(self):
+		shown, out = self.asked([(self.dbl, 2), (self.apt, 2)])
+		self.assertEqual([x["advance_due"] for x in shown], [x["amount"] for x in shown])
+		self.assertEqual(out["advance_due"], round(sum(x["amount"] for x in shown), 2))
+
+	def test_an_advance_percent_is_asked_of_each_room_as_book_rooms_asks_it(self):
+		self.policy(booking_payment_mode="Advance percent", advance_percent=30)
+		shown, out = self.asked([(self.dbl, 2), (self.apt, 2)])
+		saved = {r.room_type: float(r.advance_due) for r in frappe.get_all(
+			"Reservation", filters={"group_booking": out["group_booking"]}, fields=["room_type", "advance_due"])}
+		self.assertEqual([x["advance_due"] for x in shown], [saved[self.dbl], saved[self.apt]])
+		self.assertEqual(shown[0]["advance_due"], round(shown[0]["amount"] * 0.3, 2))
+		self.assertEqual(out["advance_due"], round(sum(x["advance_due"] for x in shown), 2))
+		self.assertLess(out["advance_due"], round(sum(x["amount"] for x in shown), 2))
+
+	def test_pay_at_the_hotel_asks_nothing_now(self):
+		self.policy(booking_payment_mode="Pay at hotel")
+		shown = self.search(2)[self.dbl]["by_guests"]["2"]
+		self.assertEqual(shown["advance_due"], 0)

@@ -11,8 +11,11 @@ folio y libro cuadran.
   `checkout_context` si `property_locale` trae `caja_settles`; desde el día de la salida prevista, con las noches que
   falten ya publicadas, como hace el check-out), antes del check-out automático (`before_auto_check_out`, gancho
   `kamra_before_auto_check_out`, con la misma condición y el mismo camino; R2-4), y al guardar el movimiento de una reserva Cancelada o No
-  Show (`api.save_movement`: no hay check-out; salda la penalidad). Nunca antes de la llegada: no se toca el anticipo,
-  que confirma la reserva y manda recibo y correo.
+  Show (`api.save_movement`: no hay check-out; salda la penalidad), y al pasar a Cancelada o No Show una reserva que ya lo
+  tiene (`on_reservation_update`; el No Show de la auditoría, por el gancho `kamra_after_no_show`: HR-548). Nunca antes
+  de la llegada: no se toca el anticipo, que confirma la reserva y manda recibo y correo. Antes de llegar, Kamra lo ve
+  por `paid_outside` (gancho `kamra_paid_outside_bills`): una reserva que espera su pago no se cancela al vencer el
+  plazo y una llegada cuenta como garantizada.
 - Quien se va antes del día previsto (HR-511): abrir el diálogo salda lo ya cargado, pero no publica noches. Las que
   publica el check-out (las que se quedó o, si el hotel no perdona las demás, todas) las salda ese mismo check-out un
   momento antes de mirar la cuenta (`before_check_out`, gancho `kamra_before_check_out`), y solo ellas: un cargo añadido
@@ -510,22 +513,61 @@ def _paid_apart(room: str, bill: str | None, until=None) -> tuple[float, bool, f
 
 def on_reservation_update(doc, method=None) -> None:
 	"""Gancho de Reservation: al salir una habitación de un grupo (en el diálogo o sola), lo que queda de su movimiento paga
-	la cuenta del grupo. Con la estancia ya acortada y sus noches cargadas; cerrar el diálogo sin salir no apunta nada. Un
-	fallo aquí no frena la salida: queda en el registro y lo recoge la siguiente del grupo."""
+	la cuenta del grupo. Con la estancia ya acortada y sus noches cargadas; cerrar el diálogo sin salir no apunta nada. Y al
+	pasar a Cancelada o No Show (la penalidad ya está en su cuenta), lo que haría guardar su movimiento entonces
+	(`settle_ended`, HR-548). Un fallo aquí no frena el cambio: queda en el registro y lo recoge la siguiente del grupo o el
+	próximo guardado del movimiento."""
 	before = doc.get_doc_before_save()
-	if not (doc.get("group_booking") and before and before.status == STAY and doc.status == GONE) \
-			or not _caja_settles(doc.property):
+	if not before or before.status == doc.status:
 		return
-	frappe.db.savepoint("caja_group")
+	if doc.get("group_booking") and before.status == STAY and doc.status == GONE:
+		_after_change(doc, pay_late, "kamra_uy: la cuenta del grupo sin saldar por Caja Mayor")
+	elif doc.status in ENDED and before.status not in ENDED:
+		_after_change(doc, settle_ended, "kamra_uy: la penalidad sin saldar por Caja Mayor")
+
+
+def after_no_show(reservation: str) -> None:
+	"""Gancho `kamra_after_no_show` (HR-548): el No Show de la auditoría o del cierre del día se escribe sin los ganchos de
+	la reserva, con su penalidad ya cargada; aquí, lo mismo que `on_reservation_update` al pasar a No Show."""
+	_after_change(frappe.get_doc("Reservation", reservation), settle_ended,
+	              "kamra_uy: la penalidad sin saldar por Caja Mayor")
+
+
+def _after_change(doc, apply, title: str) -> None:
+	"""`apply(doc)` en su punto de guardado: si falla, se deshace solo eso y queda en el registro."""
+	if not _caja_settles(doc.property):
+		return
+	frappe.db.savepoint("caja_after_change")
 	try:
-		pay_late(doc)
+		apply(doc)
 	except LOST:
-		raise  # la transacción ya no está: se repite la salida entera
+		raise  # la transacción ya no está: se repite el cambio entero
 	except Exception:
 		from kamra.privacy import guest_traceback
 
-		frappe.db.rollback(save_point="caja_group")
-		frappe.log_error(title="kamra_uy: la cuenta del grupo sin saldar por Caja Mayor", message=guest_traceback(doc))
+		frappe.db.rollback(save_point="caja_after_change")
+		frappe.log_error(title=title, message=guest_traceback(doc))
+
+
+def settle_ended(res) -> list[str]:
+	"""Una Cancelada o No Show con movimiento propio: su penalidad (y, en un grupo, lo que su movimiento paga por los demás),
+	como al guardar el movimiento ya cancelada (`api._settle_saved`). Lo apuntado no se repite: cada línea salda solo lo
+	que queda pendiente."""
+	if not frappe.db.exists(DOCTYPE, {"reservation": res.name}):
+		return []
+	lines = settle(res.name)
+	if res.get("group_booking"):
+		lines += pay_late(res)
+	return lines
+
+
+def paid_outside(reservation: str) -> str:
+	"""Gancho `kamra_paid_outside_bills` (HR-548): el importe del movimiento de Caja Mayor de la reserva, si es positivo,
+	escrito en su moneda. Con él, una reserva que espera su pago no se cancela al vencer el plazo y una llegada cuenta como
+	garantizada: antes de llegar Caja no apunta nada en el folio."""
+	row = frappe.db.get_value(DOCTYPE, {"reservation": reservation, "amount": (">", 0)},
+	                          ["property", "amount", "currency"], as_dict=True)
+	return _money(row.property, flt(row.amount), row.currency) if row else ""
 
 
 def pay_late(res) -> list[str]:
@@ -732,14 +774,19 @@ def _in_credit(rooms: list) -> list[tuple[str, float]]:
 def _money_there(property: str, left: float, total: float, movements: list) -> str:
 	"""`left` en la moneda en que se cobró en Caja (si hubo dos, en la del hotel), escrito como los demás importes del
 	diálogo."""
-	from kamra.localization import Amount, money_locale
-	from kamra_uy.notifications.formato import PREFIJO
-
 	currency = frappe.get_cached_value("Property", property, "currency")
 	paid_in = {m.currency for m in movements}
 	if len(paid_in) == 1 and paid_in != {currency}:
 		currency, left = paid_in.pop(), left * sum(flt(m.amount) for m in movements) / total
-	return f"{PREFIJO.get(currency, currency).strip()}{Amount(left, money_locale(property)):,.2f}"
+	return _money(property, left, currency)
+
+
+def _money(property: str, amount: float, currency: str) -> str:
+	"""Un importe escrito como los demás del diálogo de salida («US$300,00»)."""
+	from kamra.localization import Amount, money_locale
+	from kamra_uy.notifications.formato import PREFIJO
+
+	return f"{PREFIJO.get(currency, currency).strip()}{Amount(amount, money_locale(property)):,.2f}"
 
 
 def _collected_at(movement):

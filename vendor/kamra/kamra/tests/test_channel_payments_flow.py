@@ -2758,6 +2758,50 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		gone = frappe.get_doc("Reservation", gone.name)
 		self.assertEqual((float(frappe.db.get_value("Folio", guest_folio(gone.name), "balance")), cp.card_first(gone)), (0.0, False))
 		self.assertIsNone(self.listed(gone.name))
+		# nor a payment link the gateway said was by card (its key, gateway:), kept as the forfeited deposit as the
+		# cash above; nor a card payment at the desk given back whole, a mistake set right: neither is asked whose
+		# card it was (HR-546)
+		link = self.net(channel="Booking.com")
+		self.l60_stays = [*self.l60_stays, link.name]
+		self.charge_advance(link, 125)
+		self.own_money(link, "link", 40)
+		night_audit.eod_mark_no_show(link.name)
+		night_audit.settle_no_show_credit(link.name, "Keep as forfeited deposit", "UT", mode="Cash")
+		mistake = self.net(channel="Booking.com")
+		self.l60_stays = [*self.l60_stays, mistake.name]
+		self.charge_advance(mistake, 125)
+		api.record_advance(mistake.name, 30, "Card", reference="UT HR546")
+		row = next(p.name for p in frappe.get_doc("Folio", guest_folio(mistake.name)).payments if p.reference == "UT HR546")
+		api.refund_folio_payment(guest_folio(mistake.name), 30, "Card", "UT HR546", payment_row=row)
+		night_audit.eod_mark_no_show(mistake.name)
+		# nor the tax the guest paid in cash once what was over on the card went back to it (HR-517, n21); nor a
+		# card of the guest's own for what the desk typed, the platform's card charged its part already (case 3):
+		# settled, they leave Today's cap to the ones that owe, however many of them come first (HR-546)
+		taxed = self.net(channel="Booking.com")
+		self.l60_stays = [*self.l60_stays, taxed.name]
+		self.taxed(taxed, 2)
+		self.charge_advance(taxed, 137.5)
+		taxed = self.ends(taxed, no_show=True)
+		self.give_back(taxed, 12.5)
+		api.add_folio_payment(guest_folio(taxed.name), "Cash", 12.5)
+		# (the whole stay for not coming: the card pays what the platform sold, all charged, and no more)
+		was = frappe.db.get_value("Property", PROP, "no_show_charge")
+		frappe.db.set_value("Property", PROP, "no_show_charge", "Full Stay")
+		frappe.clear_document_cache("Property", PROP)
+		typed = self.net(channel="Booking.com")
+		self.l60_stays = [*self.l60_stays, typed.name]
+		self.charge_advance(typed, 250)
+		api.add_folio_charge(guest_folio(typed.name), "Misc", "Minibar", 20)
+		extra = frappe.get_doc("Folio", guest_folio(typed.name)).charges[-1].total
+		api.add_folio_payment(guest_folio(typed.name), "Card", extra)
+		typed = self.ends(typed, no_show=True)
+		frappe.db.set_value("Property", PROP, "no_show_charge", was)
+		frappe.clear_document_cache("Property", PROP)
+		for x in (link, mistake, taxed, typed):
+			x = frappe.get_doc("Reservation", x.name)
+			self.assertEqual((float(frappe.db.get_value("Folio", guest_folio(x.name), "balance")), cp.card_first(x),
+			                  cp.card_asks(x)), (0.0, False, []))
+			self.assertIsNone(self.listed(x.name))
 		owes, paid = self.guests_money("Booking.com", "no_show", "Cash")
 		with patch.object(cp, "LIST_CAP", 1):
 			self.assertEqual((self.listed(owes.name) or {}).get("amount"), cp.card_due(owes.name))
@@ -2819,7 +2863,7 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		sql, seen = frappe.local.db.sql, []
 
 		def spy(query, *args, **kwargs):
-			if "FROM `tabReservation` r" in str(query) and "LIMIT %(cap)s" in str(query):
+			if "FROM `tabReservation` r" in str(query) and "own.reservation" in str(query):  # the candidates (HR-546: no LIMIT)
 				seen.append((query, args, kwargs))
 			return sql(query, *args, **kwargs)
 

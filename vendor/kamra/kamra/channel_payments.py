@@ -49,7 +49,7 @@ HOTEL_COLLECTS = (HOTEL, VIRTUAL_CARD)
 PAID_TO_PLATFORM = (PLATFORM, VIRTUAL_CARD)
 ENDED = ("Cancelled", "No Show")
 OPEN = ("Confirmed",)  # a sale that waits as a request has no room yet: nothing to charge
-LIST_CAP = 200
+LIST_CAP = 200  # the bookings «Hoy» shows (to_collect), counted once the ones with nothing to show are left out
 _CENT = 0.005
 
 
@@ -1873,8 +1873,9 @@ def to_collect(property: str) -> dict:
 	from kamra.folio import NOT_VOIDED
 	from kamra.payments import GATEWAY_KEY
 	today = _local_today(property)
-	# The candidates, filtered and ordered in SQL so the cap never drops an
-	# owed one behind settled history: a stay before arrival owing on the
+	# The candidates, filtered and ordered in SQL so as few settled ones as can be told there are worked out (the
+	# cap counts the ones that show, after _stay_balances: a settled one never takes an owed one's place, HR-546):
+	# a stay before arrival owing on the
 	# booking total or paid over it (what _stay_balances counts; one that paid just
 	# that and its platform's commission too is over: platform_keeps), one in house, or
 	# an ended one whose guest folio is not at zero; of those the hotel does not
@@ -1882,7 +1883,8 @@ def to_collect(property: str) -> dict:
 	# voucher, api._do_cancel); and one paid by the guest without the virtual card's mark while its card
 	# pays, which may be asked whose card it was (card_asks) or still owe the card, whatever else was
 	# charged to the card with its mark (one half of it, the other still asked or the guest's own); of
-	# one that ended, only a payment by a card (card_payment_modes): what can be asked whose card it was,
+	# one that ended, only a payment by a card (card_payment_modes): what can be asked whose card it was (by a card
+	# at the desk, not a payment link's, and not given back whole: card_asks),
 	# or one said to be the guest's own card and not given back yet: its card is charged whole (card_first);
 	# and the guest's own money (cash, a transfer, a payment link) not given back yet: its card is charged
 	# whole too (card_first, L60), beyond what the desk typed on its bills (an extra, a forfeited deposit:
@@ -1918,7 +1920,11 @@ def to_collect(property: str) -> dict:
 		                AND p.payment_kind != 'Security Deposit'
 		                AND IFNULL(p.idempotency_key, '') NOT LIKE %(mark)s
 		                AND (x.status IN %(open)s
-		                     OR (IFNULL(p.guest_card, 0) = 0 AND p.mode IN %(cards)s)
+		                     -- what card_asks asks of it: by a card at the desk (not a payment link's, gateway:) and not
+		                     -- given back whole; resolved, it would keep the stay here for good, oldest first (HR-546)
+		                     OR (IFNULL(p.guest_card, 0) = 0 AND p.mode IN %(cards)s
+		                         AND IFNULL(p.idempotency_key, '') NOT LIKE %(link)s
+		                         AND p.amount + COALESCE(b.back, 0) > %(cent)s)
 		                     OR (p.guest_card = 1 AND p.amount + COALESCE(b.back, 0) > %(cent)s)
 		                     OR ((p.mode NOT IN %(cards)s OR IFNULL(p.idempotency_key, '') LIKE %(link)s)
 		                         -- the platform's own line is never the guest's money (_is_platform_key, HR-539c)
@@ -1945,10 +1951,9 @@ def to_collect(property: str) -> dict:
 		                  AND dv.voucher_code LIKE CONCAT('CN-', SUBSTRING_INDEX(r.name, '-', -1), '-%%')))))
 		   ORDER BY CASE WHEN r.status IN %(ended)s OR r.check_in_date <= %(today)s
 		                 THEN 0 ELSE 1 END,
-		            r.check_in_date, r.name
-		   LIMIT %(cap)s""",
+		            r.check_in_date, r.name""",
 		{"p": property, "who": HOTEL_COLLECTS, "platforms": COLLECTORS, "open": OPEN, "ended": ENDED,
-		 "here": (*OPEN, "Checked In"), "cent": _CENT, "today": today, "cap": LIST_CAP,
+		 "here": (*OPEN, "Checked In"), "cent": _CENT, "today": today,
 		 "hotel": HOTEL, "card": VIRTUAL_CARD, "asked": (*OPEN, *ENDED), "mark": f"{VIRTUAL_CARD_KEY}%",
 		 "link": f"{GATEWAY_KEY}%", "plat": platform_payment_key(""),
 		 "cards": tuple(card_payment_modes(pack_for(property)))}, as_dict=True)
@@ -1960,37 +1965,74 @@ def to_collect(property: str) -> dict:
 
 
 def _to_collect_load(load: Load, property: str, rows: list, today: date) -> dict:
-	"""to_collect out of its candidates `rows`, reading what each one's helpers read of it once (`load`)."""
-	from kamra.api import _stay_balances
+	"""to_collect out of its candidates `rows`, reading what each one's helpers read of it once (`load`): a part
+	of them at a time, till LIST_CAP of them show. A settled one takes no place (HR-546), and costs only its part."""
+	# what a group's bill, or a virtual card, has over shows beyond the cap, as it did when the cap cut the candidates
+	# in SQL: told of every booking, a candidate or not (HR-546)
 	more = _in_credit_in_groups(property)
-	more |= _over_on_cards(property, more | {r.name for r in rows})
+	more |= _over_on_cards(property, more)
+	candidates = len(rows)
 	rows += frappe.get_all("Reservation", filters={
 		"name": ("in", [n for n in more if n not in {r.name for r in rows}] or [""])}, fields=[
 		"name", "guest_name", "channel", "ota_ref", "status", "ota_collect", "check_in_date", "nights",
 		"ota_charge_from", "ota_free_cancel_until"], order_by="check_in_date, name")
-	load.add([r.name for r in rows])
+	got = (dict(), dict(), dict(), dict())  # money, folios, kinds, lines: of every booking worked out
+	done = shown = 0
+	while done < candidates and shown < LIST_CAP:
+		part = rows[done:done + LIST_CAP]
+		_work_out(load, part, today, *got)
+		done += len(part)
+		shown += sum(1 for r in part if got[3][r.name])
+	_work_out(load, [r for r in rows[done:] if r.name in more], today, *got)
+	money, folios, kinds, lines = got
+	return _to_collect_rows(_shown([r for r in rows if r.name in lines], lines, done, more),
+	                        money, folios, kinds, lines, today)
+
+
+def _work_out(load: Load, rows: list, today: date, money: dict, folios: dict, kinds: dict, lines: dict) -> None:
+	"""The money (_with_held), the newest guest folio, the type of each bill money is over on and the list's
+	lines (_lines_of) of these bookings, added to what is worked out already."""
+	if not rows:
+		return
+	from kamra.api import _stay_balances
+	names = [r.name for r in rows]
+	load.add(names)
 	# the bill of a guest in house is worked out by posting its nights and rolling them back: that reads
 	# what it posts, not the load (api._checkout_projection)
-	money = _with_held(_stay_balances([r.name for r in rows]))
-	folios = {}
-	if rows:
-		for f in frappe.get_all(
-				"Folio", filters={"reservation": ("in", [r.name for r in rows]),
-				                  "folio_type": "Guest"},
-				fields=["name", "reservation"], order_by="creation asc"):
-			folios[f.reservation] = f.name  # the newest guest folio wins
+	mine = _with_held(_stay_balances(names))
+	money.update(mine)
+	for f in frappe.get_all("Folio", filters={"reservation": ("in", names), "folio_type": "Guest"},
+	                        fields=["name", "reservation"], order_by="creation asc"):
+		folios[f.reservation] = f.name  # the newest guest folio wins
 	# the bills money is over on: a refund from a group's own bill has none of the card's
-	kinds = dict(frappe.get_all("Folio", filters={"name": ("in", [
-		f for m in money.values() for f, _x in m.get("over") or () if f] or [""])}, fields=["name", "folio_type"],
-		as_list=True))
-	return _to_collect_rows(rows, money, folios, kinds, today)
+	kinds.update(dict(frappe.get_all("Folio", filters={"name": ("in", [
+		f for m in mine.values() for f, _x in m.get("over") or () if f] or [""])}, fields=["name", "folio_type"],
+		as_list=True)))
+	lines.update(_lines_of(rows, mine, today))
 
 
-def _to_collect_rows(rows, money: dict, folios: dict, kinds: dict, today: date) -> dict:
-	"""to_collect's list out of its candidates `rows`, their `money` (_with_held), their newest guest
-	folio (`folios`) and the type of each bill money is over on (`kinds`)."""
-	out, owed, refunds, lines = [], [0, 0.0], [0, 0.0], []  # a booking may have money over on two folios
+def _shown(rows, lines: dict, candidates: int, more: set) -> list:
+	"""The bookings «Hoy» shows, in its order: the candidates (the first `candidates` of `rows`, by urgency
+	and arrival) up to LIST_CAP of them with something to show (`lines`) - one with nothing, settled, takes no
+	place - and then every one with money over on a group's bill or a virtual card (`more`) that is not among
+	them, by arrival, as when the cap cut the candidates in SQL (HR-546)."""
+	head, shown = [], 0
+	for r in rows[:candidates]:
+		if shown >= LIST_CAP:
+			break
+		head.append(r)
+		shown += bool(lines[r.name])
+	taken = {r.name for r in head}
+	return head + sorted((r for r in rows if r.name in more and r.name not in taken),
+	                     key=lambda r: (str(r.check_in_date or ""), r.name))
+
+
+def _lines_of(rows, money: dict, today: date) -> dict:
+	"""{booking: [(it, state, amount, folio)]}: what the list shows of each of `rows` out of its `money`
+	(_with_held); [] for a settled one. A booking may have money over on two folios."""
+	of: dict = {}
 	for r in rows:
+		lines = of.setdefault(r.name, [])
 		mine = money.get(r.name) or {}
 		if mine.get("unknown") and not mine.get("over"):
 			lines.append((r, "unknown", None, None))  # no figure rather than one that is not
@@ -2008,6 +2050,14 @@ def _to_collect_rows(rows, money: dict, folios: dict, kinds: dict, today: date) 
 		if not got:
 			continue
 		lines += [(r, "refund", x, folio) for folio, x in mine["over"]] if mine.get("over") else [(r, *got, None)]
+	return of
+
+
+def _to_collect_rows(rows, money: dict, folios: dict, kinds: dict, of: dict, today: date) -> dict:
+	"""to_collect's list of these bookings (_shown), in their order, out of their `money` (_with_held), their
+	newest guest folio (`folios`), the type of each bill money is over on (`kinds`) and their lines (`of`)."""
+	out, owed, refunds = [], [0, 0.0], [0, 0.0]
+	lines = [x for r in rows for x in of[r.name]]
 	for r, state, amount, folio in lines:
 		collector = r.ota_collect or HOTEL
 		if collector == VIRTUAL_CARD and state not in ("refund", "unknown", "ask"):

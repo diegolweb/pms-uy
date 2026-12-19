@@ -58,11 +58,9 @@ YES, NO = rules.RESIDENT
 # «No» sin el país del documento todavía: solo para la vista previa (determineIva decide la residencia por
 # `document.country`, y cualquier país que no sea UY es no residente). `generate` pide el país antes (`needs`).
 UNKNOWN_FOREIGN = "ZZ"
-# El tope del e-Ticket sin identificar al receptor (Tabla E): 5.000 UI netas, con la UI al cierre del año anterior. Copia
-# de services/core/config/cfe.uy.yaml (`eticket_identification`) para que el modal pida el documento ANTES de emitir;
-# quien decide es core, y su 422 en /body/buyer/doc_number también vuelve como `needs`.
-ETICKET_ID_UI = Decimal("5000")
-UI_VALUE = Decimal("6.4234")
+# El tope del e-Ticket sin identificar al receptor (Tabla E), para que el modal pida el documento ANTES de emitir: lo da
+# core (connector.eticket_threshold, HR-545), de su services/core/config/cfe.uy.yaml, sin copia aquí. Quien decide es
+# core, y su 422 en /body/buyer/doc_number también vuelve como `needs`.
 # El comprobante de un huésped extranjero sin RUT (exportación de servicios): "e-factura-exportacion", que lleva su
 # domicilio entero, o "e-ticket", que no pide nada más. Copia de `export_consumer` de services/core/config/cfe.uy.yaml:
 # MISMO VALOR que allí, cambiados los dos en el mismo commit; quien decide es core. Espera la respuesta del contador.
@@ -457,16 +455,20 @@ def _is_iso(country: str | None) -> bool:
 	return bool(re.fullmatch(r"[A-Z]{2}", country or ""))
 
 
-def _over_threshold(lines: list[dict], currency: str, fx_rate: str | None) -> bool:
-	"""Si el neto en pesos pasa el tope del e-Ticket sin identificar (Tabla E). Sin cotización no se sabe: se identifica,
-	como hace core (compute.needsReceiverId)."""
+def _over_threshold(lines: list[dict], currency: str, fx_rate: str | None, property: str) -> bool:
+	"""Si el neto en pesos pasa el tope del e-Ticket sin identificar (Tabla E), el de core. Sin cotización o sin tope (core
+	no contesta) no se sabe: se identifica, como hace core (compute.needsReceiverId)."""
 	if currency != "UYU" and not fx_rate:
 		return True
+	threshold = connector.eticket_threshold(property)
+	if threshold is None:
+		return True
 	net = sum((model.dec(ln["unit_amount"]) * 100 / (100 + model.dec(ln["rate"])) for ln in lines), Decimal(0))
-	return net * model.dec(fx_rate or 1) > ETICKET_ID_UI * UI_VALUE
+	return net * model.dec(fx_rate or 1) > threshold
 
 
-def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: str | None, cfe_type: str) -> list[str]:
+def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: str | None, cfe_type: str,
+           property: str) -> list[str]:
 	"""D-SC-7: lo que la ley pide del comprador y falta. La e-Factura, el RUT con su dígito verificador, el nombre y el
 	domicilio fiscal (dirección y ciudad); la exportación (no residente) y el e-Ticket por encima del tope, nombre, tipo y
 	número de documento y país; y la e-Factura de Exportación, además, dónde vive (HR-495)."""
@@ -478,7 +480,7 @@ def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: st
 			needs.append("name")
 		return needs + [key for key in ("address", "city") if not b[key]]
 	given = any(b[k] for k in ("doc_type", "doc", "country"))
-	identify = resident == NO or given or _over_threshold(lines, currency, fx_rate)
+	identify = resident == NO or given or _over_threshold(lines, currency, fx_rate, property)
 	if not identify:
 		return needs
 	if not b["name"]:
@@ -681,7 +683,7 @@ def _plan(property: str, snap: dict, client=None, core_property: str | None = No
 		b = _merged({**b, **home}, given)
 		buyer_block = _model_buyer(b)
 		confirm_country = proposed and "address_country" not in given
-	needs = _needs(b, snap["resident"], lines, snap["currency"], fx_rate, cfe_type)
+	needs = _needs(b, snap["resident"], lines, snap["currency"], fx_rate, cfe_type, property)
 	if confirm_country and "address_country" not in needs:
 		needs.append("address_country")
 	return {"buyer": b, "buyer_block": buyer_block, "lines": lines, "rules_version": version, "fx": fx_rate,
@@ -1047,7 +1049,8 @@ def _missing_plan(doc, missing: list, given: dict) -> dict:
 		fx_rate = json.loads(missing[0].request_json).get("fx_rate")
 	resident = doc.invoice_resident or doc.resident
 	lines = [ln for r in missing for ln in _lines(r)]
-	needs = [key for r in missing for key in _needs(b, resident, _lines(r), r.currency, fx_rate, r.cfe_type)]
+	needs = [key for r in missing
+	         for key in _needs(b, resident, _lines(r), r.currency, fx_rate, r.cfe_type, doc.property)]
 	return {"buyer": b, "needs": list(dict.fromkeys(needs)), "lines": lines, "cfe_type": missing[0].cfe_type,
 	        "export": any(ln.get("tax_category") == model.EXPORT_CATEGORY for ln in lines),
 	        "documents": [{"cfe_type": r.cfe_type, "lines": _lines(r)} for r in missing]}

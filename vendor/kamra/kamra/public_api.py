@@ -636,10 +636,12 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	"""What the booking page needs to let a party of `guests` take one room or
 	several: per room type, the rooms `free` to sell for the stay, the guests a
 	room `sleeps` (without beds by arrangement) and its price for each party size
-	up to that, `by_guests` {"1": {amount, priced_guests}, ...}: the room only,
-	taxes in, WITHOUT the voucher, in the decimals a booking keeps (what
-	search_stay quotes for that party, as its first plan's list_amount). The page
-	adds the rooms up and book_rooms prices them all again.
+	up to that, `by_guests` {"1": {amount, priced_guests, advance_due}, ...}: the
+	room only, taxes in, WITHOUT the voucher, in the decimals a booking keeps (what
+	search_stay quotes for that party, as its first plan's list_amount), and what
+	the booking payment policy asks online now for that amount (advance_due, as
+	book_rooms asks it of each room). The page adds the rooms up and book_rooms
+	prices them all again.
 
 	`voucher`: a valid `voucher_code` as {code, kind: "percent" | "amount",
 	value}, or None: a percent one is taken off each room, an amount one once for
@@ -685,8 +687,13 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 			for party in range(1, min(row["sleeps"], guests) + 1):
 				q = quote(property, rt, check_in_date, check_out_date, party, 0, plan,
 				          smaller_room_exclude=mine)
-				row["by_guests"][str(party)] = {"amount": _money(property, q["amount_after_tax"]),
-				                                "priced_guests": q["priced_guests"]}
+				row["by_guests"][str(party)] = {
+					"amount": _money(property, q["amount_after_tax"]),
+					"priced_guests": q["priced_guests"],
+					# what book_rooms asks now for this room at this amount (_advance_terms)
+					"advance_due": _money(property, _advance_terms(
+						prop, q["amount_after_tax"], q.get("stay_rules"), nights)[0]),
+				}
 		except NightWithoutPrice:
 			frappe.clear_last_message()  # the desk's reason is not for the guest
 			row.update(by_guests={}, reason=frappe._("These dates are closed to new bookings."))

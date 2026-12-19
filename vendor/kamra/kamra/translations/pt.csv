@@ -854,6 +854,7 @@ Delivery,Entrega
 Room blocked,Quarto bloqueado
 "For another room of the same booking, use the reference {0}.","Para outro quarto da mesma reserva, use a referência {0}."
 "Its time to pay is over, but {0} is already paid on its bill, so it was not cancelled. Collect the rest or confirm it.","O prazo para pagar acabou, mas na conta já há {0}: não foi cancelada. Cobre o que falta ou confirme-a."
+"Its time to pay is over, but {0} is already recorded as paid outside the booking's bill, so it was not cancelled. Collect the rest or confirm it.","O prazo para pagar acabou, mas já há {0} registrado como pago fora da conta da reserva: não foi cancelada. Cobre o que falta ou confirme-a."
 "It is too early to close {0}: the guests still to arrive ({1}) would be marked as no-shows. The day closes on its own at {2}; before that, only the hotel's administration can close it, with a reason.","Ainda não se pode fechar o dia {0}: os hóspedes que faltam chegar ({1}) ficariam como não comparecidos. O dia fecha sozinho às {2}; antes disso, só a administração pode fechá-lo, com um motivo."
 Too early to close the day,Ainda não se pode fechar o dia
 No show - full stay fee,Não comparecido: cobra-se a estadia completa
@@ -1471,3 +1472,4 @@ This payment was already recorded on {0}.,Este pagamento já foi registrado em {
 "The company has already paid part of this bill (or money it paid ahead was applied), so the checkout can't be undone. Finance can correct it on the account.","A empresa já pagou parte desta conta (ou foi aplicado dinheiro que ela pagou adiantado), então o check-out não pode ser desfeito. Finanças pode corrigir na conta."
 {0}: {1} - {2} Credit control blocks this {3}. Finance or a Hotel Admin can override it with a reason.,{0}: {1} - {2} O controle de crédito bloqueia esta {3}. Finanças ou um administrador do hotel podem liberar com um motivo.
 "These dishes have no price: {0}. Set a price on the menu, or confirm they are free.",Estes pratos estão sem preço: {0}. Defina um preço no cardápio ou confirme que são gratuitos.
+Only {0} is due back to the guest: the rest pays for the rooms of the group that are still booked.,Só {0} é devido ao hóspede: o resto paga os quartos do grupo que continuam reservados.

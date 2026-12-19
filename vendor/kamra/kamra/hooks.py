@@ -550,6 +550,16 @@ override_whitelisted_methods = {
 # say; "in_credit", the part of "left" that the bills of rooms already gone still
 # show in the guest's favour: [(guest, amount)].
 # kamra_before_check_out = ["acme_kamra.cash.settle_at_check_out"]
+# An app that keeps its own record of money the desk took outside Kamra's bills
+# (kamra.reservation_state.paid_outside_bills): each is called with the
+# reservation's name and returns that money as a text for the desk ("US$300.00"),
+# or "" when there is none. A hold with it is not released when its time to pay
+# ends, and an arrival with it counts as guaranteed (kamra.no_show.is_guaranteed).
+# kamra_paid_outside_bills = ["acme_kamra.cash.paid_outside"]
+# An app that settles a No Show's fee its own way (kamra.folio.apply_no_show):
+# each is called with the reservation's name once the fee is posted; the status
+# is written directly, so the Reservation's doc events do not run.
+# kamra_after_no_show = ["acme_kamra.cash.settle_no_show"]
 # kamra_door_lock_adapters = {"acme": "acme_kamra.locks.AcmeAdapter"}
 kamra_door_lock_adapters = {"manual": "kamra.door_lock.ManualAdapter"}
 

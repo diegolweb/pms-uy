@@ -207,6 +207,31 @@ class TestVariasHabitaciones(CobrosCase):
 		self.assertEqual({frappe.db.get_value("Reservation", r.name, "status") for r in rooms}, {"Cancelled"})
 		self.assertEqual(self.used(v), 5)  # devuelve uno, no tres
 
+	# --- HR-549 (D-3): lo que se paga ahora, habitación por habitación ---
+
+	def test_lo_que_se_paga_ahora_de_cada_habitacion_es_el_de_search_rooms(self):
+		"""Con «Full online», el 100 % de cada una (lo de hoy); con una temporada que pide su 50 %, el 50 % de cada una:
+		lo que search_rooms dice de cada habitación es lo que book_rooms le pide, y la suma es lo que se cobra."""
+		rooms_wanted = [(self.apt, 2), (self.dbl, 2)]
+		for pct in (0, 50):
+			if pct:
+				frappe.get_doc({"doctype": "Season", "property": PROP, "season_name": "UT Seña " + frappe.generate_hash(length=6),
+				                "start_date": str(self.ci), "end_date": str(self.co), "adjustment_type": "Percent",
+				                "adjustment_value": 0, "minimum_nights": 0, "priority": 10,
+				                "advance_percent": pct}).insert(ignore_permissions=True)
+			types = {t["room_type"]: t for t in public_api.search_rooms(PROP, str(self.ci), str(self.co), 4)["types"]}
+			shown = {rt: types[rt]["by_guests"][str(g)] for rt, g in rooms_wanted}
+			out = self.book_rooms(rooms_wanted, resident="0")  # extranjero: sin IVA, lo de search_rooms tal cual
+			saved = {r.room_type: float(r.advance_due) for r in self.rooms_of(out)}
+			self.assertEqual({rt: x["advance_due"] for rt, x in shown.items()}, saved, pct)
+			self.assertEqual(out["advance_due"], round(sum(saved.values()), 2))
+			total = round(sum(x["amount"] for x in shown.values()), 2)
+			if pct:
+				self.assertAlmostEqual(out["advance_due"], total / 2, delta=0.011)
+			else:
+				self.assertEqual(out["advance_due"], total)
+			self.expire([r.name for r in self.rooms_of(out)])
+
 	# --- con UNA habitación, lo de hoy ---
 
 	def test_con_una_habitacion_el_iva_el_cupon_y_el_correo_son_los_de_hoy(self):

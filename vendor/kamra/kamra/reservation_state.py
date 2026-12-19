@@ -185,8 +185,8 @@ PAID_HOLD_HOURS = 24
 def expire_holds() -> dict:
 	"""Release Held / Pending Payment reservations past hold_expires_on.
 
-	One with money on its bill, or on its group's, is never released: the desk is
-	told (_keep_paid_hold). A group whose bill covers its rooms is confirmed first.
+	One with money on its bill, or on its group's, or taken outside its bills
+	(paid_outside_bills), is never released: the desk is told (_keep_paid_hold). A group whose bill covers its rooms is confirmed first.
 	The gateway is asked first (kamra.payments.unsettled_payment): a booking
 	the guest already paid waits for its money and one whose gateway does not
 	answer waits for the next run (SILENT_GATEWAY_MINUTES at most). A payment in
@@ -280,16 +280,17 @@ def _release(doc, now):
 
 def may_replace_hold(res) -> bool:
 	"""Whether the guest's unpaid hold can give way to the booking they are
-	making instead. Not with money on its bills, nor while the gateway has, is
-	reviewing or cannot tell about a payment. Its open links are annulled first, so no payment can land
+	making instead. Not with money on its bills or taken outside them
+	(paid_outside_bills), nor while the gateway has, is reviewing or cannot
+	tell about a payment. Its open links are annulled first, so no payment can land
 	on a booking about to be released; if the new one then fails, the hold
 	stays and its page asks for a new link. The gateway cannot be rolled back:
 	the caller commits."""
 	from frappe.utils import now_datetime
 
 	from kamra.payments import unsettled_payment
-	return (_paid_on_bills(res.name) <= 0 and _paid_by_group(res.name) <= 0 and unsettled_payment(res.name)["state"] == "none"
-	        and _annul_links_of_lapsed(res, now_datetime()))
+	return (_paid_on_bills(res.name) <= 0 and _paid_by_group(res.name) <= 0 and not paid_outside_bills(res.name)
+	        and unsettled_payment(res.name)["state"] == "none" and _annul_links_of_lapsed(res, now_datetime()))
 
 
 def replace_hold(name: str) -> None:
@@ -429,14 +430,28 @@ def _paid_by_group(reservation: str) -> float:
 	return money_on_bill(frappe.db.get_value("Reservation", reservation, "group_booking"))
 
 
+def paid_outside_bills(reservation: str) -> str:
+	"""Money the desk took for this booking outside Kamra's bills, as an app
+	records it (hook kamra_paid_outside_bills): its text ("US$300.00"), or ""."""
+	import frappe
+
+	for method in frappe.get_hooks("kamra_paid_outside_bills") or []:
+		text = frappe.get_attr(method)(reservation)
+		if text:
+			return text
+	return ""
+
+
 def _keep_paid_hold(row, now) -> bool:
-	"""A hold with money on its bills or its group's waits for the desk, which gets a bell:
-	collect the rest, confirm it, or cancel it and refund."""
+	"""A hold with money on its bills or its group's, or taken outside its bills
+	(paid_outside_bills), waits for the desk, which gets a bell: collect the rest,
+	confirm it, or cancel it and refund."""
 	import frappe
 	from frappe.utils import add_to_date, get_datetime
 
 	paid, by_group = _paid_on_bills(row.name), _paid_by_group(row.name)
-	if paid <= 0 and by_group <= 0:
+	outside = "" if paid > 0 or by_group > 0 else paid_outside_bills(row.name)
+	if paid <= 0 and by_group <= 0 and not outside:
 		return False
 	frappe.db.set_value("Reservation", row.name, "hold_expires_on", add_to_date(
 		max(now, get_datetime(row.hold_expires_on)), hours=PAID_HOLD_HOURS), update_modified=False)
@@ -445,9 +460,12 @@ def _keep_paid_hold(row, now) -> bool:
 	if paid > 0:
 		text = frappe._("Its time to pay is over, but {0} is already paid on its bill, so it was not cancelled. "
 		                "Collect the rest or confirm it.").format(money_text(row.property, paid))
-	else:
+	elif by_group > 0:
 		text = frappe._("Its time to pay is over, but {0} is already paid on the group's bill, so it was not "
 		                "cancelled. Collect the rest or confirm it.").format(money_text(row.property, by_group))
+	else:
+		text = frappe._("Its time to pay is over, but {0} is already recorded as paid outside the booking's bill, so "
+		                "it was not cancelled. Collect the rest or confirm it.").format(outside)
 	record(row.property, "front-desk", f"{row.name}: {text}", doctype="Reservation", name=row.name,
 	       route=f"/reservations?open={row.name}")
 	return True

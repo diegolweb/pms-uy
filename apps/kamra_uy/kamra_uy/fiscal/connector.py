@@ -259,6 +259,28 @@ def fx_quote(property: str, currency: str) -> tuple[str, str | None]:
 	return fx.quote(property, currency)
 
 
+ETICKET_THRESHOLD_PATH = "/v1/fiscal/cfe/eticket-threshold"
+ETICKET_THRESHOLD_TTL = 3600
+
+
+def eticket_threshold(property: str) -> Decimal | None:
+	"""HR-545: el tope neto sin IVA, en pesos, del e-Ticket sin identificar al receptor (Tabla E), el MISMO con que decide
+	core: lo lee de él (`getEticketThreshold`, de services/core/config/cfe.uy.yaml), y la UI se pone al día allí y solo
+	allí. Una hora en caché. None si core no contesta: entonces se identifica, como sin cotización."""
+	key = f"kamra_uy:eticket_threshold:{property}"
+	hit = frappe.cache.get_value(key, expires=True, use_local_cache=False)
+	if hit:
+		return Decimal(hit)
+	try:
+		_, client = client_for(property, timeout=INLINE_TIMEOUT, only_asks=True)
+		value = Decimal(str(client.get(ETICKET_THRESHOLD_PATH)["threshold_uyu"]))
+	except (CoreError, KeyError, TypeError, ArithmeticError) as e:
+		frappe.logger("kamra_uy").warning(f"tope del e-Ticket: core no lo dio ({e}); se identifica al receptor")
+		return None
+	frappe.cache.set_value(key, str(value), expires_in_sec=ETICKET_THRESHOLD_TTL)
+	return value
+
+
 def fx_rate(property: str, currency: str) -> str:
 	"""Pesos uruguayos por unidad de `currency` (el tipo de cambio que lleva el CFE)."""
 	return fx_quote(property, currency)[0]
