@@ -9,6 +9,7 @@ import { cn } from "../lib/utils"
 import { isCard } from "../lib/cardNetwork"
 import { useEscapeLayer } from "../lib/escapeLayer"
 import { answerCardPayment, serverError, type CardAsk } from "../lib/api"
+import { answerMovementCard } from "../lib/caja"
 import { Button } from "./ui/button"
 
 export const VIRTUAL_CARD_KEY = "virtual-card:"
@@ -108,7 +109,7 @@ export function CardAsks({ asks, channel, money, day, onAnswered }: {
     setBusy(a.payment)
     setError(null)
     try {
-      await answerCardPayment(a.payment, card)
+      await (a.movement ? answerMovementCard(a.movement, card) : answerCardPayment(a.payment, card))
       onAnswered()
     } catch (e) {
       setError(serverError(e))
@@ -123,7 +124,7 @@ export function CardAsks({ asks, channel, money, day, onAnswered }: {
           <CreditCard className="mt-0.5 size-4 shrink-0" aria-hidden />
           <div className="min-w-0">
             <p className="text-sm font-semibold">
-              {t("Was the {amount} payment of {date} {channel}'s virtual card?", { amount: money(a.amount), date: day(a.date), channel })}
+              {t("Was the {amount} payment of {date} {channel}'s virtual card?", { amount: a.text ?? money(a.amount ?? 0), date: day(a.date), channel })}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <Button className="min-h-11" disabled={!!busy} onClick={() => void answer(a, true)}>{t("Yes")}</Button>

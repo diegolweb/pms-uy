@@ -9,6 +9,7 @@ import LinkedRecords from "../components/LinkedRecords"
 import AllowanceRequests from "../components/AllowanceRequests"
 import FolioDiscount from "../components/FolioDiscount"
 import { pickedRate } from "../lib/pickedRate"
+import { rateText } from "../lib/secondCurrency"
 import ChangeCompany from "../components/ChangeCompany"
 import FiscalDocuments, { type FiscalDocumentsData } from "../components/FiscalDocuments"
 import { EmailPaymentLink } from "../components/DepositPanel"
@@ -371,6 +372,7 @@ export default function FolioView() {
   const [showIn, setShowIn] = useState("")
   const [shown, setShown] = useState<{
     currency: string; rate: number; rate_date: string; home_currency: string
+    rate_source: string | null; source_date: string | null; symbol: string
     grand_total: number; balance: number
   } | null>(null)
   useEffect(() => {
@@ -1699,10 +1701,15 @@ export default function FolioView() {
               )}
               {shown && (
                 <p className="text-xs text-zinc-600">
-                  {g("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.", {
-                    cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
-                    rate: shown.rate, date: listDate(shown.rate_date, lang), home: shown.home_currency,
-                  })}
+                  {shown.rate_source && shown.source_date
+                    ? g("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.", {
+                      cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
+                      rate: rateText(shown), source: shown.rate_source, date: listDate(shown.source_date, lang), home: shown.home_currency,
+                    })
+                    : g("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.", {
+                      cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
+                      rate: rateText(shown), date: listDate(shown.rate_date, lang), home: shown.home_currency,
+                    })}
                 </p>
               )}
               {data.statutory && (

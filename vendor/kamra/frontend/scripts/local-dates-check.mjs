@@ -69,13 +69,43 @@ assert.deepEqual(dates.momentParts(lastYear, language, { locale: "en-GB", now })
 assert.equal(dates.listDate("2026-12-26", language, "en-GB"), "26 Dec 2026")
 assert.equal(dates.listDate("2027-01-04", language, "en-GB"), "4 Jan 2027")
 const kamra = new Date(2026, 10, 17, 9, 15)
+// the browser's locale when it is English, else en-GB (HR-562)
+const english = Intl.DateTimeFormat().resolvedOptions().locale.startsWith("en") ? undefined : "en-GB"
 assert.deepEqual(dates.momentParts(synced, language, { now }), {
-  date: kamra.toLocaleDateString(undefined, { day: "numeric", month: "short" }),
-  time: kamra.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }),
+  date: kamra.toLocaleDateString(english, { day: "numeric", month: "short" }),
+  time: kamra.toLocaleTimeString(english, { hour: "2-digit", minute: "2-digit" }),
 })
 assert.equal(dates.listDate("2026-12-26", language),
-  new Date(2026, 11, 26).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))
+  new Date(2026, 11, 26).toLocaleDateString(english, { day: "numeric", month: "short", year: "numeric" }))
 assert.equal(dates.listDate("", language), "")
+
+// HR-562: on a browser in Spanish (es-UY), the English panel still writes its months in English, day first: the panel's
+// language decides, not the browser's ("BCU rate of 18 dic. 2026", "PAYMENTS 19 dic. 2026").
+{
+  const realDate = Date.prototype.toLocaleDateString
+  const realTime = Date.prototype.toLocaleTimeString
+  const realOptions = Intl.DateTimeFormat.prototype.resolvedOptions
+  Date.prototype.toLocaleDateString = function (locale, options) { return realDate.call(this, locale ?? "es-UY", options) }
+  Date.prototype.toLocaleTimeString = function (locale, options) { return realTime.call(this, locale ?? "es-UY", options) }
+  Intl.DateTimeFormat.prototype.resolvedOptions = function () { return { ...realOptions.call(this), locale: "es-UY" } }
+  try {
+    assert.equal(dates.listDate("2026-12-18", "en"), "18 Dec 2026")
+    assert.equal(dates.listDay("2026-12-18", "en"), "18 Dec")
+    assert.equal(dates.listStamp("2026-12-19 10:22", "en"), "19 Dec 2026 10:22")
+    assert.deepEqual(dates.momentParts("2026-12-18 09:15", "en", { now: new Date(2026, 11, 20) }), { date: "18 Dec", time: "09:15" })
+    language = "en"
+    assert.equal(i18n.uiDateLocale(), "en-GB")
+    assert.equal(new Date(2026, 11, 18).toLocaleDateString(i18n.uiDateLocale(), { day: "numeric", month: "short" }), "18 Dec")
+    // Spanish and Portuguese, as before; a locale given of the panel's language is kept
+    assert.equal(dates.listDate("2026-12-18", "es"), "18/12/2026")
+    assert.equal(dates.listDate("2026-12-18", "pt"), "18/12/2026")
+    assert.equal(dates.listDate("2026-12-18", "en", "en-US"), "Dec 18, 2026")
+  } finally {
+    Date.prototype.toLocaleDateString = realDate
+    Date.prototype.toLocaleTimeString = realTime
+    Intl.DateTimeFormat.prototype.resolvedOptions = realOptions
+  }
+}
 
 // The screens show these formats, not the raw server value.
 const source = (file) => fs.readFileSync(path.join(root, file), "utf8")

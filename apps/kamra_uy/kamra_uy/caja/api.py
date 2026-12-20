@@ -55,7 +55,7 @@ MAX_PAGE = 500
 NO_DELETE_FISCAL = "Un movimiento con un intento de factura no se borra: se guarda su rastro fiscal."
 # lo que una persona escribe en el formulario; lo demás (factura, banderas, autor) lo pone el sistema
 EDITABLE = ("movement_date", "amount", "currency", "description", "payment_method", "reference", "collection_date",
-            "resident", "includes_paid", "paid_before")
+            "resident", "includes_paid", "paid_before", "virtual_card")
 FISCAL = ("amount", "currency", "resident")  # D-SC-8: lo que la factura emitida fija
 MONEY_FIELDS = ("amount", "paid_before", "invoice_amount", "invoice_credited")
 LIKE_FIELDS = ("m.name", "m.reservation", "m.guest_name", "m.description", "m.reference", "m.payment_method")
@@ -213,6 +213,7 @@ def _movement(doc, *, heavy: bool = True) -> dict:
 		"resident": doc.resident or None,
 		"includes_paid": doc.includes_paid or None,
 		"paid_before": _money(doc.paid_before) if flt(doc.paid_before) else None,
+		"virtual_card": doc.virtual_card or None,  # HR-559: si «Tarjeta» u «Otro» fue la tarjeta virtual
 		"resident_charged": _resident_charged_of(doc) if heavy else None,
 		"invoice": invoice,
 		"invoice_mismatch": bool(cint(doc.invoice_mismatch)),
@@ -283,7 +284,19 @@ def _defaults(res) -> dict:
 	return {"property": res.property, "reservation": res.name, "guest_name": rules.guest_name(res) or None,
 	        "movement_date": hotel_today(res.property), "description": rules.default_description(res.name),
 	        "resident": _resident(res), "resident_charged": _resident_charged(res),
-	        "reference_amounts": _reference_amounts(res.name, res.property)}
+	        "reference_amounts": _reference_amounts(res.name, res.property),
+	        "virtual_card_channel": _card_channel(res.name)}
+
+
+def _card_channel(reservation: str) -> str | None:
+	"""HR-559 (D-HR-169): el canal de una reserva cuya tarjeta virtual está por cobrar, si la hay: con «Tarjeta» u «Otro»,
+	el formulario pregunta si fue esa tarjeta antes de guardar (`virtual_card`)."""
+	from kamra.channel_payments import VIRTUAL_CARD, card_due
+
+	res = frappe.db.get_value("Reservation", reservation, ["ota_collect", "channel"], as_dict=True)
+	if not res or res.ota_collect != VIRTUAL_CARD or card_due(reservation) <= 0.01:
+		return None
+	return res.channel or "OTA"
 
 
 # --- la ficha de la reserva ---------------------------------------------------------------------------------------
@@ -364,7 +377,8 @@ def _clean(values: dict) -> dict:
 			if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
 				frappe.throw(rules.BAD_DATE.format(value=value))
 		choices = {"currency": rules.CURRENCIES, "payment_method": rules.PAYMENT_METHODS,
-		           "resident": rules.RESIDENT, "includes_paid": rules.INCLUDES_PAID}.get(field)
+		           "resident": rules.RESIDENT, "includes_paid": rules.INCLUDES_PAID,
+		           "virtual_card": rules.VIRTUAL_CARD_ANSWERS}.get(field)
 		if choices and value and value not in choices:
 			frappe.throw(rules.BAD_FIELD.format(field=field, value=value))
 		out[field] = value or None
@@ -508,6 +522,7 @@ def save_movement(data, confirm_mismatch=False):
 		clean["property"] = wanted
 
 	before = {f: doc.get(f) for f in FISCAL}
+	method = doc.payment_method
 	if "includes_paid" in clean:
 		clean.setdefault("paid_before", 0)  # otra respuesta: la cifra de la anterior ya no vale
 	doc.update(clean)
@@ -518,6 +533,12 @@ def save_movement(data, confirm_mismatch=False):
 		from kamra_uy.caja import saldo
 
 		saldo.platform_came_meanwhile(doc)
+	# HR-559 (D-HR-169): «Tarjeta» u «Otro» con la tarjeta virtual por cobrar no se guarda sin decir si fue ella
+	if reservation and doc.payment_method not in rules.GUESTS_OWN and not doc.virtual_card and (
+			doc.is_new() or method != doc.payment_method or "virtual_card" in clean) and (
+			channel := _card_channel(reservation)):
+		frappe.local.response["code"] = "virtual_card_ask"
+		frappe.throw(rules.ASK_VIRTUAL_CARD.format(channel=channel))
 	if not doc.is_new() and rules.live_invoice(doc) and not confirm:
 		changed = any(cstr(before[f]) != cstr(doc.get(f)) if f != "amount" else
 		              flt(before[f], 2) != flt(doc.get(f), 2) for f in FISCAL)
@@ -571,6 +592,7 @@ def _settle_saved(movement) -> None:
 	"""Lo que salda un movimiento recién guardado cuya reserva ya no pasa por el check-out."""
 	from kamra_uy.caja import saldo
 
+	saldo.keep_rate(movement)  # su cotización, guardada ya: si no, las pantallas y la salida daban otra cifra (HR-553m)
 	res = frappe.db.get_value("Reservation", movement.reservation, ["name", "status", "group_booking"], as_dict=True)
 	if movement.recheck_group and res.group_booking:
 		saldo.give_back(res)
@@ -578,6 +600,60 @@ def _settle_saved(movement) -> None:
 		saldo.settle(res.name)
 	if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):
 		saldo.pay_late(res)  # HR-508: su salida ya pasó; lo que pagó por el grupo se apunta aquí
+
+
+@frappe.whitelist(methods=["POST"])
+@caja_roles(*RES, scope={"movement": DOCTYPE})
+def answer_virtual_card(movement: str, card):
+	"""HR-559 (D-HR-169): lo que contesta recepción en la ficha sobre un movimiento con «Tarjeta» u «Otro» guardado sin
+	decir si fue la tarjeta virtual de la plataforma: «Sí» (`card` 1), esa tarjeta, cobrada en el POS (HR-507b); «No», la
+	tarjeta del huésped, dinero suyo (D-HR-170). No es un dato fiscal: se contesta también con factura. Lo que el movimiento
+	salda con eso, como al guardarlo."""
+	doc = frappe.get_doc(DOCTYPE, movement, for_update=True)
+	assert_property_access(doc.property)
+	if not doc.reservation or doc.payment_method in rules.GUESTS_OWN:
+		frappe.throw(rules.NO_ASK_VIRTUAL_CARD)
+	doc.virtual_card = rules.YES if cint(card) else rules.NO
+	doc.save(ignore_permissions=True)
+	_settle_saved(doc)
+	frappe.db.commit()
+	return _read_saved(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+@caja_roles(*RES, scope={"movement": DOCTYPE})
+def given_back(movement: str, undo=0):
+	"""HR-553b (D-HR-170): recepción apunta en la ficha que ya le devolvió al huésped su dinero de Caja Mayor que la reserva
+	decía «se le devuelven», con la tarjeta virtual ya cobrada: guarda cuánto (en la moneda del movimiento), quién y cuándo,
+	y desde entonces ni la ficha, ni «Hoy», ni la salida lo piden. `undo` lo deshace. Nada se devuelve solo: esto solo
+	apunta lo que hizo recepción. No es un dato fiscal (la nota de crédito, si hay factura, la hace el administrador)."""
+	from frappe.utils import now_datetime
+	from kamra.api import _stay_balance
+	from kamra.channel_payments import collection
+	from kamra.reservation_state import paid_outside_bills_of
+
+	from kamra_uy.caja import saldo
+
+	doc = frappe.get_doc(DOCTYPE, movement, for_update=True)
+	assert_property_access(doc.property)
+	if cint(undo):
+		doc.given_back, doc.given_back_by, doc.given_back_on = 0, None, None
+	else:
+		res = frappe.get_doc("Reservation", doc.reservation) if doc.reservation else None
+		told = (collection(res, _stay_balance(res.name)) or {}).get("outside_back") if res else None
+		got = paid_outside_bills_of([res.name]).get(res.name) or {} if res else {}
+		if not told or told.get("movement") != doc.name:
+			frappe.throw(rules.NOTHING_TO_GIVE_BACK, rules.CajaConflict)
+		# lo devuelto tras esto, con lo que leyó la ficha (`given`, lo de antes que ella vio), nunca sobre lo que otra
+		# pulsación apuntó entre medias: dos a la vez, lo apunta una (`doc`, leído con el cerrojo); nunca más que el monto
+		given = min(flt(doc.amount), round(flt(got.get("given")) + flt(told["amount"]) * (flt(got.get("per")) or 1.0), 2))
+		if given <= flt(doc.given_back) + saldo.CENT:
+			frappe.throw(rules.NOTHING_TO_GIVE_BACK, rules.CajaConflict)
+		doc.given_back = given
+		doc.given_back_by, doc.given_back_on = frappe.session.user, now_datetime()
+	doc.save(ignore_permissions=True)
+	frappe.db.commit()
+	return _read_saved(doc)
 
 
 @frappe.whitelist(methods=["POST"])

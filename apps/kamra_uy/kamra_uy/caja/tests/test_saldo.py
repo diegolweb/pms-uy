@@ -77,8 +77,9 @@ class TestSaldo(AuditTestCase):
 		return doc.insert(ignore_permissions=True).name
 
 	def movement(self, res, amount=200) -> dict:
+		# la tarjeta cobrada en el POS: con la tarjeta virtual por cobrar, recepción dice que fue ella (HR-559)
 		body = {"reservation": res.name, "amount": f"{amount:.2f}", "currency": "USD", "payment_method": "Tarjeta",
-		        "resident": "No"}
+		        "resident": "No", "virtual_card": "Sí"}
 		frappe.set_user(DESK_USER)
 		try:
 			return api.save_movement(json.dumps(body))
@@ -576,12 +577,15 @@ class TestSaldoGroup(AuditTestCase):
 		self.at(d(day), *self.CLOCK)
 		return tuple(stays)
 
-	def pays(self, stay: str, amount: float, method: str = "Tarjeta", currency: str = "USD", says: str | None = None) -> dict:
-		"""`says`, si el monto incluye lo que ya se había cobrado en Kamra; sin decirlo, se deduce."""
+	def pays(self, stay: str, amount: float, method: str = "Tarjeta", currency: str = "USD", says: str | None = None,
+	         card: str | None = None) -> dict:
+		"""`says`, si el monto incluye lo que ya se había cobrado en Kamra; sin decirlo, se deduce. `card`, si fue la tarjeta
+		virtual de la plataforma (HR-559)."""
 		frappe.set_user(DESK_USER)
 		try:
 			return api.save_movement(json.dumps({"reservation": stay, "amount": f"{amount:.2f}", "currency": currency,
-			                                     "payment_method": method, "resident": "Sí", "includes_paid": says}))
+			                                     "payment_method": method, "resident": "Sí", "includes_paid": says,
+			                                     **({"virtual_card": card} if card else {})}))
 		finally:
 			frappe.set_user("Administrator")
 
@@ -814,7 +818,7 @@ class TestSaldoGroup(AuditTestCase):
 		res, _folio = TestSaldo.sold_by(self, "Despegar", "1", "D")  # 275 con IVA; al hotel entran 225
 		frappe.db.set_value("Reservation", res.name, "group_booking", self.group)
 		frappe.local.document_cache = {}
-		self.pays(res.name, 275)
+		self.pays(res.name, 275, card="Sí")  # la tarjeta cobrada en el POS
 		self.leaves(res.name)
 		self.leaves(a)
 		self.assertEqual(self.asked(b), 440)
@@ -851,7 +855,7 @@ class TestSaldoGroup(AuditTestCase):
 		frappe.local.document_cache = {}
 		hotel.add_folio_payment(folio, "Card", 250, idempotency_key="virtual-card:ut508")
 		hotel.add_folio_payment(folio, "Cash", 25)
-		self.pays(res.name, 275)  # solo para facturar
+		self.pays(res.name, 275, card="No")  # solo para facturar; contestado: sin respuesta, la salida espera (HR-559b)
 		self.leaves(res.name)
 		self.leaves(a)
 		self.assertEqual(self.asked(b), 440)

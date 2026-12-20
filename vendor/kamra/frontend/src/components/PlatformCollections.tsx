@@ -4,6 +4,8 @@ import { Wallet } from "lucide-react"
 import {
   call,
   getCurrentProperty,
+  markCardDeclined,
+  serverError,
   type PlatformCollectionRow,
   type PlatformCollections as Data,
   type PlatformCollectionState,
@@ -46,6 +48,10 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
   const canSee = allowed("Reservation", "handle_stays", LIST_ROLES)
   const [data, setData] = useState<Data | null>(null)
   const [all, setAll] = useState(false)
+  // «The card did not go through» (HR-557): whoever may charge the virtual card (Folio bill), as on the page
+  const canBill = allowed("Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"])
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<{ name: string; text: string } | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -61,6 +67,25 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
     const id = setInterval(load, 60_000)
     return () => clearInterval(id)
   }, [load, refreshKey, canSee])
+
+  // a no-show or a late cancel whose virtual card did not go through: it leaves the list, to be claimed from the
+  // platform on its page; nothing is charged to the guest (D-HR-171)
+  const declined = async (r: PlatformCollectionRow) => {
+    const channel = r.channel || t("The OTA")
+    if (!window.confirm(t(
+      "Mark that {channel}'s virtual card did not go through? The booking leaves Today, to be claimed from {channel}.", { channel })))
+      return
+    setBusy(r.name)
+    setError(null)
+    try {
+      await markCardDeclined(r.name, true)
+      await load()
+    } catch (e) {
+      setError({ name: r.name, text: serverError(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
 
   if (!data || data.rows.length === 0) return null
 
@@ -81,6 +106,8 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       ? t("Its bill could not be read. Reload the page.")
       : r.state === "ask"
       ? t("card payment: was it the virtual card?")
+      : r.state === "refund" && r.outside
+      ? t("paid in {by}: the virtual card is charged already", { by: r.outside.by ?? "" })
       : r.state === "refund"
       ? r.status === "Cancelled" ? t("cancelled with credit") : t("costs less than was charged")
       : r.state === "no_show" || r.state === "cancelled"
@@ -114,7 +141,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
           {rows.map((r) => {
             const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house") && r.folio
             return (
-              <li key={`${r.name} ${r.folio} ${r.state}`} className="py-2.5">
+              <li key={`${r.name} ${r.folio} ${r.state}${r.outside ? " outside" : ""}`} className="py-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-sm font-medium text-zinc-900">{r.guest_name}</span>
@@ -130,7 +157,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                     )}
                   </div>
                   {r.amount != null && (
-                    <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-900">{money(r.amount)}</span>
+                    <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-900">{r.outside ? r.outside.text : money(r.amount)}</span>
                   )}
                 </div>
                 <div className="mt-0.5 flex items-center justify-between gap-3">
@@ -143,9 +170,18 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                       : reservationPath(r.name)}
                     className="shrink-0 text-xs font-medium text-brand-700 hover:underline"
                   >
-                    {r.state === "unknown" || r.state === "ask" ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
+                    {r.state === "unknown" || r.state === "ask" || r.outside ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
                   </Link>
                 </div>
+                {canBill && r.collector === "Virtual card" && (r.state === "no_show" || r.state === "cancelled" || r.state === "in_house") && (
+                  <div className="mt-0.5 flex justify-end">
+                    <button type="button" className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50"
+                      disabled={busy === r.name} onClick={() => void declined(r)} data-testid="card-declined">
+                      {t("The card did not go through")}
+                    </button>
+                  </div>
+                )}
+                {error?.name === r.name && <p role="alert" className="mt-0.5 text-xs text-rose-700">{error.text}</p>}
                 {r.parts && (
                   <p className="mt-0.5 flex flex-wrap gap-x-1 text-xs tabular-nums text-zinc-700" data-testid="refund-parts">
                     {r.parts.card > 0 && (

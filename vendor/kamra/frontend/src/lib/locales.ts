@@ -6,7 +6,16 @@
 
 type Dict = Record<string, string>
 
-const cache: Record<string, Dict> = { en: {} }
+/** English is the panel's source language, so its labels need no dictionary; but a
+ *  few names come from the hotel's data in Spanish (the Uruguay pack's payment modes,
+ *  `kamra_uy/localization/uruguay.py`). English translates those as pt.json does, so an
+ *  English panel never shows «Tarjeta extranjera» (HR-564). */
+const englishDataNames: Dict = {
+	"Tarjeta local": "Local card",
+	"Tarjeta extranjera": "Foreign card",
+}
+
+const cache: Record<string, Dict> = { en: englishDataNames }
 
 const loaders = import.meta.glob<{ default: Dict }>("../i18n/locales/*.json")
 

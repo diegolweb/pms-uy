@@ -171,10 +171,12 @@ def _linea(r, idioma: str) -> str:
 
 
 def _pendiente(live: list) -> float:
-	"""Lo que falta pagar de lo que queda (kamra.api._stay_balances, la regla de la ficha y de «Hoy»)."""
+	"""Lo que falta pagar de lo que queda (kamra.api._stay_balances, la regla de la ficha y de «Hoy», con lo pagado en
+	Caja Mayor: D-HR-172)."""
 	from kamra.api import _stay_balances
+	from kamra.channel_payments import paid_outside_shown
 
-	money = _stay_balances([r.name for r in live])
+	money = paid_outside_shown(_stay_balances([r.name for r in live]))
 	return round(sum(max(0.0, flt(m.get("due"))) for m in money.values()), 2)
 
 

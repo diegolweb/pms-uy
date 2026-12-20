@@ -83,7 +83,9 @@ def settle_elsewhere(reservation: str) -> list[dict]:
 	kamra_before_check_out). check_out calls it for real; checkout_context, in its
 	rolled-back savepoint, so the sheet shows the bill as check-out will find it.
 	Each row: `by`, who was paid; `paid`, what it settles of the bill now; `left`,
-	what was paid there over what the stay costs, as text in its own currency."""
+	what was paid there over what the stay costs, as text in its own currency;
+	`after_card`, of a stay its platform's virtual card pays, what of the guest's own
+	money there goes back to them once the card is charged (collection's guest_refund)."""
 	return [row for method in frappe.get_hooks("kamra_before_check_out") or []
 	        for row in frappe.get_attr(method)(reservation) or []]
 
@@ -438,7 +440,7 @@ def _checkout_context(reservation: str) -> dict:
 	their credit check, and every refusal check-out would give (`blockers`,
 	each tied to the step it belongs to)."""
 	from kamra.authz import assert_property_access
-	from kamra.channel_payments import card_asks, card_due, card_paid_over, paid_by_the_guest
+	from kamra.channel_payments import card_asks, card_declined, card_due, card_paid_over, outside_asks, paid_by_the_guest
 	from kamra.localization import Amount, money_locale, pack_for
 	from kamra.sop import group_for_charge
 
@@ -608,17 +610,22 @@ def _checkout_context(reservation: str) -> dict:
 	# the platform's virtual card is charged its whole part first, on the guest's open bill, whatever
 	# the guest paid there: what they paid over their own part goes back to them after, against their
 	# payment (a guest who paid a night the hotel added and left without using it, HR-461g)
-	card, card_folio, netted = 0.0, None, 0.0
+	card, card_folio, netted, declined = 0.0, None, 0.0, 0.0
 	# a card payment taken without the virtual card's mark is asked whose it was (card_asks): till it is
 	# answered, on the booking, nothing is charged to the card nor given back, and the stay does not check out
-	asks = card_asks(res) if res.get("ota_collect") == "Virtual card" and in_house else []
+	asks = card_asks(res) + outside_asks(res) if res.get("ota_collect") == "Virtual card" and in_house else []
 	if asks:
 		blockers.append({"code": "virtual_card_ask", "step": "review",
 		                 "message": _("Answer first, on the booking, whose card the payment was.")})
 	elif res.get("ota_collect") == "Virtual card" and in_house:
 		card = card_due(res.name) if card_left is None else card_left
-		if card > EPS:
+		if card > EPS and card_declined(res):
+			# the desk said the card did not go through (HR-557b, D-HR-171): it is not charged here, its part stays on
+			# the bill to be claimed from the platform, and the guest pays only their own
+			declined, card = card, 0.0
+		elif card > EPS:
 			card_folio = next((f["folio"] for f in own if f["side"] == "guest" and f["status"] != "Closed"), None)
+	uncut = declined  # what of the guest's bill is the card's that did not go through: not to collect here
 	for f in own:
 		if f["side"] != "guest":
 			continue
@@ -637,9 +644,12 @@ def _checkout_context(reservation: str) -> dict:
 				"folio_type": f["folio_type"], "source": "virtual_card",
 				"mode": f["card_mode"] or f["main_mode"] or _fallback_mode(modes)})
 		elif f["balance"] > EPS:
-			collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
-			                "amount": round(f["balance"] - f["company_part"], 2),
-			                "invoiced": f["status"] == "Closed"})
+			amount = round(f["balance"] - f["company_part"], 2)
+			cut = min(uncut, max(0.0, amount)) if f["status"] != "Closed" else 0.0
+			uncut = round(uncut - cut, 2)
+			if amount - cut > EPS:
+				collect.append({"folio": f["folio"], "folio_type": f["folio_type"],
+				                "amount": round(amount - cut, 2), "invoiced": f["status"] == "Closed"})
 		elif f["balance"] < -EPS:
 			due = -f["balance"]
 			if f["status"] == "Closed":
@@ -720,6 +730,13 @@ def _checkout_context(reservation: str) -> dict:
 			said += [_("This includes {0} still in credit on the bill of {1}: give it back only once.").format(
 				f"{symbol}{Amount(amount, locale):,.2f}", guest) for guest, amount in row.get("in_credit") or ()]
 			notices.append({"code": f"settled_left_{n}", "message": " ".join(said)})
+		if row.get("after_card"):  # the guest's own money there, beyond their part: once the virtual card is charged
+			notices.append({
+				"code": f"settled_after_card_{n}",
+				"message": (_("The virtual card is charged already: {0} of what was paid in {1} goes back to the guest. "
+				              "It is not given back automatically.") if row.get("card_charged") else
+				            _("{0} of what was paid in {1} goes back to the guest once the virtual card is charged. "
+				              "It is not given back automatically.")).format(row["after_card"], row["by"])})
 
 	virtual_card = None
 	if card_folio:
@@ -771,6 +788,13 @@ def _checkout_context(reservation: str) -> dict:
 
 	# a bill in credit because of the card, whose guest owes theirs: the two, not one less the other
 	owed, refund_due = round(pos["owed"] + netted, 2), round(pos["refund_due"] + netted, 2)
+	if declined > EPS:  # stays on the bill, to be claimed from the platform (HR-557b)
+		owed = max(0.0, round(owed - declined, 2))
+		notices.append({
+			"code": "virtual_card_declined",
+			"message": _("{0}'s virtual card did not go through: {1} stays on the bill, to be claimed from {0}. "
+			             "Nothing is charged to the guest for it.").format(
+				res.get("channel") or "OTA", f"{symbol}{Amount(declined, locale):,.2f}")})
 	# what the collect step takes: more than is owed when the virtual card is charged its whole
 	# part after the guest paid theirs; what goes back to the guest then waits for it
 	take = max(owed, round(sum(c["amount"] for c in collect), 2))

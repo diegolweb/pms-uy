@@ -2,7 +2,8 @@
  *
  * Spanish and Portuguese read the day first, as their date pickers do: a moment as dd-mm (dd-mm-aaaa outside the
  * current year) and hh:mm with no seconds, a list date as dd/mm/aaaa. Other languages keep the format Kamra
- * already uses (RoomDrawer's useDates): day and short month, and hh:mm, in the browser's locale (Arabic in "ar"),
+ * already uses (RoomDrawer's useDates): day and short month, and hh:mm, in the browser's locale when it is of the
+ * panel's language and else in that language's (en-GB; Arabic in "ar"),
  * with the year on the same terms: outside the current year for a moment, always in a list (it runs into the next).
  *
  * Server values are naive "YYYY-MM-DD[ HH:MM[:SS]]" on the property's clock, so the wall time is read as written.
@@ -11,7 +12,17 @@
 const DAY_FIRST = new Set(["es", "pt"])
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/
 
-const kamraLocale = (lang: string, locale?: string) => (lang === "ar" ? "ar" : locale)
+/** Where a language's dates have no locale of their own: day, month and year, as today (HR-562). */
+const DATE_LOCALE: Record<string, string> = { es: "es-UY", pt: "pt-BR", en: "en-GB" }
+
+/** The locale of the panel's language, not the browser's: a Spanish browser wrote "18 dic 2026" on an English
+ * screen (HR-562). The one given, or the browser's, only when it is of that language. */
+const kamraLocale = (lang: string, locale?: string) => {
+  if (lang === "ar") return "ar"
+  const base = lang.split("-")[0]
+  const asked = locale ?? Intl.DateTimeFormat().resolvedOptions().locale
+  return asked.split("-")[0] === base ? asked : DATE_LOCALE[base] ?? lang
+}
 
 /** A server moment as {date, time} for "{date} at {time}" sentences; null when it is not a date. */
 export function momentParts(

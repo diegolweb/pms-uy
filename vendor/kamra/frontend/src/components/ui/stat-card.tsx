@@ -50,7 +50,8 @@ export function StatCard({
         <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-brand-50 text-brand-700">
           {icon}
         </span>
-        <span className="truncate text-[13px] font-medium text-zinc-500">
+        {/* whole, never cut: where it does not fit it wraps («Tareas abiertas» lost 3 px at 768, pt 5) (HR-564c) */}
+        <span className="min-w-0 break-words text-[13px] leading-tight font-medium text-zinc-500">
           {translate(label)}
         </span>
       </div>

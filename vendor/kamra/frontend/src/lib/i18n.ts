@@ -64,6 +64,9 @@ export function uiDateLocale(locales?: string | string[]) {
   // a country pack's number locale (th-TH) would print Thai month names and
   // the Buddhist year on an English screen
   if (language === "en" && typeof locales === "string" && !locales.startsWith("en")) return "en-GB"
+  // nor the browser's own: a Spanish one wrote "18 dic 2026" on an English screen (HR-562)
+  if (language === "en" && locales === undefined && !Intl.DateTimeFormat().resolvedOptions().locale.startsWith("en"))
+    return "en-GB"
   return locales
 }
 

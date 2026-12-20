@@ -306,7 +306,7 @@ export default function CheckOutDialog(props: {
   /** Open another stay's check-out (group companions). */
   onOpenReservation?: (reservation: string) => void
 }) {
-  const { t, lang } = useT()
+  const { t, tn, lang } = useT()
   const loc = useLocale()
   const { ensureUnlocked } = useCashierAuth()
   const [ctx, setCtx] = useState<CheckoutContext | null>(null)
@@ -1143,7 +1143,7 @@ export default function CheckOutDialog(props: {
               ) : (
                 <div className="space-y-3 text-sm text-zinc-700">
                   <p className="font-medium text-zinc-900">
-                    {t("Leaving early: {n} nights unused", { n: early.unused_nights ?? 0 })}
+                    {tn(early.unused_nights ?? 0, "Leaving early: {n} night unused", "Leaving early: {n} nights unused")}
                   </p>
                   {early.platform && (
                     <p>

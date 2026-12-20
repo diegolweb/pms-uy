@@ -217,7 +217,7 @@ def room_detail(room: str):
 		stay["check_out_date"] = str(stay.check_out_date)
 		stay["departing_today"] = getdate(stay.check_out_date) <= today
 		# the platform's virtual card pays the stay: a payment taken here may be charged to that card
-		from kamra.channel_payments import card_asks, card_due, over_on_card
+		from kamra.channel_payments import card_asks, card_due, over_on_card, paid_outside_shown
 		channel, collect = stay.pop("channel"), stay.pop("ota_collect")
 		card = card_due(stay.name) if collect == "Virtual card" else 0.0
 		stay["virtual_card"] = (channel or "OTA") if card else None
@@ -225,7 +225,10 @@ def room_detail(room: str):
 		# whose it was, on the booking (card_asks): what is left on the card is not known till then
 		asked = card and card_asks({"name": stay.name, "ota_collect": collect})
 		stay["virtual_card_due"] = 0.0 if asked else card
-		m = _stay_balances([stay.name]).get(stay.name) or {} if can["money"] else {}
+		# what the desk took outside the bills (Caja Mayor) is paid, as the booking's page says (D-HR-172)
+		m = paid_outside_shown(_stay_balances([stay.name])).get(stay.name) or {} if can["money"] else {}
+		if m.get("card_outside"):
+			stay["virtual_card_due"] = 0.0  # its card was charged there: not offered again (HR-553d)
 		if can["money"] and not m.get("unknown"):  # a bill not worked out now: no figures
 			stay["total"] = m.get("total", 0.0)
 			stay["paid"] = m.get("paid", 0.0)

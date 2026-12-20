@@ -2162,6 +2162,8 @@ export interface ReservationDetail {
     source?: "folio" | "booking" | "none" | "ota" | "group"
     /** No-show / cancelled with no folio: the advance to hand back. */
     refund_due?: number
+    /** What of `paid` the desk took outside the bills before the stay leaves (Caja Mayor, D-HR-172), and where. */
+    outside?: { amount: number; by: string | null }
     /** What its group's main room, or a company on credit (its group's or its own), still pays for it (paid is money that came in). */
     covered?: number
     covered_by?: { reservation?: string; company?: string }
@@ -2377,13 +2379,33 @@ export interface PlatformCollection {
   guest_refund?: number
   /** the card payments the desk is asked first whether they were the platform's virtual card (D-HR-169) */
   ask?: CardAsk[]
+  /** the desk said the virtual card did not go through (HR-557): who and when; `due` is to be claimed from the platform */
+  card_declined?: { by: string | null; on: string } | null
+  /** with it, in house: what the guest still owes of their own (the tax of their document, the extras), paid at
+   *  check-out and never claimed of the platform (HR-557c) */
+  guest_owes?: number
+  /** the card charged: the guest's own money paid outside Kamra's bills that goes back to them, until the desk records
+   *  it was given back (HR-553b): `text` in the currency they paid it in, `by` where, `movement` the record */
+  outside_back?: OutsideBack | null
+}
+
+export interface OutsideBack {
+  amount: number
+  text: string
+  by: string | null
+  movement: string | null
 }
 
 /** A card payment taken without the virtual card's mark, asked whose it was (channel_payments.card_asks). */
 export interface CardAsk {
   payment: string
+  /** a Caja movement outside Kamra's bills, answered there (HR-559) */
+  movement?: string
   folio: string
-  amount: number
+  /** in the property's currency; null for a Caja movement in another currency without its exchange rate yet */
+  amount: number | null
+  /** then, its amount written in the currency it was taken in (HR-553i): asked all the same */
+  text?: string
   /** YYYY-MM-DD: the day it was taken */
   date: string | null
   mode: string
@@ -2393,6 +2415,12 @@ export interface CardAsk {
 export const answerCardPayment = (payment: string, card: boolean) =>
   call<{ reservation: string; card: number; asks: CardAsk[] }>("kamra.channel_payments.answer_card_payment",
     { payment, card: card ? 1 : 0 })
+
+/** «The card did not go through» on a stay that ended (HR-557, D-HR-171): it leaves Today and its page says what
+ *  the virtual card owes is to be claimed from the platform; nothing is charged to the guest. `declined` false takes it back. */
+export const markCardDeclined = (reservation: string, declined: boolean) =>
+  call<{ reservation: string; card_declined: { by: string | null; on: string } | null }>(
+    "kamra.channel_payments.mark_card_declined", { reservation, declined: declined ? 1 : 0 })
 
 export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming" | "unknown" | "ask"
 
@@ -2412,6 +2440,8 @@ export interface PlatformCollectionRow {
   amount: number | null
   /** the refund's `amount` by whose it is, when some of it is the guest's and not the platform's virtual card's */
   parts?: RefundParts | null
+  /** a refund of the guest's own money outside Kamra's bills, the virtual card charged (HR-553b): its text and where */
+  outside?: { text: string; by: string | null } | null
   folio: string | null
   state: PlatformCollectionState
 }

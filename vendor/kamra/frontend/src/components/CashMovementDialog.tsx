@@ -39,12 +39,14 @@ import { hotelToday } from "../lib/stay"
 import { getCurrentProperty } from "../lib/api"
 import { typedAmount } from "../lib/typedAmount"
 import { useEscapeLayer } from "../lib/escapeLayer"
+import { VirtualCardAsk } from "./VirtualCardCheck"
 import {
   CASH_CURRENCIES,
   PAYMENT_METHODS,
   deleteMovement,
   invoiceLive,
   isInvoiceMismatch,
+  isVirtualCardAsk,
   movementForReservation,
   movementHistory,
   movementProperties,
@@ -147,6 +149,9 @@ export default function CashMovementDialog(props: {
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // HR-559 (D-HR-169): the channel whose virtual card is to charge, and the save that waits for whether it was it
+  const [cardChannel, setCardChannel] = useState<string | null>(null)
+  const [cardAsk, setCardAsk] = useState<{ confirm: boolean; invoice: boolean } | null>(null)
   // a manual movement's hotels (null until the server answers; [] if it could not)
   const [hotels, setHotels] = useState<CashProperty[] | null>(reservation ? [] : null)
   const sending = useRef(false)
@@ -185,6 +190,7 @@ export default function CashMovementDialog(props: {
         }
         setRefs(r.movement?.reference_amounts ?? r.defaults.reference_amounts)
         setCharged((r.movement ? r.movement : r.defaults).resident_charged ?? null)
+        setCardChannel(r.defaults.virtual_card_channel ?? null)
         setLoaded(true)
       },
       (e) => {
@@ -288,11 +294,19 @@ export default function CashMovementDialog(props: {
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
 
-  async function save(confirm: boolean): Promise<Movement | null> {
+  // «Tarjeta» or «Otro» keeps the answer it had while it stays the same way to pay
+  const byCard = form.payment_method === "Tarjeta" || form.payment_method === "Otro"
+  const keptCard = m && m.payment_method === form.payment_method ? m.virtual_card ?? null : null
+
+  async function save(confirm: boolean, card?: Resident, invoice = false): Promise<Movement | null> {
     if (sending.current) return null // a second click never saves twice
     if (!valid || !amount) return null
     if (breaksInvoice && !confirm) {
       setConfirming(true)
+      return null
+    }
+    if (cardChannel && byCard && !card && !keptCard) {
+      setCardAsk({ confirm, invoice }) // was it the platform's virtual card? No way round it (D-HR-169)
       return null
     }
     sending.current = true
@@ -312,6 +326,7 @@ export default function CashMovementDialog(props: {
       resident: form.resident || null,
       includes_paid: includes === "earlier" ? "Sí" : includes,
       paid_before: (!clicked && kept ? m?.paid_before : includes === "earlier" ? asks?.earlier : includes && asks?.paid) || null,
+      ...(byCard && (card || keptCard) ? { virtual_card: card || keptCard } : {}),
     }
     try {
       const saved = await saveMovement(data, confirm)
@@ -320,7 +335,10 @@ export default function CashMovementDialog(props: {
       return saved
     } catch (e) {
       if (isInvoiceMismatch(e)) setConfirming(true)
-      else setError((e as Error).message)
+      else if (isVirtualCardAsk(e) && !card) {
+        setCardChannel((c) => c ?? "OTA")
+        setCardAsk({ confirm, invoice })
+      } else setError((e as Error).message)
       return null
     } finally {
       sending.current = false
@@ -328,9 +346,17 @@ export default function CashMovementDialog(props: {
     }
   }
 
-  async function saveThenInvoice(confirm = false) {
-    const saved = dirty || !m ? await save(confirm) : m
+  async function saveThenInvoice(confirm = false, card?: Resident) {
+    const saved = dirty || !m ? await save(confirm, card, true) : m
     if (saved?.can_invoice) setInvoice("generate")
+  }
+
+  const answerCard = (card: boolean) => {
+    const wait = cardAsk
+    setCardAsk(null)
+    if (!wait) return
+    const answer: Resident = card ? "Sí" : "No"
+    void (wait.invoice ? saveThenInvoice(wait.confirm, answer) : save(wait.confirm, answer))
   }
 
   async function remove() {
@@ -645,6 +671,9 @@ export default function CashMovementDialog(props: {
           </footer>
         </div>
       </div>
+      {cardAsk && cardChannel && (
+        <VirtualCardAsk channel={cardChannel} busy={busy} onAnswer={answerCard} onClose={() => setCardAsk(null)} />
+      )}
       {invoice && m && (
         <InvoiceDialog
           movement={m}

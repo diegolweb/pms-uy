@@ -11,10 +11,11 @@
     `useStepFlow(steps)` keeps the current step and moves between the
     visible ones; hidden steps (not needed for this case) are never shown.
     Strings shown here are the caller's, already translated, plus the
-    footer labels, which go through t(). Works from phone width up: the
-    header scrolls sideways rather than wrapping into a wall of pills. */
+    footer labels, which go through t(). Works from phone width up: when
+    the steps do not fit with their names, the header leaves the names of
+    the other steps out rather than wrapping or scrolling (StepFit). */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Check, Minus, TriangleAlert } from "lucide-react"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
@@ -73,6 +74,53 @@ export function useStepFlow(steps: FlowStep[], initial?: string) {
   }
 }
 
+/** How much of the step row fits in its box (HR-564c, measured in the painted width):
+ *  - "names": every step with its number and name;
+ *  - "current": the current step with its name, the others with their number only (their name in
+ *    `title` and `aria-label`);
+ *  - "numbers": even that is too wide (long check-in step names on a phone): numbers only, and the
+ *    current step's name on its own line under the row. */
+type StepFit = "names" | "current" | "numbers"
+
+function pillClass(status: StepStatus, bare: boolean) {
+  return cn(
+    "flex items-center gap-1.5 whitespace-nowrap rounded-full border py-1 text-xs font-medium",
+    bare ? "px-1" : "px-2.5",
+    status === "current" && "border-brand-500 bg-brand-50 text-brand-800",
+    status === "done" && "border-emerald-200 bg-emerald-50 text-emerald-800",
+    status === "skipped" && "border-zinc-200 bg-zinc-50 text-zinc-400",
+    status === "blocked" && "border-rose-200 bg-rose-50 text-rose-800",
+    status === "todo" && "border-zinc-200 text-zinc-500",
+  )
+}
+
+function StepMark(props: { status: StepStatus; n: number }) {
+  const { status } = props
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-4 items-center justify-center rounded-full text-[10px] font-semibold",
+        status === "current" && "bg-brand-600 text-white",
+        status === "done" && "bg-emerald-500 text-white",
+        status === "skipped" && "bg-zinc-200 text-zinc-500",
+        status === "blocked" && "bg-rose-500 text-white",
+        status === "todo" && "bg-zinc-100 text-zinc-500",
+      )}
+    >
+      {status === "done" ? (
+        <Check className="size-3" />
+      ) : status === "skipped" ? (
+        <Minus className="size-3" />
+      ) : status === "blocked" ? (
+        <TriangleAlert className="size-2.5" />
+      ) : (
+        props.n
+      )}
+    </span>
+  )
+}
+
 export function StepFlowHeader(props: {
   steps: FlowStep[]
   current: string
@@ -82,65 +130,102 @@ export function StepFlowHeader(props: {
 }) {
   const { t } = useT()
   const visible = props.steps.filter((s) => !s.hidden)
+  const rows = visible.map((s, i) => {
+    const isCurrent = s.key === props.current
+    const status: StepStatus = isCurrent ? "current" : s.status ?? "todo"
+    const state = status === "done" ? t("done") : status === "skipped" ? t("skipped")
+      : status === "blocked" ? t("needs attention") : ""
+    return { s, i, isCurrent, status, state, label: translate(s.label) }
+  })
+  const box = useRef<HTMLElement>(null)
+  const allNamed = useRef<HTMLOListElement>(null)
+  const currentNamed = useRef<HTMLOListElement>(null)
+  const [fit, setFit] = useState<StepFit>("names")
+  // two invisible copies of the row, one with every name and the narrowest lines, one with only the
+  // current step's name: the row takes the first that fits in its box, measured again whenever the box
+  // or either copy changes width (a resize, another language, another current step, the font loading)
+  const measure = useCallback(() => {
+    const nav = box.current
+    if (!nav) return
+    const needs = (ol: HTMLElement | null) => Math.ceil((ol?.getBoundingClientRect().width ?? 0) - 0.01)
+    const room = nav.clientWidth
+    setFit(needs(allNamed.current) <= room ? "names" : needs(currentNamed.current) <= room ? "current" : "numbers")
+  }, [])
+  useLayoutEffect(() => {
+    const nav = box.current
+    if (!nav || typeof ResizeObserver === "undefined") return
+    const watch = new ResizeObserver(measure)
+    for (const el of [nav, allNamed.current, currentNamed.current]) if (el) watch.observe(el)
+    return () => watch.disconnect()
+  }, [measure])
+  // the observer's answer is painted a frame late: another current step or other names (a new language)
+  // are measured here too, before the paint, so the old level never shows for a frame. The fit is not
+  // among the deps, so setting it does not measure again; any other width change is still the observer's
+  const names = rows.map((r) => r.label).join("\n")
+  useLayoutEffect(measure, [measure, props.current, names])
+  // a box narrower than the numbers alone still scrolls; the current step is then brought into view
+  useEffect(() => {
+    const nav = box.current
+    const step = nav?.querySelector<HTMLElement>('[aria-current="step"]')
+    if (!nav || !step || nav.scrollWidth <= nav.clientWidth) return
+    const n = nav.getBoundingClientRect(), b = step.getBoundingClientRect()
+    if (b.left < n.left) nav.scrollLeft -= n.left - b.left + 4
+    else if (b.right > n.right) nav.scrollLeft += b.right - n.right + 4
+  }, [fit, props.current])
+  const current = rows.find((r) => r.isCurrent)
   return (
-    <nav aria-label={t("Steps")} className={cn("-mx-1 overflow-x-auto pb-1", props.className)}>
-      <ol className="flex min-w-max items-center gap-1 px-1">
-        {visible.map((s, i) => {
-          const isCurrent = s.key === props.current
-          const status: StepStatus = isCurrent ? "current" : s.status ?? "todo"
+    <nav ref={box} aria-label={t("Steps")} className={cn("-mx-1 overflow-x-auto pb-1", props.className)}>
+      {/* the steps never shrink nor break; the lines between them do, from 20 px down to 8 (4 once names
+          are left out), so six check-out steps fit with their names in the 813 px of the check-out at 1280;
+          narrower, the row leaves names out as above (HR-564c) */}
+      <ol className={cn("flex items-center px-1", fit === "names" ? "gap-1" : "gap-0.5")}>
+        {rows.map(({ s, i, isCurrent, status, state, label }) => {
+          const named = fit === "names" || (fit === "current" && isCurrent)
           return (
-            <li key={s.key} className="flex items-center gap-1">
-              {i > 0 && <span aria-hidden className="h-px w-3 bg-zinc-200 sm:w-5" />}
-              <button
-                type="button"
-                disabled={!props.onSelect}
-                onClick={() => props.onSelect?.(s.key)}
-                aria-current={isCurrent ? "step" : undefined}
-                className={cn(
-                  "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium",
-                  status === "current" && "border-brand-500 bg-brand-50 text-brand-800",
-                  status === "done" && "border-emerald-200 bg-emerald-50 text-emerald-800",
-                  status === "skipped" && "border-zinc-200 bg-zinc-50 text-zinc-400",
-                  status === "blocked" && "border-rose-200 bg-rose-50 text-rose-800",
-                  status === "todo" && "border-zinc-200 text-zinc-500",
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "flex size-4 items-center justify-center rounded-full text-[10px] font-semibold",
-                    status === "current" && "bg-brand-600 text-white",
-                    status === "done" && "bg-emerald-500 text-white",
-                    status === "skipped" && "bg-zinc-200 text-zinc-500",
-                    status === "blocked" && "bg-rose-500 text-white",
-                    status === "todo" && "bg-zinc-100 text-zinc-500",
-                  )}
+            <Fragment key={s.key}>
+              {i > 0 && (
+                <li aria-hidden className={cn("h-px max-w-3 flex-1 bg-zinc-200 sm:max-w-5", fit === "names" ? "min-w-2" : "min-w-1")} />
+              )}
+              <li className="shrink-0">
+                <button
+                  type="button"
+                  disabled={!props.onSelect}
+                  onClick={() => props.onSelect?.(s.key)}
+                  aria-current={isCurrent ? "step" : undefined}
+                  title={named ? undefined : label}
+                  aria-label={named ? undefined : state ? `${label}, ${state}` : label}
+                  className={pillClass(status, !named)}
                 >
-                  {status === "done" ? (
-                    <Check className="size-3" />
-                  ) : status === "skipped" ? (
-                    <Minus className="size-3" />
-                  ) : status === "blocked" ? (
-                    <TriangleAlert className="size-2.5" />
-                  ) : (
-                    i + 1
-                  )}
-                </span>
-                {translate(s.label)}
-                <span className="sr-only">
-                  {status === "done"
-                    ? t("done")
-                    : status === "skipped"
-                      ? t("skipped")
-                      : status === "blocked"
-                        ? t("needs attention")
-                        : ""}
-                </span>
-              </button>
-            </li>
+                  <StepMark status={status} n={i + 1} />
+                  {named && label}
+                  {named && <span className="sr-only">{state}</span>}
+                </button>
+              </li>
+            </Fragment>
           )
         })}
       </ol>
+      {fit === "numbers" && current && (
+        <p aria-hidden className="mt-1 px-1 text-xs font-medium text-brand-800">{current.label}</p>
+      )}
+      <div aria-hidden className="invisible relative h-0 overflow-hidden">
+        <ol ref={allNamed} className="absolute start-0 top-0 flex w-max items-center gap-1 px-1">
+          {rows.map(({ s, i, status, label }) => (
+            <Fragment key={s.key}>
+              {i > 0 && <li className="w-2 shrink-0" />}
+              <li className={pillClass(status, false)}><StepMark status={status} n={i + 1} />{label}</li>
+            </Fragment>
+          ))}
+        </ol>
+        <ol ref={currentNamed} className="absolute start-0 top-0 flex w-max items-center gap-0.5 px-1">
+          {rows.map(({ s, i, isCurrent, status, label }) => (
+            <Fragment key={s.key}>
+              {i > 0 && <li className="w-1 shrink-0" />}
+              <li className={pillClass(status, !isCurrent)}><StepMark status={status} n={i + 1} />{isCurrent && label}</li>
+            </Fragment>
+          ))}
+        </ol>
+      </div>
     </nav>
   )
 }

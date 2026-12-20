@@ -286,19 +286,35 @@ function ReservationList(props: {
               )}
             </div>
             <div className="mt-0.5 text-xs text-zinc-500">
-              {row.room
-                ? t("Room {n}", { n: row.room.split("-").pop() ?? "" })
-                : `${row.room_type_name ?? row.room_type} · ${t("Unassigned")}`}{" "}
-              · {shortDay(row.check_in_date)} - {shortDay(row.check_out_date)} ·{" "}
-              {tn(row.nights, "{n} night", "{n} nights")} ·{" "}
-              {t("{n} ad", { n: row.adults })}
-              {row.children ? translate(" + {v0} ch", { v0: String(row.children) }) : ""}
+              {/* a figure never apart from its unit: each piece in one block, the line breaks between them (HR-564) */}
+              {row.room ? (
+                <span className="whitespace-nowrap">{t("Room {n}", { n: row.room.split("-").pop() ?? "" })}</span>
+              ) : (
+                `${row.room_type_name ?? row.room_type} · ${t("Unassigned")}`
+              )}{" "}
+              · <span className="whitespace-nowrap">{shortDay(row.check_in_date)}</span> -{" "}
+              <span className="whitespace-nowrap">{shortDay(row.check_out_date)}</span> ·{" "}
+              <span className="whitespace-nowrap">{tn(row.nights, "{n} night", "{n} nights")}</span> ·{" "}
+              <span className="whitespace-nowrap">{t("{n} ad", { n: row.adults })}</span>
+              {row.children ? (
+                <>
+                  {" "}
+                  <span className="whitespace-nowrap">
+                    {translate(" + {v0} ch", { v0: String(row.children) }).trimStart()}
+                  </span>
+                </>
+              ) : (
+                ""
+              )}
               {row.eta && translate(" · ETA {v0}", { v0: String(row.eta) })}
               {row.status === "Checked In" && props.today && row.check_out_date < props.today && (
-                <span className="font-medium text-rose-700">
+                <>
                   {" "}
-                  · {t("Overdue since {date}", { date: shortDay(row.check_out_date) })}
-                </span>
+                  {/* in one piece where it fits: the line breaks before it, never inside (HR-563) */}
+                  <span className="whitespace-nowrap font-medium text-rose-700">
+                    · {t("Overdue since {date}", { date: shortDay(row.check_out_date) })}
+                  </span>
+                </>
               )}
               {row.booked_by_name && (
                 <span
@@ -319,7 +335,7 @@ function ReservationList(props: {
               {row.status === "Confirmed" && (
                 <Link
                   to={`/grc/${encodeURIComponent(row.name)}`}
-                  className="ml-2 font-medium text-brand-700 hover:underline"
+                  className="ml-2 whitespace-nowrap font-medium text-brand-700 hover:underline"
                   onClick={(e) => e.stopPropagation()}
                 >
                   {t("GRC")}
@@ -541,9 +557,12 @@ function InHouseTable({
     )
   }
   return (
-    <>
-    {/* phones: one card per guest, nothing to scroll sideways */}
-    <ul className="divide-y divide-zinc-100 sm:hidden">
+    // the table or the list by the width of ITS box, not the screen's: at 768 the box is 470 and at 1024 403,
+    // and the table needs 531 in Spanish (HUÉSPED 99 · HABITACIÓN 71 · ORIGEN 75 · SALDO 97 · ESTADÍA 61 ·
+    // CHECK-OUT 128), so there the list, as on phones; from 34rem (544) the table: 556 at 1280 (HR-564c)
+    <div className="@container">
+    {/* phones and narrow boxes: one card per guest, nothing to scroll sideways */}
+    <ul className="divide-y divide-zinc-100 @min-[34rem]:hidden">
       {rows.map((row) => {
         const due = Number(row.balance_due ?? 0)
         const groupOwes = Number(row.group_owes ?? 0) > 0
@@ -561,11 +580,16 @@ function InHouseTable({
                 <span className="block break-words font-medium text-zinc-800">{row.guest_name}</span>
                 <span className="flex items-start justify-between gap-3">
                   <span className="min-w-0 text-xs leading-5 text-zinc-500">
-                    {row.room ? t("Room {room}", { room: row.room.split("-").pop() ?? "" }) : t("No room yet")}
-                    {" · "}
-                    {today && row.check_out_date < today
-                      ? relDay(row.check_out_date, t, today)
-                      : t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
+                    <span className="whitespace-nowrap">
+                      {row.room ? t("Room {room}", { room: row.room.split("-").pop() ?? "" }) : t("No room yet")}
+                    </span>{" "}
+                    {/* in one piece where it fits: the line breaks before it, never inside, as in Departures (HR-563) */}
+                    <span className="whitespace-nowrap">
+                      ·{" "}
+                      {today && row.check_out_date < today
+                        ? relDay(row.check_out_date, t, today)
+                        : t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
+                    </span>
                   </span>
                   {row.balance_due == null ? (
                     <span className="shrink-0 text-sm text-zinc-400">—</span>
@@ -588,13 +612,14 @@ function InHouseTable({
         )
       })}
     </ul>
-    <div className="hidden overflow-x-auto sm:block">
-      <table className="w-full min-w-[560px] text-sm">
+    <div className="hidden overflow-x-auto @min-[34rem]:block">
+      {/* no floor wider than its box: at 1280 the box is 556 px, and the table's own content sets how narrow it goes (HR-564b) */}
+      <table className="w-full text-sm">
         <thead>
           <tr className="text-start text-[11px] font-medium uppercase tracking-wider text-zinc-400">
             <th className="pb-2 ps-1 font-medium">{t("Guest")}</th>
             <th className="pb-2 font-medium">{t("Room")}</th>
-            <th className="pb-2 font-medium">{t("Source")}</th>
+            <th className="pb-2 pe-2 font-medium">{t("Source")}</th>
             <th className="pb-2 font-medium">{t("Balance")}</th>
             <th className="pb-2 font-medium">{t("Stay")}</th>
             <th className="pb-2 pe-1 text-end font-medium">{t("Check-out")}</th>
@@ -620,7 +645,7 @@ function InHouseTable({
                 <td className="py-2.5 tabular-nums text-zinc-600">
                   {row.room ? row.room.split("-").pop() : t("No room yet")}
                 </td>
-                <td className="py-2.5">
+                <td className="whitespace-nowrap py-2.5 pe-2">
                   <SourceBadge row={row} />
                 </td>
                 <td className="py-2.5">
@@ -628,9 +653,11 @@ function InHouseTable({
                     <span className="text-zinc-400">—</span>
                   ) : due > 0 ? (
                     <>
-                      <span className="inline-flex items-center gap-1.5 tabular-nums text-zinc-700">
-                        {withCur(inr0(due))}
-                        <Badge tone="amber">{t("Due")}</Badge>
+                      {/* the amount, and «Pendiente de pago» under it in one line, as Check-out writes «Vencida desde el …»:
+                          side by side, with the badge, they pushed Check-out out of its box at 1280 (HR-564b) */}
+                      <span className="flex flex-col items-start tabular-nums text-zinc-700">
+                        <span className="whitespace-nowrap">{withCur(inr0(due))}</span>
+                        <span className="whitespace-nowrap text-[11px] font-medium text-amber-700">{t("Due")}</span>
                       </span>
                       <OnCredit m={row} className="block tabular-nums text-xs text-zinc-500" />
                     </>
@@ -643,14 +670,15 @@ function InHouseTable({
                   )}
                 </td>
                 <td className="py-2.5 text-zinc-500">
-                  {tn(row.nights, "{n} night", "{n} nights")} ·{" "}
-                  {tn(row.adults, "{n} adult", "{n} adults")}
+                  <span className="whitespace-nowrap">{tn(row.nights, "{n} night", "{n} nights")}</span> ·{" "}
+                  <span className="whitespace-nowrap">{tn(row.adults, "{n} adult", "{n} adults")}</span>
                 </td>
                 <td className="py-2.5 pe-1 text-end">
                   <div className="tabular-nums text-zinc-600">
                     {listDate(row.check_out_date, lang)}
                   </div>
-                  <div className={cn("text-[11px]", today && row.check_out_date < today ? "text-rose-700" : "text-zinc-400")}>
+                  {/* «Overdue since 7 Dec» in one line: the guest and stay columns give way (HR-564) */}
+                  <div className={cn("whitespace-nowrap text-[11px]", today && row.check_out_date < today ? "text-rose-700" : "text-zinc-400")}>
                     {relDay(row.check_out_date, t, today)}
                   </div>
                 </td>
@@ -660,7 +688,7 @@ function InHouseTable({
         </tbody>
       </table>
     </div>
-    </>
+    </div>
   )
 }
 
@@ -1186,26 +1214,26 @@ export default function Today() {
       <Card>
         <CardHeader>
           <CardTitle>{t("Room board")}</CardTitle>
-          <span className="flex min-w-0 items-center gap-3">
-            <span className="hidden truncate text-xs text-zinc-400 sm:inline">
-              {t("Click a room to change its status or open it")}
-            </span>
-            <Link
-              to="/room-board"
-              className="shrink-0 text-sm font-medium text-brand-700 hover:underline"
-            >
-              {t("Open full view")}
-            </Link>
-          </span>
+          <Link
+            to="/room-board"
+            className="ms-3 shrink-0 text-sm font-medium text-brand-700 hover:underline"
+          >
+            {t("Open full view")}
+          </Link>
         </CardHeader>
         <CardContent>
+          {/* the hint on its own line, whole: beside the title it was cut (es 132 px at 768, 182 at 1024) and broke
+              «Panel de habitaciones» in two lines that fit in one (HR-564c) */}
+          <p className="mb-2 hidden text-xs text-zinc-400 sm:block">
+            {t("Click a room to change its status or open it")}
+          </p>
           <div className="mb-3 flex flex-wrap gap-1 border-b border-zinc-100">
             {["All", ...floors].map((f) => (
               <button
                 key={f}
                 onClick={() => setFloor(f)}
                 className={cn(
-                  "relative px-3 py-1.5 text-sm font-medium",
+                  "relative whitespace-nowrap px-3 py-1.5 text-sm font-medium",
                   floor === f
                     ? "text-brand-700"
                     : "text-zinc-500 hover:text-zinc-700",

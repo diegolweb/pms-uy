@@ -823,6 +823,7 @@
   "approved by {name}": "imeidhinishwa na {name}",
   "Approver": "Mwidhinishaji",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "Takriban {cur} {total} (salio {cur} {balance}) kwa kiwango {rate}, cha tarehe {date}. Kiasi cha ankara ya kodi ni kwa {home}.",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "Takriban {cur} {total} (salio {cur} {balance}) kwa kiwango {rate}, cha {source} cha tarehe {date}. Kiasi cha ankara ya kodi ni kwa {home}.",
   "AR balance": "Salio la wadaiwa",
   "Arabic switches the interface to right-to-left": "Kiarabu hubadilisha kiolesura kuwa kulia-kwenda-kushoto",
   "Arabic switches the interface to right-to-left · this browser only": "Kiarabu hubadilisha kiolesura kuwa kulia-kwenda-kushoto · kivinjari hiki pekee",

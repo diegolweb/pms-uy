@@ -26,6 +26,8 @@
   "ota_collect",
   "ota_charge_from",
   "ota_free_cancel_until",
+  "ota_card_declined_by",
+  "ota_card_declined_on",
   "ota_live_key",
   "idempotency_key",
   "hold_expires_on",
@@ -240,6 +242,22 @@
    "fieldname": "ota_free_cancel_until",
    "fieldtype": "Date",
    "label": "Free cancellation until",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "Who said the platform's virtual card did not go through: what it owes is to claim of the platform",
+   "fieldname": "ota_card_declined_by",
+   "fieldtype": "Link",
+   "label": "Virtual card refused by",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ota_card_declined_on",
+   "fieldtype": "Datetime",
+   "label": "Virtual card refused on",
    "no_copy": 1,
    "read_only": 1
   },
@@ -1093,7 +1111,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-17 20:30:00.000000",
+ "modified": "2026-12-19 22:30:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

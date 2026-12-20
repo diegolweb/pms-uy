@@ -78,6 +78,8 @@ export interface Movement {
   collection_date: string | null
   resident: Resident | null
   includes_paid?: Resident | null
+  /** «Tarjeta» or «Otro» on a stay whose virtual card is to charge: whether it was that card (HR-559); null: not asked */
+  virtual_card?: Resident | null
   /** what the form said Kamra had collected when that was answered; null: not kept */
   paid_before?: string | null
   /** the one its stay was charged as; null: nothing to warn about, or a row of the list */
@@ -107,6 +109,8 @@ export interface MovementDefaults {
   resident: Resident | null
   resident_charged?: Resident | null
   reference_amounts: ReferenceAmounts | null
+  /** the channel whose virtual card is to charge: «Tarjeta» or «Otro» is asked whether it was it (HR-559) */
+  virtual_card_channel?: string | null
 }
 
 /** The fields save_movement takes; `name` only when editing. */
@@ -127,6 +131,8 @@ export interface MovementInput {
   includes_paid: Resident | null
   /** the figure that answer is about: the one the form showed */
   paid_before: string | null
+  /** whether «Tarjeta» or «Otro» was the platform's virtual card (HR-559); left out: not asked */
+  virtual_card?: Resident | null
 }
 
 /** Whether a movement's amount holds what Kamra had collected: all of it, none,
@@ -247,6 +253,14 @@ export const paidBefore = (reservation: string, f: {
 export const saveMovement = (data: MovementInput, confirmMismatch = false) =>
   post<Movement>(`${API}.save_movement`, { data: JSON.stringify(data), confirm_mismatch: confirmMismatch ? 1 : 0 })
 
+/** HR-559: whether a saved «Tarjeta» or «Otro» movement was the platform's virtual card, answered on the booking. */
+export const answerMovementCard = (movement: string, card: boolean) =>
+  post<Movement>(`${API}.answer_virtual_card`, { movement, card: card ? 1 : 0 })
+
+/** HR-553b: the desk gave the guest back what the booking said goes back of this movement, the virtual card charged. */
+export const givenBack = (movement: string, undo = false) =>
+  post<Movement>(`${API}.given_back`, { movement, undo: undo ? 1 : 0 })
+
 export const movementProperties = () => get<CashProperty[]>(`${API}.movement_properties`)
 
 export const deleteMovement = (name: string) => post<{ ok: true }>(`${API}.delete_movement`, { name })
@@ -294,6 +308,12 @@ export async function exportMovements(fmt: "xlsx" | "csv", f: CashFilters): Prom
 export function isInvoiceMismatch(e: unknown): boolean {
   const { status, body } = e as { status?: number; body?: string }
   return status === 409 && !!body && body.includes("invoice_mismatch")
+}
+
+/** save_movement refused «Tarjeta» or «Otro» without saying whether it was the platform's virtual card (HR-559). */
+export function isVirtualCardAsk(e: unknown): boolean {
+  const { body } = e as { body?: string }
+  return !!body && body.includes("virtual_card_ask")
 }
 
 /** The 422 generate answers when the law asks for a buyer detail. */

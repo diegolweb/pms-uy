@@ -2919,3 +2919,168 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertEqual({every[n] for n in more}, {"upcoming", "ask", "refund"})
 		self.assertEqual(len(every), len(some) + len(more))
 		self.assertEqual(again, queries)
+
+	# --- HR-557 (D-HR-171): «La tarjeta no pasó». The desk says the virtual card of a stay that ended did not go
+	# through: it leaves Today, and takes no place in its cap; its page says what the card owes is to be claimed from the
+	# platform. Nothing is charged to the guest, nor given back to them for it (D-HR-170: after the card) ---
+
+	def money_of_the_guest(self, res):
+		"""Everything the guest's bill has of the stay's money: its payments and charges, and what it owes."""
+		folio = frappe.get_doc("Folio", guest_folio(res.name))
+		return (sorted((p.name, float(p.amount), p.mode) for p in folio.payments),
+		        sorted((c.name, float(c.total)) for c in folio.charges), float(folio.balance))
+
+	def test_hr557_a_the_card_that_did_not_go_through_leaves_today_and_is_to_claim_of_the_platform(self):
+		for channel, first in self.each_card():
+			for ended in ("no_show", "cancel"):
+				with self.subTest(channel=channel, first=first, ended=ended):
+					res, paid = self.guests_money(channel, ended, "Cash")
+					card = cp.card_due(res.name)
+					self.assertGreater(card, 0)
+					self.assertEqual(self.screens(res), (("to_collect", "Virtual card", card, paid), ("Virtual card", card), card))
+					self.assertIsNone(self.collection(res.name)["card_declined"])
+					before = self.money_of_the_guest(res)
+					got = cp.mark_card_declined(res.name)
+					self.assertEqual(got["card_declined"]["by"], frappe.utils.get_fullname("Administrator"))
+					self.assertEqual(frappe.db.get_value("Reservation", res.name, cp.CARD_DECLINED_BY), "Administrator")
+					self.assertTrue(frappe.db.get_value("Reservation", res.name, cp.CARD_DECLINED_ON))
+					# out of Today; the page: to be claimed from the platform, the card's whole part, theirs back after it
+					self.assertIsNone(self.listed(res.name))
+					c = self.collection(res.name)
+					self.assertEqual((c["state"], c["collector"], c["due"], c["guest_refund"]), ("to_collect", "Virtual card", card, paid))
+					self.assertEqual(c["card_declined"], got["card_declined"])
+					# nothing charged to the guest, nothing given back to them, the card still owes its part
+					self.assertEqual(self.money_of_the_guest(res), before)
+					self.assertEqual(cp.card_due(res.name), card)
+					# said again, nothing changes; said by mistake, it is back on Today as it was
+					self.assertEqual(cp.mark_card_declined(res.name)["card_declined"], got["card_declined"])
+					self.assertIsNone(cp.mark_card_declined(res.name, 0)["card_declined"])
+					self.assertEqual(self.screens(res), (("to_collect", "Virtual card", card, paid), ("Virtual card", card), card))
+					self.assertIsNone(frappe.db.get_value("Reservation", res.name, cp.CARD_DECLINED_BY))
+					self.assertEqual(self.money_of_the_guest(res), before)
+					res.db_set("status", "Cancelled", update_modified=False)
+
+	def test_hr557e_in_house_whose_card_does_not_go_through_leaves_with_it_to_be_claimed(self):
+		"""HR-557b (D-HR-171): una alojada cuya tarjeta virtual no pasa no podía salir («is still owed») ni marcarse, y se
+		quedaba «por cobrar» en «Hoy» para siempre. Marcada, sale de «Hoy»; la salida no la cobra ni se la pide al
+		huésped, que paga solo lo suyo; fuera, la ficha la dice a reclamar; si pasa después, se cobra como siempre."""
+		from kamra.folio import post_remaining_nights
+
+		res = self.net(channel="Booking.com", room=self.room)
+		card = cp.card_due(res.name)
+		self.assertGreater(card, 0)
+		self.assertIsNotNone(self.listed(res.name))
+		got = cp.mark_card_declined(res.name)
+		self.assertTrue(got["card_declined"])
+		self.assertIsNone(self.listed(res.name))
+		post_remaining_nights(res)
+		ctx = checkout.checkout_context(res.name)
+		self.assertIsNone(ctx["virtual_card"])
+		self.assertIn("virtual_card_declined", [n["code"] for n in ctx["notices"]])
+		own = round(float(frappe.db.get_value("Folio", guest_folio(res.name), "balance")) - card, 2)
+		self.assertEqual(round(sum(c["amount"] for c in ctx["collect"]), 2), max(own, 0.0))
+		if own > 0:
+			api.add_folio_payment(guest_folio(res.name), "Cash", own, reference="UT HR557b")
+		api.check_out(res.name)
+		res = frappe.get_doc("Reservation", res.name)
+		self.assertEqual(res.status, "Checked Out")
+		c = self.collection(res.name)
+		self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Virtual card", card))
+		self.assertTrue(c["card_declined"])
+		# gone, the mark is not taken back: its page would keep the card's part with nothing saying to claim it
+		with self.assertRaises(frappe.ValidationError):
+			cp.mark_card_declined(res.name, 0)
+		self.assertTrue(self.collection(res.name)["card_declined"])
+		self.charge_card(res, card)  # it went through after all: charged as ever, the mark says nothing more
+		c = self.collection(res.name)
+		self.assertNotEqual(c["state"], "to_collect")
+		self.assertIsNone(c["card_declined"])
+
+	def test_hr557c_in_house_marked_claims_only_the_card_and_says_the_guests_own_part_apart(self):
+		"""HR-557c (INV-275): una alojada de Booking con tarjeta virtual de 250, el IVA del documento (+25) y un extra,
+		marcada «La tarjeta no pasó»: la ficha ponía «A reclamar a Booking.com» la cuenta entera (296). Reclama lo de la
+		tarjeta, la cifra de «Hoy», del registro y de la salida, y dice aparte lo del huésped: lo que la salida le cobra."""
+		from kamra.folio import post_remaining_nights
+
+		res = self.net(channel="Booking.com", room=self.room)
+		self.taxed(res, 2)
+		api.add_folio_charge(guest_folio(res.name), "Misc", "Minibar", 20)
+		card = cp.card_due(res.name)
+		self.assertEqual((card, self.listed(res.name)["amount"]), (250.0, 250.0))  # Today
+		cp.mark_card_declined(res.name)
+		said = frappe.get_all("Agent Action Log", filters={"reference_name": res.name, "action_type": "virtual_card_declined"},
+		                      pluck="rationale")
+		self.assertEqual(len(said), 1)
+		self.assertIn("250", said[0])  # the log
+		c = self.collection(res.name)
+		self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Virtual card", card))
+		self.assertTrue(c["card_declined"])
+		self.assertEqual(c["guest_owes"], 46.0)  # the tax 25 and the minibar's 21 (20 and its tax): the guest's own
+		post_remaining_nights(frappe.get_doc("Reservation", res.name))
+		ctx = checkout.checkout_context(res.name)
+		own = round(sum(x["amount"] for x in ctx["collect"]), 2)  # what check-out charges the guest
+		self.assertEqual((own, self.collection(res.name)["guest_owes"]), (46.0, 46.0))
+		self.assertIn(f"{card:,.2f}", next(n["message"] for n in ctx["notices"] if n["code"] == "virtual_card_declined"))
+		api.add_folio_payment(guest_folio(res.name), "Cash", own, reference="UT HR557c")
+		api.check_out(res.name)
+		c = self.collection(res.name)
+		self.assertEqual((c["due"], c["guest_owes"]), (card, 0.0))  # gone: the card's part, to be claimed still
+
+	def test_hr557_b_one_whose_card_did_not_go_through_takes_no_place_in_todays_cap(self):
+		# two no-shows of the card's that the guest paid in cash: with room for one, the older one, said not to
+		# have gone through, no longer holds the place for good against the one still to charge
+		old, _x = self.guests_money("Booking.com", "no_show", "Cash")
+		new, _y = self.guests_money("Booking.com", "no_show", "Cash")
+		with patch.object(cp, "LIST_CAP", 1):
+			self.assertEqual([r["name"] for r in cp.to_collect(PROP)["rows"] if r["name"] in (old.name, new.name)], [old.name])
+			cp.mark_card_declined(old.name)
+			self.assertEqual([r["name"] for r in cp.to_collect(PROP)["rows"] if r["name"] in (old.name, new.name)], [new.name])
+
+	def test_hr557_c_once_marked_the_card_that_goes_through_is_charged_as_ever(self):
+		for channel, first in self.each_card():
+			with self.subTest(channel=channel, first=first):
+				res, paid = self.guests_money(channel, "no_show", "Cash")
+				card = cp.card_due(res.name)
+				cp.mark_card_declined(res.name)
+				# it went through after all (or the platform paid it, recorded as the card's): as without the mark,
+				# the guest is given back all they paid, on the page and Today
+				self.then_the_card(res, card, paid)
+				self.assertIsNone(self.collection(res.name)["card_declined"])
+				res.db_set("status", "Cancelled", update_modified=False)
+
+	def test_hr557_d_only_whoever_may_charge_the_card_says_it_did_not_go_through(self):
+		res, _paid = self.guests_money("Booking.com", "no_show", "Cash")
+		revenue = ensure_user("ut.hr557.revenue@test.local", ["Revenue Manager"])
+		desk = ensure_user("ut.hr557.desk@test.local", ["Front Desk"])
+		frappe.set_user(revenue)  # nosemgrep: frappe-setuser -- the role under test
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				cp.mark_card_declined(res.name)
+		finally:
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- back to the fixture user
+		self.assertIsNone(frappe.db.get_value("Reservation", res.name, cp.CARD_DECLINED_ON))
+		frappe.set_user(desk)  # nosemgrep: frappe-setuser -- the role under test
+		try:
+			cp.mark_card_declined(res.name)
+		finally:
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- back to the fixture user
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, cp.CARD_DECLINED_BY), desk)
+		# never the AI concierge, though its role may bill (as Caja Mayor): nor to say it, nor to take it back
+		agent = ensure_user("ut.hr557.agent@test.local", ["Kamra Agent"])
+		self.assertIn("Kamra Agent", cp.mark_card_declined._kamra_roles)
+		frappe.set_user(agent)  # nosemgrep: frappe-setuser -- the role under test
+		try:
+			for declined in (0, 1):
+				with self.assertRaises(frappe.PermissionError):
+					cp.mark_card_declined(res.name, declined)
+		finally:
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- back to the fixture user
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, cp.CARD_DECLINED_BY), desk)
+		# never on one whose card owes nothing, nor one to come
+		frappe.db.set_value("Reservation", res.name, {cp.CARD_DECLINED_BY: None, cp.CARD_DECLINED_ON: None})
+		self.charge_card(res, cp.card_due(res.name))
+		with self.assertRaises(frappe.ValidationError):
+			cp.mark_card_declined(res.name)
+		ahead = self.net(channel="Booking.com", arrive_in=30)
+		with self.assertRaises(frappe.ValidationError):
+			cp.mark_card_declined(ahead.name)

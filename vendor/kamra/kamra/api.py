@@ -1106,7 +1106,7 @@ def deposit_payment_link(reservation: str, amount: float | None = None):
 	amount = float(amount or 0) or deposit_state(res)["due"]
 	if amount <= 0:
 		frappe.throw(_("No deposit is due - enter the amount to request."))
-	left = stay_due(res.name)
+	left = _left_for_a_link(res)
 	_guest_link_amount(res.name, left, amount)
 	_check_link_amount(res.property, left, amount)
 	from kamra.folio import open_folio
@@ -1321,11 +1321,21 @@ def _guest_link_amount(reservation: str, due: float | None, amount: float) -> fl
 	"""The amount of a link to the guest of a stay, whose bill has `due` left to
 	pay. While the platform's virtual card still has its part to pay (card_due),
 	the guest is asked for the rest at most (guest_part), which is the amount when
-	none is given: they paid that part to the platform. Any other stay: as given."""
-	from kamra.channel_payments import VIRTUAL_CARD, card_due, guest_part
-	res = frappe.db.get_value("Reservation", reservation, ["name", "property", "channel", "ota_collect"], as_dict=True)
+	none is given: they paid that part to the platform. Any other stay: as given, also one whose card the desk
+	charged outside Kamra's bills (Caja Mayor, card_paid_outside): what is left is the guest's (HR-553e). What the
+	guest's own money there («No») still has pays their part first, the card charged or not (guest_part, HR-553l)."""
+	from kamra.channel_payments import VIRTUAL_CARD, card_due, card_paid_outside, guest_part, guests_outside_left
+	res = frappe.db.get_value("Reservation", reservation, ["name", "property", "channel", "ota_collect", "status",
+	                                                       "group_booking"], as_dict=True)
 	card = card_due(reservation) if due is not None and res.ota_collect == VIRTUAL_CARD else 0.0
-	if card <= 0.005:
+	# their money's exchange rate asked for if not at hand, as the check-out does: else, once it is no longer kept, the
+	# link asked them again for all their part (HR-553n)
+	if card <= 0.005 and due is not None and guests_outside_left(res, ask=True) > 0.005:
+		own = guest_part(res, due)  # the card charged: what is left, less what their money in Caja still has
+		if max(amount, 0.01) > own + 0.005:
+			_check_link_amount(res.property, own, max(amount, 0.01))
+		return amount if amount > 0 else own
+	if card <= 0.005 or card_paid_outside(res):
 		return amount
 	own = guest_part(res, due)
 	if max(amount, 0.01) > own + 0.005 and own < due - 0.005:
@@ -1334,6 +1344,18 @@ def _guest_link_amount(reservation: str, due: float | None, amount: float) -> fl
 		frappe.throw(_("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.").format(
 			res.channel or _("The OTA"), _symbol(res.property), Amount(card, money_locale(res.property))))
 	return amount if amount > 0 else own
+
+
+def _left_for_a_link(res) -> float | None:
+	"""What a link to the guest of a stay may ask now (stay_due), never what the
+	desk took for it outside the bills (Caja Mayor), which is not asked again: what
+	is left after it, as the booking's page says (channel_payments.paid_outside_now,
+	D-HR-172). None when it cannot be told."""
+	from kamra.channel_payments import paid_outside_now
+	left = stay_due(res.name)
+	if left is not None and (outside := paid_outside_now(res)):
+		left = min(left, outside["left"])
+	return left
 
 
 def _check_link_amount(property: str, due: float | None, amount: float) -> None:
@@ -4513,10 +4535,11 @@ def _card_left(res, folio) -> float:
 	(channel_payments.card_due_today): never more than what the bill of a stay
 	that ended still owes, unless a payment of it was the guest's own card
 	(channel_payments.card_first): the card is charged whole, theirs goes back. Nothing while a card payment of the stay is asked whose it was
-	(card_asks): that is answered first, on the booking."""
-	from kamra.channel_payments import ENDED, card_asks, card_due_today, card_first
+	(card_asks): that is answered first, on the booking. Nothing either once the desk charged it outside Kamra's
+	bills (Caja Mayor, channel_payments.card_paid_outside): check-out settles it (HR-553e)."""
+	from kamra.channel_payments import ENDED, card_asks, card_due_today, card_first, card_paid_outside, outside_asks
 	due = card_due_today(res)
-	if due > 0 and card_asks(res):
+	if due > 0 and (card_asks(res) or outside_asks(res) or card_paid_outside(res)):
 		return 0.0
 	if res.status in (*ENDED, "Checked Out") and not card_first(res):
 		return max(0.0, min(due, flt(folio.balance)))
@@ -5201,7 +5224,8 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	- Confirmed, in a group whose bill pays it: its extras, and its part of what
 	  the whole group has still to pay (kamra.group_money).
 	  Paid is the money that came in for it (Position.paid_split); what the main
-	  room or a company on credit still pays for it is `covered`.
+	  room or a company on credit still pays for it is `covered`; of `due`, its
+	  part of what the group lacks is `group_share` (the rest is its own bill's).
 	- Checked In or Out, in a group whose bill pays it: its own bill; what the group
 	  still owes, if this room's check-out does not ask for it, is `group_owes`: every
 	  screen that shows the stay's balance says it, for the room's own may be 0.
@@ -5266,7 +5290,7 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 				"reservation": ("in", list(folios) or [""]), "balance": (">", 0)}, fields=["reservation", "balance"]):
 			row = folios[d.reservation]
 			row.paid, row.due = float(row.paid) - float(d.balance), float(row.due) + float(d.balance)
-	out, split, credit = {}, {}, {}  # split, credit: group_money.paid_split and credit_split, once a group
+	out, split, credit, shares = {}, {}, {}, {}  # split, credit, shares: paid_split, credit_split and _parts, once a group
 	for name, res in resv.items():
 		folio = folios.get(name)
 		total_booked = float(res.amount_after_tax or 0)
@@ -5316,6 +5340,11 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 			     "covered": covered}
 			if main:
 				m["for_others"] = others if others > ROUNDING else 0.0
+			# of `due`, its part of what the group's bill lacks, not its own bill's (channel_payments._outside_in_groups)
+			if position.group not in shares:
+				shares[position.group] = position._parts()
+			if (share := shares[position.group].get(name, 0.0)) > ROUNDING:
+				m["group_share"] = share
 			if m["covered"] and position.on_credit:
 				m["covered_by"] = {"company": position.company}
 			elif m["covered"] and not main and position.main and position.main.status in IN_GROUP_LIVE:
@@ -5598,8 +5627,9 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 
 	# payment state per stay - the same rules as the reservation drawer
 	all_rows = arrivals + departures + in_house
-	from kamra.channel_payments import guests_owe
-	money = guests_owe(_stay_balances([r.name for r in all_rows]))
+	from kamra.channel_payments import guests_owe, paid_outside_shown
+	# what the desk took outside the bills (Caja Mayor) is paid, as «Por cobrar» counts it (D-HR-172)
+	money = guests_owe(paid_outside_shown(_stay_balances([r.name for r in all_rows])))
 	types = {t.name: t.room_type_name for t in frappe.get_all(
 		"Room Type", filters={"name": ("in", list({r.room_type for r in all_rows}) or [""])},
 		fields=["name", "room_type_name"])}
@@ -5836,11 +5866,17 @@ def reservation_detail(reservation: str):
 				"check_out_date", order_by="check_out_date desc")
 			guest = g
 
-	from kamra.channel_payments import collection, over_on_card
+	from kamra.channel_payments import collection, over_on_card, paid_outside_shown
 	from kamra.group_deposit import deposit_state as group_deposit_state
 	from kamra.group_deposit import money_on_bill
+	# «Pago» first: it asks for what it needs that is not at hand (the exchange rate of the guest's money in Caja, as the
+	# check-out does), and the page's other figures then find it, the same from the first look (HR-553n)
+	deposit = group_deposit_state(res)
 	money = _stay_balance(res.name)
-	over, owes = over_on_card(res, money)
+	# what the desk took outside the bills (Caja Mayor) is paid here as in «Hoy» and at check-out (D-HR-172);
+	# the notice works it out from the bill's own figures (collection)
+	shown = paid_outside_shown({res.name: money})[res.name]
+	over, owes = over_on_card(res, shown)
 	# the drawer's "Open folio" link - the newest guest folio (a
 	# part-settled stay has several; the fresh one is the open one)
 	folio = frappe.db.get_value(
@@ -5950,11 +5986,11 @@ def reservation_detail(reservation: str):
 		"travel_agent": res.travel_agent,
 		"folio_name": folio.name if folio else None,
 		# what the guest is owed is the notice's (collection), never a due below 0
-		"money": {**money, "due": max(0.0, owes if over else money["due"])},
+		"money": {**shown, "due": max(0.0, owes if over else shown["due"])},
 		# who collects a channel booking and what is left to take or give
 		# back (HR-380); None for any other booking
 		"collection": collection(res, money),
-		"deposit": group_deposit_state(res),
+		"deposit": deposit,
 		"security_deposit": _security_deposit_state(res),
 		"guest": guest,
 		"booker": booker,
@@ -6837,10 +6873,10 @@ def cancellation_letter(reservation: str):
 		frappe.throw(_("This reservation is not cancelled."))
 	prop = frappe.get_doc("Property", res.property)
 	guest = frappe.get_doc("Guest", res.guest)
-	from kamra.channel_payments import card_asks, guests_advance
+	from kamra.channel_payments import card_asks, guests_advance, outside_asks
 	from kamra.guest_contact import _language
 	# a card payment asked whose it was (D-HR-169): no figure of the guest's until it is answered, on the booking
-	ask = bool(card_asks(res))
+	ask = bool(card_asks(res) or outside_asks(res))
 	mine = {"paid": None, "back": None} if ask else guests_advance(res)
 	return {
 		"language": _language(res, prop.get("booking_language")),  # the guest's, as the mail
@@ -6899,6 +6935,11 @@ def _assert_settled(doc, credit_override_reason: str | None = None) -> list[dict
 	position = settlement_position(doc.name)
 	owed, refund = position["owed"], position["refund_due"]
 	to_city_ledger = [(f, c) for f, c, _b in position["to_city_ledger"]]
+	from kamra.channel_payments import card_declined, card_due
+	if owed and card_declined(doc):
+		# the platform's virtual card did not go through (HR-557b, D-HR-171): its part stays on the bill, to be claimed
+		# from the platform - never the guest's; what they owe of their own is still owed
+		owed = max(0.0, round(flt(owed) - card_due(doc.name), 2))
 	if owed:
 		frappe.throw(_("Cannot check out: {0} is still owed. Collect payment "
 		               "or transfer it to the city ledger before departure.").format(money_text(doc.property, owed)),
@@ -7435,8 +7476,8 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 	(card_asks, D-HR-169), it does not leave: out, Today would no longer ask it and the card could
 	stay uncharged. Several at once from Today (bulk_stays) and the automatic one go through here."""
 	doc = frappe.get_doc("Reservation", reservation)
-	from kamra.channel_payments import card_asks
-	if card_asks(doc):
+	from kamra.channel_payments import card_asks, outside_asks
+	if card_asks(doc) or outside_asks(doc):
 		frappe.throw(_("Answer first, on the booking, whose card the payment was."))
 	from kamra.checkout import apply_early_departure, early_departure_plan
 	if (early_reason or "").strip():
@@ -8021,8 +8062,8 @@ def position_briefing(property: str, date: str | None = None):
 		dep["planned_check_out_time"] = dep["etd"]
 		dep["room_no"] = (dep.room or "").split("-")[-1]
 	# what check-out will ask for, unposted nights included
-	from kamra.channel_payments import guests_owe
-	dep_money = guests_owe(_stay_balances([dep.name for dep in departures]))
+	from kamra.channel_payments import guests_owe, paid_outside_shown
+	dep_money = guests_owe(paid_outside_shown(_stay_balances([dep.name for dep in departures])))
 	for dep in departures:
 		m = dep_money.get(dep.name) or {}
 		dep["balance_due"] = None if m.get("unknown") else m.get("due", 0.0)
@@ -8315,6 +8356,15 @@ def _can_set_rate() -> bool:
 	return _is_admin() or "Revenue Manager" in frappe.get_roles()
 
 
+def _agreed_for_the_web(night_prices) -> bool:
+	"""The nights of a web booking at a price a site app agreed for it
+	(public_api._agreed_nights): the very list it handed over, while
+	public_api books. Nothing a request sends can be that list."""
+	from kamra.public_api import AGREED_NIGHT_PRICES
+	agreed = frappe.flags.get(AGREED_NIGHT_PRICES) or []
+	return bool(frappe.flags.get("kamra_public_booking")) and any(night_prices is a for a in agreed)
+
+
 def _check_night_prices(property: str, room_type: str, check_in_date: str,
                         check_out_date: str, night_prices, *,
                         voucher_code: str | None = None,
@@ -8330,7 +8380,7 @@ def _check_night_prices(property: str, room_type: str, check_in_date: str,
 	typed = normalize_night_prices(night_prices, check_in_date, check_out_date)
 	if not typed:
 		return {}
-	if not _can_set_rate():
+	if not _can_set_rate() and not _agreed_for_the_web(night_prices):
 		frappe.throw(_("Only a Revenue Manager or Hotel Admin can set nightly prices."),
 		             frappe.PermissionError)
 	if voucher_code:
@@ -12627,11 +12677,12 @@ def booking_summary_to_email(reservation: str) -> dict:
 	res = _booking_summary_booking(reservation)
 	if reason := _booking_summary_blocked(res):
 		frappe.throw(reason)
+	from kamra.channel_payments import paid_outside_shown
 	money = _stay_balance(res.name)
 	if money.get("unknown"):
 		frappe.throw(_("The bill of this booking is being updated: try again in a minute."))
-	return {"reservation": res, "email": _booking_guest_email(res), "money": money,
-	        "collection": collection(res, money)}
+	return {"reservation": res, "email": _booking_guest_email(res),
+	        "money": paid_outside_shown({res.name: money})[res.name], "collection": collection(res, money)}
 
 
 def log_booking_summary_email(res) -> None:

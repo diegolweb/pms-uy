@@ -12,6 +12,8 @@ PAYMENT_METHODS = ("Tarjeta", "Efectivo", "Transferencia", "Saldo MP", "Otro")
 RESIDENT = ("Sí", "No")
 YES, NO = INCLUDES_PAID = ("Sí", "No")  # si el monto ya incluye lo que se cobró antes en Kamra (HR-512)
 FROM_KAMRA = "Saldo MP"  # el medio de un movimiento que documenta lo ya cobrado en Kamra
+GUESTS_OWN = ("Efectivo", "Transferencia", FROM_KAMRA)  # dinero del huésped: nunca la tarjeta virtual (D-HR-170)
+VIRTUAL_CARD_ANSWERS = (YES, NO)  # si «Tarjeta» u «Otro» fue la tarjeta virtual de la plataforma (HR-559, D-HR-169)
 
 NO_RESERVATION = "No existe la reserva {name}."
 NEEDS_PROPERTY = "Elija el hotel del movimiento."
@@ -30,6 +32,11 @@ DESK_MOVES_RESERVATION = "Solo el administrador cambia la reserva de un movimien
 NO_AGENT = "El conserje no usa la caja."
 BAD_FIELD = "Valor no válido en «{field}»: {value}"
 BAD_DATE = "Fecha no válida: {value}"
+# HR-559 (D-HR-169): «Tarjeta» u «Otro» en una reserva con la tarjeta virtual por cobrar; Kamra pregunta, no adivina
+ASK_VIRTUAL_CARD = "¿Es la tarjeta virtual de {channel}? Contéstelo antes de guardar el movimiento."
+NO_ASK_VIRTUAL_CARD = "Este movimiento no se cobró con tarjeta: no hay nada que contestar."
+NOTHING_TO_GIVE_BACK = ("A este movimiento no le queda nada por devolver al huésped. Lo suyo se devuelve una vez cobrada "
+                        "la tarjeta virtual de la plataforma.")
 
 
 class CajaConflict(frappe.ValidationError):

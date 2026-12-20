@@ -35,7 +35,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 
 import frappe
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
 from kamra_uy.booking import bloqueo, grupo
 from kamra_uy.fiscal import agency, connector, model
@@ -147,16 +147,25 @@ def _language(property: str) -> str:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def book(property: str, uy_resident=None, **kwargs):
+def book(property: str, uy_resident=None, precio: str = "", **kwargs):
 	"""kamra.public_api.book que, en Uruguay, exige la residencia declarada (`uy_resident`, «1» o «0»): sin ella rechaza
 	antes de cotizar ni retener nada, y con ella la reserva nace con el IVA de cada noche y la respuesta lleva su
 	desglose. Fuera de Uruguay es la de Kamra tal cual. El límite de book (rate_limit de Kamra) sigue contando en su
-	función, con su mismo contador."""
+	función, con su mismo contador. HR-561, `precio`: el token de un «Enlace de reserva» con precio a medida; la reserva
+	se hace con ese precio o no se hace (enlace.con_precio)."""
 	from kamra import public_api
 
-	declared = require(property, uy_resident)
-	with declaring(declared):
-		data = frappe.call(public_api.book, property=property, **kwargs)
+	from kamra_uy.booking import enlace
+
+	ninos = cint(kwargs.get("children")) + len(frappe.parse_json(kwargs.get("child_ages") or "[]") or [])
+	# con `precio`, el cerrojo de la oferta lo primero, antes de leer nada más (HR-561, revisión del 66)
+	with enlace.con_precio(
+			precio, property, kwargs.get("check_in_date"), kwargs.get("check_out_date"),
+			[(kwargs.get("room_type"), cint(kwargs.get("adults", 2)))], children=ninos,
+			voucher_code=kwargs.get("voucher_code") or "", idempotency_key=kwargs.get("idempotency_key") or "",
+			replaces=kwargs.get("replaces") or ""):
+		with declaring(require(property, uy_resident)):
+			data = frappe.call(public_api.book, property=property, **kwargs)
 	if isinstance(data, dict):  # HR-454: la que nace confirmada, con un cupón del 100 %: su correo y la copia al hotel
 		from kamra_uy.notifications import confirmation
 
@@ -167,18 +176,27 @@ def book(property: str, uy_resident=None, **kwargs):
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def book_rooms(property: str, uy_resident=None, **kwargs):
+def book_rooms(property: str, uy_resident=None, precio: str = "", **kwargs):
 	"""HR-524: kamra.public_api.book_rooms (varias habitaciones de una vez) como `book`: en Uruguay, la residencia
 	declarada, UNA para todas las habitaciones, antes de cotizar ni retener nada; cada habitación nace con el IVA de cada
 	noche de lo declarado, y el enlace de pago de Kamra (la suma de lo guardado) ya lo lleva. La respuesta trae el
 	desglose del grupo (la suma de los de sus habitaciones). La que nace confirmada (un cupón del 100 %), su correo, uno,
 	desde la principal; la que queda esperando el pago, a la campana de bloqueos como las de `book`. El límite de
-	book_rooms (rate_limit de Kamra) sigue contando en su función."""
+	book_rooms (rate_limit de Kamra) sigue contando en su función. HR-561, `precio`: como en `book`."""
 	from kamra import public_api
 
-	declared = require(property, uy_resident)
-	with declaring(declared):
-		data = frappe.call(public_api.book_rooms, property=property, **kwargs)
+	from kamra_uy.booking import enlace
+
+	rooms = kwargs.get("rooms")
+	rooms = frappe.parse_json(rooms) if isinstance(rooms, str) else rooms
+	lineas = [(r.get("room_type"), cint(r.get("guests"))) for r in rooms if isinstance(r, dict)] \
+		if precio and isinstance(rooms, list) else []
+	with enlace.con_precio(  # como en `book`: el cerrojo de la oferta, lo primero
+			precio, property, kwargs.get("check_in_date"), kwargs.get("check_out_date"), lineas,
+			voucher_code=kwargs.get("voucher_code") or "", idempotency_key=kwargs.get("idempotency_key") or "",
+			replaces=kwargs.get("replaces") or ""):
+		with declaring(require(property, uy_resident)):
+			data = frappe.call(public_api.book_rooms, property=property, **kwargs)
 	if isinstance(data, dict):
 		from kamra_uy.notifications import confirmation
 

@@ -33,6 +33,8 @@ export interface DepositState {
   link_url: string | null
   link_amount: number | null
   can_take: boolean
+  /** what of `paid` the desk took outside the bills (Caja Mayor, D-HR-172), and where; with nothing left to pay, `can_take` is off */
+  outside?: { amount: number; by: string | null }
 }
 
 const fmt = (n: number) =>
@@ -221,6 +223,8 @@ export default function DepositPanel(props: {
 
   const waPhone = (props.guestPhone || "").replace(/[^\d]/g, "")
   const secured = deposit.expected > 0 && deposit.due <= 0 && !(Number(deposit.covered ?? 0) > 0)
+  // all the stay owes was paid outside the bills (Caja Mayor): paid, nothing offered (D-HR-172)
+  const paidOutside = !!deposit.outside && !deposit.can_take
 
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4">
@@ -229,14 +233,14 @@ export default function DepositPanel(props: {
         <span
           className={
             "rounded-full px-2 py-0.5 text-xs font-medium " +
-            (secured || props.settled
+            (secured || props.settled || paidOutside
               ? "bg-emerald-50 text-emerald-700"
               : deposit.paid > 0
                 ? "bg-amber-50 text-amber-700"
                 : "bg-zinc-100 text-zinc-600")
           }
         >
-          {props.settled
+          {props.settled || paidOutside
             ? t("Paid")
             : secured
             ? t("Secured")
@@ -245,7 +249,8 @@ export default function DepositPanel(props: {
               : t("Not paid")}
         </span>
       </div>
-      <dl className="mt-2 grid grid-cols-3 gap-2 text-sm">
+      {/* columns to their content: three equal ones split «Pendiente de pago» at 390 (HR-564b) */}
+      <dl className="mt-2 grid grid-cols-[repeat(3,auto)] gap-2 text-sm">
         <div>
           <dt className="text-xs text-zinc-400">
             {deposit.pct > 0 ? t("Expected ({pct}%)", { pct: deposit.pct }) : t("Expected")}
@@ -271,7 +276,9 @@ export default function DepositPanel(props: {
         </div>
       </dl>
       <p className="mt-2 text-xs text-zinc-400">
-        {t("Carried to the guest folio - at check-in it counts against the bill.")}
+        {deposit.outside
+          ? t("Paid in {by}: {amount}.", { by: deposit.outside.by ?? "", amount: shown(deposit.outside.amount) })
+          : t("Carried to the guest folio - at check-in it counts against the bill.")}
       </p>
 
       {canSeeLinks && (

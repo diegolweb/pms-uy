@@ -637,14 +637,17 @@ def charge_voided(folio: str) -> None:
 
 def close_links_over(folio: str) -> list[str]:
 	"""Annul the links of a guest bill that ask for more than what is left for the
-	guest to pay now (channel_payments.guest_part); any other stands."""
-	from kamra.channel_payments import guest_part
+	guest to pay now (channel_payments.guest_part; all that is left once the desk charged the platform's virtual
+	card outside Kamra's bills, card_paid_outside: HR-553e); any other stands."""
+	from kamra.channel_payments import card_paid_outside, guest_part
 
 	doc = frappe.get_doc("Folio", folio)
 	left = most_a_link_may_charge(doc) if doc.reservation and doc.folio_type == "Guest" else None
 	if left is None:
 		return []
-	left = guest_part(frappe.get_doc("Reservation", doc.reservation), left)
+	res = frappe.get_doc("Reservation", doc.reservation)
+	if not card_paid_outside(res):
+		left = guest_part(res, left)
 	rows = [r for r in frappe.get_all(RECORD, filters={
 		"folio": folio, "state": "Open", "purpose": ("!=", STAY_CHANGE)},
 		fields=["link_id", "amount"], order_by="creation asc") if float(r.amount) > left + 0.005]
@@ -692,15 +695,18 @@ def _annul_and_tell(folio: str, rows: list, outdated: bool = False, keep_hold: b
 def _over_once_it_comes(folio, amount: float, came: float = 0.0) -> float:
 	"""How much of a link paid as it was being annulled is over once its payment is on
 	the bill: beyond what is left for the guest to pay (channel_payments.guest_part),
-	which is not the part of the platform's virtual card. `came`: other payments still
+	which is not the part of the platform's virtual card (unless the desk charged it outside
+	Kamra's bills, card_paid_outside: HR-553e). `came`: other payments still
 	on their way there. All of it when what is left cannot be told."""
-	from kamra.channel_payments import guest_part
+	from kamra.channel_payments import card_paid_outside, guest_part
 
 	left = most_a_link_may_charge(folio)
 	if left is None:
 		return round(float(amount), 2)
 	if folio.reservation and folio.folio_type == "Guest":
-		left = guest_part(frappe.get_doc("Reservation", folio.reservation), left)
+		res = frappe.get_doc("Reservation", folio.reservation)
+		if not card_paid_outside(res):
+			left = guest_part(res, left)
 	over = round(float(amount) - max(0.0, left - came), 2)
 	return over if over > 0.005 else 0.0
 
@@ -771,11 +777,24 @@ def folio_account(folio) -> dict | None:
 	        "due": max(0.0, due)}
 
 
-def most_a_link_may_charge(folio) -> float | None:
+def most_a_link_may_charge(folio, account: dict | None = None) -> float | None:
 	"""What is left to pay on a folio's bill now (folio_account): a link never
-	takes more. None when it cannot be told."""
-	account = folio_account(folio)
-	return account["due"] if account else None
+	takes more. Of a stay to come or in house, nor what the desk took for it
+	outside Kamra's bills (Caja Mayor): only what is left after it, the figure of
+	the booking's page (channel_payments.paid_outside_now, D-HR-172). None when it
+	cannot be told. `account`: folio_account's, when the caller has it already."""
+	account = folio_account(folio) if account is None else account
+	if not account:
+		return None
+	due = account["due"]
+	if folio.reservation and folio.folio_type == "Guest" and due > 0:
+		from kamra.channel_payments import paid_outside_now
+		res = frappe.db.get_value("Reservation", folio.reservation, [
+			"name", "status", "ota_collect", "group_booking", "property"], as_dict=True)
+		got = paid_outside_now(res) if res else None
+		if got:
+			due = round(max(0.0, min(due, got["left"])), 2)
+	return due
 
 
 def booking_deposit_link(reservation: str, amount: float,

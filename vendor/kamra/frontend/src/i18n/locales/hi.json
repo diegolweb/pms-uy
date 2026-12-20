@@ -823,6 +823,7 @@
   "approved by {name}": "{name} द्वारा मंज़ूर",
   "Approver": "अप्रूवर",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "लगभग {cur} {total} (शेष {cur} {balance}), {rate} पर, {date} की दर। टैक्स इनवॉइस की राशियाँ {home} में हैं।",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "लगभग {cur} {total} (शेष {cur} {balance}), {rate} पर, {source} की {date} की दर। टैक्स इनवॉइस की राशियाँ {home} में हैं।",
   "AR balance": "AR बैलेंस",
   "Arabic switches the interface to right-to-left": "अरबी इंटरफ़ेस को दाएँ-से-बाएँ कर देती है",
   "Arabic switches the interface to right-to-left · this browser only": "अरबी इंटरफ़ेस को दाएँ-से-बाएँ कर देती है · केवल यह ब्राउज़र",

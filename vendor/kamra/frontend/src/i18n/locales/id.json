@@ -349,6 +349,7 @@
   "Your PIN": "PIN Anda",
   "Your PIN signs this allowance, like the paper voucher.": "PIN Anda menandatangani tunjangan ini, seperti halnya kupon kertas.",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "Sekitar {cur} {total} (saldo {cur} {balance}) pada rate {rate}, rate tanggal {date}. Jumlah tax invoice dalam {home}.",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "Sekitar {cur} {total} (saldo {cur} {balance}) pada rate {rate}, rate {source} tanggal {date}. Jumlah tax invoice dalam {home}.",
   "Share charges with the other guests' bills": "Bagikan biaya ke bill tamu lain",
   "Each night is reversed and posted again at the current rate, dated today.": "Setiap malam dibatalkan dan diposting ulang dengan rate saat ini, bertanggal hari ini.",
   "Night of {date}: {from} to {to}": "Malam {date}: {from} ke {to}",

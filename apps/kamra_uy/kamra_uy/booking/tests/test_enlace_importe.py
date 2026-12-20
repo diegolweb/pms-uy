@@ -112,3 +112,43 @@ class TestEnlaceImporte(AuditTestCase):
 		(fila,) = self.importe(enero, room_type=self.doble)["rooms"]
 		self.assertEqual(fila["resident"]["due"], self.cobra(enero, "1", ""))
 		self.assertLess(fila["foreign"]["due"], 3 * 117.35)
+
+	def test_varias_habitaciones_con_cupon_fijo_es_lo_que_cobra_book_rooms(self):
+		"""HR-560: el importe de una combinación (dos habitaciones, con su reparto) con un cupón de importe fijo es lo que deja
+		`book_rooms` con esa selección y ese cupón: el total y lo que se paga al reservar, con documento extranjero y uruguayo,
+		y con una temporada que pide solo una parte."""
+		import json
+
+		from kamra import public_api
+
+		enero = _proximo(1, 20)
+		salida = enero + timedelta(days=3)
+		for n in range(2, 6):  # una Triple por reserva
+			make_room(PROP, self.triple, f"T{n}")
+		frappe.get_doc({"doctype": "Discount Voucher", "property": PROP, "voucher_code": "FIJO40", "discount_type": "Amount",
+		                "value": 40, "min_nights": 1, "max_uses": 0}).insert(ignore_permissions=True)
+		seleccion = [{"room_type": self.triple, "guests": 3}, {"room_type": self.doble, "guests": 2}]
+		for modo in ({"booking_payment_mode": "Full online", "advance_percent": 0},
+		             {"booking_payment_mode": "Advance percent", "advance_percent": 30}):
+			frappe.db.set_value("Property", PROP, modo)
+			frappe.clear_document_cache("Property", PROP)
+			out = self.importe(enero, adults=5, voucher_code="fijo40", rooms=json.dumps([seleccion]))
+			(fila,) = out["selections"]
+			self.assertIsNone(out["voucher"])
+			self.assertIsNone(fila["error"])
+			self.assertEqual(fila["key"], f"{self.triple}:1,{self.doble}:1")
+			self.assertIsNotNone(fila["resident"])  # enero: el residente suma su IVA
+			tipos = {t["room_type"]: t for t in public_api.search_rooms(PROP, str(enero), str(salida), 5)["types"]}
+			visto = round(sum(tipos[r["room_type"]]["by_guests"][str(r["guests"])]["amount"] for r in seleccion), 2)
+			for residente, paga in (("0", fila["foreign"]), ("1", fila["resident"])):
+				with self.subTest(modo=modo["booking_payment_mode"], residente=residente):
+					hecho = residence.book_rooms(
+						property=PROP, uy_resident=residente, rooms=json.dumps(seleccion), check_in_date=str(enero),
+						check_out_date=str(salida), guest_name="UT Familia Importe",
+						phone=f"+5989967{uuid.uuid4().int % 10000:04d}", voucher_code="FIJO40", seen_total=visto)
+					self.assertEqual(hecho["uy_iva"]["discount_amount"], 40.0)
+					self.assertEqual(paga["total"], hecho["amount_after_tax"])
+					self.assertEqual(paga["due"], hecho["advance_due"])
+					self.assertEqual(paga["pesos"], round(paga["due"] * 40.1))
+					if modo["advance_percent"]:
+						self.assertLess(paga["due"], paga["total"])

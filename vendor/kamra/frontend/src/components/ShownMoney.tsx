@@ -77,12 +77,16 @@ export function useShowIn() {
   return { shown, control }
 }
 
-/** "Rate of 17/12/2026: US$1 = $40,123" */
+/** "BCU rate of 18/12/2026: US$1 = $41,524": the day of the quote, when the app
+ *  that fetched it says whose and of what day; else "Rate of 19/12/2026: …",
+ *  the business date the rate is kept for. */
 export function RateUsed({ c }: { c: Rated }) {
   const { t } = useT()
   return (
     <span className="text-xs tabular-nums text-zinc-500">
-      {t("Rate of {date}: {rate}", { date: shownDate(c.rate_date), rate: rateText(c) })}
+      {c.rate_source && c.source_date
+        ? t("{source} rate of {date}: {rate}", { source: c.rate_source, date: shownDate(c.source_date), rate: rateText(c) })
+        : t("Rate of {date}: {rate}", { date: shownDate(c.rate_date), rate: rateText(c) })}
     </span>
   )
 }

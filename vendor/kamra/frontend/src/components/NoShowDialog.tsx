@@ -33,6 +33,8 @@ interface Preview {
   card_after: number
   /** to charge to that card then, a payment having been the guest's own card; `credit_after` goes back after it */
   card_due_after?: number
+  /** the card charged already: what goes back to the guest of their own money outside the bills (HR-553b) */
+  outside_back_after?: number
   /** whose a card payment was, asked first as on the booking's page (D-HR-169) */
   ask?: CardAsk[]
   owes_after: number
@@ -210,7 +212,11 @@ export default function NoShowDialog(props: {
                   day={(v) => (v ? momentParts(v, lang)?.date ?? v : "")} />
               ) : (
               <p className="text-zinc-700">
-                {(pre.card_due_after ?? 0) > 0
+                {(pre.outside_back_after ?? 0) > 0
+                  ? t("{channel}'s virtual card is charged already: {amount} of what the guest paid goes back to them. It is not given back automatically.", {
+                      channel, amount: fmtMoney(pre.outside_back_after ?? 0),
+                    })
+                  : (pre.card_due_after ?? 0) > 0
                   ? [
                       t("Paid {paid}. To charge to {channel}'s virtual card: {card}.", {
                         paid: fmtMoney(pre.paid), channel, card: fmtMoney(pre.card_due_after ?? 0),

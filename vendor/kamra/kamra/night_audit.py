@@ -2026,7 +2026,7 @@ def no_show_preview(reservation: str):
 	the property's default for it (refund or keep). On a stay the platform's
 	virtual card pays, what goes back to that card is apart (`card_after`)."""
 	from kamra import no_show
-	from kamra.channel_payments import after_no_show, card_asks
+	from kamra.channel_payments import after_no_show, card_asks, outside_asks
 	from kamra.folio import fee_total, policy_fee, stay_lines
 	res, _bd = _no_show_target(reservation)
 	pol = no_show.policy_for(res, no_show.policy(res.property))
@@ -2044,6 +2044,7 @@ def no_show_preview(reservation: str):
 		   JOIN `tabFolio` f ON fp.parent = f.name
 		   WHERE f.reservation = %s AND f.folio_type = 'Guest'""",
 		res.name)[0][0] or 0, 2)
+	paid = round(paid + after["outside"], 2)  # with what the guest paid outside Kamra's bills (D-HR-172)
 	return {
 		"reservation": res.name, "guest_name": res.guest_name,
 		"check_in_date": str(res.check_in_date),
@@ -2054,10 +2055,12 @@ def no_show_preview(reservation: str):
 		"credit_after": after["credit"], "card_after": after["card"], "owes_after": after["owes"],
 		# what is to charge to that card then, with a payment the guest's own card (channel_payments.card_first)
 		"card_due_after": after["card_due"],
+		# the card charged already: what goes back to the guest of their own money outside the bills (HR-553b)
+		"outside_back_after": after["outside_back"],
 		"channel": res.get("channel"),
 		"credit_default": _credit_default(res.property),
 		# whose a card payment was, asked first as on the booking's page (channel_payments.card_asks)
-		"ask": card_asks(res),
+		"ask": card_asks(res) + outside_asks(res),
 	}
 
 

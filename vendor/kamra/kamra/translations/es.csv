@@ -68,6 +68,9 @@ Confirm the new price,Confirmar el nuevo precio
 Idempotency key already used,Clave de idempotencia ya usada
 Payment not found.,Cobro no encontrado.
 This payment was already answered or is no longer asked about.,Este cobro ya tiene respuesta o ya no se pregunta.
+This booking has no virtual card left to charge.,Esta reserva no tiene nada pendiente en la tarjeta virtual.
+An AI agent can't say a virtual card did not go through. Ask the front desk.,Un agente de IA no puede marcar que la tarjeta virtual no pasó. Pídaselo a recepción.
+The guest has left: what the virtual card owes stays to be claimed from the platform.,El huésped ya salió: lo que debe la tarjeta virtual sigue a reclamar a la plataforma.
 "Answer first, on the booking, whose card the payment was.","Responda antes, en la reserva, con qué tarjeta se hizo el cobro."
 "Times are HH:MM, e.g. 10:00.","Las horas van en formato HH:MM, p. ej., 10:00."
 Every rooming list row needs a guest name.,Cada fila de la lista de habitaciones necesita un nombre de huésped.
@@ -1938,6 +1941,9 @@ The link of {0} was already paid: the booking was not cancelled. Wait for the pa
 The link of {0} was already paid: give the payment back once it shows on the booking.,El enlace de {0} ya se pagó: devuelva el pago cuando aparezca en la reserva.
 "Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.","Ya está pagado en {0}: {1}{2:,.2f}. Queda apuntado en la cuenta al hacer el check-out."
 "{0} more than this stay costs was paid in {1}. It is not given back automatically.","En {1} sobran {0}: se pagó más de lo que cuesta la estadía. No se devuelven de forma automática."
+"{0} of what was paid in {1} goes back to the guest once the virtual card is charged. It is not given back automatically.","De lo pagado en {1}, {0} se le devuelven al huésped cuando se cobre la tarjeta virtual. No se devuelven de forma automática."
+"The virtual card is charged already: {0} of what was paid in {1} goes back to the guest. It is not given back automatically.","La tarjeta virtual ya se cobró: de lo pagado en {1}, se le devuelven {0} al huésped. No se devuelven de forma automática."
+"{0}'s virtual card did not go through: {1} stays on the bill, to be claimed from {0}. Nothing is charged to the guest for it.","La tarjeta virtual de {0} no pasó: {1} quedan en la cuenta, a reclamar a {0}. No se le cobra nada al huésped por ello."
 "This includes {0} still in credit on the bill of {1}: give it back only once.","Incluye {0} que figuran a favor en la cuenta de {1}: devuélvalos una sola vez."
 "The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","El huésped le pagó a {0}. Cobre {1}{2:,.2f} a la tarjeta virtual, no al huésped."
 "What was charged to the virtual card of {0} goes back to that card, not to the guest.","Lo que se cobró en la tarjeta virtual de {0} se devuelve a esa tarjeta, no al huésped."

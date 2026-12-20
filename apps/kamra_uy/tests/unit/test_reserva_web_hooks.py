@@ -84,6 +84,7 @@ def test_la_reserva_web_guarda_su_idioma_y_lo_declarado_al_crearse() -> None:
     assert _hooks()["doc_events"]["Reservation"]["before_insert"] == [
         "kamra_uy.notifications.confirmation.remember_language",
         "kamra_uy.booking.residence.remember_declaration",
+        "kamra_uy.booking.enlace.apunta_oferta",  # HR-561: la reserva con el precio de un enlace
     ]
 
 
@@ -99,6 +100,7 @@ def test_los_campos_se_crean_al_instalar_y_en_cada_migrate() -> None:
                                "kamra_uy.payments.link_page.ensure_fields",  # HR-427: el correo de quien paga
                                "kamra_uy.fiscal.agency.ensure_fields",  # HR-236: la agencia del MINTUR
                                "kamra_uy.notifications.cancelada.ensure_fields",  # HR-374: el aviso de cancelación
+                               "kamra_uy.booking.enlace.ensure_fields",  # HR-561: la reserva con el precio de un enlace
                                "kamra_uy.health.trabajos.ensure_logs"], hook  # HR-454: el registro de los diarios
 
 

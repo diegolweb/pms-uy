@@ -433,6 +433,41 @@ def _paid_by_group(reservation: str) -> float:
 	return money_on_bill(frappe.db.get_value("Reservation", reservation, "group_booking"))
 
 
+def paid_outside_bills_of(names, ask: bool = False) -> dict:
+	"""{reservation: what an app records the desk took for it outside Kamra's bills}, of these
+	reservations at once (hook kamra_paid_outside_bills_of, hooks.py): the first app to tell of one wins. Once a
+	stay for a list (channel_payments.one_load: «Hoy» asks it of some before and again as it works them out).
+	`ask`: its `amount` even if the app has to ask for what it needs (an exchange rate), as the check-out does: for a
+	link and the booking's «Pago», which then do not ask the guest again for what it paid (HR-553n)."""
+	import frappe
+
+	from kamra.channel_payments import ONE_LOAD
+
+	names = list(dict.fromkeys(n for n in names or () if n))
+	load = frappe.flags.get(ONE_LOAD)
+	todo = [n for n in names if ask or n not in load.outside] if load else names
+	out: dict = {}
+	for method in (frappe.get_hooks("kamra_paid_outside_bills_of") or []) if todo else []:
+		for name, got in (frappe.get_attr(method)(todo, **({"ask": True} if ask else {})) or {}).items():
+			out.setdefault(name, got)
+	if not load:
+		return out
+	load.outside.update({n: out.get(n) for n in todo})
+	return {n: load.outside[n] for n in names if load.outside[n] is not None}
+
+
+def paid_outside_to_give_back(property: str) -> set:
+	"""The stays of a property whose guest paid outside Kamra's bills money of their own that may still go back to
+	them, as an app records it (hook kamra_paid_outside_to_give_back, hooks.py): «Hoy» works them out besides its
+	candidates, as their bills may be at zero (channel_payments._outside_back, HR-553b)."""
+	import frappe
+
+	out: set = set()
+	for method in frappe.get_hooks("kamra_paid_outside_to_give_back") or []:
+		out |= set(frappe.get_attr(method)(property) or ())
+	return out
+
+
 def paid_outside_bills(reservation: str) -> str:
 	"""Money the desk took for this booking outside Kamra's bills, as an app
 	records it (hook kamra_paid_outside_bills): its text ("US$300.00"), or ""."""

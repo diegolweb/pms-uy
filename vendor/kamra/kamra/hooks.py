@@ -546,9 +546,11 @@ override_whitelisted_methods = {
 # The same for every check-out (kamra.checkout.settle_elsewhere): called with the
 # reservation's name right before its last nights are posted, and by the check-out
 # sheet too, which rolls it back; it must not commit or call anybody outside that
-# would keep a trace. Returns [{"by", "paid", "left", "in_credit"}] for the sheet to
-# say; "in_credit", the part of "left" that the bills of rooms already gone still
-# show in the guest's favour: [(guest, amount)].
+# would keep a trace. Returns [{"by", "paid", "left", "in_credit", "after_card"}] for
+# the sheet to say; "in_credit", the part of "left" that the bills of rooms already gone
+# still show in the guest's favour: [(guest, amount)]; "after_card", of a stay its
+# platform's virtual card pays, what of the guest's own money goes back once it is charged, and
+# "card_charged", True when that card is charged already.
 # kamra_before_check_out = ["acme_kamra.cash.settle_at_check_out"]
 # An app that keeps its own record of money the desk took outside Kamra's bills
 # (kamra.reservation_state.paid_outside_bills): each is called with the
@@ -556,6 +558,37 @@ override_whitelisted_methods = {
 # or "" when there is none. A hold with it is not released when its time to pay
 # ends, and an arrival with it counts as guaranteed (kamra.no_show.is_guaranteed).
 # kamra_paid_outside_bills = ["acme_kamra.cash.paid_outside"]
+# The same, for many reservations at once (kamra.reservation_state.paid_outside_bills_of),
+# for the Today board and the reservation drawer: each is called with a list of names
+# and returns {reservation: {"whole": it settles all its own bill owes, whatever its
+# amount; "amount": in the property's currency, what it paid beyond what it already
+# settled on the bills and what of Kamra's own it includes, or None if not known now;
+# "slack": what may be missing of a group's bill without asking it; "card": True if
+# it was the platform's virtual card, False if the guest's own money, None if it is
+# still to ask; "paid", with "card" False, all it paid in the property's currency,
+# settled on the bills or not, less what was given back; and with it "movement", the app's record of
+# it, "currency" and "symbol" it was paid in, and "per", how much of that currency one of the
+# property's is; with "card" True, "guest_paid", what the guest paid on the stay's bills of their
+# own (not the app's lines, the card's nor the platform's), which pays first what the desk typed
+# (channel_payments._typed_left); "by", where it was recorded ("Cash book CB-00012"), which the booking's page and
+# the Today board say (channel_payments.paid_outside_shown)}} for those with such money.
+# With it, a stay paid that way is not asked for it again before it leaves, and, once the virtual
+# card is charged, what of it goes back to the guest is said until the app records it was given
+# back (channel_payments._paid_outside). Called with `ask=True` too (a link and the booking's
+# «Pago»: one stay, as its check-out): then "amount" is worked out even if what it needs is not at
+# hand (an exchange rate kept for a while), as the check-out does, rather than None.
+# kamra_paid_outside_bills_of = ["acme_kamra.cash.paid_outside_of"]
+# The stays of a property (called with its name) whose guest may still be owed some of that
+# money, card False, once the virtual card is charged: the Today board works them out besides
+# its candidates, as their bills may be at zero (reservation_state.paid_outside_to_give_back).
+# kamra_paid_outside_to_give_back = ["acme_kamra.cash.to_give_back"]
+# An app that knows where the rates Kamra fetched come from (kamra.ledger.rate_origin):
+# each is called with the property and {"currency", "rate", "rate_date"} of today's
+# rate, once per answer of rate_to_show and folio_in_currency (a typed one is never
+# asked), and returns {"source": "ECB", "date": "2026-12-18"} when that rate is the
+# source's quote of that day, or None. The desk then says «ECB rate of 18/12/2026»
+# instead of the business date it is kept for.
+# kamra_rate_origin = ["acme_kamra.fx.rate_origin"]
 # An app that settles a No Show's fee its own way (kamra.folio.apply_no_show):
 # each is called with the reservation's name once the fee is posted; the status
 # is written directly, so the Reservation's doc events do not run.

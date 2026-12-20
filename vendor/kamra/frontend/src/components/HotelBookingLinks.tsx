@@ -7,15 +7,19 @@
     website applies the voucher the same way as its own voucher box and Kamra
     validates and prices it. The style, the switched-off notice and the
     bookings-by-tag table are BookingLinks' (copied, not imported: upstream
-    stays untouched, D-HR-114). */
+    stays untouched, D-HR-114). HR-560: up to 20 people, and «Room» offers
+    the website's combinations of several rooms (lib/hotelBookingRooms.ts). */
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import { callGuest, call, frappeFetch } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { fmtMoney } from "../lib/money"
 import { t as translate, uiDateLocale, useUILanguage } from "../lib/i18n"
-import { avisosCupon, enlaceReserva, mensajeReserva, type Cupon, type Idioma } from "../lib/hotelBookingLink"
+import { MAX_PERSONAS, avisosCupon, enlaceReserva, mensajeReserva, type Cupon, type Idioma } from "../lib/hotelBookingLink"
+import {
+  combinacionesDe, cuantasDe, fromKey, habitacionesParaReservar, keyOf, labelOf, ofertasDe, type Oferta, type SearchRooms,
+} from "../lib/hotelBookingRooms"
 import HotelBookingLinkAmount from "./HotelBookingLinkAmount"
 import { Button } from "./ui/button"
 
@@ -36,7 +40,8 @@ type Sources = {
 const IDIOMAS: { id: Idioma; label: string }[] = [
   { id: "es", label: "Español" }, { id: "pt", label: "Português" }, { id: "en", label: "English" },
 ]
-const GUESTS = Array.from({ length: 10 }, (_, i) => i + 1)
+const GUESTS = Array.from({ length: MAX_PERSONAS }, (_, i) => i + 1)
+const WAIT = 350 // ms after the last change, before asking which rooms are free
 
 const isoToday = () => {
   const d = new Date()
@@ -74,10 +79,18 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
   const [checkIn, setCheckIn] = useState("")
   const [checkOut, setCheckOut] = useState("")
   const [guests, setGuests] = useState(2)
+  // "" any room; else the rooms chosen, «TIPO:n,TIPO:n» (one of a type, or a combination: HR-560)
   const [room, setRoom] = useState("")
+  const [free, setFree] = useState<{ key: string; rooms: SearchRooms | null } | null>(null)
   const [code, setCode] = useState("")
   const [tag, setTag] = useState("")
   const [copied, setCopied] = useState<"link" | "message" | null>(null)
+  // HR-561: another price for the option chosen (null: the usual one) and the link made with it
+  const [price, setPrice] = useState<string | null>(null)
+  const [usual, setUsual] = useState<number | null>(null)
+  const [made, setMade] = useState<{ key: string; url: string } | null>(null)
+  const [making, setMaking] = useState(false)
+  const [makeErr, setMakeErr] = useState<string | null>(null)
   // HR-482: the link has no language (the website opens in the guest's); the message's is asked only when sending it
   const [preguntando, setPreguntando] = useState<"message" | "whatsapp" | null>(null)
 
@@ -96,18 +109,92 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
 
   const datesOk = Boolean(checkIn && checkOut && checkOut > checkIn)
   const nights = datesOk ? nightsBetween(checkIn, checkOut) : undefined
-  const cupon = ctx?.cupones.find((c) => c.code === code)
+  const freeKey = datesOk ? `${property}|${checkIn}|${checkOut}|${guests}` : ""
+
+  // HR-560: what the website's search for several rooms gives, to offer its same combinations
+  useEffect(() => {
+    if (!freeKey) return
+    let live = true
+    const timer = setTimeout(() => {
+      const q = new URLSearchParams({ property, check_in_date: checkIn, check_out_date: checkOut, adults: String(guests) })
+      frappeFetch<{ message: SearchRooms }>(`/api/method/kamra_uy.booking.enlace.habitaciones?${q}`)
+        .then((r) => { if (live) setFree({ key: freeKey, rooms: r.message }) })
+        .catch(() => { if (live) setFree({ key: freeKey, rooms: null }) }) // without it: one room at a time, as before
+    }, WAIT)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [freeKey, property, checkIn, checkOut, guests])
+
+  const order = useMemo(() => (show?.room_types ?? []).map((r) => r.name), [show])
+  const typeName = (id: string) => show?.room_types.find((r) => r.name === id)?.room_type_name ?? id
+  const known = Boolean(free && free.key === freeKey)
+  const ofertas: Oferta[] | null = known && free?.rooms ? ofertasDe(free.rooms, order) : null
+  // «One room»: the types everybody fits in; «Several rooms»: the website's combinations of two or more, in its order
+  const oneRoom = ofertas
+    ? (show?.room_types ?? []).filter((r) => (ofertas.find((o) => o.id === r.name)?.cabe ?? 0) >= guests)
+    : show?.room_types ?? []
+  const combos = ofertas ? combinacionesDe(ofertas, guests).filter((c) => c.n >= 2) : []
+  const chosen = room ? fromKey(room) : null
+  // a choice the new dates or party no longer offer goes back to «Any room» (once the rooms free are known)
+  useEffect(() => {
+    if (!room || !ofertas) return
+    const q = fromKey(room)
+    const offered = cuantasDe(q) === 1
+      ? oneRoom.some((r) => q[r.name] === 1)
+      : combos.some((c) => keyOf(c.q, ofertas) === keyOf(q, ofertas))
+    if (!offered) setRoom("")
+  })
+  // HR-561: a price written for the option chosen that is not the usual one: the link goes at it, without a voucher
+  useEffect(() => { setPrice(null); setMakeErr(null) }, [property, checkIn, checkOut, guests, room])
+  const onUsual = useCallback((n: number | null) => setUsual(n), [])
+  const priceOk = price !== null && /^\d+(\.\d{1,2})?$/.test(price.trim()) && Number(price) > 0
+  const custom = Boolean(room && price !== null && usual !== null &&
+    (!priceOk || Math.round(Number(price) * 100) !== Math.round(usual * 100)))
+  const cupon = custom ? undefined : ctx?.cupones.find((c) => c.code === code)
   // the address without a language prefix: the website opens it in the guest's browser language (HR-482)
   const pagina = ctx?.paginas?.es
 
   const link = useMemo(() => pagina
     ? enlaceReserva({
         pagina,
-        ...(datesOk ? { llegada: checkIn, salida: checkOut, huespedes: guests, tipo: room || undefined } : {}),
+        ...(datesOk ? { llegada: checkIn, salida: checkOut, huespedes: guests, habitaciones: room ? fromKey(room) : undefined } : {}),
         cupon: code || undefined,
         src: tag,
       })
     : null, [pagina, datesOk, checkIn, checkOut, guests, room, code, tag])
+  const madeKey = JSON.stringify([property, checkIn, checkOut, guests, room, price, tag])
+  const madeUrl = custom && made?.key === madeKey ? made.url : null
+  // what is copied and sent: with another price, the link to it once it is made
+  const shownLink = custom ? madeUrl : link
+
+  /** HR-561: the link at the price written, made the first time it is copied or sent (the same one while nothing changes). */
+  const linkToSend = async (): Promise<string | null> => {
+    if (!custom) return link
+    if (madeUrl) return madeUrl
+    if (!priceOk || making || !room) return null
+    const q = fromKey(room)
+    const lines = cuantasDe(q) === 1
+      ? [{ room_type: Object.keys(q)[0], guests }]
+      : habitacionesParaReservar(q, ofertas ?? [], guests)
+    setMaking(true)
+    setMakeErr(null)
+    try {
+      const r = await call<{ token: string; url: string | null }>("kamra_uy.booking.enlace.fija_precio", {
+        property, check_in_date: checkIn, check_out_date: checkOut, adults: guests, rooms: JSON.stringify(lines),
+        total: price!.trim(), source_tag: tag,
+      })
+      if (!r.url) return null
+      setMade({ key: madeKey, url: r.url })
+      return r.url
+    } catch (e) {
+      setMakeErr(serverError(e))
+      return null
+    } finally {
+      setMaking(false)
+    }
+  }
 
   useEffect(() => {
     if (!preguntando) return
@@ -115,7 +202,11 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
   }, [preguntando])
-  const pregunta = (what: "message" | "whatsapp") => setPreguntando((p) => (p === what ? null : what))
+  useEffect(() => setPreguntando(null), [madeKey]) // another price, another link: ask again
+  const pregunta = async (what: "message" | "whatsapp") => {
+    if (preguntando !== what && custom && !(await linkToSend())) return
+    setPreguntando((p) => (p === what ? null : what))
+  }
 
   const copy = async (what: "link" | "message", text: string) => {
     try {
@@ -161,14 +252,27 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
           <span className={labelCls}>{translate("Room")}</span>
           <select className={inputCls} value={room} disabled={!datesOk} onChange={(e) => setRoom(e.target.value)}>
             <option value="">{translate("Any room")}</option>
-            {(show?.room_types ?? []).map((r) => <option key={r.name} value={r.name}>{r.room_type_name}</option>)}
+            {oneRoom.length ? (
+              <optgroup label={translate("One room")}>
+                {oneRoom.map((r) => <option key={r.name} value={`${r.name}:1`}>{r.room_type_name}</option>)}
+              </optgroup>
+            ) : null}
+            {ofertas && combos.length ? (
+              <optgroup label={translate("Several rooms")}>
+                {combos.map((c) => (
+                  <option key={keyOf(c.q, ofertas)} value={keyOf(c.q, ofertas)}>
+                    {labelOf(c.q, ofertas, typeName) + (c.barata ? ` · ${translate("the cheapest")}` : "")}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
           </select>
         </label>
         <div className="block sm:col-span-2">
           <label className="block">
             <span className={labelCls}>{translate("Voucher")}</span>
-            <select className={inputCls} value={code} onChange={(e) => setCode(e.target.value)}
-              disabled={!ctx?.cupones.length}>
+            <select className={inputCls} value={custom ? "" : code} onChange={(e) => setCode(e.target.value)}
+              disabled={!ctx?.cupones.length || custom}>
               <option value="">{translate("No voucher")}</option>
               {(ctx?.cupones ?? []).map((c) => <option key={c.code} value={c.code}>{`${c.code} · ${discountOf(c)}`}</option>)}
             </select>
@@ -177,6 +281,12 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
             <p className="mt-1 text-sm text-zinc-500">
               {translate("No vouchers in force.")}{" "}
               <Link to="/vouchers" className="text-brand-700 underline">{translate("Vouchers")}</Link>
+            </p>
+          ) : null}
+          {custom ? (
+            <p className="mt-1 text-sm text-zinc-500">
+              {translate("With a custom price no voucher can be used.")}
+              {code ? <> {translate("The voucher {code} is left out of this link.", { code })}</> : null}
             </p>
           ) : null}
           {cupon ? <p className="mt-1 text-sm text-zinc-500">{limitsOf(cupon)}</p> : null}
@@ -201,28 +311,42 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
       ) : null}
       {link ? (
         <div className="flex flex-wrap items-center gap-2">
-          <code className="min-w-0 basis-full break-all rounded-lg bg-zinc-100 px-3 py-2 text-xs">{link}</code>
-          <Button variant="outline" onClick={() => void copy("link", link)}>
+          {shownLink ? (
+            <code className="min-w-0 basis-full break-all rounded-lg bg-zinc-100 px-3 py-2 text-xs">{shownLink}</code>
+          ) : (
+            <p className="min-w-0 basis-full rounded-lg bg-zinc-100 px-3 py-2 text-sm text-zinc-600">
+              {translate("The link with this price is made when you copy or send it.")}
+            </p>
+          )}
+          {makeErr ? (
+            <p className="basis-full text-sm text-rose-600">
+              {translate("The link with this price could not be made. Try again.")} {translate(makeErr)}
+            </p>
+          ) : null}
+          <Button variant="outline" disabled={making || (custom && !priceOk)}
+            onClick={() => void linkToSend().then((u) => { if (u) void copy("link", u) })}>
             {copied === "link" ? translate("Copied") : translate("Copy link")}
           </Button>
-          <Button variant="outline" aria-expanded={preguntando === "message"} onClick={() => pregunta("message")}>
+          <Button variant="outline" aria-expanded={preguntando === "message"} disabled={making || (custom && !priceOk)}
+            onClick={() => void pregunta("message")}>
             {copied === "message" ? translate("Copied") : translate("Copy message")}
           </Button>
-          <Button variant="outline" aria-expanded={preguntando === "whatsapp"} onClick={() => pregunta("whatsapp")}>
+          <Button variant="outline" aria-expanded={preguntando === "whatsapp"} disabled={making || (custom && !priceOk)}
+            onClick={() => void pregunta("whatsapp")}>
             {translate("WhatsApp")}
           </Button>
-          {preguntando ? (
+          {preguntando && shownLink ? (
             <div className="flex basis-full flex-wrap items-center gap-2" role="group" aria-label={translate("Which language is the message in?")}>
               <span className="text-sm text-zinc-600">{translate("Which language is the message in?")}</span>
               {IDIOMAS.map((l) => preguntando === "message" ? (
                 <Button key={l.id} variant="outline" lang={l.id}
-                  onClick={() => { setPreguntando(null); void copy("message", mensajeReserva(l.id, link)) }}>
+                  onClick={() => { setPreguntando(null); void copy("message", mensajeReserva(l.id, shownLink!)) }}>
                   {l.label}
                 </Button>
               ) : (
                 <a key={l.id} lang={l.id} onClick={() => setPreguntando(null)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
-                  href={"https://wa.me/?text=" + encodeURIComponent(mensajeReserva(l.id, link))} target="_blank" rel="noreferrer"
+                  href={"https://wa.me/?text=" + encodeURIComponent(mensajeReserva(l.id, shownLink!))} target="_blank" rel="noreferrer"
                 >
                   {l.label}
                 </a>
@@ -232,7 +356,9 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
         </div>
       ) : null}
       {link && datesOk ? (
-        <HotelBookingLinkAmount property={property} checkIn={checkIn} checkOut={checkOut} guests={guests} room={room} voucher={code} />
+        <HotelBookingLinkAmount property={property} checkIn={checkIn} checkOut={checkOut} guests={guests} voucher={code}
+          selection={chosen} ofertas={known ? ofertas ?? [] : null} name={typeName}
+          price={price} custom={custom} priceOk={priceOk} onPrice={setPrice} onUsual={onUsual} onChoose={setRoom} />
       ) : null}
 
       {withSources ? <div>

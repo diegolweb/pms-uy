@@ -235,7 +235,9 @@ def _billing(res) -> dict:
 	# the figures of the booking's page and Today, never worked out here: only the
 	# security deposit is apart, for this screen shows it on its own line
 	from kamra.api import _stay_balance
-	money = _stay_balance(res.name, deposit_apart=True)
+	from kamra.channel_payments import paid_outside_shown
+	# and what the desk took outside the bills (Caja Mayor) paid, as they count it (D-HR-172)
+	money = paid_outside_shown({res.name: _stay_balance(res.name, deposit_apart=True)})[res.name]
 	balance = flt(money["due"]) if res.status in ENDED else max(0.0, flt(money["due"]))
 	# the part of it that is charged to the platform's virtual card, never to the guest
 	card = card_pending(res.name, res.status, res.get("ota_collect"), money)

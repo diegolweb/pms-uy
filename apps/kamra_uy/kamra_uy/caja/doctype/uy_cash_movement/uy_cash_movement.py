@@ -25,6 +25,8 @@ class UYCashMovement(Document):
 			self.guest_name = rules.guest_name(res) or None
 			if res.group_booking and self.payment_method == rules.FROM_KAMRA:
 				self.includes_paid = rules.YES  # documenta lo ya cobrado en Kamra: no se pregunta (HR-512)
+			if self.payment_method in rules.GUESTS_OWN:
+				self.virtual_card = None  # dinero del huésped: no se pregunta por la tarjeta virtual (HR-559)
 			if not cstr(self.description).strip():
 				self.description = rules.default_description(self.reservation)
 		if not self.property:
@@ -39,6 +41,12 @@ class UYCashMovement(Document):
 		if self.invoice_cfe:
 			self.had_invoice = 1  # para siempre: un manual que tuvo factura (aunque anulada) ya no se borra
 		self.invoice_mismatch = int(rules.mismatch(self))
+
+	def on_update(self):
+		from kamra_uy.caja.saldo import close_links_over
+
+		# un enlace abierto no pide lo ya pagado en Caja (HR-553d); borrar uno solo deja pedir más, nunca de más
+		close_links_over(self.reservation)
 
 	def on_trash(self):
 		problem = rules.delete_problem(self)

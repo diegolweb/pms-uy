@@ -14,6 +14,10 @@
   "currency",
   "description",
   "payment_method",
+  "virtual_card",
+  "given_back",
+  "given_back_by",
+  "given_back_on",
   "reference",
   "collection_date",
   "resident",
@@ -110,6 +114,38 @@
    "reqd": 1,
    "options": "Tarjeta\nEfectivo\nTransferencia\nSaldo MP\nOtro",
    "in_standard_filter": 1
+  },
+  {
+   "fieldname": "virtual_card",
+   "fieldtype": "Select",
+   "label": "Es la tarjeta virtual de la plataforma",
+   "options": "\nSí\nNo",
+   "no_copy": 1,
+   "description": "Con «Tarjeta» u «Otro», en una reserva cuya tarjeta virtual está por cobrar: «Sí», es esa tarjeta, cobrada en el POS; «No», es la tarjeta del huésped (dinero suyo). Vacío: se pregunta en la reserva (HR-559, D-HR-169)."
+  },
+  {
+   "fieldname": "given_back",
+   "fieldtype": "Currency",
+   "options": "currency",
+   "read_only": 1,
+   "label": "Devuelto al huésped",
+   "description": "Con tarjeta virtual: lo que se le devolvió al huésped de su dinero, una vez cobrada la tarjeta (HR-553b).",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "given_back_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "label": "Devuelto por",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "given_back_on",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "label": "Devuelto el",
+   "no_copy": 1
   },
   {
    "fieldname": "reference",
@@ -305,7 +341,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-17 12:00:00.000000",
+ "modified": "2026-12-19 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Caja",
  "name": "UY Cash Movement",

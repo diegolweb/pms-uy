@@ -32,6 +32,7 @@
   "Advance taken at booking; the rest is due at check-in.": "Kinuha ang advance sa booking; ang natitira ay due sa check-in.",
   "Anything unusual (a split, an allowance, a correction)? Open the folio, then come back here.": "May kakaiba ba (split, allowance, o correction)? Buksan ang folio, tapos bumalik dito.",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "Mga {cur} {total} (balanse {cur} {balance}) sa {rate}, rate noong {date}. Ang tax invoice ay nasa {home}.",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "Mga {cur} {total} (balanse {cur} {balance}) sa {rate}, rate ng {source} noong {date}. Ang tax invoice ay nasa {home}.",
   "Arrivals, guests in house and departures, in one list.": "Arrivals, naka-stay, at departures, sa isang listahan.",
   "Ask Finance or a Hotel Admin to override it, take payment from the guest, or have the company settle its account first.": "Pa-override sa Finance o Hotel Admin, kumuha ng bayad sa guest, o ipa-settle muna sa company ang account.",
   "Ask if they need anything: an extra bed, a wake-up call, an airport drop.": "Itanong kung may kailangan: extra bed, wake-up call, o airport drop.",

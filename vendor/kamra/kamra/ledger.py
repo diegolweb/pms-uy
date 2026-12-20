@@ -2745,6 +2745,28 @@ def _todays_rate(property: str, currency: str) -> dict | None:
 	        "rate_date": str(row.rate_date)}
 
 
+def rate_origin(property: str, row: dict | None) -> dict:
+	"""Who set the rate the desk is shown, and of what day, as an app says (hook
+	kamra_rate_origin; asked once per answer, never per row): {"rate_source":
+	"…", "source_date": "2026-12-18"}, both None when no app claims it, and the
+	desk then says the business date the rate is kept for. `row` is the answer
+	of _todays_rate; a rate typed on the Currency Desk is the hotel's own."""
+	none = {"rate_source": None, "source_date": None}
+	if not row or not row.get("rate"):
+		return none
+	kept = frappe.db.get_value(
+		"Exchange Rate", {"property": property, "currency": row["currency"],
+		                  "rate_date": row["rate_date"], "disabled": 0}, "source")
+	if (kept or "Manual") == "Manual":
+		return none
+	asked = {"currency": row["currency"], "rate": row["rate"], "rate_date": row["rate_date"]}
+	for method in frappe.get_hooks("kamra_rate_origin") or []:
+		found = frappe.get_attr(method)(property, asked) or {}
+		if found.get("source") and found.get("date"):
+			return {"rate_source": str(found["source"]), "source_date": str(found["date"])}
+	return none
+
+
 def second_currency(property: str) -> str | None:
 	"""The currency the hotel also thinks in: the first of its foreign
 	currencies (Settings, Finance, Exchange rates) it has kept a rate for in
@@ -2760,16 +2782,9 @@ def second_currency(property: str) -> str | None:
 	             if c != home and c in kept), None)
 
 
-@frappe.whitelist()
-@require_perm("Reservation", "view_stays")
-def rate_to_show(property: str) -> dict | None:
-	"""The hotel's second currency and the rate its amounts are SHOWN at: the
-	one a payment in it converts at (payment_rate), so the desk reads what the
-	till would take. `rate` is None while the business date has none; the whole
-	answer is None for a hotel with no second currency. Nothing is stored."""
-	currency = second_currency(property)
-	if not currency:
-		return None
+def _shown_symbol(property: str, currency: str) -> str:
+	"""How the desk writes a foreign currency next to the hotel's own: its
+	symbol, or its code where both would read the same."""
 	from kamra.localization import pack_for
 	pack = pack_for(property)
 	home = pack.locale(frappe.get_cached_doc("Property", property))["currency_symbol"]
@@ -2777,8 +2792,24 @@ def rate_to_show(property: str) -> dict | None:
 	          or frappe.db.get_value("Currency", currency, "symbol") or f"{currency} ")
 	if symbol.strip() == home.strip():
 		symbol = f"{currency} "  # two "$" side by side say nothing
-	return {"currency": currency, "symbol": symbol, "home_currency": home_currency(property),
-	        **(_todays_rate(property, currency) or {"rate": None, "rate_date": None})}
+	return symbol
+
+
+@frappe.whitelist()
+@require_perm("Reservation", "view_stays")
+def rate_to_show(property: str) -> dict | None:
+	"""The hotel's second currency and the rate its amounts are SHOWN at: the
+	one a payment in it converts at (payment_rate), so the desk reads what the
+	till would take. `rate` is None while the business date has none; the whole
+	answer is None for a hotel with no second currency. Nothing is stored.
+	`rate_source`/`source_date`: whose quote it is and of what day (rate_origin)."""
+	currency = second_currency(property)
+	if not currency:
+		return None
+	row = _todays_rate(property, currency)
+	return {"currency": currency, "symbol": _shown_symbol(property, currency),
+	        "home_currency": home_currency(property),
+	        **(row or {"rate": None, "rate_date": None}), **rate_origin(property, row)}
 
 
 @frappe.whitelist()
@@ -2790,6 +2821,8 @@ def folio_in_currency(folio: str, currency: str):
 	r = payment_rate(doc.property, currency)
 	return {
 		**r,
+		**rate_origin(doc.property, r),
+		"symbol": _shown_symbol(doc.property, r["currency"]),
 		"home_currency": home_currency(doc.property),
 		"grand_total": home_to_fx(doc.grand_total, r["rate"]),
 		"balance": home_to_fx(max(float(doc.balance or 0), 0), r["rate"]),

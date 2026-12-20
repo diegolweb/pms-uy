@@ -349,6 +349,7 @@
   "Your PIN": "Eigene PIN",
   "Your PIN signs this allowance, like the paper voucher.": "Die eigene PIN bestätigt diesen Nachlass, wie der Beleg auf Papier.",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "Ca. {cur} {total} (Saldo {cur} {balance}) bei {rate}, Kurs vom {date}. Beträge auf der Rechnung sind in {home}.",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "Ca. {cur} {total} (Saldo {cur} {balance}) bei {rate}, {source}-Kurs vom {date}. Beträge auf der Rechnung sind in {home}.",
   "Share charges with the other guests' bills": "Posten mit den Rechnungen der anderen Gäste teilen",
   "Each night is reversed and posted again at the current rate, dated today.": "Jede Nacht wird storniert und zum aktuellen Preis neu gebucht, mit heutigem Datum.",
   "Night of {date}: {from} to {to}": "Nacht vom {date}: {from} auf {to}",

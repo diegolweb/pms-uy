@@ -4,14 +4,23 @@
     (`delEnlace`): it applies the voucher the same way as its own «Cupón de
     descuento» box, and Kamra validates and prices it (check_voucher,
     search_stay, book). Pure, with no imports: the website's unit tests import
-    it too (web/tests/unit/enlace-reserva.test.ts). */
+    it too (web/tests/unit/enlace-reserva.test.ts). HR-560: several rooms go as
+    `habitaciones=TIPO:n,TIPO:n` (the website's seleccionEnLaUrl), up to the
+    website's 20 people (MAX_HUESPEDES). */
 
 export type Idioma = 'es' | 'pt' | 'en'
-export interface EnlaceReserva { pagina: string; llegada?: string; salida?: string; huespedes?: number; tipo?: string; cupon?: string; src?: string }
+export interface EnlaceReserva {
+  pagina: string; llegada?: string; salida?: string; huespedes?: number; tipo?: string
+  /** HR-560: how many rooms of each type (two or more in all: one is `tipo`). */
+  habitaciones?: Record<string, number>
+  cupon?: string; src?: string
+}
 export interface Cupon { code: string; discount_type: 'Percent' | 'Amount'; value: number; valid_from: string | null; valid_to: string | null; min_nights: number; max_uses: number; times_used: number }
 export type AvisoCupon = 'sin-limite' | 'noches'
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/
+/** The website's MAX_HUESPEDES (web/src/booking/reglas.ts). */
+export const MAX_PERSONAS = 20
 
 /** The website's `cupon`: trimmed and upper-cased, as Kamra looks it up. */
 export const limpiaCupon = (cupon?: string) => (cupon ?? '').trim().toUpperCase()
@@ -21,18 +30,23 @@ export const limpiaSrc = (src?: string) =>
   (src ?? '').trim().replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
 
 /** `pagina` + `?` y, en este orden y solo si vienen: llegada, salida y huespedes (los tres o ninguno, y solo si
- *  salida > llegada y huespedes es entero de 1 a 10), tipo (solo con los tres), cupon (trim + mayúsculas; vacío =
+ *  salida > llegada y huespedes es entero de 1 a MAX_PERSONAS), la habitación (solo con los tres): `tipo` con una,
+ *  `habitaciones` («TIPO:n,TIPO:n», las de más de 0) con dos o más, nunca los dos; cupon (trim + mayúsculas; vacío =
  *  ausente) y src (`[^A-Za-z0-9_.-]+` → «-», sin «-» en los bordes, máx. 60; vacío = ausente). Sin nada, `pagina`. */
 export function enlaceReserva(e: EnlaceReserva): string {
   const q = new URLSearchParams()
   const { llegada = '', salida = '', huespedes } = e
   const conFechas = FECHA.test(llegada) && FECHA.test(salida) && salida > llegada &&
-    Number.isInteger(huespedes) && huespedes! >= 1 && huespedes! <= 10
+    Number.isInteger(huespedes) && huespedes! >= 1 && huespedes! <= MAX_PERSONAS
   if (conFechas) {
     q.set('llegada', llegada)
     q.set('salida', salida)
     q.set('huespedes', String(huespedes))
-    if (e.tipo) q.set('tipo', e.tipo)
+    const varias = Object.entries(e.habitaciones ?? {}).filter(([, n]) => Number.isInteger(n) && n > 0)
+    const cuantas = varias.reduce((a, [, n]) => a + n, 0)
+    if (cuantas > 1) q.set('habitaciones', varias.map(([id, n]) => `${id}:${n}`).join(','))
+    else if (cuantas === 1) q.set('tipo', varias[0][0])
+    else if (e.tipo) q.set('tipo', e.tipo)
   }
   const cupon = limpiaCupon(e.cupon)
   if (cupon) q.set('cupon', cupon)

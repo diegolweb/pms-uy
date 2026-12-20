@@ -575,9 +575,12 @@ def send_payment_request(reservation: str, amount, note: str = "") -> dict:
 	phone = frappe.db.get_value("Guest", res.guest, "phone")
 	if not phone:
 		frappe.throw(_("This guest has no phone number on file."))
-	# the guest is never asked for what the platform's virtual card pays
-	from kamra.api import _guest_link_amount, stay_due
-	_guest_link_amount(res.name, stay_due(res.name), frappe.utils.flt(amount))
+	# the guest is never asked for what the platform's virtual card pays, nor for more than is
+	# left to pay, nor for what the desk took outside the bills (Caja Mayor): as the page's link
+	from kamra.api import _check_link_amount, _guest_link_amount, _left_for_a_link
+	left = _left_for_a_link(res)
+	_guest_link_amount(res.name, left, frappe.utils.flt(amount))
+	_check_link_amount(res.property, left, frappe.utils.flt(amount))
 	link = None if note else _payment_link(res, amount)
 	from kamra.guest_text import guest_money
 	from kamra.ledger import home_currency

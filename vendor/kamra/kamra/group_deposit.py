@@ -168,7 +168,7 @@ def deposit_state(res) -> dict:
 		owes = _stay_balances([res.name]).get(res.name) or {}
 		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
 	if not res.get("group_booking") or not paid_by_group(res):
-		return _with_card(res, state)
+		return _with_outside(res, _with_card(res, state))
 	state = _of_the_group(res, state)
 	to_come = res.status in (*WAITING, "Confirmed")
 	owes = _stay_balances([res.name]).get(res.name) if to_come or state["due"] > 0 else None
@@ -180,7 +180,64 @@ def deposit_state(res) -> dict:
 		due = min(state["due"], max(0.0, advance_amount(res.property, left)))
 		state = {**state, "due": due, "covered": covered,
 		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due}
-	return _with_card(res, state)
+	return _with_outside(res, _with_card(res, state))
+
+
+def _with_outside(res, state: dict) -> dict:
+	"""`deposit_state` of a stay to come or in house with what the desk took for it outside Kamra's bills (Caja
+	Mayor) received, as its page, «Hoy» and the check-out count it (channel_payments.paid_outside_now, D-HR-172):
+	asked only for what is still missing, and, with all the stay owes paid so, offered no payment (`can_take`).
+	`outside`: {amount, by}, what of `paid` it is and where it was recorded. Of a virtual card's stay, only its card charged
+	there (`card` True): then nothing is left to charge to the card either (`card_due`), as «Por cobrar» and the check-out
+	say; the guest's own money there goes back after the card is charged (D-HR-169/170) and changes nothing here."""
+	from kamra.channel_payments import _CENT, paid_outside_now
+	from kamra.pricing import advance_amount
+	got = paid_outside_now(res)
+	if not got:
+		return _theirs_outside(res, state)
+	take = got["amount"]
+	out = {**state, "paid": advance_amount(res.property, flt(state["paid"]) + take),
+	       "due": max(0.0, advance_amount(res.property, flt(state["due"]) - take)),
+	       "outside": {"amount": take, "by": got["by"]}}
+	if "own_due" in state:
+		out["own_due"] = min(out["due"], max(0.0, advance_amount(res.property, flt(state["own_due"]) - take)))
+	if got.get("card"):
+		out.update(card_due=0.0, guest_due=min(flt(state.get("guest_due", out["due"])), out["due"]))
+		out["outside"]["card"] = True
+	if got["left"] <= _CENT:
+		out["can_take"] = False  # all of it is paid: nothing to record nor to send a link for
+	return out
+
+
+def _theirs_outside(res, state: dict) -> dict:
+	"""`deposit_state` of a stay in house its platform's virtual card pays, whose guest paid outside Kamra's bills
+	(Caja Mayor) money of their own («No», channel_payments.guests_outside_left): it pays their own part (the tax of
+	their document, the extras) by its amount, never the card, and `due` is what is still theirs to pay, the figure of
+	the page's notice, the link and the check-out (D-HR-170/172; HR-553l). `outside`, what of `paid` it is and where it
+	was recorded, once it pays all their part; what it has beyond goes back after the card, as the notice says."""
+	from kamra.channel_payments import _CENT, VIRTUAL_CARD, card_due, guests_outside_left
+	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") != "Checked In":
+		return state
+	from kamra.reservation_state import paid_outside_bills_of
+	got = paid_outside_bills_of([res.name]).get(res.name) or {}
+	if got.get("card") is not False:
+		return state
+	from kamra.api import stay_due
+	from kamra.pricing import advance_amount
+	left = stay_due(res.name)
+	if left is None:
+		return state
+	# what it has not paid yet of the bills (what it paid is on them, `paid`), its exchange rate asked for if not at hand,
+	# as the check-out does: else, once it is no longer kept, «Pago» asked them again for all their part (HR-553n)
+	theirs = guests_outside_left(res, ask=True)
+	own = max(0.0, round(left - card_due(res.name), 2))  # theirs: all the stay owes but the card's part
+	take = min(theirs, own)
+	due = advance_amount(res.property, own - take)
+	out = {**state, "paid": advance_amount(res.property, flt(state["paid"]) + take), "due": due, "guest_due": due}
+	if due <= _CENT:
+		on_bills = max(0.0, flt(got.get("paid")) - theirs) if got.get("amount") is not None else 0.0
+		out["outside"] = {"amount": round(on_bills + take, 2), "by": got.get("by")}
+	return out
 
 
 def _with_card(res, state: dict) -> dict:

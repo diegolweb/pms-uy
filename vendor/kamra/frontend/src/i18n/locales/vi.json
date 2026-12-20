@@ -948,6 +948,7 @@
   "Approved with PIN": "Đã phê duyệt bằng mã PIN",
   "Approver": "Người phê duyệt",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "Khoảng {cur} {total} (số dư {cur} {balance}) theo tỷ giá {rate}, tỷ giá ngày {date}. Số tiền trên hóa đơn thuế tính bằng {home}.",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "Khoảng {cur} {total} (số dư {cur} {balance}) theo tỷ giá {rate}, tỷ giá {source} ngày {date}. Số tiền trên hóa đơn thuế tính bằng {home}.",
   "AR balance": "Số dư công nợ phải thu",
   "Arabic switches the interface to right-to-left": "Tiếng Ả Rập chuyển giao diện sang chiều từ phải sang trái",
   "Arabic switches the interface to right-to-left · this browser only": "Tiếng Ả Rập chuyển giao diện sang chiều từ phải sang trái · chỉ trên trình duyệt này",

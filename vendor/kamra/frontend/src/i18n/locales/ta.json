@@ -823,6 +823,7 @@
   "approved by {name}": "{name} அப்ரூவல் அளித்தார்",
   "Approver": "அப்ரூவல் அளிப்பவர்",
   "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, rate of {date}. Tax invoice amounts are in {home}.": "{date} தேதியின் {rate} விகிதத்தில் தோராயமாக {cur} {total} (நிலுவை {cur} {balance}). வரி இன்வாய்ஸ் தொகைகள் {home} இல் உள்ளன.",
+  "Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.": "{source} {date} தேதியின் {rate} விகிதத்தில் தோராயமாக {cur} {total} (நிலுவை {cur} {balance}). வரி இன்வாய்ஸ் தொகைகள் {home} இல் உள்ளன.",
   "AR balance": "AR நிலுவை",
   "Arabic switches the interface to right-to-left": "அரபு மொழி இடைமுகத்தை வலமிருந்து இடமாக மாற்றும்",
   "Arabic switches the interface to right-to-left · this browser only": "அரபு மொழி இடைமுகத்தை வலமிருந்து இடமாக மாற்றும் · இந்த உலாவிக்கு மட்டும்",

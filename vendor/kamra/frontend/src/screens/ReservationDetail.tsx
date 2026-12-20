@@ -35,6 +35,7 @@ import {
   declineBookingRequest,
   emailBookingSummary,
   idDocumentImage,
+  markCardDeclined,
   promoteWaitlist,
   reservationDetail,
   setLateArrival,
@@ -59,10 +60,11 @@ import CheckInDialog from "../components/CheckInDialog"
 import StayInstructions from "../components/StayInstructions"
 import OtaMessagesCard from "../components/OtaMessagesCard"
 import StayRates from "../components/StayRates"
+import HotelLinkPrice from "../components/HotelLinkPrice" // HR-561
 import ChangeGuestDialog from "../components/ChangeGuestDialog"
 import { useAuth } from "../lib/auth"
 import CashMovementDialog from "../components/CashMovementDialog"
-import { invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
+import { givenBack, invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
 import { moneyIn } from "../lib/secondCurrency"
 import { ShownMoney, useShowIn, useShownMoney } from "../components/ShownMoney"
 import { CardAsks } from "../components/VirtualCardCheck"
@@ -71,7 +73,7 @@ import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
 import { listDate, momentParts } from "../lib/localDates"
 import { isoDate } from "../lib/stay"
-import type { PlatformCollection } from "../lib/api"
+import type { OutsideBack, PlatformCollection } from "../lib/api"
 import { shownDate, shownStamp } from "../lib/shownDates"
 
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
@@ -89,8 +91,72 @@ function nightRateLabel(rates: number[], inr: (n: number) => string): string {
   return inr(most)
 }
 
-function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang: string; cancelled: boolean }) {
+/* HR-553b (D-HR-170): the virtual card was charged and the guest's own money paid outside Kamra's bills (Caja Mayor)
+   goes back to them. Nothing gives it back by itself: it is said here until the desk records it was given back. */
+export function OutsideBackNotice({ back, onChanged }: { back: OutsideBack; onChanged: () => void }) {
+  const { roles } = useAuth()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const mark = async () => {
+    if (!back.movement || !window.confirm(translate("Mark that {amount} was given back to the guest?", { amount: back.text })))
+      return
+    setBusy(true)
+    setError(null)
+    try {
+      await givenBack(back.movement)
+      onChanged()
+    } catch (e) {
+      setError(serverError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-sky-900"
+      data-testid="outside-back">
+      <RotateCcw className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <div>
+        <p className="text-sm font-semibold">{translate("To give back to the guest: {amount}", { amount: back.text })}</p>
+        <p className="mt-0.5 text-xs text-sky-800">
+          {translate("Paid in {by}. The virtual card is charged already: it is not given back automatically.",
+            { by: back.by ?? "" })}
+        </p>
+        {back.movement && isCashDesk(roles) && (
+          <Button variant="outline" className="mt-2 min-h-11" disabled={busy} onClick={() => void mark()}>
+            {translate("Given back")}
+          </Button>
+        )}
+        {error && <p role="alert" className="mt-1 text-xs text-rose-700">{error}</p>}
+      </div>
+    </div>
+  )
+}
+
+export function CollectionNotice(props: Parameters<typeof MoneyNotice>[0]) {
+  const back = props.c.outside_back
+  return (
+    <>
+      <MoneyNotice {...props} />
+      {back && <OutsideBackNotice back={back} onChanged={props.onChanged} />}
+    </>
+  )
+}
+
+function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, onChanged }: {
+  c: PlatformCollection
+  lang: string
+  cancelled: boolean
+  reservation: string
+  /** a no-show, a late cancel or a stay in house: its virtual card may be said not to have gone through (HR-557, 557b) */
+  ended: boolean
+  /** checked out: the mark is not taken back, what the card owes stays to be claimed (the server refuses it too) */
+  gone?: boolean
+  canBill: boolean
+  onChanged: () => void
+}) {
   const inr = useShownMoney()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const channel = c.channel || translate("The OTA")
   const day = (v: string | null) => (v ? momentParts(v, lang)?.date ?? v : "")
   // the channel's free cancellation, while it lasts: a cancel by then gets the money back
@@ -98,11 +164,50 @@ function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang:
     ? translate("If the guest cancels by {date}, it is refunded.", { date: day(c.free_cancel_until) })
     : null
   let tone = "", icon: React.ReactNode = null, title: React.ReactNode = "", line: string | null = null
+  let action: React.ReactNode = null
+  // «The card did not go through» (D-HR-171): to be claimed from the platform; nothing is charged to the guest, and what
+  // they paid with money of their own still goes back once the card is charged or the platform pays (D-HR-170)
+  const declare = async (declined: boolean) => {
+    if (declined && !window.confirm(translate(
+      "Mark that {channel}'s virtual card did not go through? The booking leaves Today, to be claimed from {channel}.", { channel })))
+      return
+    setBusy(true)
+    setError(null)
+    try {
+      await markCardDeclined(reservation, declined)
+      onChanged()
+    } catch (e) {
+      setError(serverError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   if (c.state === "ota_paid") {
     tone = "border-emerald-200 bg-emerald-50 text-emerald-900"
     icon = <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
     title = translate("Paid by {channel}", { channel })
     line = translate("The guest paid {channel}; {channel} pays the hotel.", { channel })
+  } else if (c.state === "to_collect" && c.collector === "Virtual card" && c.card_declined) {
+    tone = "border-rose-200 bg-rose-50 text-rose-900"
+    icon = <CreditCard className="mt-0.5 size-4 shrink-0" aria-hidden />
+    title = translate("To claim from {channel}: {amount}", { channel, amount: inr(c.due) })
+    // what the guest owes of their own is said apart: paid at check-out, never claimed of the platform (HR-557c)
+    line = (c.guest_owes ?? 0) > 0
+      ? translate("The virtual card did not go through: none of this is charged to the guest. At check-out the guest pays only their own part: {amount}.",
+        { amount: inr(c.guest_owes ?? 0) })
+      : translate("Its virtual card did not go through: nothing is charged to the guest.")
+    if ((c.guest_refund ?? 0) > 0)
+      line += " " + translate("Once the card is charged or {channel} pays, {amount} goes back to the guest.",
+        { channel, amount: inr(c.guest_refund ?? 0) })
+    line += " " + translate("If the card goes through or {channel} pays, record it as usual.", { channel })
+    if (c.card_declined.by)
+      line += " " + translate("Marked by {name}, {date}.", { name: c.card_declined.by, date: shownStamp(c.card_declined.on) })
+    if (canBill && !gone)
+      action = (
+        <Button variant="outline" className="mt-2 min-h-11" disabled={busy} onClick={() => void declare(false)}>
+          {translate("Undo")}
+        </Button>
+      )
   } else if (c.state === "to_collect" && c.collector === "Virtual card") {
     tone = "border-amber-200 bg-amber-50 text-amber-900"
     icon = <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -115,6 +220,13 @@ function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang:
     if ((c.guest_refund ?? 0) > 0)
       line += " " + translate("Charge {card} to it; then {amount} goes back to the guest.",
         { card: inr(c.due), amount: inr(c.guest_refund ?? 0) })
+    if (ended && canBill)
+      action = (
+        <Button variant="outline" className="mt-2 min-h-11" disabled={busy} onClick={() => void declare(true)}
+          data-testid="card-declined">
+          {translate("The card did not go through")}
+        </Button>
+      )
   } else if (c.state === "to_collect") {
     tone = "border-amber-200 bg-amber-50 text-amber-900"
     icon = <Clock className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -146,13 +258,16 @@ function CollectionNotice({ c, lang, cancelled }: { c: PlatformCollection; lang:
   } else {
     return null
   }
-  const lineTone = tone.includes("emerald") ? "text-emerald-800" : tone.includes("amber") ? "text-amber-800" : "text-sky-800"
+  const lineTone = tone.includes("emerald") ? "text-emerald-800" : tone.includes("amber") ? "text-amber-800"
+    : tone.includes("rose") ? "text-rose-800" : "text-sky-800"
   return (
     <div className={"mt-3 flex items-start gap-2.5 rounded-lg border px-3 py-2.5 " + tone}>
       {icon}
       <div>
         <p className="text-sm font-semibold">{title}</p>
         {line && <p className={"mt-0.5 text-xs " + lineTone}>{line}</p>}
+        {action}
+        {error && <p role="alert" className="mt-1 text-xs text-rose-700">{error}</p>}
       </div>
     </div>
   )
@@ -509,6 +624,8 @@ export default function ReservationDetail({
   // about to ask for and the link it had sent are no longer valid
   const [totalSaves, setTotalSaves] = useState(0)
   const { allowed, roles } = useAuth()
+  // who may charge the virtual card may say it did not go through (HR-557)
+  const canBill = allowed("Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"])
   // «Show in»: the second currency is only read; what is typed or charged stays in the hotel's
   const { shown, control: showIn } = useShowIn()
   const inr = moneyIn(shown)
@@ -746,7 +863,10 @@ export default function ReservationDetail({
         {d.collection?.ask?.length
           ? <CardAsks asks={d.collection.ask} channel={d.collection.channel || translate("The OTA")} money={inr}
               day={(v) => (v ? momentParts(v, lang)?.date ?? v : "")} onAnswered={refresh} />
-          : d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"} />}
+          : d.collection && <CollectionNotice c={d.collection} lang={lang} cancelled={d.status === "Cancelled"}
+              reservation={d.name} ended={d.status === "Cancelled" || d.status === "No Show" || d.status === "Checked In"}
+              gone={d.status === "Checked Out"} canBill={canBill}
+              onChanged={refresh} />}
         {Number(money.refund_due ?? 0) > 0 && (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{translate("Refund due: ")}<span className="font-semibold">{inr(money.refund_due ?? 0)}</span>{" "}{translate("- the advance taken at booking, with no folio or fee against it.")}</div>
         )}
@@ -759,6 +879,8 @@ export default function ReservationDetail({
               })
             : d.status === "Waitlist"
             ? translate("On the waitlist: nothing is charged until a room is free and the booking is confirmed.")
+            : money.outside
+            ? translate("Paid in {by}: {amount}.", { by: money.outside.by ?? "", amount: inr(money.outside.amount) })
             : money.source === "folio"
             ? d.status === "Checked In"
               ? translate("As the guest folio will stand at check-out, every night included.")
@@ -948,6 +1070,7 @@ export default function ReservationDetail({
             <Field label={translate("Room")} value={d.room_number ?? d.room ?? translate("Unassigned")} />
             {d.meal_plan && <Field label={translate("Meal plan")} value={d.meal_plan_name || d.meal_plan} />}
             {d.rate_plan && <Field label={translate("Rate plan")} value={d.rate_plan} />}
+            <HotelLinkPrice reservation={d.name} />
           </dl>
           {!d.room && d.status === "Confirmed" && (
             <p className="mt-2 text-xs text-amber-600">{translate("No room assigned yet - use Assign room above before check-in.")}</p>

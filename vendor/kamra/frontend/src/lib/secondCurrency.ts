@@ -14,6 +14,10 @@ export interface SecondCurrency {
   /** Home units per 1 foreign; null while today has no rate. */
   rate: number | null
   rate_date: string | null
+  /** Whose quote the rate is and of what day ("2026-12-18"), when an app says so
+   *  (kamra.ledger.rate_origin); null for a rate typed on the Currency Desk. */
+  rate_source?: string | null
+  source_date?: string | null
 }
 export type Rated = SecondCurrency & { rate: number; rate_date: string }
 

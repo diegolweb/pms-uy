@@ -75,7 +75,8 @@ beforeEach(async () => {
 
 // `proposes`: amount -> the answer of caja.api.paid_before; null, nothing to ask
 // `collected`: what it says Kamra had collected for an amount; `earlier`: what the amount held before
-async function opened({ saved = null, refs = null, proposes = () => "Sí", collected = () => "100.00", earlier = () => null } = {}) {
+async function opened({ saved = null, refs = null, proposes = () => "Sí", collected = () => "100.00", earlier = () => null,
+  channel = null } = {}) {
   const context = await browser.newContext()
   await context.addInitScript(() => localStorage.setItem("kamra-lang", "en"))
   const page = await context.newPage()
@@ -95,7 +96,7 @@ async function opened({ saved = null, refs = null, proposes = () => "Sí", colle
     const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
     switch (url.pathname.replace("/api/method/", "")) {
       case `${API}.movement_for_reservation`:
-        return reply({ movement: saved, defaults: { ...DEFAULTS, reference_amounts: refs } })
+        return reply({ movement: saved, defaults: { ...DEFAULTS, reference_amounts: refs, virtual_card_channel: channel } })
       case `${API}.paid_before`: {
         const includes = proposes(body.amount)
         return reply(includes === undefined ? null : {
@@ -232,5 +233,38 @@ describe("what Kamra collected before a cash movement", () => {
     assert.equal(await question(none).count(), 0)
     assert.equal(await save(none), "No") // what is collected with the form open is apart
     assert.equal(none.sent.at(-1).paid_before, null)
+  })
+})
+
+// HR-559 (D-HR-169): «Tarjeta» or «Otro» on a stay whose virtual card is to charge is asked whether it was that card
+describe("whether a card movement was the platform's virtual card", () => {
+  const ask = (page) => page.getByRole("alertdialog", { name: "Is it Expedia's virtual card?" })
+  test("it is asked before saving, with no way round it, and the answer is saved", async () => {
+    for (const [button, said] of [["Yes", "Sí"], ["No, it is the guest's card", "No"]]) {
+      const page = await opened({ proposes: () => undefined, channel: "Expedia" })
+      await fill(page, "200", "Otro")
+      await page.getByRole("button", { name: "Save", exact: true }).click()
+      await ask(page).waitFor()
+      assert.equal(page.sent.length, 0)
+      await ask(page).getByRole("button", { name: button, exact: true }).click()
+      await page.waitForTimeout(300)
+      assert.equal(page.sent.at(-1).virtual_card, said)
+    }
+    const closed = await opened({ proposes: () => undefined, channel: "Expedia" })
+    await fill(closed, "200")
+    await closed.getByRole("button", { name: "Save", exact: true }).click()
+    await ask(closed).getByRole("button", { name: "Close" }).click()
+    await closed.waitForTimeout(200)
+    assert.equal(closed.sent.length, 0)
+  })
+  test("the guest's own money, or a stay with no card to charge, is not asked", async () => {
+    for (const [method, channel] of [["Efectivo", "Expedia"], ["Tarjeta", null]]) {
+      const page = await opened({ proposes: () => undefined, channel })
+      await fill(page, "200", method)
+      await page.getByRole("button", { name: "Save", exact: true }).click()
+      await page.waitForTimeout(300)
+      assert.equal(await page.getByRole("alertdialog").count(), 0)
+      assert.equal(page.sent.at(-1).virtual_card, undefined)
+    }
   })
 })

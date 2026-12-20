@@ -10,13 +10,15 @@ El generador de la pantalla «Motor de reservas → Enlaces» arma un enlace a l
   (no se copian): fuera los desactivados, vencidos y agotados; dentro los que empiezan más adelante. El descuento lo
   valida y calcula siempre Kamra al buscar y al reservar; aquí solo se elige qué cupón poner en el enlace.
 
-Y para el importe que pagará el huésped (HR-529): `fuera_de_la_web` y `sin_sitio`, por qué no lo hay.
+Y para el importe que pagará el huésped (HR-529): `fuera_de_la_web` y `sin_sitio`, por qué no lo hay. Para el precio a
+medida (HR-561): `centimos`, `reparte` (entre las habitaciones) y `por_noches` (entre las noches), sumas exactas.
 """
 
 from __future__ import annotations
 
 import re
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from kamra_uy.pure.voucher import _day, motivo
 
@@ -95,3 +97,38 @@ def sin_sitio(filas: list[dict], capacidad: dict[str, int], personas: int, una: 
 		return {"code": "nights", "n": min(minimos)}
 	motivo_ = next((f["reason"].strip() for f in caben if f.get("rooms_left") and (f.get("reason") or "").strip()), None)
 	return {"code": "closed", "text": motivo_} if motivo_ else {"code": "full"}
+
+
+# ---- HR-561: el precio a medida de un enlace ---------------------------------------------------------------------------
+CENTIMO = Decimal("0.01")
+
+
+def centimos(valor) -> Decimal | None:
+	"""El precio escrito como Decimal de 2 decimales, o None si no es un número finito mayor que 0 con 2 decimales como
+	mucho."""
+	try:
+		d = Decimal(str(valor).strip())
+	except (InvalidOperation, ValueError):
+		return None
+	if not d.is_finite() or d <= 0 or d != d.quantize(CENTIMO):
+		return None
+	return d.quantize(CENTIMO)
+
+
+def reparte(total: Decimal, habituales: list) -> list[Decimal]:
+	"""`total` repartido entre las habitaciones en proporción a su precio habitual, al céntimo; la última se lleva lo que
+	deja el redondeo, así que suman `total` exacto. Sin precios habituales (todos 0), a partes iguales."""
+	pesos = [Decimal(str(h)) for h in habituales]
+	suma = sum(pesos)
+	if suma <= 0:
+		pesos, suma = [Decimal(1)] * len(pesos), Decimal(len(pesos))
+	partes = [(total * p / suma).quantize(CENTIMO, rounding=ROUND_HALF_UP) for p in pesos[:-1]]
+	return [*partes, total - sum(partes)]
+
+
+def por_noches(precio: Decimal, noches: list[date]) -> list[dict]:
+	"""El precio de una habitación entre sus noches por igual, al céntimo; la última noche se lleva el redondeo.
+	[{"date": "AAAA-MM-DD", "price": "123.45"}], la forma de `night_prices` de Kamra."""
+	cada = (precio / len(noches)).quantize(CENTIMO, rounding=ROUND_HALF_UP)
+	precios = [cada] * (len(noches) - 1) + [precio - cada * (len(noches) - 1)]
+	return [{"date": d.isoformat(), "price": str(p)} for d, p in zip(noches, precios, strict=True)]

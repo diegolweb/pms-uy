@@ -1614,6 +1614,28 @@ def _ask_about_the_hold(replaces: str, property: str, key: str | None) -> tuple:
 	return held, free
 
 
+AGREED_NIGHT_PRICES = "kamra_agreed_night_prices"
+
+
+def _agreed_nights(rooms: int) -> list | None:
+	"""The nightly prices a site app agreed for THIS web booking, one
+	[{date, price}] list per room in the order the rooms are booked: book and
+	book_rooms price those nights with them (pricing.quote night_prices) and
+	keep them as typed nights (night_rates hand_price, auto_price off), as
+	create_booking does with a desk's; a voucher is refused with them, and the
+	price check of the search (seen_priced_guests, the priced party of
+	book_rooms) does not apply: the price is the agreed one. They come in
+	frappe.flags[AGREED_NIGHT_PRICES], which only server code sets (the app
+	that checked the agreement, around its call to book): never from the
+	request. None without them; a list that is not one per room is refused."""
+	agreed = frappe.flags.get(AGREED_NIGHT_PRICES)
+	if agreed is None:
+		return None
+	if not isinstance(agreed, list) or len(agreed) != rooms or not all(isinstance(a, list) and a for a in agreed):
+		frappe.throw(frappe._(NOTHING_BOOKED))
+	return agreed
+
+
 @retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
 def _book(held, free: bool, property: str, room_type: str, check_in_date: str, check_out_date: str,
           guest_name: str, phone: str, *, email, adults, children, meal_plan, special_requests, addons,
@@ -1685,12 +1707,15 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 		hold_minutes = max(hold_minutes, ONLINE_HOLD_MINUTES)
 	key = (idempotency_key or "").strip() or None
 
+	# a price a site app agreed for this booking (_agreed_nights): its nights, typed
+	agreed = _agreed_nights(1)
+	agreed_nights = agreed[0] if agreed else None
 	# Peek at payment terms before insert so Instant can choose status.
 	try:
 		q = price_quote(
 			property, room_type, check_in_date, check_out_date,
 			int(adults), int(children), meal_plan or None,
-			voucher_code=voucher_code or None, pets=int(pets or 0),
+			voucher_code=voucher_code or None, pets=int(pets or 0), night_prices=agreed_nights,
 		)
 	except NightWithoutPrice:
 		frappe.clear_last_message()  # the desk's reason is not for the guest
@@ -1699,7 +1724,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	# (create_booking), whatever the rooms free now
 	from kamra.reservation_state import find_by_idempotency
 	replay = bool(key and find_by_idempotency(property, key))
-	if (seen_priced_guests not in (None, "") and not replay
+	if (seen_priced_guests not in (None, "") and not replay and not agreed
 			and cint(seen_priced_guests) != q["priced_guests"]):
 		frappe.throw(frappe._("The price of this room changed while you were booking. Go back to the search to see the current price."), exc=PriceChanged)
 	stay_rules = q.get("stay_rules") or {}
@@ -1750,6 +1775,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 				pets=int(pets or 0),
 				meal_plan=meal_plan or None,
 				voucher_code=voucher_code or None,
+				night_prices=agreed_nights,
 				source="Website",
 				addons=safe_addons or None,
 				assign_room=assign_room,
@@ -1759,7 +1785,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 			)
 		finally:
 			frappe.flags.kamra_public_booking = False
-		if seen_priced_guests not in (None, "") and not result.get("idempotent_replay"):
+		if seen_priced_guests not in (None, "") and not result.get("idempotent_replay") and not agreed:
 			# still inside the inventory lock, before anything is committed: a
 			# party priced otherwise now undoes the booking (HR-483)
 			from kamra.pricing import priced_party
@@ -2060,6 +2086,62 @@ def _voucher_shares(amount: float, weights: list[float]) -> list[float]:
 	return [*shares, round(amount - sum(shares), 2)]
 
 
+def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date: str, meal_plan: str | None = None,
+                 voucher_code: str | None = None, night_prices: list | None = None) -> dict:
+	"""What book_rooms charges for `lines` ([(room_type, guests)], one per
+	room) - the one calculation, for whoever needs to know it before booking.
+	Every room is quoted before any is saved (pricing.priced_party); a percent
+	voucher is taken off each room, an amount one once, split over the rooms
+	in proportion to their price (_voucher_shares). Reads only; it does not
+	check the stock.
+
+	{"rooms": [the quote of each room, with the voucher], "listed": [without
+	it], "shares": [each room's part of an amount voucher, or None],
+	"total": the rooms' amounts added up as a booking keeps them, "list_total":
+	the same without the voucher, "advance": what the payment policy asks
+	online now (_advance_terms, room by room)}. A room the stay rules refuse,
+	or a closed night, is refused with the reason. `night_prices`: one
+	[{date, price}] list per room, its nights at those prices (pricing.quote
+	refuses a voucher with them). A stay longer than the online cap
+	(_within_online_stay) is refused before any night is quoted: book_rooms
+	checks it first anyway, the panel's quotes go through here too."""
+	from kamra.pricing import NightWithoutPrice, quote, stay_rules_refusal
+
+	prop = _public_property(frappe.get_cached_doc("Property", property))
+	nights = date_diff(check_out_date, check_in_date)
+	_within_online_stay(prop, nights)
+	voucher = (voucher_code or "").strip() or None
+	terms = _voucher_terms(property, voucher) if voucher else None
+	listed, priced = [], []
+	try:
+		for i, (room_type, guests) in enumerate(lines):
+			listed.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
+			                    night_prices=night_prices[i] if night_prices else None))
+		shares = [None] * len(lines)
+		if terms and terms["kind"] == "amount":
+			shares = _voucher_shares(terms["value"], [_money(property, q["amount_after_tax"]) for q in listed])
+		for (room_type, guests), share in zip(lines, shares, strict=True):
+			priced.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
+			                    voucher_code=voucher, voucher_amount=share) if voucher else None)
+	except NightWithoutPrice:
+		frappe.clear_last_message()  # the desk's reason is not for the guest
+		frappe.throw(frappe._("These dates are closed to new bookings."))
+	priced = [p or q for p, q in zip(priced, listed, strict=True)]
+	for q in priced:
+		refused, _need = stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date)
+		if refused:
+			frappe.throw(refused)
+	return {
+		"rooms": priced,
+		"listed": listed,
+		"shares": shares,
+		"total": round(sum(_money(property, q["amount_after_tax"]) for q in priced), 2),
+		"list_total": round(sum(_money(property, q["amount_after_tax"]) for q in listed), 2),
+		"advance": sum(_advance_terms(prop, float(q["amount_after_tax"] or 0), q.get("stay_rules"), nights)[0]
+		               for q in priced),
+	}
+
+
 @retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
 def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str, check_out_date: str,
                 guest_name: str, phone: str, *, email, meal_plan, special_requests, voucher_code, idempotency_key,
@@ -2070,15 +2152,7 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 
 	from kamra.api import create_booking
 	from kamra.kamra.doctype.reservation.reservation import InventoryRefused, lock_property_for_inventory
-	from kamra.pricing import (
-		NightWithoutPrice,
-		advance_amount,
-		consume_voucher_use,
-		full_occupancy,
-		quote,
-		stay_restriction_error,
-		stay_rules_refusal,
-	)
+	from kamra.pricing import advance_amount, consume_voucher_use, full_occupancy, stay_restriction_error
 	from kamra.reservation_state import find_by_idempotency, replace_hold, resolve_instant_status
 	from kamra.siu.availability import stays_left
 
@@ -2121,28 +2195,13 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 
 	# every room priced before any is saved: a smaller room saved first would lower a bigger one's price (priced_party)
 	voucher = (voucher_code or "").strip() or None
-	terms = _voucher_terms(property, voucher) if voucher else None
-	listed, priced = [], []
-	try:
-		for room_type, guests in lines:
-			listed.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None))
-		shares = [None] * len(lines)
-		if terms and terms["kind"] == "amount":
-			shares = _voucher_shares(terms["value"], [_money(property, q["amount_after_tax"]) for q in listed])
-		for (room_type, guests), share in zip(lines, shares, strict=True):
-			priced.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
-			                    voucher_code=voucher, voucher_amount=share) if voucher else None)
-	except NightWithoutPrice:
-		frappe.clear_last_message()  # the desk's reason is not for the guest
-		frappe.throw(frappe._("These dates are closed to new bookings."))
-	priced = [p or q for p, q in zip(priced, listed, strict=True)]
-	for q in priced:
-		refused, _need = stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date)
-		if refused:
-			frappe.throw(refused)
-	list_total = round(sum(_money(property, q["amount_after_tax"]) for q in listed), 2)
-	total_seen = round(sum(_money(property, q["amount_after_tax"]) for q in priced), 2)
-	if all(abs(frappe.utils.flt(seen_total) - t) >= 0.005 for t in (list_total, total_seen)):
+	agreed = _agreed_nights(len(lines))  # a price a site app agreed for this booking: its nights, typed
+	if agreed and voucher:
+		from kamra.pricing import refuse_with_night_prices
+		refuse_with_night_prices(frappe._("a voucher"))
+	price = _price_rooms(property, lines, check_in_date, check_out_date, meal_plan, voucher, agreed)
+	priced, shares = price["rooms"], price["shares"]
+	if all(abs(frappe.utils.flt(seen_total) - t) >= 0.005 for t in (price["list_total"], price["total"])):
 		frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the search to "
 		                      "see the current price."), exc=PriceChanged)
 
@@ -2151,8 +2210,7 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 	gateway = _online_payment(property)
 	if gateway:
 		hold_minutes = max(hold_minutes, ONLINE_HOLD_MINUTES)
-	advance = sum(_advance_terms(prop, float(q["amount_after_tax"] or 0), q.get("stay_rules"), nights)[0]
-	              for q in priced)
+	advance = price["advance"]
 	hold_expires_on, assign_room = None, 1
 	if mode == "Request to Book":
 		status, assign_room = "Requested", 0
@@ -2181,7 +2239,8 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 					property=property, room_type=room_type, check_in_date=check_in_date,
 					check_out_date=check_out_date, guest=guest, guest_name=guest_name, phone=phone,
 					adults=guests, children=0, meal_plan=meal_plan or None, voucher_code=voucher,
-					voucher_share=shares[i] or 0, source="Website", booking_type="Group",
+					voucher_share=shares[i] or 0, night_prices=agreed[i] if agreed else None, source="Website",
+					booking_type="Group",
 					group_booking=group.name, assign_room=assign_room, status=status,
 					idempotency_key=key if i == 0 else None,
 					hold_expires_on=str(hold_expires_on) if hold_expires_on else None)
@@ -2194,7 +2253,7 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 		# priced otherwise than the rest were (pricing.priced_party) undoes the whole booking
 		for name, q in zip(names, priced, strict=True):
 			snap = json.loads(frappe.db.get_value("Reservation", name, "quote_snapshot") or "{}")
-			if cint(snap.get("priced_guests")) != cint(q["priced_guests"]):
+			if not agreed and cint(snap.get("priced_guests")) != cint(q["priced_guests"]):
 				frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the "
 				                      "search to see the current price."), exc=PriceChanged)
 		group.db_set({"master_reservation": names[0], "master_pays": "Room only"})

@@ -99,8 +99,16 @@ class _Link:
 
 		return folio_account(self.folio)
 
+	@cached_property
+	def most(self) -> float | None:
+		"""Lo más que puede cobrar el enlace ahora: lo pendiente de su cuenta (`account`) y, de una estadía por llegar o
+		alojada, nunca lo ya pagado en Caja Mayor (`kamra.payments.most_a_link_may_charge`, D-HR-172, HR-553d)."""
+		from kamra.payments import most_a_link_may_charge
+
+		return most_a_link_may_charge(self.folio, self.account) if self.account else None
+
 	def charges_too_much(self, amount) -> bool:
-		return rules.charges_too_much(amount, self.account["due"]) if self.account else False
+		return rules.charges_too_much(amount, self.most) if self.account else False
 
 
 def ensure_fields() -> None:
@@ -228,8 +236,9 @@ def _renew(link: _Link) -> bool:
 
 def _gone(link_id: str) -> str:
 	"""Por qué ningún folio tiene ya el enlace: `replaced`, `annulled` u `outdated` (HR-456: se anuló porque la reserva
-	cambió). Si la reserva se canceló, la cuenta se cerró o no queda nada por pagar, el hotel no manda otro: `annulled`."""
-	from kamra.payments import folio_account
+	cambió). Si la reserva se canceló, la cuenta se cerró o no queda nada por pagar (tampoco tras lo pagado en Caja Mayor,
+	`most_a_link_may_charge`), el hotel no manda otro: `annulled`."""
+	from kamra.payments import most_a_link_may_charge
 
 	row = frappe.db.get_value("Payment Link Record", {"link_id": link_id}, ["state", "outdated", "folio"], as_dict=True)
 	if not row or row.state != "Annulled":
@@ -239,7 +248,7 @@ def _gone(link_id: str) -> str:
 	folio = frappe.get_doc("Folio", row.folio)
 	if rules.local_refusal(frappe.db.get_value("Reservation", folio.reservation, "status"), folio.status):
 		return "annulled"
-	return "outdated" if (folio_account(folio) or {}).get("due") else "annulled"
+	return "outdated" if most_a_link_may_charge(folio) else "annulled"
 
 
 def _inspect(token: str, renew: bool = True) -> _Link:
