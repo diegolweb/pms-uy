@@ -62,13 +62,19 @@ def send_to_the_hotel(res, before) -> bool:
 
 def _cambio(res, before) -> dict:
 	"""{frase, filas: [(rótulo, antes, ahora)]}: quién la cambió y cuándo, y solo lo que cambió."""
+	from kamra.folio import beyond_total
+
 	t = texts.TEXTOS["es"]
+	# el de ahora, el mismo que dice el cuerpo; el de antes, lo que cambió sobre él
+	ahora = confirmation.total_de(res)
+	cuesta = [flt(x.amount_after_tax) + beyond_total(x) for x in (before, res)]
+	antes = round(ahora - cuesta[1] + cuesta[0], 2)
 	moneda = (frappe.get_cached_value("Property", res.property, "currency") or "").upper()
 	filas = [(rotulo, *(valor(x) for x in (before, res))) for rotulo, valor in (
 		(t["llegada"], lambda x: formato.fecha_corta(getdate(x.check_in_date), "es")),
 		(t["salida"], lambda x: formato.fecha_corta(getdate(x.check_out_date), "es")),
 		(t["habitacion"], lambda x: confirmation.room_name(x, "es")),
-		(t["total"], lambda x: formato.importe(flt(x.amount_after_tax), moneda, "es")),
+		(t["total"], lambda x: formato.importe(ahora if x is res else antes, moneda, "es")),
 	)]
 	return {"frase": texts.MODIFICADA["frase"].format(canal=confirmation._origen(res), **cancelada.cuando_fue(now_datetime())),
 	        "filas": [f for f in filas if f[1] != f[2]]}

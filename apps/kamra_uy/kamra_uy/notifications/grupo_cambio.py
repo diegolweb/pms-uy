@@ -155,7 +155,7 @@ def compose(main, ref, cancelled: list, changed: list, live: list, refund: float
 			llegada=min(getdate(r.check_in_date) for r in live), salida=max(getdate(r.check_out_date) for r in live),
 			habitaciones=confirmation.lineas_de(live, idioma) if len(live) > 1 else [],
 			habitacion=confirmation.room_name(live[0], idioma),
-			total=round(sum(flt(r.amount_after_tax) for r in live), 2),
+			total=confirmation.total_de_todas(live),
 			devuelto=max(0.0, refund),
 			pendiente=_pendiente(live))
 		subject, html = render(datos, idioma)

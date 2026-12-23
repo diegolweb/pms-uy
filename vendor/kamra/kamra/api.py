@@ -940,9 +940,11 @@ def _deposit_state(res) -> dict:
 	all that is left to pay at the hotel, the tax of the guest's document and the
 	extras, as its page says (channel_payments.left_to_take_here)."""
 	from kamra.channel_payments import PLATFORM, VIRTUAL_CARD, _card_fee, _owed_here, left_to_take_here, platform_keeps
-	from kamra.folio import company_takes
+	from kamra.folio import beyond_total, company_takes
 	from kamra.pricing import advance_amount
 	total = float(res.amount_after_tax or 0)
+	if res.get("name"):  # a caller's row has not all that beyond_total reads
+		total += beyond_total(res if res.get("doctype") == "Reservation" else frappe.get_doc("Reservation", res.name))
 	pct, expected = _deposit_terms(res, total)
 	platform = res.get("ota_collect") == PLATFORM
 	if platform:
@@ -5216,7 +5218,8 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	  Where the platform's virtual card comes without its commission, that
 	  commission is paid too (channel_payments._card_fee).
 	- Not ended: the extras chosen at booking count before they are on the bill too
-	  (folio.extras_to_bill), for what is owed does not change when it opens.
+	  (folio.extras_to_bill), and what the bill charges beyond the booking's total
+	  (folio.beyond_total), for what is owed does not change when it opens.
 	- Confirmed, either way, of a company that pays on credit (folio.company_takes): its
 	  part is `covered`, neither paid nor its guest's to pay. total = paid + covered + due.
 	- In house or gone, the same, with what that company has on its bill
@@ -5249,7 +5252,8 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	resv = {r.name: r for r in frappe.get_all(
 		"Reservation", filters={"name": ("in", names)},
 		fields=["name", "status", "amount_after_tax", "advance_paid",
-		        "check_out_date", "ota_collect", "channel", "ota_sent", "group_booking", "company", "property"])}
+		        "check_out_date", "ota_collect", "channel", "ota_sent", "group_booking", "company", "property",
+		        "over_capacity_charge", "pets", "quote_snapshot"])}
 	folios = _guest_folio_sums(names)
 	# the rooms their group's bill pays (kamra.group_money)
 	from kamra.group_money import LIVE as IN_GROUP_LIVE
@@ -5261,9 +5265,12 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	# check-out posts them before it counts what is owed, so the board does
 	# the same (and throws the postings away) rather than show a balance
 	# that check-out then refuses.
-	from kamra.folio import company_takes, extras_on_bills, extras_to_bill
+	from kamra.folio import beyond_total, company_takes, extras_on_bills, extras_to_bill
 	from kamra.ledger import home_currency
 	from kamra.pricing import advance_digits
+	for r in resv.values():
+		if r.status not in ("Checked Out", "No Show", "Cancelled"):
+			r.amount_after_tax = flt(r.amount_after_tax) + beyond_total(r)
 	extras = extras_on_bills([n for n in folios if resv[n].status not in (
 		"Checked Out", "No Show", "Cancelled")])
 	to_bill = extras_to_bill([n for n, r in resv.items() if r.status not in (

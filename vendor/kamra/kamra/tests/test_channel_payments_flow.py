@@ -421,6 +421,41 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.modify(res, 2, 500)
 		self.assertEqual((api._open_stay_links(res.name), bells(res.name)), ([], []))
 
+	def test_m18e_an_extra_guest_paid_here_is_not_asked_again_when_the_platform_collects(self):  # HR-504
+		frappe.db.set_value("Room Type", self.rt, "max_extra_beds", 1)
+		frappe.clear_document_cache("Room Type", self.rt)
+		res = self.book("property", "credit_card", 0)
+		res.update({"over_capacity_guests": 1, "over_capacity_charge": 100, "over_capacity_reason": "UT"})
+		res.save(ignore_permissions=True)
+		extra = round(sum(sum(res._night_money(r)) for r in res.stay_night_rows()) - 1000, 2)
+		self.assertGreaterEqual(extra, 200)
+		self.assertEqual(api._stay_balance(res.name)["due"], 1000 + extra)
+		api.record_advance(res.name, extra, "Cash", reference="UT HR504")
+		self.modify(res, 2, 500)  # the platform's sale: it collects its 1000, which never had the extra guest
+		self.assertEqual(float(frappe.db.get_value("Reservation", res.name, "amount_after_tax")), 1000.0)
+		money = api._stay_balance(res.name)
+		self.assertEqual((money["total"], money["paid"], money["due"]), (1000 + extra, 1000 + extra, 0.0))
+		self.assertEqual(deposit_state(frappe.get_doc("Reservation", res.name))["due"], 0.0)
+		api.check_in(res.name, room=self.room)
+		self.assertEqual([r.amount for r in self.ota_lines(res.name)], [1000.0])
+		self.assertEqual(api._stay_balance(res.name)["due"], 0.0)
+		post_remaining_nights(frappe.get_doc("Reservation", res.name))
+		self.settles_even(res.name)
+
+	def test_m18f_what_its_bill_charges_beyond_a_paid_total_is_listed_to_collect(self):  # HR-504
+		# paid its whole total, then an extra guest is agreed: it owes that, as its page and Today say, but the list
+		# looked only at the total against what was paid
+		frappe.db.set_value("Room Type", self.rt, "max_extra_beds", 1)
+		frappe.clear_document_cache("Room Type", self.rt)
+		res = self.book("property", "credit_card", 30)
+		api.record_advance(res.name, 1000, "Cash", reference="UT HR504 lista")
+		self.assertIsNone(self.listed(res.name))
+		res.reload().update({"over_capacity_guests": 1, "over_capacity_charge": 100, "over_capacity_reason": "UT"})
+		res.save(ignore_permissions=True)
+		due = api._stay_balance(res.name)["due"]
+		self.assertGreaterEqual(due, 200)
+		self.assertEqual(self.listed(res.name)["amount"], due)
+
 	def test_c3e_one_not_collected_stays_listed_with_the_guest_in_house(self):
 		for ptype, collect in (("credit_card", "property"), ("credit_card", "ota")):
 			with self.subTest(collect):
@@ -2882,15 +2917,53 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		# stays: ~1.951 queries a load, 3 s; 3.240 stays: 23.000, 11 s): they are read once for the whole list,
 		# so twice the stays cost no more queries. Of each: a card to charge, one the guest paid with their own
 		# cash, one paid by a card at the desk and asked whose it was, one cancelled with the cash to give back.
-		sql, seen = frappe.local.db.sql, []
+		# And (67I) Booking.com sales keyed in at the desk with an extra guest, whose history says what the platform
+		# sold: as they came, which ask nothing of it, and a night longer, whose history is read once for the list
+		# (Version, Channel Booking Revision): a query of each for all of them, not 2 for each in every helper (the
+		# first stays have them; what else they read is theirs, and the same on both lists).
+		sql, seen, keys = frappe.local.db.sql, [], set()
+		frappe.db.set_value("Property", PROP, "whole_price_follows_dates", 1)
+		frappe.db.set_value("Room Type", self.rt, "max_extra_beds", 1)
+		frappe.clear_document_cache("Property", PROP)
+		frappe.clear_document_cache("Room Type", self.rt)
+		for room in ("382", "383", "384"):  # the keyed ones stay on the nights the others fill
+			make_room(PROP, self.rt, room)
 
 		def spy(query, *args, **kwargs):
 			seen.append(query)
 			return sql(query, *args, **kwargs)
 
-		def stays(first):
+		def keyed(arrive, longer):
+			ci = add_days(self.today, arrive)
+			name = api.create_booking(PROP, self.rt, str(ci), str(add_days(ci, 3)), "UT HR541 keyed",
+			                          booked_via="Booking.com", ota_ref="UT541-" + frappe.generate_hash(length=8),
+			                          ota_total=3000, over_capacity_guests=1, over_capacity_charge=100,
+			                          over_capacity_reason="UT")["reservation"]
+			frappe.db.set_value("Reservation", name, {"ota_collect": cp.VIRTUAL_CARD, "is_pay_at_hotel": 0})
+			if longer:  # a night more, kept in its history as the site keeps it (tests keep none by default)
+				res = frappe.get_doc("Reservation", name)
+				res.check_out_date = add_days(ci, 4)
+				res.save(ignore_permissions=True, ignore_version=False)
+			keys.add(name)
+			return name
+
+		def history():  # the queries of `seen` that read a booking's history
+			return sum("tabVersion" in str(q) or "Channel Booking Revision" in str(q) for q in seen)
+
+		def on_top(name):
+			"""What the total of a keyed sale holds on top of the nights the platform sold, and how many queries
+			read its history to know which ones it sold."""
+			res = frappe.get_doc("Reservation", name)
+			seen.clear()
+			with patch.object(frappe.local.db, "sql", spy):
+				got = res.on_top_of_hotel_nights()
+			return got, history()
+
+		def stays(first, with_keyed=False):
 			out = []
 			for i in range(3):
+				if with_keyed:
+					out += [keyed(first + 6 * i + 1, False), keyed(first + 6 * i + 2, True)]
 				arrive = first + 6 * i
 				out.append(self.net(arrive_in=arrive).name)
 				res = self.net(arrive_in=arrive)
@@ -2908,12 +2981,18 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 			seen.clear()
 			with patch.object(frappe.local.db, "sql", spy):
 				rows = cp.to_collect(PROP)["rows"]
+			self.assertEqual(history(), 2)  # one Version and one Channel Booking Revision, for every stay
 			return {r["name"]: r["state"] for r in rows}, len(seen)
 
-		first = stays(10)
+		first = stays(10, with_keyed=True)
 		listed()  # what is read once a process (the meta of each doctype) is not the list's
 		some, queries = listed()
-		self.assertEqual({some[n] for n in first}, {"upcoming", "ask", "refund"})
+		self.assertEqual({some[n] for n in first if n not in keys}, {"upcoming", "ask", "refund"})
+		self.assertEqual({some[n] for n in first if n in keys}, {"now"})  # their card is charged now
+		# a total that holds no more than the nights the platform sold does not read the history; one with the
+		# extra guest of a night it did not sell does (and its card does not pay it)
+		self.assertEqual([on_top(first[i]) for i in (0, 6, 12)], [(0.0, 0)] * 3)
+		self.assertEqual({on_top(first[i])[0] > 0 for i in (1, 7, 13)}, {True})
 		more = stays(40)
 		every, again = listed()
 		self.assertEqual({every[n] for n in more}, {"upcoming", "ask", "refund"})

@@ -2330,3 +2330,4 @@ rate plan,plan tarifario
 code,código
 name,nombre
 Only {0} is due back to the guest: the rest pays for the rooms of the group that are still booked.,Solo se le deben {0} al huésped: el resto paga las habitaciones del grupo que siguen reservadas.
+"{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back to the virtual card of {2}, not to the guest. It is not given back automatically.","De lo que la tarjeta virtual pagó en {1}, {0} es más que su parte de esta estancia: vuelve a la tarjeta virtual de {2}, no al huésped. No se devuelve de forma automática."

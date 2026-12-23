@@ -309,6 +309,21 @@ class SameFiguresTestCase(AuditTestCase):
 		asked = round(sum(c["amount"] for c in checkout.checkout_context(main)["collect"]), 2)
 		self.assertAlmostEqual(due, asked, 2)
 
+	def test_in_house_the_board_owes_what_the_bill_will_charge_beyond_the_total(self):  # HR-504
+		rt = make_room_type(PROP, "XTR", base_price=1000, max_extra_beds=1)
+		x = make_reservation(PROP, rt, d(0), d(3), room=make_room(PROP, rt, "201"), source="OTA", channel="Booking.com",
+		                     ota_ref="UT504", over_capacity_guests=1, over_capacity_charge=30, over_capacity_reason="UT").name
+		frappe.db.set_value("Reservation", x, {  # sold by the platform as a whole, without the extra guest
+			"auto_price": 0, "amount_before_tax": 0, "tax_amount": 0, "amount_after_tax": 200})
+		for n, row in enumerate(frappe.get_all("Reservation Night Rate", filters={"parent": x}, pluck="name", order_by="stay_date")):
+			frappe.db.set_value("Reservation Night Rate", row, {"rate": (66.67, 66.67, 66.66)[n], "gst_rate": 0})
+		self.assertEqual(api._stay_balance(x)["due"], 290.0)
+		api.record_advance(x, 200, "Cash")
+		api.check_in(x)
+		for exact in (False, True):  # the board's shortcut and the bill, night by night
+			m = api._stay_balances([x], exact=exact)[x]
+			self.assertEqual((m["total"], m["paid"], m["due"]), (290.0, 200.0, 90.0))
+
 	def on_bills(self, x):
 		"""{kind of folio: the kinds of charge on it} of a stay."""
 		out = {}

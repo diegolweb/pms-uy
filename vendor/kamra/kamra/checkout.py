@@ -738,6 +738,13 @@ def _checkout_context(reservation: str) -> dict:
 				            _("{0} of what was paid in {1} goes back to the guest once the virtual card is charged. "
 				              "It is not given back automatically.")).format(row["after_card"], row["by"])})
 
+		if row.get("card_back"):  # what the platform's virtual card brought there over its part now: back to that card
+			notices.append({
+				"code": f"settled_card_back_{n}",
+				"message": _("{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back "
+				             "to the virtual card of {2}, not to the guest. It is not given back automatically.").format(
+					row["card_back"], row["by"], res.get("channel") or "OTA")})
+
 	virtual_card = None
 	if card_folio:
 		from kamra.localization import pack_for, virtual_card_payment_mode

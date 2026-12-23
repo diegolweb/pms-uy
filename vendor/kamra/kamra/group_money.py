@@ -33,6 +33,7 @@ from kamra.folio import (
 	COMPANY_BILLING_DEFAULTS,
 	NOT_VOIDED,
 	_company_pays,
+	beyond_total,
 	paid_by_group,
 	to_come_by_bill,
 )
@@ -94,7 +95,11 @@ class Position:
 		self.rooms = {r.name: r for r in frappe.get_all(
 			"Reservation", filters={"group_booking": group}, order_by="creation asc, name asc",
 			fields=["name", "property", "status", "amount_after_tax", "pays_own_charges", "group_booking",
-			        "company", "ota_collect", "channel", "ota_sent", "meal_plan", "over_capacity_charge", "pets"])}
+			        "company", "ota_collect", "channel", "ota_sent", "meal_plan", "over_capacity_charge", "pets",
+			        "quote_snapshot"])}
+		for r in self.rooms.values():
+			if r.status in LIVE:  # what its bills will charge; a voided fee is taken off below (BILLED_OF_TOTAL)
+				r.amount_after_tax = flt(r.amount_after_tax) + beyond_total(r, stands=False)
 		self.by_company = bool(g.company and self.rooms and _company_pays(
 			g.company, "Room", next(iter(self.rooms.values())).property))
 		credit = bool(g.company and frappe.db.get_value("Corporate Account", g.company, "credit_allowed"))
@@ -235,11 +240,23 @@ class Position:
 
 	def payer_has(self) -> float:
 		"""What the main room can pay for the others: not its own nights, when they
-		are not the group's."""
+		are not the group's, nor what its platform's virtual card was charged beyond
+		what the card pays for (the stay shortened): that goes back to the card
+		(card_paid_over) and pays no other room. Moved to the fee of a room that did
+		not come, check-out asked the guest for it to give it back to the card, and
+		moved what they paid there too: it never let the main room leave."""
 		if not self.payer:
 			return 0.0
-		has = self._spare(self.main_name, self.kinds)
+		has = self._spare(self.main_name, self.kinds) - self._card_back(self.main_name)
 		return max(0.0, round(has - (0.0 if self.main_name in self.covered else self.to_bill[self.main_name]), 2))
+
+	def _card_back(self, name: str) -> float:
+		"""What of a room's money here is its virtual card's, beyond its part."""
+		if self.rooms[name].ota_collect != "Virtual card":
+			return 0.0
+		from kamra.channel_payments import _guest_payments, card_paid_over
+		res = frappe.get_doc("Reservation", name)
+		return card_paid_over(res, _guest_payments(res))
 
 	def next_move(self, ahead: bool = False) -> tuple | None:
 		"""(folio, the other folio, whose, amount, {mode: amount there is}, back?):

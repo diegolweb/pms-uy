@@ -115,6 +115,21 @@ class TestOneLinkForTheSum(WebRoomsCase):
 		                 [(self.dbl, 1, [2]), (self.trp, 1, [3]), (self.apt, 1, [4])])
 		self.assertEqual(round(sum(r["amount"] for r in status["rooms"]), 2), saved)
 
+	def test_paid_with_a_cleaning_fee_every_room_is_confirmed_and_nothing_is_asked_again(self):
+		# the main room's cleaning fee goes on its bill when it opens, paid from the link's money, and is asked with its
+		# total: it was counted twice, the other room waited for the fee and the main room was asked for it again
+		from kamra.group_deposit import deposit_state
+
+		frappe.db.set_value("Property", PROP, "cleaning_fee", 40)
+		frappe.clear_document_cache("Property", PROP)
+		out = self.book_rooms([(self.dbl, 2), (self.apt, 4)])
+		folio = self.folio(out["reservation"])
+		self.assertEqual(float(folio.payment_link_amount), out["amount_after_tax"])
+		self.assertTrue(payments.settle_payment_link(folio.name, folio.payment_link_id, float(folio.payment_link_amount)))
+		self.assertEqual(self.statuses(out), {"Confirmed"})
+		self.assertEqual([deposit_state(frappe.get_doc("Reservation", r.name))["due"] for r in self.rooms_of(out)],
+		                 [0.0, 0.0])
+
 	def test_a_price_that_changed_by_a_cent_books_nothing(self):
 		seen = self.seen([(self.dbl, 2), (self.trp, 3)])
 		with self.assertRaises(public_api.PriceChanged):

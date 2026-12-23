@@ -379,6 +379,34 @@ class TestResidence(AuditTestCase):
 			api.post_stay_charge(res.name, "Misc", "UT Minibar", 20)  # lo que se consume también lo lleva
 			self.assertEqual((round(total() - before - 20, 2), said()), (33.0, 33.0))
 
+	def test_el_aviso_de_la_foto_cuenta_el_iva_de_la_limpieza_y_la_mascota(self):
+		# HR-504: 2 noches de 100 y una limpieza de 40 (o una mascota de 12): decía 20 y se sumaban 24 (o 21,20)
+		from kamra import api
+		frappe.db.set_value("Property", PROP, "business_date", d(0))
+		self.at(d(0), "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.api")
+		said = lambda: residence.desk_residence(res.name)["photo_missing_tax"]
+		total = lambda: float(api._stay_balance(res.name)["total"])
+
+		def rules(doc, timeout=None):
+			connector.apply_room_rates(doc, residence.iva_rates_in_house(doc))
+			return {}
+
+		for n, (prop, pets, want) in enumerate((({"cleaning_fee": 40}, 0, 24.0), ({
+				"cleaning_fee": 0, "pets_allowed": 1, "pet_charge": 12, "pet_charge_basis": "Per stay"}, 1, 21.2))):
+			with (self.subTest(pets=pets), patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True),
+			      patch.object(connector, "adjust_iva", side_effect=rules),
+			      patch.object(connector, "account_rates", side_effect=connector.booked_rates)):
+				frappe.db.set_value("Property", PROP, prop)
+				frappe.clear_document_cache("Property", PROP)
+				guest = make_guest(f"UT Sin Foto Limpieza {n}", id_type="Passport", id_number=f"X5{n}",
+				                   uy_document_country="Argentina")
+				res = make_reservation(PROP, self.rt, d(0), d(2), source="Website", guest=guest, pets=pets,
+				                       **{residence.FIELD: uy_tax.NON_RESIDENT})
+				before = total()
+				self.assertEqual(said(), want)
+				api.check_in(res.name, room=make_room(PROP, self.rt, f"L5{n}"))
+				self.assertEqual((round(total() - before, 2), said()), (want, want))  # lo dicho es lo que se suma
+
 	def test_la_nota_de_la_foto_se_va_tambien_con_el_check_in_deshecho(self):
 		# HR-458: deshecho el check-in, la foto llega antes de volver a entrar
 		from kamra.localization import guest_document_changed
@@ -510,6 +538,119 @@ class TestResidenceAtTheDesk(AuditTestCase):
 		# con varias habitaciones, cada una su parte de lo vendido y su IVA
 		rooms = self.group("1", booked_via="Booking.com", ota_ref=f"UT440-{uuid.uuid4().hex[:8]}", ota_total=1800)
 		self.assertEqual([float(r.amount_after_tax) for r in rooms], [945.0, 945.0])
+
+	# --- lo que el hotel cobra aparte, desde que se reserva (HR-504) ---
+
+	DEMAS = {"over_capacity_guests": 1, "over_capacity_charge": 30, "over_capacity_reason": "UT"}
+
+	def stay(self, resident, foreign=False, **kw):
+		"""Tres noches desde hoy (con IVA para el residente), con su documento delante."""
+		from kamra import api
+
+		out = api.create_booking(property=PROP, room_type=self.rt, check_in_date=d(0), check_out_date=d(3),
+		                         guest_name="UT Aparte", phone=f"+5989963{uuid.uuid4().int % 10000:04d}", adults=2,
+		                         tax_resident=resident, **kw)
+		res = frappe.get_doc("Reservation", out["reservation"])
+		frappe.db.set_value("Guest", res.guest, {
+			"uy_document_country": "Uruguay" if resident == "1" else "Argentina", "id_type": "Passport",
+			"id_number": "UT504", "id_file": "/private/files/ut.png"})
+		return res
+
+	def sold(self, resident, **kw):
+		return self.stay(resident, booked_via="Airbnb", ota_ref=f"UT504-{uuid.uuid4().hex[:8]}", ota_total=200,
+		                 ota_commission_pct=15, **kw)
+
+	def extra_bed(self):
+		self.today()
+		self.enterContext(patch.object(uy_tax.turismo, "en_alta_temporada", return_value=True))
+		frappe.db.set_value("Room Type", self.rt, "max_extra_beds", 1)
+		frappe.clear_document_cache("Room Type", self.rt)
+
+	def total(self, res) -> float:
+		"""El de la ficha, que es también el del check-in y el del correo."""
+		from kamra import api, checkin
+
+		from kamra_uy.notifications import confirmation
+
+		total = float(api._stay_balance(res.name)["total"])
+		self.assertEqual(float(checkin.checkin_flow(res.name)["billing"]["stay_total"]), total)
+		doc = frappe.get_doc("Reservation", res.name)
+		self.assertEqual(confirmation._datos(doc, confirmation._property(doc), "es")["total"], total)
+		return total
+
+	def enters(self, res) -> float:
+		from kamra import api
+
+		with patch.object(connector, "adjust_iva", side_effect=RuntimeError("core caído")):
+			api.check_in(res.name, room=self.room)
+		total = float(api._stay_balance(res.name)["total"])
+		frappe.db.set_value("Reservation", res.name, "status", "Cancelled")
+		frappe.db.set_value("Room", self.room, "occupancy_status", "Vacant")
+		return total
+
+	def test_el_huesped_de_mas_de_una_plataforma_se_dice_desde_que_se_reserva(self):
+		from kamra import channel_payments
+
+		self.extra_bed()
+		for resident, want in (("1", 319.0), ("0", 290.0)):
+			for after in (False, True):
+				with self.subTest(resident=resident, despues=after):
+					res = self.sold(resident, **({} if after else self.DEMAS))
+					if after:
+						res.reload().update(self.DEMAS)
+						res.save(ignore_permissions=True)
+					res.reload()
+					self.assertEqual(self.total(res), want)
+					self.assertEqual((channel_payments._platform_took(res), float(res.commission_amount)), (200.0, 30.0))
+					self.assertEqual(self.enters(res), want)
+
+	def test_caja_mayor_cuenta_lo_que_la_cuenta_cobra_aparte(self):
+		# Booking de un uruguayo con huésped de más: cuesta 319 y pagó 50. Lo que se puso en Caja Mayor, 269, es lo que
+		# faltaba: no lleva los 50 dentro, también si después se acorta la estancia. Caja decía que costaba 229.
+		from frappe.utils import now_datetime
+
+		from kamra import api
+
+		from kamra_uy.caja import saldo
+
+		self.extra_bed()
+		res = self.sold("1", **self.DEMAS).reload()
+		api.record_advance(res.name, 50, "Cash", reference="UT504 caja")
+		at = now_datetime()
+		for shortened in (False, True):
+			with self.subTest(acortada=shortened):
+				if shortened:
+					api.amend_stay(res.name, d(0), d(2), confirm_price=1)
+					self.assertLess(float(frappe.db.get_value("Reservation", res.name, "amount_after_tax")), 229)
+				self.assertEqual(saldo._booked_then(res.name, at)[0], 319.0)
+				self.assertEqual([saldo.seems_included(res.name, x, 1.0, None, None, at) for x in (269, 319)],
+				                 [False, True])
+
+	def test_quitado_antes_de_llegar_no_deja_su_iva(self):
+		self.extra_bed()
+		for resident, want in (("1", 220.0), ("0", 200.0)):
+			with self.subTest(resident=resident):
+				res = self.sold(resident, **self.DEMAS).reload()
+				res.update({"over_capacity_guests": 0, "over_capacity_charge": 0})
+				res.save(ignore_permissions=True)
+				self.assertEqual((float(res.reload().amount_after_tax), self.total(res), self.enters(res)), (want,) * 3)
+
+	def test_la_limpieza_y_la_mascota_del_residente_llevan_su_iva_al_cotizar(self):
+		from kamra import api
+
+		self.extra_bed()
+		frappe.db.set_value("Room Type", self.rt, "base_price", 110)
+		for prop, pets, want in (({"cleaning_fee": 40}, 0, 407.0), ({"cleaning_fee": 0, "pets_allowed": 1, "pet_charge": 12,
+		                                                           "pet_charge_basis": "Per stay"}, 1, 376.2)):
+			with self.subTest(pets=pets):
+				frappe.db.set_value("Property", PROP, prop)
+				frappe.clear_document_cache("Property", PROP)
+				quote = api.get_quote(property=PROP, room_type=self.rt, check_in_date=d(0), check_out_date=d(3), adults=2,
+				                      pets=pets, tax_resident="1")
+				self.assertEqual((quote["amount_after_tax"], quote["totals"]["total"]), (want, want))
+				self.assertAlmostEqual(sum(i["amount"] + i["tax_amount"] for i in quote["line_items"]), want, places=2)
+				res = self.stay("1", pets=pets)
+				self.assertEqual((self.total(res), self.enters(res)), (want, want))
 
 	# --- una reserva ya hecha (la de una plataforma) ---
 

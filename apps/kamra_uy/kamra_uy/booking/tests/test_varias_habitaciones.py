@@ -461,6 +461,31 @@ class TestVariasHabitaciones(CobrosCase):
 		self.assertIn("A pagar no hotel" if sign > 0 else "Vamos devolver", body)
 		self.assertIn(">Antes<", body)
 
+	def test_los_correos_dicen_el_total_de_las_fichas_con_lo_que_la_cuenta_cobra_aparte(self):
+		# HR-504: con limpieza, reservadas como residentes y declaradas extranjeras en recepción, el total guardado de cada
+		# una sigue con el IVA de su limpieza, que la cuenta ya no cobra: los correos decían 8 más que las fichas
+		from kamra import api
+
+		frappe.db.set_value("Property", PROP, "cleaning_fee", 40)
+		frappe.clear_document_cache("Property", PROP)
+		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True):
+			frappe.flags.pop(grupo_cambio._FLAG, None)
+			frappe.db.before_commit.reset()
+			out = self.book_rooms([(self.apt, 4), (self.dbl, 2)], resident="1")
+			main, rooms = out["reservation"], [r.name for r in self.rooms_of(out)]
+			self.assertEqual(self.pay(main, out["advance_due"])["status"], "Applied")
+			self.assertEqual({frappe.db.get_value("Reservation", n, "status") for n in rooms}, {"Confirmed"})
+			for name in rooms:
+				self.commit(api.declare_residence, name, "0")
+			fichas = lambda: round(sum(api._stay_balance(n)["total"] for n in rooms), 2)  # noqa: E731
+			stored = round(sum(float(frappe.db.get_value("Reservation", n, "amount_after_tax")) for n in rooms), 2)
+			self.assertEqual(round(stored - fichas(), 2), 8.0)
+			self.assertEqual(confirmation._del_grupo(frappe.get_doc("Reservation", main), "pt")["total"], fichas())
+			other = next(n for n in rooms if n != main)
+			self.commit(api.amend_stay, other, str(self.ci), str(self.co + timedelta(days=1)), confirm_price=1)
+			[mail] = self.changes_mail(main)
+			self.assertIn(f">{self.money(fichas())}<", self.body(mail))
+
 	def test_cancelar_todas_un_solo_aviso_de_cancelacion_con_las_habitaciones(self):
 		from kamra import api
 

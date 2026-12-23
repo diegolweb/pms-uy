@@ -159,12 +159,16 @@ def discount_factor(subtotal, discount) -> Decimal:
 	return max(Decimal(0), Decimal(1) - discount / subtotal)
 
 
+STAY_FEES = ("cleaning_fee", "pet_charge")  # los cargos únicos de la estancia en la cotización (kamra.folio.STAY_FEES)
+
+
 def quote_with_rates(quote: dict, rates: dict) -> dict:
 	"""La cotización de Kamra (kamra.pricing.quote) con el IVA de cada noche de `rates` ({fecha: tasa}, de
 	booking_room_rates), como lo deja la reserva al crearse (kamra_uy.booking.residence.apply): la diferencia de cada
 	noche, importe × (tasa − la suya) / 100 (por discount_factor si lleva un vale), entra en el IVA, el total, la seña y
 	la línea de la habitación. Los huéspedes adicionales de la noche llevan su misma tasa, sin el vale: así los cobra la
-	cuenta (HR-448). Devuelve una copia: la cotización que llega no se toca."""
+	cuenta (HR-448). La limpieza y las mascotas, la de la primera noche, también sin el vale: la que les da la cuenta
+	(fiscal.connector.charge_rate). Devuelve una copia: la cotización que llega no se toca."""
 	out = {**quote, "nightly": [dict(n) for n in quote.get("nightly") or []]}
 	nights = quote_nights(out["nightly"], quote.get("room_total"))
 	delta = extra_delta = Decimal(0)
@@ -181,8 +185,16 @@ def quote_with_rates(quote: dict, rates: dict) -> dict:
 	# el vale rebaja la base de las noches: su IVA, en la misma proporción (HR-377)
 	delta = _money(delta * discount_factor(Decimal(str(quote.get("room_total") or 0))
 	                                       + Decimal(str(quote.get("meal_total") or 0)), quote.get("discount")))
+	items = [dict(item) for item in quote.get("line_items") or []]
+	fee_delta = Decimal(0)
+	for item in items:
+		if item.get("component") in STAY_FEES and out["nightly"]:
+			first = min(out["nightly"], key=lambda n: str(n["date"]))
+			iva = _money(Decimal(str(item.get("amount") or 0)) * Decimal(str(first.get("gst_rate") or 0)) / 100)
+			fee_delta += iva - _money(item.get("tax_amount"))
+			item["tax_amount"] = float(iva)
 	base = Decimal(str(quote.get("amount_before_tax") or 0))
-	tax = _money(quote.get("tax_amount")) + delta + _money(extra_delta)
+	tax = _money(quote.get("tax_amount")) + delta + _money(extra_delta) + fee_delta
 	total = _money(base + tax)
 	out.update(tax_amount=float(tax), amount_after_tax=float(total),
 	           tax_percent=round(float(tax / base * 100), 2) if base else 0.0)
@@ -191,8 +203,7 @@ def quote_with_rates(quote: dict, rates: dict) -> dict:
 	if quote.get("advance"):
 		pct = Decimal(str(quote["advance"].get("percent") or 0))
 		out["advance"] = {**quote["advance"], "amount": float(_money(total * pct / 100))}
-	if quote.get("line_items"):
-		items = [dict(item) for item in quote["line_items"]]
+	if items:
 		room = next((item for item in items if item.get("component") == "accommodation"), None)
 		if room is not None:
 			room_tax = _money(room.get("tax_amount")) + delta

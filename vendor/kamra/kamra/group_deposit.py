@@ -279,7 +279,21 @@ def main_room_has(group_booking: str) -> tuple[str | None, float]:
 	if not main or frappe.db.get_value("Reservation", main, "status") not in (*WAITING, "Confirmed"):
 		return None, 0.0
 	from kamra.group_money import Position
-	return main, Position(group_booking).payer_has()
+	position = Position(group_booking)
+	if not position.payer or main not in position.covered:
+		return main, position.payer_has()
+	# what its own bill already charged of its total (a stay fee, put on when the bill opened) was paid from that
+	# money, and it is asked for with the rest of its total (_asked): it is the group's money too
+	return main, max(0.0, round(position._spare(main, position.kinds) + _billed_of_its_total(main), 2))
+
+
+def _billed_of_its_total(reservation: str) -> float:
+	"""What a room's own bills charge, standing, of what its booking's total holds (folio.IN_BOOKING_TOTAL)."""
+	from kamra.folio import IN_BOOKING_TOTAL, NOT_VOIDED
+	return flt(frappe.db.sql(
+		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+		   WHERE f.reservation = %s AND f.folio_type != 'Group' AND """ + NOT_VOIDED + " AND " + IN_BOOKING_TOTAL,
+		reservation)[0][0])
 
 
 def _asked(res, main: str | None, stay: bool = False) -> float:

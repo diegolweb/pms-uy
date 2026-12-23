@@ -366,7 +366,8 @@ def on_reservation_update(doc, method=None) -> None:
 def _tax_with_extras(res) -> Decimal:
 	"""El IVA que paga el huésped con las noches como las lleva la reserva en memoria: el de las noches y los huéspedes de
 	más (`tax_amount`) y el de los extras, elegidos al reservar o ya en la cuenta, que van a la tasa de su noche. Cada uno
-	por la función que lo cobra (45j)."""
+	por la función que lo cobra (45j). La limpieza y las mascotas que aún no están en la cuenta, igual: la tasa de su
+	noche, la que les dará (kamra.folio.stay_fees; HR-504). Ya cargadas, son un extra en la cuenta."""
 	from kamra.folio import waiting_extras
 
 	on_account = [{"line_id": c.name, "date": str(getdate(c.posting_date)), "amount": c.amount}
@@ -374,7 +375,23 @@ def _tax_with_extras(res) -> Decimal:
 	rates = connector.booked_rates(res, on_account) or {}
 	waiting = waiting_extras(res) - sum(flt(a.amount) for a in res.get("addons") or [] if not a.posted)
 	return sum((Decimal(str(flt(flt(ln["amount"]) * float(rates.get(ln["line_id"], 0)) / 100, 2))) for ln in on_account),
-	           Decimal(str(flt(res.tax_amount))) + Decimal(str(flt(waiting, 2))))
+	           Decimal(str(flt(res.tax_amount))) + Decimal(str(flt(waiting, 2))) + _fees_tax_to_bill(res))
+
+
+def _fees_tax_to_bill(res) -> Decimal:
+	"""El IVA de la limpieza y las mascotas de la estancia que su cuenta aún no tiene, a la tasa con que la reserva en
+	memoria lleva su primera noche (kamra.folio._stay_fee, por el gancho charge_rate)."""
+	from kamra.folio import STAY_FEES, _cleaning_fee, _pet_charge
+
+	if not res.get("name"):
+		return Decimal(0)
+	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest"}, pluck="name")
+	billed = set(frappe.get_all("Folio Charge", filters={
+		"parenttype": "Folio", "parent": ("in", folios or [""]), "auto_posted": 1,
+		"charge_type": ("in", list(STAY_FEES.values()))}, pluck="charge_type"))
+	return sum((Decimal(str(flt(amount * rate / 100, 2)))
+	            for kind, (amount, rate) in (("Cleaning Fee", _cleaning_fee(res)), ("Pet Charge", _pet_charge(res)))
+	            if amount > 0 and kind not in billed), Decimal(0))
 
 
 def _note_difference(doc, declared: str, before) -> None:

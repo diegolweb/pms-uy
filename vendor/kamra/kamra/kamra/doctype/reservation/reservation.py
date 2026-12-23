@@ -33,6 +33,21 @@ def _night_basis(doc) -> list[tuple]:
 	              for r in doc.get("night_rates") or [])
 
 
+def holds_on_top(res) -> bool:
+	"""Whether the total of booking `res` (its document or its row) may hold
+	what the bill adds on top of a night (the extra guest, a levy outside the
+	prices, a city tax): one priced as a whole, at a hotel whose totals follow
+	the dates, with something to add (Reservation.on_top_of_hotel_nights). Not
+	one query: a list of many bookings asks this of each (HR-541)."""
+	if res.get("auto_price") or not res.get("room_type"):
+		return False
+	from kamra.pricing import levy_is_percent, rates_include_levy
+	prop = frappe.get_cached_doc("Property", res.get("property"))
+	taxed = not cint(res.get("levy_exempt")) and (not levy_is_percent(prop) or (
+		flt(prop.get("room_levy_percent")) > 0 and not rates_include_levy(res.get("property"))))
+	return bool(cint(prop.get("whole_price_follows_dates")) and (flt(res.get("over_capacity_charge")) or taxed))
+
+
 def lock_property_for_inventory(property: str) -> None:
 	"""One inventory decision at a time for this property.
 
@@ -470,8 +485,28 @@ class Reservation(Document):
 		self.split_held_nights_again()
 		self.follow_new_dates()  # see whole_price_change
 		self.apply_pricing()
+		self.tax_extra_guests()
 		self.stamp_room_assignment()
 		sold_terms.stamp(self)
+
+	def tax_extra_guests(self):
+		"""An agreed extra-guest charge put on, changed or taken off a booking sold
+		at a whole price. The charge is apart from that price (folio.beyond_total),
+		but where the country taxes by the guest's document its tax is in the
+		booking's, as when it was booked with it: it comes in or goes out with the
+		charge. A total written in the same save stands."""
+		was = self.get_doc_before_save()
+		if not was or self.get("auto_price") or not flt(self.tax_amount) \
+				or flt(self.over_capacity_charge) == flt(was.over_capacity_charge) \
+				or flt(self.amount_after_tax) != flt(was.amount_after_tax):
+			return
+		from kamra.localization import asks_residence, pack_for
+		if not asks_residence(pack_for(self.property)):
+			return
+		more = flt(self.over_capacity_charge) - flt(was.over_capacity_charge)
+		tax = self._money_digits(sum(more * flt(r.gst_rate) / 100 for r in self.stay_night_rows()))
+		self.tax_amount = self._money_digits(flt(self.tax_amount) + tax)
+		self.amount_after_tax = self._money_digits(flt(self.amount_after_tax) + tax)
 
 	def stamp_room_assignment(self):
 		"""Who put the guest in this room, and when. Every writer that
@@ -968,6 +1003,7 @@ class Reservation(Document):
 			parts = [self._night_money(row, left=part) for row in rows]
 			return sum(b for b, _t in parts), sum(t for _b, t in parts)
 		was_total = self._money_digits(sum(money(before.values(), was_left)))
+		bare = False
 		if flt(self.discount_amount) > 0 or abs(was_total - flt(self.amount_after_tax)) < 0.0005:
 			# every night, each side rounded as a total is: a voucher is spread over
 			# all of them, and no cent adds up change after change
@@ -976,13 +1012,25 @@ class Reservation(Document):
 				whole, b = self._money_digits(b + t), self._money_digits(b)
 				base, tax = base + sign * b, tax + sign * (whole - b)
 		else:
+			# a total without what the bill adds on top of the nights (an OTA's: the extra guest, a levy, charged apart,
+			# folio.beyond_total) gives up a night it holds and gets it back without it too. With it, a night given up
+			# and then back brought its extra guest into the total, which is what a platform's virtual card pays: the
+			# card was asked that charge and the guest, who had paid it apart, got it back at check-out (review 67C).
+			# A night new to the booking comes with it, as the folio bills it: no platform sold it
+			# (on_top_of_hotel_nights keeps that part off what the platform pays)
+			bare = self._sold_bare(before.values(), was_left)
+			new_ones = {str(r["stay_date"]) for r in fresh}
 			for sign, dates in ((1, gained), (-1, lost)):
-				b, t = money([have[d] for d in dates], 1.0)
-				base, tax = base + sign * b, tax + sign * t
+				parts = [self._night_money(have[d], on_top=not bare or d in new_ones) for d in dates]
+				base, tax = base + sign * sum(b for b, _t in parts), tax + sign * sum(t for _b, t in parts)
 		if gained or lost:
 			gst = have[(gained or lost)[0]].gst_rate
-			b, t = self._fixed_levy_money(len(set(new) | set(charged)), gst)
+			count = len(set(new) | set(charged))
+			b, t = self._fixed_levy_money(count, gst)
 			was_b, was_t = self._fixed_levy_money(len(set(old) | set(billed)), gst)
+			if bare:
+				# the nights it held have theirs on top of the total; a new one brings its own into it
+				was_b, was_t = self._fixed_levy_money(count - len(new_ones & set(gained)), gst)
 			base, tax = base + b - was_b, tax + t - was_t
 		if lost:
 			from kamra.indicator_math import base_of
@@ -999,6 +1047,82 @@ class Reservation(Document):
 				tax = floor - total - base
 		return {"rows": fresh, "back": back, "base": base, "tax": tax, "discount": discount,
 		        "nights": [have[d] for d in new if d in have]}
+
+	def _sold_bare(self, rows, left: float) -> bool:
+		"""Whether the total is the sum of these nights without what the bill adds
+		on top of them (_night_parts' `on_top`), and that differs from with it:
+		a whole price that left the extra guest and the levy apart."""
+		rows = list(rows)
+		if not rows:
+			return False
+		low = self._money_digits(sum(sum(self._night_money(r, on_top=False, left=left)) for r in rows))
+		high = self._money_digits(sum(sum(self._night_money(r, left=left)) for r in rows)
+		                          + sum(self._fixed_levy_money(len(rows), rows[0].gst_rate)))
+		slack = 0.01 * (len(rows) + 1)
+		return abs(low - flt(self.amount_after_tax)) <= slack < abs(high - low)
+
+	def on_top_of_hotel_nights(self) -> float:
+		"""What the total of a booking priced as a whole holds of what the bill
+		adds on top of the nights the platform did not sell (the extra guest, a
+		levy outside the prices, a city tax): whole_price_change puts a night
+		the hotel added in the total as the folio bills it. That is the guest's,
+		never what the platform took. 0 for any other booking, and for a total
+		that does not hold it (one that stood still when the dates changed)."""
+		if self.is_new() or not holds_on_top(self):
+			# nothing goes on top of a night; and not one query: a list of many bookings asks this of each (HR-541)
+			return 0.0
+		from kamra.pricing import levy_is_percent
+		prop = frappe.get_cached_doc("Property", self.property)
+		rows = self.stay_night_rows()
+		if not rows or any(flt(r.get("hand_price")) > 0 for r in rows):
+			return 0.0
+		left, gst = self._voucher_left(rows, self.discount_amount), rows[0].gst_rate
+		over = [sum(self._night_money(r, left=left)) - sum(self._night_money(r, on_top=False, left=left))
+		        for r in rows]
+		fixed = not levy_is_percent(prop)  # a city tax per night: only then are the children read
+		levy = sum(self._fixed_levy_money(len(rows), gst)) if fixed else 0.0
+		if sum(over) + levy < 0.005:
+			return 0.0  # nothing on top of any night: what the platform sold is not asked
+		# the city tax of the stay less that of the nights the platform sold, when k of them are not its own
+		kept = {k: sum(self._fixed_levy_money(len(rows) - k, gst)) if fixed else 0.0 for k in range(1, len(rows) + 1)}
+
+		def on_top(theirs):  # what goes on top of the nights `theirs`, the platform's none of them
+			return sum(over[i] for i in theirs) + levy - kept[len(theirs)]
+
+		bare = sum(sum(self._night_money(r, on_top=False, left=left)) for r in rows)
+		if not self._may_hold_on_top(rows, over, {k: levy - x for k, x in kept.items()},
+		                             flt(self.amount_after_tax) + 0.01 * (len(rows) + 1) - bare):
+			# a total that holds no more than its nights (one that never got a night the platform did not sell):
+			# what the platform sold is not asked, nor its history read (HR-541)
+			return 0.0
+		from kamra.channel_manager import _sent_before
+		was = _sent_before(self)  # the nights the platform sold, as it sent them or as the booking was keyed in
+		sold = set(_nights_between(was["check_in"], was["check_out"]))
+		theirs = [i for i, r in enumerate(rows) if str(getdate(r.stay_date)) not in sold]
+		if not theirs:
+			return 0.0
+		more = on_top(theirs)
+		if flt(self.amount_after_tax) + 0.01 * (len(rows) + 1) < bare + more:
+			return 0.0
+		return max(0.0, self._money_digits(more))
+
+	def _may_hold_on_top(self, rows, over: list, levy_off: dict, room: float) -> bool:
+		"""Whether `room`, what the total holds over the price of its nights, holds what goes on top of the
+		nights the platform did not sell (on_top_of_hotel_nights), whichever they are: the first ones of the stay
+		and the last ones, out of the nights it sold. `over`: what goes on top of each of `rows`; `levy_off`, what
+		the city tax of k of them adds. Only if it may is the platform asked which nights it sold."""
+		days = sorted(range(len(rows)), key=lambda i: getdate(rows[i].stay_date))
+		head = [0.0]
+		for i in days:
+			head.append(head[-1] + over[i])
+		n = len(rows)
+		for k in range(1, n + 1):  # k nights not sold: p of the first and k - p of the last
+			for p in range(k + 1):
+				more = head[p] + head[n] - head[n - k + p] + levy_off[k]
+				# a hair of slack the other way: added in another order, the sum may differ by a float's noise
+				if more <= room + 1e-6 and self._money_digits(more + 1e-6) > 0:
+					return True
+		return False
 
 	def _nights_left_on_the_bill(self, charged: dict) -> dict:
 		"""`charged` (folio.charged_nights) without the nights the new dates

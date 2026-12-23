@@ -732,7 +732,7 @@ def _datos(res, prop, idioma: str) -> dict:
 		"noches": cint(res.get("nights")) or date_diff(res.check_out_date, res.check_in_date),
 		"habitacion": room_name(res, idioma),
 		"huespedes": cint(res.get("adults")) + cint(res.get("children")),
-		"total": flt(res.get("amount_after_tax")),
+		"total": total_de(res),
 		"pagado": pagado,
 		"moneda": (prop.currency or "").upper(),
 		"entrada": formato.hora(prop.checkin_time),
@@ -763,7 +763,7 @@ def _del_grupo(res, idioma: str) -> dict:
 		"habitaciones": lineas,
 		"habitacion": " · ".join(lineas),
 		"huespedes": sum(cint(r.get("adults")) + cint(r.get("children")) for r in rooms),
-		"total": round(sum(flt(r.get("amount_after_tax")) for r in rooms), 2),
+		"total": total_de_todas(rooms),
 		"con_iva": any(flt(r.get("tax_amount")) > 0.005 for r in rooms),
 	}
 
@@ -780,6 +780,21 @@ def lineas_de(rooms: list, idioma: str) -> list[str]:
 		nombre = texts.habitacion(row["room_type_name"] or row["room_type"], codigo, idioma)
 		lineas.append(g["linea"].format(n=row["count"], habitacion=nombre, personas=texts.van(row["guests"], idioma)))
 	return lineas
+
+
+def total_de(res) -> float:
+	"""El total que dice el correo: el guardado o, si la cuenta cobrará algo que ese no dice (kamra.folio.beyond_total),
+	el de la ficha."""
+	from kamra.api import _stay_balance
+	from kamra.folio import beyond_total
+
+	return flt(_stay_balance(res.name)["total"] if beyond_total(res) else res.get("amount_after_tax"))
+
+
+def total_de_todas(rooms: list) -> float:
+	"""El total de las habitaciones `rooms` (reservas o sus filas) que dice el correo de varias: el de cada una como
+	total_de, el de su ficha (HR-504)."""
+	return round(sum(total_de(frappe.get_doc("Reservation", r.get("name"))) for r in rooms), 2)
 
 
 def _pagado(reservation: str) -> float:

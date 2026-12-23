@@ -342,10 +342,15 @@ def _paid_outside(money: dict, shown: bool = False) -> dict:
 				money[n] = {**m, "caja_guest": left}  # the card first, whole: this goes back after (D-HR-170)
 				continue
 			# the card was charged: this money pays what the guest still owes of their own, and the rest goes back
-			# to them until the desk records it was given back (HR-553b: nothing else here remembers it)
-			take = min(left, max(0.0, flt(m.get("due"))))
+			# to them until the desk records it was given back (HR-553b: nothing else here remembers it). What was charged
+			# to the card beyond what it pays for now is the card's (over_on_card): it pays nothing of theirs, nor is it
+			# what they are owed. Netted against it, the page asked them their own again and their money all went back (67E)
+			take = min(left, max(0.0, over_on_card(r, m)[1]))
 			back = round(left - take, 2)
-			money[n] = {**m, "due": round(flt(m.get("due")) - take, 2), "paid": round(flt(m.get("paid")) + take, 2),
+			due = round(flt(m.get("due")) - take, 2)
+			if r.status in _TO_COME:  # before arrival the balance stops at 0 (_stay_balances): what is the card's is not
+				due = max(min(0.0, flt(m.get("due"))), due)  # told there either, as with all of it paid in Kamra
+			money[n] = {**m, "due": due, "paid": round(flt(m.get("paid")) + take, 2),
 			            **({"outside_back": _outside_back(r.property, back, o)} if back > _CENT else {}),
 			            **({"outside": {"amount": round(take, 2), "by": o.get("by")}} if shown and take > _CENT else {})}
 			continue
@@ -447,21 +452,25 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple) -> dict
 	exchange). Of a room's `due`, its part of the group's bill (`group_share`, of one to come; `group_part`, of the last
 	one in) is not its own bill's. A room its platform's virtual card pays is the card's to pay, unless its own movement
 	was that card (`card` True, «Sí»): then, as on its own, it pays the card and the stay whole, never what the desk typed
-	(extras), whatever its amount (HR-553i, as saldo._settle_own's `card_only`), and only what it has beyond its room's
-	whole bill goes to the others (as the check-out's `_left`). Its guest's own money («No», `card` False) pays their own
+	(extras), whatever its amount (HR-553i, as saldo._settle_own's `card_only`), and none of it goes to the others: it is
+	the platform's money, and what it brought beyond its own room goes back to that card (the check-out says so). Counted
+	for the others, a mate's page and «Hoy» told as paid what its check-out then asked (review 67C). Its guest's own money («No», `card` False) pays their own
 	part (the tax of their document, the extras) by its amount, never the card, and only what it has beyond goes to the
 	group (D-HR-165, as the check-out's `_settle_own` and then `_settle_rest`); that part is in what this returns, for
 	_paid_outside's `caja_guest` (HR-553m: else the screens counted it twice). The rooms not in `money` are worked out
 	here, so the drawer and «Hoy» tell the same."""
 	from kamra.api import _stay_balances
 
+	def platforms(r, o) -> bool:
+		"""The movement is its room's platform's virtual card («Sí»): its money pays that room only."""
+		return r.ota_collect == VIRTUAL_CARD and o.get("card") is True
+
 	pools: dict = {}
 	for n, o in got.items():
 		r = rooms.get(n)
-		if r and r.group_booking and o.get("amount") is not None:
+		if r and r.group_booking and o.get("amount") is not None and not platforms(r, o):
 			pools.setdefault(r.group_booking, [0.0, 0.0])[1] += flt(o.get("slack"))
-	cards = {n for n, o in got.items() if (r := rooms.get(n)) and r.group_booking and r.status in live
-	         and r.ota_collect == VIRTUAL_CARD and o.get("card") is True}
+	cards = {n for n, o in got.items() if (r := rooms.get(n)) and r.group_booking and r.status in live and platforms(r, o)}
 	# one its platform's virtual card pays, with money of its guest's own («No»): that pays their part first (HR-553m)
 	guests = {n for n, o in got.items() if (r := rooms.get(n)) and r.group_booking in pools
 	          and r.ota_collect == VIRTUAL_CARD and o.get("card") is False and o.get("amount") is not None}
@@ -486,9 +495,15 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple) -> dict
 			if n in cards:  # the card and the stay, not the extras: the guest still owes them (D-HR-170), less what they paid
 				own[n] = round(min(whole, max(card_due(n), whole - _typed_left(r, o))), 2)
 			elif n in guests:  # their own part (the tax of their document, the extras), by its amount, never the card: only
-				# what the money has beyond goes to the group's bill (D-HR-165), not to the guest after the card too (HR-553m)
+				# what the money has beyond goes to the group's bill (D-HR-165), not to the guest after the card too (HR-553m).
+				# What was charged to the card beyond what it pays for now (the stay was cut short) is the card's and goes back
+				# to it (over_on_card, as the check-out): it is not owed to the guest, and their money still pays their own.
+				# Netted against it, all their money went to the group and their check-out asked them their own again (67E)
+				over = over_on_card(r, m)[0]
+				if over:
+					whole = round(min(max(0.0, flt(m.get("due")) + over), max(0.0, mine + over)), 2)
 				whole = own[n] = round(min(max(0.0, flt(o["amount"])), max(0.0, whole - card_due(n))), 2)
-		if r.group_booking in pools and o.get("amount") is not None:
+		if r.group_booking in pools and o.get("amount") is not None and not platforms(r, o):
 			pools[r.group_booking][0] += max(0.0, flt(o["amount"]) - whole)
 	out: dict = {n: own[n] for n in cards | guests if n in own}
 	for r in sorted(owing, key=lambda r: (r.name not in got, r.name)):
@@ -980,6 +995,8 @@ class Load:
 		# card_due of each stay, and what an app says was paid outside Kamra's bills (paid_outside_bills_of): once a list
 		self.card_dues: dict = {}
 		self.outside: dict = {}
+		# what _sent_before reads of a stay's history (channel_manager._history): once a list, at once for all
+		self.histories: dict = {}
 		self.tables = [(d.fieldname, d.options) for d in frappe.get_meta("Reservation").get_table_fields()
 		               if not is_virtual_doctype(d.options)]
 
@@ -1164,8 +1181,13 @@ def _platform_took(res) -> float:
 	declared at the hotel, nights the hotel added), and the guest owes that
 	part here. A booking Kamra priced itself (no total came with it, or its
 	nights were typed by hand) has no other total than its own, less the tax
-	that document put on it (_own_total)."""
+	that document put on it (_own_total). Never what its total holds of the
+	extra guest or the levy of a night the hotel added
+	(Reservation.on_top_of_hotel_nights): the platform sold no such night.
+	A total rebuilt from the nights (a tax added at the hotel) holds none."""
 	own, sold = _own_total(res), _platform_total_sold(res)
+	if not flt(res.get("tax_amount")) and hasattr(res, "on_top_of_hotel_nights"):
+		own = round(own - res.on_top_of_hotel_nights(), 2)
 	return own if sold is None else min(own, sold)
 
 
@@ -1432,12 +1454,33 @@ def _card_gross(res) -> float:
 		res.check_in_date, max(1, date_diff(was["check_out"], was["check_in"])))))
 	if getdate(res.check_out_date) >= sold_until:
 		return took
-	early = flt(frappe.db.sql(
-		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc
-		   WHERE fc.reservation = %s AND fc.charge_type = 'Early Departure' AND """ + NOT_VOIDED,
-		res.name)[0][0])
+	early = _early_sold(res, NOT_VOIDED)
 	sold = _platform_total_sold(res)
 	return round(took + early if sold is None else min(took + early, max(took, sold)), 2)
+
+
+def _early_sold(res, not_voided: str) -> float:
+	"""The early departure charge of a stay (checkout.apply_early_departure) as
+	the platform sold the nights it stands for: without the tax the guest's
+	document put on it over the one those nights are quoted at, as
+	_document_tax leaves it off the nights. The platform never sold that tax,
+	the guest owes it here: counted, a resident's card was asked it once more
+	at check-out, over a bill already paid, and the stay could not check out."""
+	rows = frappe.db.sql(
+		"""SELECT fc.amount, fc.gst_rate, fc.total FROM `tabFolio Charge` fc
+		   WHERE fc.reservation = %s AND fc.charge_type = 'Early Departure' AND """ + not_voided,
+		res.name, as_dict=True)
+	total = sum(flt(r.total) for r in rows)
+	from kamra.localization import asks_residence, pack_for
+	if not rows or not asks_residence(pack_for(res.property)):
+		return total
+	from kamra.pricing import room_gst_rate
+	rt = _room_type(res.room_type)
+	tax = Decimal(0)
+	for r in rows:
+		amount = Decimal(str(flt(r.amount)))
+		tax += amount * (Decimal(str(flt(r.gst_rate))) - Decimal(str(room_gst_rate(res.property, rt, amount)))) / 100
+	return round(total - max(0.0, float(tax.quantize(Decimal("0.01"), ROUND_HALF_UP))), 2)
 
 
 def _own_total(res) -> float:
@@ -1773,10 +1816,12 @@ def _platform_line(res) -> float:
 
 def _owed_here(res) -> float:
 	"""What a booking the platform collects costs at the hotel, paid or not: the
-	tax the guest's document added, nights the hotel added and the extras, also
-	those chosen at booking that wait for the bill to open (folio._post_addons)."""
-	from kamra.folio import extras_on_bill, waiting_extras
-	return max(0.0, flt(res.amount_after_tax) - _platform_took(res) + extras_on_bill(res.name) + waiting_extras(res))
+	tax the guest's document added, nights the hotel added, what its bill charges
+	beyond its total (folio.beyond_total) and the extras, also those chosen at
+	booking that wait for the bill to open (folio._post_addons)."""
+	from kamra.folio import beyond_total, extras_on_bill, waiting_extras
+	return max(0.0, flt(res.amount_after_tax) + beyond_total(res) - _platform_took(res)
+	           + extras_on_bill(res.name) + waiting_extras(res))
 
 
 def _paid_here(res) -> float:
@@ -2331,6 +2376,9 @@ def to_collect(property: str) -> dict:
 		           AND ((r.status IN %(open)s
 		                 AND (ABS(COALESCE(r.amount_after_tax, 0)
 		                          - COALESCE(f.paid, r.advance_paid, 0)) > %(cent)s
+		                      -- what its bill charges beyond that total (folio.beyond_total, as _charged_apart reads it)
+		                      OR COALESCE(r.over_capacity_charge, 0) > 0 OR COALESCE(r.pets, 0) > 0 OR %(cleaning)s
+		                      OR r.quote_snapshot LIKE '%%"component": "cleaning_fee"%%'
 		                      OR f.charged > %(cent)s
 		                      OR (r.ota_collect = %(hotel)s AND r.ota_sent LIKE '%%"net"%%')))
 		             OR r.status = 'Checked In'
@@ -2347,6 +2395,7 @@ def to_collect(property: str) -> dict:
 		                 THEN 0 ELSE 1 END,
 		            r.check_in_date, r.name""",
 		{"p": property, "who": HOTEL_COLLECTS, "platforms": COLLECTORS, "open": OPEN, "ended": ENDED,
+		 "cleaning": int(flt(frappe.get_cached_value("Property", property, "cleaning_fee")) > 0),
 		 "here": (*OPEN, "Checked In"), "cent": _CENT, "today": today,
 		 "hotel": HOTEL, "card": VIRTUAL_CARD, "asked": (*OPEN, *ENDED), "mark": f"{VIRTUAL_CARD_KEY}%",
 		 "link": f"{GATEWAY_KEY}%", "plat": platform_payment_key(""),

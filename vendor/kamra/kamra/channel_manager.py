@@ -873,17 +873,8 @@ def _sent_before(doc) -> dict:
 	kept = sent_by_platform(doc)
 	if kept:
 		return kept
-	since = doc.creation
-	for row in frappe.get_all("Channel Booking Revision", filters={
-			"status": ("in", ("Applied", "Acked")), "results": ("like", f'%"{doc.name}"%')},
-			fields=["applied_at", "results"], order_by="applied_at desc"):
-		if row.applied_at and any(f'"{r}"' in row.results for r in ("booked", "modified")):
-			since = row.applied_at
-			break
 	was = {f: doc.get(f) for f in _HISTORY}
-	for data in frappe.get_all("Version", filters={
-			"ref_doctype": "Reservation", "docname": doc.name, "creation": (">", since)},
-			pluck="data", order_by="creation desc"):
+	for data in _history(doc):
 		for field, old, _new in json.loads(data or "{}").get("changed") or []:
 			if field in was:
 				was[field] = old
@@ -904,6 +895,81 @@ def _sent_before(doc) -> dict:
 		"guest": _name_print(was["guest_name"]), "guest_name": was["guest_name"] or "",
 		"notes": [_print_of(line) for line in _lines(was["special_requests"])],
 	}
+
+
+def _history(doc) -> list:
+	"""What _sent_before reads of a booking's history: the data of each of its
+	Versions, newest first, since its platform's last change got in or, with
+	none, since it was entered. Of a stay of a list (channel_payments.one_load),
+	read once for it and at once for every other stay of the list that may ask
+	(reservation.holds_on_top, with nothing kept of what the platform sent),
+	not again for each stay and each helper (HR-541)."""
+	from kamra.channel_payments import ONE_LOAD
+	load = frappe.flags.get(ONE_LOAD)
+	if not load or doc.name not in load.rows:
+		return _histories([doc])[doc.name]
+	if doc.name not in load.histories:
+		from kamra.kamra.doctype.reservation.reservation import holds_on_top
+		load.histories.update(_histories([doc, *(
+			r for n, r in load.rows.items()
+			if n != doc.name and n not in load.histories and not sent_by_platform(r) and holds_on_top(r))]))
+	return load.histories[doc.name]
+
+
+def _histories(docs) -> dict:
+	"""{booking: its history (_history)} of each of `docs` (documents or rows),
+	in two queries for all of them. The revision that brought a booking is the
+	newest applied one that names it (as `LIKE '%"<booking>"%'` does, whatever
+	the case) and booked or modified something; one regular expression finds
+	those of every booking at once, in one pass over the revisions."""
+	since = {d.name: d.get("creation") for d in docs}
+	names = sorted(since)
+	found = set()
+	for i in range(0, len(names), 500):
+		part = names[i:i + 500]
+		for row in frappe.db.sql(
+				"""SELECT `applied_at`, `results` FROM `tabChannel Booking Revision`
+				   WHERE `status` IN ('Applied', 'Acked') AND `results` REGEXP %s ORDER BY `applied_at` DESC""",
+				('(?i)"' + _any_of(part) + '"',), as_dict=True):
+			if not row.applied_at or not any(f'"{r}"' in row.results for r in ("booked", "modified")):
+				continue
+			text = row.results.lower()
+			for name in part:
+				if name not in found and f'"{name.lower()}"' in text:
+					since[name] = row.applied_at
+					found.add(name)
+	out = {n: [] for n in names}
+	of = {n.lower(): n for n in names}
+	for i in range(0, len(names), 500):
+		for v in frappe.db.sql(
+				"""SELECT `docname`, `data`, `creation` FROM `tabVersion`
+				   WHERE `ref_doctype` = 'Reservation' AND `docname` IN %s ORDER BY `creation` DESC""",
+				(tuple(names[i:i + 500]),), as_dict=True):
+			name = of.get((v.docname or "").lower())
+			if name and (not since[name] or get_datetime(v.creation) > get_datetime(since[name])):
+				out[name].append(v.data)
+	return out
+
+
+def _any_of(words) -> str:
+	"""A regular expression that matches any of `words`, what they start with
+	alike written once (a trie): tried on a text, it costs about what one of
+	them does, not as many as there are."""
+	tree: dict = {}
+	for w in words:
+		node = tree
+		for ch in w:
+			node = node.setdefault(ch, {})
+		node[""] = {}
+
+	def walk(node) -> str:
+		alts = [re.escape(ch) + walk(sub) for ch, sub in sorted(node.items()) if ch]
+		if not alts:
+			return ""
+		if len(alts) == 1 and "" not in node:
+			return alts[0]
+		return "(?:" + "|".join(alts) + ")" + ("?" if "" in node else "")
+	return walk(tree)
 
 
 def _only_changes(doc, e: dict) -> dict:

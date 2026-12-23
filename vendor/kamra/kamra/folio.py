@@ -266,12 +266,61 @@ def addon_tax(reservation, addon, posting_date=None) -> float:
 	will be charged (L45-23). An app's tax rules may set it by the stay
 	(`kamra_charge_tax_rate`, as in api._resolve_charge_gst; here there is no
 	bill yet and `reservation` is the booking itself); else the experience's own."""
-	rate = float(addon.gst_rate or 0)
+	return _booked_tax(reservation, "Misc", addon.description or addon.experience,
+	                   float(addon.gst_rate or 0), posting_date)
+
+
+def _booked_tax(reservation, charge_type: str, description: str, rate: float, posting_date=None) -> float:
+	"""The tax % an app's rules give to something booked that is on no bill yet, or `rate`."""
 	for path in frappe.get_hooks("kamra_charge_tax_rate") or []:
 		rate = float(frappe.get_attr(path)(
-			property=reservation.property, charge_type="Misc", description=addon.description or addon.experience,
+			property=reservation.property, charge_type=charge_type, description=description,
 			is_alcohol=0, rate=rate, folio=None, reservation=reservation, posting_date=posting_date))
 	return rate
+
+
+def _charged_apart(res) -> bool:
+	"""Whether a booking has something its bill may charge beyond its total: an
+	agreed extra guest, pets or a cleaning fee. Read from its row, with no query."""
+	if float(res.get("over_capacity_charge") or 0) > 0 or int(res.get("pets") or 0) > 0 \
+			or float(frappe.get_cached_value("Property", res.property, "cleaning_fee") or 0) > 0:
+		return True
+	snap = res.get("quote_snapshot") or ""
+	return '"component": "cleaning_fee"' in (snap if isinstance(snap, str) else json.dumps(snap))
+
+
+def beyond_total(res, stands: bool = True) -> float:
+	"""What the stay's bill will charge that the booking's total (amount_after_tax)
+	does not say: the extra guests and the fees the hotel charges apart on a price
+	that came as a whole (a platform's), and the tax on them. Below 0 when the total
+	says more. Whoever reads the total as what the stay costs adds it. `res`: the
+	booking, or its row with what _charged_apart reads.
+
+	0 for a booking with none of them, which is all that is looked at, and for one
+	that will not happen. A fee already on a bill counts by its line: with
+	`stands`, only if it was not voided (the one put in its place is an extra,
+	extras_on_bills); without, voided too, as BILLED_OF_TOTAL takes it off."""
+	if not res.get("name") or res.get("status") in ("Cancelled", "No Show") or not _charged_apart(res):
+		return 0.0
+	if res.get("doctype") != "Reservation":
+		res = frappe.get_doc("Reservation", res.name)
+	nights = res.stay_night_rows()
+	if not nights:  # booked before rates were locked
+		return 0.0
+	left = res._voucher_left(nights, res.discount_amount)
+	bill = sum(sum(res._night_money(row, left=left)) for row in nights) \
+		+ sum(res._fixed_levy_money(len(nights), nights[0].gst_rate))
+	billed = dict(frappe.db.sql(
+		"""SELECT fc.charge_type, SUM(IF(%(all)s OR """ + NOT_VOIDED + """, fc.total, 0))
+		   FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
+		   WHERE fc.auto_posted = 1 AND IFNULL(fc.reversal_of, '') = '' AND fc.charge_type IN %(fees)s
+		     AND """ + _OF_STAY + " GROUP BY fc.charge_type",
+		{"res": res.name, "all": 0 if stands else 1, "fees": tuple(STAY_FEES.values())}))
+	for kind, (amount, tax) in (("Cleaning Fee", _cleaning_fee(res)), ("Pet Charge", _pet_charge(res))):
+		bill += float(billed[kind]) if kind in billed else amount * (1 + tax / 100)
+	more = res._money_digits(bill - float(res.amount_after_tax or 0))
+	# each night is rounded on its own (Reservation._total_follows_nights)
+	return more if abs(more) > 0.01 * (len(nights) + 1) else 0.0
 
 
 def void_stay_lines(reservation: str, reason: str, outside: tuple | None = None) -> None:
@@ -397,6 +446,10 @@ def sync_voucher(reservation) -> None:
 		post_rate_lines(reservation, lines)
 
 
+# the one-time fees of a stay: {component of its quote: charge type of its line}
+STAY_FEES = {"cleaning_fee": "Cleaning Fee", "pet_charge": "Pet Charge"}
+
+
 def _post_cleaning_fee(reservation, folio_name: str):
 	"""Post one-time cleaning fee from quote snapshot / property (ADR-008)."""
 	_post_stay_fee(reservation, folio_name, "Cleaning Fee", "Cleaning fee",
@@ -444,7 +497,8 @@ def stay_fees(reservation) -> list[tuple[float, float]]:
 def _stay_fee(reservation, component: str, fallback: float) -> tuple[float, float]:
 	"""(amount, tax %) of a one-time stay fee, as in the booking's quote
 	snapshot, so a later price change never re-bills the guest. Without a
-	snapshot line it is `fallback`, untaxed."""
+	snapshot line it is `fallback`, untaxed. An app's tax rules may set the %, as
+	on an extra (addon_tax): what is asked for before the bill opens is what it charges."""
 	amount = 0.0
 	tax_rate = 0.0
 	snap = getattr(reservation, "quote_snapshot", None)
@@ -461,6 +515,8 @@ def _stay_fee(reservation, component: str, fallback: float) -> tuple[float, floa
 			pass  # snapshot unreadable; fall back to the property's current fee
 	if amount <= 0:
 		amount = fallback
+	if amount > 0:
+		tax_rate = _booked_tax(reservation, STAY_FEES[component], STAY_FEES[component], tax_rate)
 	return amount, tax_rate
 
 
@@ -711,9 +767,9 @@ _OF_STAY = "(fc.reservation = %(res)s OR (IFNULL(fc.reservation, '') = '' AND f.
 
 
 def booking_parts(res, to_come: bool = False) -> dict[str, float]:
-	"""A booking's total (amount_after_tax) by what its lines are: the meals, the
-	extra guests, the fees of the guest's folio and, as "Room", the rest. `to_come`:
-	only what is on no bill yet."""
+	"""What a booking costs (amount_after_tax and beyond_total) by what its lines are:
+	the meals, the extra guests, the fees of the guest's folio and, as "Room", the
+	rest. `to_come`: only what is on no bill yet."""
 	date, end = getdate(res.check_in_date), getdate(res.check_out_date)
 	nights = [getdate(add_days(date, n)) for n in range(max(1, (end - date).days))]  # day use: its one date
 	meals, extra = nights, nights
@@ -733,7 +789,7 @@ def booking_parts(res, to_come: bool = False) -> dict[str, float]:
 		for night in extra:
 			gst = _nightly_gst(res, night)
 			out["Extra Guests"] += _extra_guests_net(res, gst) * (1 + gst / 100)
-	total = float(res.amount_after_tax or 0)
+	total = float(res.amount_after_tax or 0) + beyond_total(res, stands=not to_come)
 	if to_come:
 		total -= float(frappe.db.sql(
 			"""SELECT SUM(fc.total) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
