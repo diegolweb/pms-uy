@@ -9,10 +9,11 @@ refund would be lost."""
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_days, getdate, nowdate
+from frappe.utils import add_days, flt, getdate, nowdate
 
 from kamra import api, cashier, checkout, ledger, night_audit, no_show, notifications, payments
 from kamra import channel_manager as cm
@@ -3163,3 +3164,360 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		ahead = self.net(channel="Booking.com", arrive_in=30)
 		with self.assertRaises(frappe.ValidationError):
 			cp.mark_card_declined(ahead.name)
+
+
+K1 = "UT 68K1 Tarjeta y huesped"
+K1_DAYS = ("folio", "business_date", "ledger", "checkin", "checkout", "api", "night_audit", "channel_payments")
+
+
+class CardAndGuestApartTestCase(AuditTestCase):
+	"""68-K1 (INV-67a 1, 4 y 7; la alargada en casa de INV-67b; el 8 con «None»): la ficha y «Pago» de una reserva con
+	tarjeta virtual dicen lo mismo que la salida, la tarjeta y el huésped por separado. Lo que la app de Caja Mayor dice de
+	cada reserva (el gancho kamra_paid_outside_bills_of) va a mano, con la forma que le da `kamra_uy.caja.saldo`: «Sí» (la
+	tarjeta), «No» (dinero del huésped), suelta (`whole`) o de un grupo (`amount`, su importe)."""
+
+	properties = (K1,)
+
+	def setUp(self):
+		super().setUp()
+		from kamra.tests.audit_fixtures import d
+		self.d = d
+		make_property(K1, currency="USD", advance_percent=100, registration_fee=0, cleaning_fee=0, free_cancel_days=30,
+		              cancellation_fee="Full Stay", no_show_charge="Full Stay", waive_no_show_fee_for_ota=0,
+		              business_date=d(0), deposit_pct=100)
+		self.rt = make_room_type(K1, "K1A", base_price=145, adults_capacity=2, max_extra_beds=1)
+		self.room, self.room2 = make_room(K1, self.rt, "K1A1"), make_room(K1, self.rt, "K1A2")
+		self.now = 0
+		for m in K1_DAYS:
+			try:
+				self._stack.enter_context(patch(f"kamra.{m}.nowdate", side_effect=lambda: d(self.now)))
+			except AttributeError:
+				pass
+		self.day(0)
+		self.caja: dict = {}  # {reserva: lo que dice Caja Mayor de ella}
+		self._stack.enter_context(patch("kamra.reservation_state.paid_outside_bills_of", side_effect=lambda names, ask=False: {
+			n: dict(self.caja[n]) for n in names if n in self.caja}))
+
+	def day(self, n: int) -> None:
+		self.now = n
+		frappe.db.set_value("Property", K1, "business_date", self.d(n))
+		frappe.clear_document_cache("Property", K1)
+
+	def booking(self, nights: int = 2, total: float = 200, extra: float = 0, arrive: int = 0) -> str:
+		"""Booking con tarjeta virtual, `total` por `nights` noches; con `extra`, un huésped de más por noche."""
+		more = {"over_capacity_guests": 1, "over_capacity_charge": extra, "over_capacity_reason": "UT"} if extra else {}
+		x = api.create_booking(property=K1, room_type=self.rt, check_in_date=self.d(arrive),
+		                       check_out_date=self.d(arrive + nights), guest_name="UT K1",
+		                       phone=f"+5989967{frappe.generate_hash(length=4).encode().hex()[:4]}", adults=2,
+		                       assign_room=0, booked_via="Booking.com", ota_ref=f"UTK1-{frappe.generate_hash(length=8)}",
+		                       ota_total=total, ota_commission_pct=15, **more)["reservation"]
+		# with the dates and the total the platform sold (as one from the channel has them): a night the hotel adds is
+		# not the card's
+		frappe.db.set_value("Reservation", x, {"ota_collect": "Virtual card", "is_pay_at_hotel": 0, "ota_sent": json.dumps(
+			{"check_in": self.d(arrive), "check_out": self.d(arrive + nights), "total": total, "currency": "USD"})})
+		return x
+
+	def direct(self, nights: int = 1) -> str:
+		return api.create_booking(property=K1, room_type=self.rt, check_in_date=self.d(0), check_out_date=self.d(nights),
+		                          guest_name="UT K1 B", phone=f"+5989968{frappe.generate_hash(length=4).encode().hex()[:4]}",
+		                          adults=2, assign_room=0)["reservation"]
+
+	def group(self, main: str, other: str) -> str:
+		g = frappe.get_doc({"doctype": "Group Booking", "property": K1, "group_name": "UT K1", "status": "Confirmed",
+		                    "master_pays": "Room only", "master_reservation": main}).insert(
+			ignore_permissions=True, ignore_mandatory=True).name
+		for name in (main, other):
+			frappe.db.set_value("Reservation", name, "group_booking", g)
+		frappe.local.document_cache = {}
+		return g
+
+	def card_said(self, x: str, group: bool = False) -> None:
+		"""La tarjeta virtual, 200, cobrada en el POS de Caja Mayor con «Sí»; nada cobrado aún a la tarjeta en las cuentas
+		(`card_unspent`, con `card_slack` el redondeo de la app: lo que vuelve a la tarjeta, 68N-5)."""
+		self.caja[x] = {"whole": not group, "amount": 200.0 if group else None, "slack": 0.01 if group else 0.0,
+		                "by": "Caja Mayor CM-K1", "card": True, "card_unspent": 200.0, "card_slack": 1.0}
+
+	def page(self, x: str) -> tuple[dict, dict]:
+		got = api.reservation_detail(x)
+		return got["money"], got["collection"]
+
+	def test_k1_in_house_lengthened_the_card_and_the_guest_apart(self):
+		"""P3A (RES-2026-01581): 200 a la tarjeta por 2 noches y la noche que añade el hotel en casa, 145. La ficha y «Pago»
+		decían 345 a la tarjeta; dicen tarjeta 200 · huésped 145, como la salida."""
+		x = self.booking()
+		api.check_in(x, room=self.room)
+		api.amend_stay(x, self.d(0), self.d(3), confirm_price=1)
+		money, c = self.page(x)
+		self.assertEqual(round(money["due"], 2), 345.0)
+		self.assertEqual((c["state"], c["collector"], c["due"], c["guest_owes"]), ("to_collect", "Virtual card", 200.0, 145.0))
+		dep = deposit_state(frappe.get_doc("Reservation", x))
+		self.assertEqual((dep["card_due"], dep["guest_due"]), (200.0, 145.0))
+		post_remaining_nights(frappe.get_doc("Reservation", x))
+		ctx = checkout.checkout_context(x)  # the check-out's split: of what it collects, the card's part and the guest's
+		card = ctx["virtual_card"]["amount"]
+		self.assertEqual((card, round(sum(y["amount"] for y in ctx["collect"]) - card, 2)), (200.0, 145.0))
+
+	def test_k1_to_come_with_an_extra_guest_and_cleaning_the_card_and_the_guest_apart(self):
+		"""L67-p-1: tarjeta 200 por 3 noches, huésped de más 3 × 30 y limpieza 40, confirmada: la ficha decía 330 a la
+		tarjeta; dice 200 a la tarjeta y 130 del huésped, la cifra de «Por cobrar» y de «Pago»."""
+		frappe.db.set_value("Property", K1, "cleaning_fee", 40)
+		frappe.clear_document_cache("Property", K1)
+		x = self.booking(nights=3, extra=30, arrive=1)
+		money, c = self.page(x)
+		self.assertEqual(round(money["due"], 2), 330.0)
+		self.assertEqual((c["state"], c["collector"], c["due"], c["guest_owes"]), ("to_collect", "Virtual card", 200.0, 130.0))
+		self.assertEqual(next(r["amount"] for r in cp.to_collect(K1)["rows"] if r["name"] == x), 200.0)  # «Por cobrar»
+		dep = deposit_state(frappe.get_doc("Reservation", x))
+		self.assertEqual((dep["card_due"], dep["guest_due"]), (200.0, 130.0))
+
+	def test_k1_to_come_the_guests_own_money_in_caja_counts_on_pago(self):
+		"""L67-d2-1 (caso N): tarjeta 200 y lo del huésped, 142 (huésped de más 3 × 30 y limpieza 52), pagado en Caja con
+		«No», antes de llegar: «Pago» daba pagado 0 y debe 342 y dejaba cobrar; da pagado 142 y debe 200 (la tarjeta), como
+		la ficha. Con la tarjeta cobrada después, nada que cobrar."""
+		frappe.db.set_value("Property", K1, "cleaning_fee", 52)
+		frappe.clear_document_cache("Property", K1)
+		x = self.booking(nights=3, extra=30, arrive=1)
+		self.caja[x] = {"whole": True, "amount": 142.0, "slack": 0.0, "by": "Caja Mayor CM-K1", "card": False,
+		                "paid": 142.0, "given": 0.0, "movement": "CM-K1", "currency": "USD", "symbol": "US$", "per": 1.0}
+		_money, c = self.page(x)
+		self.assertEqual((c["due"], c["guest_owes"]), (200.0, 0.0))
+		dep = deposit_state(frappe.get_doc("Reservation", x))
+		self.assertEqual((dep["paid"], dep["due"], dep["card_due"], dep["guest_due"], dep["can_take"]),
+		                 (142.0, 200.0, 200.0, 0.0, True))
+		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", 200, kind="Payment",
+		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut{frappe.generate_hash(length=8)}")
+		dep = deposit_state(frappe.get_doc("Reservation", x))
+		self.assertEqual((dep["due"], dep["can_take"]), (0.0, False))
+
+	def test_k1_to_come_with_no_advance_the_guests_own_money_in_caja_leaves_the_card_to_charge(self):
+		"""C3 del cruce: lo mismo con anticipo del 0 % y el huésped de más (90) pagado en Caja con «No»: «Pago» cerraba el
+		cobro (debe 0, `can_take` False) mientras la ficha pedía 200 a la tarjeta; deja cobrar la tarjeta, 200."""
+		frappe.db.set_value("Property", K1, "advance_percent", 0)
+		frappe.clear_document_cache("Property", K1)
+		x = self.booking(nights=3, extra=30, arrive=1)
+		self.caja[x] = {"whole": True, "amount": 90.0, "slack": 0.0, "by": "Caja Mayor CM-K1", "card": False,
+		                "paid": 90.0, "given": 0.0, "movement": "CM-K1", "currency": "USD", "symbol": "US$", "per": 1.0}
+		_money, c = self.page(x)
+		self.assertEqual((c["due"], c["guest_owes"]), (200.0, 0.0))
+		dep = deposit_state(frappe.get_doc("Reservation", x))
+		self.assertEqual((dep["card_due"], dep["guest_due"], dep["can_take"]), (200.0, 0.0, True))
+
+	def test_k1_shortened_with_the_card_in_caja_gives_back_what_the_guest_paid_over(self):
+		"""La tarjeta, 200 por 3 noches, cobrada en Caja con «Sí» y el huésped de más (90) en efectivo en Kamra, acortada
+		antes de llegar a 2 (la tarjeta, 133,34; el huésped, 60): la ficha decía Caja 103,34 y nada que devolver; dice Caja
+		133,34 y devolver 30 al huésped, como la salida (kamra_uy, test_tarjeta_acortada (1))."""
+		x = self.booking(nights=3, extra=30)
+		self.card_said(x)
+		api.record_advance(x, 90, "Cash")
+		api.amend_stay(x, self.d(0), self.d(2), confirm_price=1)
+		money, c = self.page(x)
+		self.assertEqual(money["outside"]["amount"], 133.34)
+		self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", 30.0, 30.0))
+
+	def test_k1_group_main_card_in_caja_shortened_tells_the_check_outs_figures(self):
+		"""G4A (L67-d3-1): la principal de un grupo, tarjeta 200 por 3 noches cobrada en Caja con «Sí», lo del huésped (130:
+		limpieza 40 y huésped de más 3 × 30) en Kamra, acortada antes de llegar a 1 noche (136,67): la ficha decía Caja 6,67
+		y devolver 0; dice Caja 66,67, devolver 60 al huésped y 133,33 a la tarjeta, las cifras de la salida."""
+		frappe.db.set_value("Property", K1, "cleaning_fee", 40)
+		frappe.clear_document_cache("Property", K1)
+		x = self.booking(nights=3, extra=30)
+		other = self.direct()
+		api.record_advance(other, 145, "Cash")
+		self.group(x, other)
+		self.card_said(x, group=True)
+		api.record_advance(x, 130, "Cash")
+		api.amend_stay(x, self.d(0), self.d(1), confirm_price=1)
+		for when in ("to come", "in house"):
+			with self.subTest(when=when):
+				if when == "in house":
+					api.check_in(x, room=self.room)
+				money, c = self.page(x)
+				self.assertEqual((money["outside"]["amount"], money["outside"].get("card_back")), (66.67, 133.33))
+				self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", 60.0, 60.0))
+
+	def test_k1_group_main_card_in_caja_lengthened_then_leaving_early_with_none(self):
+		"""El 8 con «None» (RES-2026-01589): la principal de un grupo, tarjeta 200 por 2 noches cobrada en Caja con «Sí»,
+		alargada en casa a 4. (i) La ficha da por pagado en Caja lo que vendió la plataforma; las 2 noches que añadió el hotel
+		(2 × 145) y lo tecleado (20) los sigue debiendo el huésped (D-HR-181, 68K: antes el «Sí» pagaba también las noches).
+		(ii) Recepción cobra 200 en efectivo y sale antes con «None» (total 220): la ficha decía Caja 20 y devolver 0; dice
+		Caja 200 y devolver 180, como la salida (saldo.py, 67F)."""
+		set_setting(K1, "early_departure_fee", "None")
+		x = self.booking()
+		other = self.direct()
+		api.record_advance(other, 145, "Cash")
+		self.group(x, other)
+		self.card_said(x, group=True)
+		api.check_in(x, room=self.room)
+		api.amend_stay(x, self.d(0), self.d(4), confirm_price=1)
+		api.add_folio_charge(guest_folio(x), "Misc", "Minibar", 20)
+		typed = round(float(frappe.db.get_value("Folio Charge", {"parent": guest_folio(x), "description": "Minibar"}, "total")), 2)
+		money, c = self.page(x)
+		total = round(money["total"], 2)
+		self.assertEqual((money["outside"]["amount"], round(money["due"], 2)), (round(total - typed - 290, 2), typed + 290))  # (i)
+		api.add_folio_payment(guest_folio(x), "Cash", 200, kind="Payment")
+		api.early_departure(x, "UT")
+		money, c = self.page(x)
+		self.assertEqual(round(money["total"], 2), round(200 + typed, 2))  # the card's 200 and the minibar
+		self.assertEqual(money["outside"]["amount"], 200.0)
+		back = round(200 - typed, 2)  # the guest's cash, but what they owe of their own
+		self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", back, back))
+
+	def test_k2_a_loose_movement_settles_what_was_owed_and_tells_what_is_left_in_caja(self):
+		"""68J-K (5 y 6 de INV-67a): un movimiento suelto de Caja Mayor (sin grupo ni tarjeta virtual) salda lo que debía la
+		reserva cuando se le puso el monto (`upto`) y nada más; lo que su dinero aún cubre (`keeps`) más allá de lo que se
+		debe, «sobran», como la salida de 68J (saldo._loose_over). La ficha lo saldaba todo y nunca decía «sobran»."""
+		x = self.direct(nights=3)
+		owed = round(flt(self.page(x)[0]["due"]), 2)  # 3 noches de 145
+		self.assertEqual(owed, 435.0)
+
+		def said(upto, keeps, slack=0.01):
+			self.caja[x] = {"whole": True, "amount": None, "slack": 0.0, "by": "Caja Mayor CM-K2", "card": None,
+			                "upto": upto, "keeps": keeps, "keeps_slack": slack}
+			frappe.local.document_cache = {}
+			money = self.page(x)[0]
+			dep = deposit_state(frappe.get_doc("Reservation", x))
+			o, p = money.get("outside") or {}, dep.get("outside") or {}
+			return (round(flt(money["due"]), 2), o.get("amount"), (o.get("over") or {}).get("amount"),
+			        round(flt(dep["due"]), 2), (p.get("over") or {}).get("amount"))
+
+		with self.subTest("la cuenta subió 30 después del monto (5): se piden"):
+			self.assertEqual(said(owed - 30, owed - 30), (30.0, 405.0, None, 30.0, None))
+		with self.subTest("lo que debía, entero: nada que pedir ni que sobre"):
+			self.assertEqual(said(owed, owed), (0.0, 435.0, None, 0.0, None))
+		api.amend_stay(x, self.d(0), self.d(1), confirm_price=1)  # acortada antes de llegar a 1 noche (6)
+		with self.subTest("acortada a 1 noche, importe = lo que debía: sobran 290"):
+			self.assertEqual(said(owed, owed), (0.0, 145.0, 290.0, 0.0, 290.0))
+		with self.subTest("importe menor (150): sobran 5"):
+			self.assertEqual(said(owed, 150.0), (0.0, 145.0, 5.0, 0.0, 5.0))
+		with self.subTest("importe menor (140): nada sobra (HR-511, el dinero que entró)"):
+			self.assertEqual(said(owed, 140.0), (0.0, 145.0, None, 0.0, None))
+		with self.subTest("lo que sobra cabe en el redondeo o el cambio: no se dice"):
+			self.assertEqual(said(owed, 150.0, slack=6.0), (0.0, 145.0, None, 0.0, None))
+		with self.subTest("sin `keeps` (sin la cotización guardada o de antes): no se dice"):
+			self.assertEqual(said(owed, None), (0.0, 145.0, None, 0.0, None))
+
+	def test_k2_in_a_group_with_no_main_the_card_in_caja_gives_back_what_the_check_out_gives_back(self):
+		"""G3A en grupo (INV-67b §1, FIN-68J): un grupo sin principal; la tarjeta 200 por 3 noches cobrada en Caja con «Sí»,
+		lo del huésped (130: limpieza 40 y huésped de más 3 × 30) en Kamra; la otra habitación, directa y por llegar, con su
+		propio movimiento de Caja. Entra y se va el mismo día («All Nights»): la salida devuelve 60 al huésped y la ficha
+		decía 0 (lo guardaba para lo que debe la otra); dice devolver 60."""
+		frappe.db.set_value("Property", K1, "cleaning_fee", 40)
+		frappe.clear_document_cache("Property", K1)
+		x = self.booking(nights=3, extra=30)
+		other = self.direct(nights=3)
+		g = frappe.get_doc({"doctype": "Group Booking", "property": K1, "group_name": "UT K2 G3A", "status": "Confirmed"}).insert(
+			ignore_permissions=True, ignore_mandatory=True).name
+		for name in (x, other):
+			frappe.db.set_value("Reservation", name, "group_booking", g)
+		frappe.local.document_cache = {}
+		self.card_said(x, group=True)
+		self.caja[other] = {"whole": False, "amount": 300.0, "slack": 0.01, "by": "Caja Mayor CM-K3", "card": None}
+		api.record_advance(x, 130, "Cash")
+		api.check_in(x, room=self.room)
+		checkout.apply_early_departure(x, "UT", "All Nights")
+		money, c = self.page(x)
+		self.assertEqual((round(flt(money["due"]), 2), money["outside"]["amount"]), (0.0, 200.0))
+		self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", 60.0, 60.0))
+		# abierta la salida, la línea de la tarjeta de Caja ya está en su cuenta: lo mismo, 60 al huésped
+		del self.caja[x]
+		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", 200, kind="Payment",
+		                      idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut{frappe.generate_hash(length=8)}")
+		frappe.local.document_cache = {}
+		money, c = self.page(x)
+		self.assertEqual((round(flt(money["due"]), 2), round(flt(money["paid"]), 2)), (0.0, 330.0))
+		self.assertEqual((c["state"], c["refund"], c["guest_refund"]), ("refund_due", 60.0, 60.0))
+
+	def test_k3_the_card_in_caja_pays_what_the_platform_sold_and_the_guest_the_nights_the_hotel_added(self):
+		"""68K (D-HR-181): la tarjeta, 200 por 2 noches, cobrada en Caja con «Sí»; el hotel añade una noche (145), antes de
+		llegar o en casa, suelta o en un grupo: la ficha y «Pago» piden al huésped esa noche, y a la tarjeta nada (antes, el
+		«Sí» la pagaba y nadie la pedía). Sin el total que vendió la plataforma, Kamra cuenta como de la tarjeta también la
+		habitación de esa noche (_platform_took): no se le pide al huésped, que la pagaría dos veces."""
+		for in_house in (False, True):
+			for grouped in (False, True):
+				for kept in (True, False):
+					with self.subTest(in_house=in_house, group=grouped, total_kept=kept):
+						frappe.db.savepoint("ut_68k")
+						try:
+							x = self.booking()
+							if not kept:
+								sent = json.loads(frappe.db.get_value("Reservation", x, "ota_sent"))
+								sent.pop("total")
+								frappe.db.set_value("Reservation", x, "ota_sent", json.dumps(sent))
+							if grouped:
+								other = self.direct()
+								api.record_advance(other, 145, "Cash")
+								self.group(x, other)
+							self.card_said(x, group=grouped)
+							if in_house:
+								api.check_in(x, room=self.room)
+							api.amend_stay(x, self.d(0), self.d(3), confirm_price=1)
+							frappe.local.document_cache = {}
+							self.assertEqual(round(cp.hotel_nights_due(frappe.get_doc("Reservation", x)), 2), 145.0 if kept else 0.0)
+							money, c = self.page(x)
+							asked = 145.0 if kept else 0.0
+							self.assertEqual(round(flt(money["due"]), 2), asked)
+							if kept:
+								self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Hotel", 145.0))
+							else:
+								self.assertNotEqual(c["state"], "to_collect")
+							dep = deposit_state(frappe.get_doc("Reservation", x))
+							self.assertEqual((dep["due"], dep.get("card_due")), (asked, 0.0))
+						finally:
+							frappe.db.rollback(save_point="ut_68k")
+							frappe.local.document_cache = {}
+
+	def apart(self, x: str, clean: float, pets: int) -> None:
+		"""Lo que el hotel cobra aparte del precio de la plataforma: la limpieza (`clean`) y `pets` mascotas a 25 la estancia."""
+		frappe.db.set_value("Property", K1, {"cleaning_fee": clean, "pets_allowed": 1 if pets else 0, "pet_charge": 25,
+		                                     "pet_charge_basis": "Per stay"})
+		frappe.clear_document_cache("Property", K1)
+		self.addCleanup(frappe.clear_document_cache, "Property", K1)  # la caché no vuelve atrás con la base
+		if pets:
+			frappe.db.set_value("Reservation", x, "pets", pets)
+		frappe.local.document_cache = {}
+
+	def test_k4_the_card_in_caja_pays_what_the_platform_sold_and_the_guest_what_the_hotel_charges_apart(self):
+		"""Revisión 68 (🔴 1): la tarjeta, 200 por 2 noches, cobrada en Caja con «Sí», y lo que el hotel cobra aparte del
+		precio de la plataforma (la limpieza 40, una mascota 25, un huésped de más 2 × 30; cada uno solo y los tres), sin que
+		el huésped haya pagado nada: la ficha y «Pago» se lo piden al huésped, antes de llegar o en casa, suelta o en un
+		grupo, y a la tarjeta nada más. Antes, el «Sí» lo daba por pagado y nadie lo pedía. Lo que el huésped ya pagó en
+		Kamra cuenta primero contra lo suyo; con una noche que añade el hotel (145 y su huésped de más), ese huésped de más
+		no se cuenta dos veces."""
+		cases = [(c, False, 0.0, False) for c in ("limpieza", "mascota", "huesped", "todo")]
+		cases += [("todo", False, 50.0, False), ("todo", False, 0.0, True), ("todo", False, 50.0, True)]
+		asked = {"limpieza": 40.0, "mascota": 25.0, "huesped": 60.0, "todo": 125.0}
+		for what, _x, paid, added in cases:
+			for in_house in (False, True):
+				for grouped in (False, True):
+					with self.subTest(apart=what, guest_paid=paid, hotel_added_a_night=added, in_house=in_house,
+					                  group=grouped):
+						frappe.db.savepoint("ut_68k2")
+						try:
+							x = self.booking(extra=30 if what in ("huesped", "todo") else 0)
+							self.apart(x, 40 if what in ("limpieza", "todo") else 0, 1 if what in ("mascota", "todo") else 0)
+							if grouped:
+								other = self.direct()
+								api.record_advance(other, 145, "Cash")
+								self.group(x, other)
+							self.card_said(x, group=grouped)
+							if in_house:
+								api.check_in(x, room=self.room)
+							if added:
+								api.amend_stay(x, self.d(0), self.d(3), confirm_price=1)
+							if paid and in_house:
+								api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Cash", paid, kind="Payment")
+							elif paid:
+								api.record_advance(x, paid, "Cash")
+							frappe.local.document_cache = {}
+							owes = round(asked[what] + (175.0 if added else 0.0) - paid, 2)
+							money, c = self.page(x)
+							self.assertEqual(round(flt(money["due"]), 2), owes)
+							self.assertEqual((c["state"], c["collector"], c["due"]), ("to_collect", "Hotel", owes))
+							dep = deposit_state(frappe.get_doc("Reservation", x))
+							self.assertEqual((dep["due"], dep.get("card_due")), (owes, 0.0))
+							res = frappe.get_doc("Reservation", x)
+							self.assertEqual(round(cp.charged_apart_due(res), 2), asked[what])
+							self.assertEqual(round(cp.hotel_sales_due(res), 2), asked[what] + (175.0 if added else 0.0))
+						finally:
+							frappe.db.rollback(save_point="ut_68k2")
+							frappe.local.document_cache = {}

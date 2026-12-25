@@ -1256,20 +1256,39 @@ def _bill_at_checkout(folio) -> dict | None:
 	"""{"due", "credit"} the open bill of a guest in house will have at
 	check-out, its nights still come one by one; of a group's room still to
 	come, what of its credit is due back (_group_room_back), when that is less.
-	None for any other bill, whose balance says it."""
-	from kamra.channel_payments import over_on_card
+	What the desk took for the stay outside Kamra's bills (Caja Mayor) is paid
+	here as on the booking's page and at check-out (paid_outside_shown,
+	D-HR-172): of a stay to come, then, what is left after it, when its balance
+	asks more. None for any other bill, whose balance says it."""
+	from kamra.channel_payments import over_on_card, paid_outside_shown
 	from kamra.payments import in_house_bill
 	if folio.status == "Closed":
 		return None
 	if not in_house_bill(folio):
+		due = round(max(0.0, flt(folio.balance)), 2)
 		# a group's room still to come: what its bill has over beyond that, the group's other rooms pay with
 		back = _group_room_back(folio)
-		if back is None or back >= -flt(folio.balance) - 0.005:
-			return None
-		return {"due": round(max(0.0, flt(folio.balance)), 2), "credit": back}
-	over, due = over_on_card(frappe.db.get_value("Reservation", folio.reservation, [
-		"name", "status", "ota_collect"], as_dict=True), _stay_balance(folio.reservation))
+		if back is not None and back < -flt(folio.balance) - 0.005:
+			return {"due": _left_after_outside(folio, due), "credit": back}
+		# paid in Caja before it came: its balance asks what is paid there, and a link for it is refused (67 #10)
+		left = _left_after_outside(folio, due)
+		return {"due": left, "credit": round(max(0.0, -flt(folio.balance)), 2)} if left < due - 0.005 else None
+	name = folio.reservation
+	over, due = over_on_card(frappe.db.get_value("Reservation", name, ["name", "status", "ota_collect"], as_dict=True),
+	                         paid_outside_shown({name: _stay_balance(name)})[name])
 	return {"due": round(max(0.0, due), 2), "credit": over or round(max(0.0, -due), 2)}
+
+
+def _left_after_outside(folio, due: float) -> float:
+	"""`due` of a stay's own bill, to come, less what the desk took for it outside Kamra's bills (Caja Mayor): what is
+	left after it, the booking's page's and the one a link may ask (payments.most_a_link_may_charge)."""
+	from kamra.channel_payments import paid_outside_now
+	if due <= 0.005 or not folio.reservation or (folio.folio_type or "Guest") != "Guest":
+		return due
+	res = frappe.db.get_value("Reservation", folio.reservation, ["name", "status", "ota_collect", "group_booking",
+	                                                             "property"], as_dict=True)
+	got = paid_outside_now(res) if res else None
+	return round(max(0.0, min(due, got["left"])), 2) if got else due
 
 
 def _group_room_back(folio) -> float | None:
@@ -1288,7 +1307,8 @@ def _group_room_back(folio) -> float | None:
 	if money.get("unknown"):
 		return None  # its bill could not be worked out now: its balance says it, as before
 	if "over" in (held := _with_held({res.name: money})[res.name]):
-		return round(sum(flt(x) for f, x in held["over"] if f in (folio.name, None)), 2)
+		# what the check-out adds to it from Caja Mayor before it gives back (`at_check_out`, 68N-10c) is not on it yet
+		return round(sum(flt(x) for f, x in held["over"] if f in (folio.name, None)) - flt(held.get("at_check_out")), 2)
 	# nothing told (None): nothing is due back
 	return round(flt((collection(res, money) or {}).get("refund")), 2)
 
@@ -4338,6 +4358,7 @@ def folio_invoice(folio: str):
 	"""
 	from kamra import localization as loc
 	from kamra.channel_payments import _guest_payments, card_due, card_paid_over, is_virtual_card_payment
+	from kamra.folio import shown_line_totals
 	from kamra.guest_contact import _language
 
 	doc = frappe.get_doc("Folio", folio)
@@ -4438,6 +4459,8 @@ def folio_invoice(folio: str):
 		"language": language,
 		"folio": doc.as_dict(),
 		"lines": lines,
+		# {row: what the line says on the bill}: its lines add up to grand_total (folio.shown_line_totals)
+		"shown_totals": shown_line_totals(doc),
 		"payments": payments,
 		"at_checkout": _bill_at_checkout(doc),
 		"refundable": [{"row": p.name, "reference": p.reference, "mode": p.mode, "posting_date": str(p.posting_date), "left": left,
@@ -5307,8 +5330,12 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 			m = {"total": float(folio.paid), "paid": float(folio.paid), "due": 0.0,
 			     "has_folio": True, "source": "folio"}
 		elif folio and (ended or res.status in ("Checked In", "Checked Out")):
-			m = {"total": float(folio.total), "paid": float(folio.paid),
-			     "due": float(folio.due), "has_folio": True, "source": "folio"}
+			# to the cent, as the rest (L68b-d-4): a bill keeps its lines' tax to the fraction of a cent (folio._recalculate),
+			# and a stay whose lines are not its booking's total alone (what the hotel charges apart of a platform's sale)
+			# is not rounded there (_booked_rounding): 66.67 + 10% and 44 apart are 117.337 on the bill
+			digits = advance_digits(home_currency(res.property))
+			m = {"total": round(float(folio.total), digits), "paid": round(float(folio.paid), digits),
+			     "due": round(float(folio.due), digits), "has_folio": True, "source": "folio"}
 			position = by_group.get(name)
 			taken, company = _on_credit(name, folio, res.company, position, credit)
 			if taken > ROUNDING:
@@ -5550,8 +5577,16 @@ def stay_account(reservation: str, with_group: bool = True) -> dict | None:
 	owes; `own`: what of `due` is this room's own. None when that cannot be worked out.
 	`with_group` off: only the room's own bill, whoever is the last of its group.
 	What is over on the platform's virtual card is the card's: it pays nothing of it."""
-	from kamra.channel_payments import over_on_card
+	from kamra.channel_payments import _own_part, over_on_card, paid_outside_shown
 	money = _stay_balance(reservation)
+	if with_group and flt(money.get("group_over")) > 0 \
+			and "group_over" not in paid_outside_shown({reservation: money})[reservation]:
+		# the last room of a group whose bill has money over: its check-out collects its own on its bill and gives that
+		# back from the group's, not one with the other. Netted, a link asked nothing of the 44 it collects (L68c-d-1).
+		# Only while it has something of its own to collect, as «Hoy» (paid_outside_shown, which keeps the group's on it
+		# otherwise): with what the guest's money in Caja pays of their part at the check-out, «Pago» and the link asked
+		# 7,33 the check-out does not collect (review 68u2, 🟡; 68N-10c)
+		money = {**_own_part(money), "group_part": 0.0}
 	res = frappe.db.get_value("Reservation", reservation, ["name", "status", "ota_collect"], as_dict=True) or frappe._dict()
 	if res.status == "Checked In" and (money.get("unknown") or not money["has_folio"]):
 		return None
@@ -6668,16 +6703,20 @@ def _cancellation_terms(res):
 
 	if sold["non_refundable"]:
 		# Peak dates are sold on the understanding that they are not given
-		# back; no band of the policy applies.
+		# back; no band of the policy applies. So is the non-refundable rate
+		# (kamra.non_refundable), whatever its dates.
+		plan = sold.get("rate_plan")
+		label = ((frappe.db.get_value("Rate Plan", plan, "rate_plan_name") or plan) if plan
+		         else sold["season"] or "Non-refundable dates")
 		return {
 			"days_before_arrival": days_before,
 			"free_cancel_days": free_days,
 			"inside_window": True,
 			"fee_basis": "100% of stay",
-			"tier": {"days_before": days_before, "charge_pct": 100.0,
-			         "label": sold["season"] or "Non-refundable dates"},
+			"tier": {"days_before": days_before, "charge_pct": 100.0, "label": label},
 			"non_refundable": True,
 			"non_refundable_season": sold["season"],
+			"non_refundable_rate": bool(plan),
 			"estimated_fee": fee_total(res, "", pct=100),
 		}
 
@@ -9726,7 +9765,7 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 	          levy_exempt=bool(int(levy_exempt or 0)))
 	if isinstance(q, dict):
 		q["cancellation"] = cancellation_outlook(
-			property, room_type, check_in_date, check_out_date)
+			property, room_type, check_in_date, check_out_date, rate_plan or None)
 		from kamra import localization as loc
 		q = loc.quote_residence(loc.pack_for(property), q, tax_resident, {
 			"property": property, "room_type": room_type,
@@ -9743,14 +9782,17 @@ def _fee_label(basis: str) -> str:
 
 
 def cancellation_outlook(property: str, room_type: str, check_in_date: str,
-                         check_out_date: str) -> dict:
+                         check_out_date: str, rate_plan: str | None = None) -> dict:
 	"""The cancellation terms a quote can promise, decided by the same rules
 	cancellation_preview applies when someone actually cancels (season,
 	tiers, then the single free window) - evaluated from today, so a window
 	that has already closed is never offered as a future date.
 
 	free_now: cancelling today costs nothing. free_until: the last date that
-	is still free (None while free_now means free right up to arrival)."""
+	is still free (None while free_now means free right up to arrival).
+	`rate_plan`: the plan the stay is quoted on; a non-refundable one
+	(kamra.non_refundable) is never free, as non-refundable dates
+	(`non_refundable_rate` True)."""
 	from frappe.utils import add_days, date_diff
 
 	from kamra.pricing import stay_season_rules
@@ -9758,12 +9800,17 @@ def cancellation_outlook(property: str, room_type: str, check_in_date: str,
 	days_now = date_diff(check_in_date, nowdate())
 	rules = stay_season_rules(property, check_in_date, check_out_date,
 	                          room_type)
-	if rules["non_refundable"]:
+	nr_plan = (frappe.db.get_value("Rate Plan", rate_plan, ["non_refundable", "rate_plan_name"], as_dict=True)
+	           if rate_plan else None)
+	by_plan = bool(nr_plan and cint(nr_plan.non_refundable))
+	if rules["non_refundable"] or by_plan:
 		return {"free_now": False, "free_until": None,
 		        "fee_basis": "100% of stay",
 		        "fee_label": _fee_label("100% of stay"),
 		        "non_refundable_season": rules["season"]
-		        or "Non-refundable dates"}
+		        or (by_plan and (nr_plan.rate_plan_name or rate_plan))
+		        or "Non-refundable dates",
+		        "non_refundable_rate": by_plan}
 
 	def charge(d: int) -> tuple[bool, str]:
 		"""(charged?, basis) for a cancellation d days before arrival -

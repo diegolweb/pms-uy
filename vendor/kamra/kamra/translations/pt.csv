@@ -315,6 +315,14 @@ Min. stay through,Estadia mín. durante
 Min. stay on arrival,Estadia mín. na chegada
 {0} cannot be negative.,{0} não aceita valores negativos.
 "Rate plan {0} belongs to {1}, not to this connection's property {2}.","O plano tarifário {0} pertence a {1}, e não à propriedade {2} desta conexão."
+The non-refundable rate is no longer offered for these dates.,A tarifa não reembolsável já não é oferecida para essas datas.
+A non-refundable direct-booking rate plan cannot be mapped to a channel.,Um plano tarifário não reembolsável de venda direta não pode ser mapeado para um canal.
+A non-refundable rate plan must use a Percent modifier.,Um plano tarifário não reembolsável deve usar um modificador percentual.
+A non-refundable rate plan needs a discount between 0% and 90% (Modifier Value from -90 to below 0).,Um plano tarifário não reembolsável precisa de um desconto entre 0% e 90% (valor do modificador de -90 até menos de 0).
+A non-refundable rate plan must bill nightly.,Um plano tarifário não reembolsável deve ser cobrado por noite.
+A non-refundable rate plan cannot be the default rate plan.,Um plano tarifário não reembolsável não pode ser o plano tarifário padrão.
+Property {0} already has an active non-refundable rate plan ({1}).,A propriedade {0} já tem um plano tarifário não reembolsável ativo ({1}).
+The non-refundable discount must be more than 0% and at most 90%.,O desconto não reembolsável deve ser maior que 0% e de no máximo 90%.
 This connection is not active.,Esta conexão não está ativa.
 Rate plan {0} is priced per person; Kamra sends one price per room.,O plano tarifário {0} tem preço por pessoa; o Kamra envia um preço por quarto.
 Several rate plans of this room match no Kamra rate plan: map them by hand.,Vários planos tarifários deste quarto não correspondem a nenhum plano tarifário do Kamra: mapeie-os manualmente.
@@ -747,7 +755,7 @@ Reason: {0},Motivo: {0}
 Payment link of {0} annulled.,Link de pagamento de {0} anulado.
 The link of {0} was already paid: the booking was not cancelled. Wait for the payment to show on it and cancel it then.,O link de {0} já foi pago: a reserva não foi cancelada. Espere o pagamento aparecer nela e cancele depois.
 The link of {0} was already paid: give the payment back once it shows on the booking.,O link de {0} já foi pago: devolva o pagamento quando ele aparecer na reserva.
-"Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.","Já está pago em {0}: {1}{2:,.2f}. Fica registrado na conta ao fazer o check-out."
+"Of what was paid in {0}, check-out records {1}{2:,.2f} on the bill.","Do que foi pago em {0}, o check-out registra {1}{2:,.2f} na conta."
 "{0} more than this stay costs was paid in {1}. It is not given back automatically.","Em {1} sobram {0}: foi pago mais do que custa a estadia. A devolução não é automática."
 "{0} of what was paid in {1} goes back to the guest once the virtual card is charged. It is not given back automatically.","Do que foi pago em {1}, {0} voltam ao hóspede quando o cartão virtual for cobrado. A devolução não é automática."
 "The virtual card is charged already: {0} of what was paid in {1} goes back to the guest. It is not given back automatically.","O cartão virtual já foi cobrado: do que foi pago em {1}, {0} voltam ao hóspede. A devolução não é automática."

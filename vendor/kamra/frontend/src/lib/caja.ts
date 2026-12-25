@@ -205,6 +205,10 @@ export interface InvoicePreview {
   resident_charged?: Resident | null
   /** only when that differs from what the movement says: its note names the booking's total */
   reference_amounts?: ReferenceAmounts | null
+  /** the invoice does not carry the VAT the stay's nights were charged, in any
+   *  state of the booking: charged with VAT (`vat`, in the booking's currency)
+   *  and it goes out without, or the other way round; null when they agree */
+  vat_differs?: { charged: true; vat: string; currency: string } | { charged: false } | null
 }
 
 /** The papers the desk can pick for core's buyer (CfeBuyer.doc_type); a RUT goes on its own. */

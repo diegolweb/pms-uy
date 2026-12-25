@@ -23,6 +23,7 @@ import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { shownDate } from "../lib/shownDates"
 // the key of the collect line for the virtual card: marks its payment as the card's (channel_payments.VIRTUAL_CARD_KEY)
 import { VIRTUAL_CARD_KEY } from "./VirtualCardCheck"
+import { chargeText } from "../lib/chargeText"
 
 
 /* Guided check-out, one stay at a time:
@@ -409,6 +410,8 @@ export default function CheckOutDialog(props: {
   const sym = ctx?.currency_symbol ?? ""
   const fmt = (n: number) =>
     withCur(fmtAmount(n || 0), sym)
+  // what Kamra wrote on a line, with its night and amount as this sheet writes them (lib/chargeText)
+  const lineFormat = { date: (d: string) => listDate(d, lang), money: fmt }
   const folioLink = (f: string) => toFullPath(`/billing/${encodeURIComponent(f)}`)
   const blockersFor = (step: StepKey) => (ctx?.blockers ?? []).filter((b) => b.step === step &&
     !["owed", "refund"].includes(b.code))
@@ -969,7 +972,7 @@ export default function CheckOutDialog(props: {
                         <li key={`${l.folio}-${l.posting_date}-${i}`} className="flex justify-between gap-2">
                           <span>
                             {t(l.charge_type)}
-                            {l.description ? `: ${l.description}` : ""}
+                            {chargeText(l.charge_type, l.description, t, lineFormat) ? `: ${chargeText(l.charge_type, l.description, t, lineFormat)}` : ""}
                             {l.posting_date ? ` · ${listDate(l.posting_date, lang)}` : ""}
                           </span>
                           <span className="shrink-0 tabular-nums">
@@ -1082,7 +1085,8 @@ export default function CheckOutDialog(props: {
                         <li key={line.name} className="flex items-start justify-between gap-3 py-1.5">
                           <span className="min-w-0 text-zinc-700">
                             <span className="font-medium">{t(line.charge_type)}</span>
-                            {line.description ? <span className="text-zinc-500">: {line.description}</span> : null}
+                            {chargeText(line.charge_type, line.description, t, lineFormat)
+                              ? <span className="text-zinc-500">: {chargeText(line.charge_type, line.description, t, lineFormat)}</span> : null}
                             {line.is_alcohol ? (
                               <span className="ms-1 text-[10px] font-semibold uppercase text-rose-600">{t("Guest only")}</span>
                             ) : null}

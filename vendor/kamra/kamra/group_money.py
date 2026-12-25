@@ -35,6 +35,7 @@ from kamra.folio import (
 	_company_pays,
 	beyond_total,
 	paid_by_group,
+	stay_fees,
 	to_come_by_bill,
 )
 
@@ -96,7 +97,7 @@ class Position:
 			"Reservation", filters={"group_booking": group}, order_by="creation asc, name asc",
 			fields=["name", "property", "status", "amount_after_tax", "pays_own_charges", "group_booking",
 			        "company", "ota_collect", "channel", "ota_sent", "meal_plan", "over_capacity_charge", "pets",
-			        "quote_snapshot"])}
+			        "quote_snapshot", "source", "advance_due"])}
 		for r in self.rooms.values():
 			if r.status in LIVE:  # what its bills will charge; a voided fee is taken off below (BILLED_OF_TOTAL)
 				r.amount_after_tax = flt(r.amount_after_tax) + beyond_total(r, stands=False)
@@ -165,11 +166,12 @@ class Position:
 		# on its own company's, the guest's to pay too when it has no credit (`theirs`)
 		# What a company on credit takes by its rules of what comes is its part too (`company_part`).
 		self.waits, self.theirs = {}, {}
+		docs = {}  # read once, for `web_fees` below too
 		for n, r in self.covered.items():
 			fees = n not in self.own and (r.pets or flt(frappe.get_cached_value("Property", r.property, "cleaning_fee")) > 0)
 			if self.to_bill[n] <= 0 or not (r.meal_plan or flt(r.over_capacity_charge) > 0 or fees):
 				continue
-			part = to_come_by_bill(frappe.get_doc("Reservation", n))
+			part = to_come_by_bill(docs.setdefault(n, frappe.get_doc("Reservation", n)))
 			self.waits[n] = self.theirs[n] = max(0.0, part["Guest"])
 			if part["Company"] > 0 and not frappe.db.get_value("Corporate Account", r.company, "credit_allowed"):
 				self.theirs[n] += part["Company"]
@@ -184,6 +186,19 @@ class Position:
 				self.company_part = round(self.company_part + part["its company's"], 2)
 			if self.rooms[n].status in TO_COME:
 				self.partly_due += part["Group"] - (part["its company's"] if credit else 0.0)
+		# a web booking of several rooms (public_api.book_rooms): the page asked the main room for
+		# each room's fees too (its advance_due), which wait on that room's own folio. What
+		# the main room has once the group's nights are paid pays them, up to that
+		# (`web_fees`; `from_main`: what it pays of them before that folio opens, in_the_end)
+		self.web_fees, self.from_main = {}, {}
+		if self.main and self.main.source == "Website":
+			for r in self._others():
+				if r.source == "Website" and r.status in LIVE and (
+						r.pets or flt(frappe.get_cached_value("Property", r.property, "cleaning_fee")) > 0):
+					doc = docs.get(r.name) or frappe.get_doc("Reservation", r.name)
+					fees = round(sum(a * (1 + t / 100) for a, t in stay_fees(doc)), 2)
+					if (x := min(fees, flt(r.advance_due))) >= CENT:
+						self.web_fees[r.name] = x
 		self.on_bill = {n: flt(t) for n, t in frappe.db.sql(
 			"SELECT reservation, SUM(total) FROM `tabFolio Charge` WHERE parent = %s AND charge_type IN %s"
 			" GROUP BY reservation", (self.bill.name, tuple(_ROOM_CHARGES)))} if self.bill else {}
@@ -304,6 +319,12 @@ class Position:
 			x = min(self.payer_has() - max(0.0, lacks), unpaid[0].balance)
 			if x >= CENT:
 				return payer, unpaid[0], self.main_name, x, payer.by_mode(kinds=self.kinds), False
+		for n, fees in self.web_fees.items():  # the fees of a web booking's rooms, on their own folio
+			f = self.own.get(n)
+			if f and f is not payer and (self.rooms[n].status == "Checked In" or ahead):
+				x = min(self.payer_has() - max(0.0, lacks), f.balance, round(fees - f.came_from(self.main_name), 2))
+				if x >= CENT:
+					return payer, f, self.main_name, x, payer.by_mode(kinds=self.kinds), False
 		return None
 
 	def in_the_end(self) -> "Position":
@@ -320,6 +341,15 @@ class Position:
 			target.came[whose] = round(target.came_from(whose) + (-x if back else x), 2)
 			if source is self.own.get(whose):
 				self.ahead[whose] = round(self.ahead.get(whose, 0.0) + (-x if back else x), 2)
+		# the fees of a web booking's room whose folio is not open yet: what waits for it there
+		# is paid from the main room's, as the move above will be once it opens
+		for n, fees in self.web_fees.items():
+			if n not in self.own and self.payer and self.waits.get(n):
+				x = min(self.waits[n], fees, round(self.payer_has() - max(0.0, self.lacks()), 2))
+				if x >= CENT:
+					self.payer.take(-x)
+					self.waits[n], self.theirs[n] = round(self.waits[n] - x, 2), round(self.theirs[n] - x, 2)
+					self.from_main[n] = x
 		return self
 
 	def over(self) -> list[tuple[str, str, float]]:
@@ -423,7 +453,7 @@ class Position:
 		for n, paid in self._nights_paid().items():
 			own = self.own.get(n)
 			here = max(0.0, round(sum(own.by_mode().values()) + own.moved, 2)) if own else 0.0
-			out[n] = round(paid + here + max(0.0, self.settled.get(n, 0.0)), 2)
+			out[n] = round(paid + here + max(0.0, self.settled.get(n, 0.0)) + self.from_main.get(n, 0.0), 2)
 		return out
 
 	def _nights_paid(self) -> dict:
@@ -670,6 +700,10 @@ def on_reservation_update(doc, method=None) -> None:
 	if doc.status in ENDED:
 		from kamra.over_paid import bell_if_group_left
 		doc.flags.group_bill_left = bell_if_group_left(doc, before.status)
+	elif doc.status == "Checked Out" and before.status == "Checked In":
+		# the last one out, the group's bill not paying it: the fee of one that did not come is left
+		from kamra.over_paid import bell_if_fees_left
+		doc.flags.group_bill_left = bell_if_fees_left(doc)
 
 
 def fees_left(res, fields: list) -> list:

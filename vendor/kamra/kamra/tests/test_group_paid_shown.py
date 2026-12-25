@@ -719,6 +719,52 @@ class GroupPaidShownTestCase(AuditTestCase):
 					frappe.local.document_cache = {}
 					self.at(d(0), *MODULES, "kamra.checkout")
 
+	def test_the_fee_of_a_room_that_ended_first_is_told_when_the_last_one_leaves(self):  # 68A
+		# `b`, that the group pays, does not come while `a`, that pays its own (a platform's card, or
+		# its own charges), is in house: `a`'s check-out does not settle `b`'s fee (fees_with), so the
+		# desk is told once when `a` leaves, as when `b` ends after it. A group that pays nobody, never.
+		from kamra import night_audit
+		from kamra.localization import money_text
+		frappe.db.set_value("Property", PROP, {"cancellation_fee": "First Night", "no_show_charge": "First Night", "free_cancel_days": 5})
+		frappe.clear_document_cache("Property", PROP)
+
+		def bells():
+			return frappe.get_all("Kamra Notification", {"property": PROP, "module": "front-desk", "subject": (
+				"like", "%Nobody of this group%")}, ["subject", "route"])
+
+		# (the main room, does `b` end before `a` leaves): is the desk told
+		for main, first, told in ((0, True, True), (1, True, True), (None, True, False), (0, False, True), (1, False, True)):
+			with self.subTest(main=main, first=first):
+				frappe.db.savepoint("ut_68a")
+				a, b = self.group(nights=1, **({} if main is None else {"master_index": main, "master_pays": "Room only"}))
+				for x in (a, b):
+					frappe.db.set_value("Reservation", x, "status", "Confirmed")
+				frappe.db.set_value("Reservation", a, "pays_own_charges", 1)
+				if not first:
+					api.amend_stay(b, d(1), d(2), confirm_price=1)
+				api.check_in(a, room=self.rooms[0])
+				post_room_night(frappe.get_doc("Reservation", a), d(0))
+				if first:
+					night_audit.eod_mark_no_show(b)
+					self.assertEqual(bells(), [])  # `a` is still in house
+				self.last_day(1)
+				frappe.db.set_value("Property", PROP, "business_date", d(1))
+				self.leave(a)
+				if not first:
+					self.assertEqual(bells(), [])  # `b` is still to come
+					night_audit.eod_mark_no_show(b)
+				fee = frappe.db.get_value("Folio", {"reservation": b, "folio_type": "Guest"}, ["name", "balance"], as_dict=True)
+				left = flt(frappe.db.get_value("Folio", self.bill, "balance"))
+				self.assertGreater(flt(fee.balance), 0)
+				said = bells()
+				self.assertEqual(len(said), int(told), said)
+				if told:
+					self.assertIn(f"Left to collect: {money_text(PROP, left + flt(fee.balance))}.", said[0].subject)
+					self.assertEqual(said[0].route, f"/billing/{self.bill if left else fee.name}")
+				frappe.db.rollback(save_point="ut_68a")
+				frappe.local.document_cache = {}
+				self.at(d(0), *MODULES, "kamra.checkout")
+
 	def test_the_desk_is_told_of_a_group_s_bill_nobody_is_left_to_settle(self):  # HR-501
 		from kamra import channel_manager, night_audit
 		from kamra.folio import run_night_audit

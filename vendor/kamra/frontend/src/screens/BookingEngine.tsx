@@ -2,7 +2,10 @@ import { useCallback, useEffect, useState } from "react"
 import { useParams } from "react-router-dom"
 import { Globe, Plus, Trash2, Eye } from "lucide-react"
 
-import { getCurrentProperty, frappeFetch } from "../lib/api"
+import {
+  getCurrentProperty,
+  frappeFetch,
+} from "../lib/api"
 import ImageField from "../components/ImageField"
 import HotelBookingLinks from "../components/HotelBookingLinks"
 import { PRESETS, accentHex } from "../lib/accents"

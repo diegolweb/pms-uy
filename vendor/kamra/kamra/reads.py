@@ -42,10 +42,73 @@ def reading(on: bool = True):
 def undo_everything() -> bool:
 	"""Whether the whole transaction may be rolled back: the request only reads,
 	and nothing has been written in it since it began. Frappe counts the writes,
-	and forgets them all when it rolls back to a savepoint: what a read undoes
-	that way goes through `undo_to`, which keeps the count."""
+	and forgets them all when it rolls back to a savepoint, whoever does it (a
+	batch of MCP calls, a `frappe.database.savepoint` block): what was written
+	before that savepoint is still there, and `kept` remembers it (68N-8)."""
 	db = frappe.db
-	return reading_now() and not db.transaction_writes and not getattr(db, "_disable_transaction_control", 0)
+	return reading_now() and not db.transaction_writes and not kept(db) \
+		and not getattr(db, "_disable_transaction_control", 0)
+
+
+def kept(db) -> int:
+	"""The writes still in the transaction from before the last rollback to a
+	savepoint, which Frappe's count forgot (`_keep_count`)."""
+	return db.__dict__.get(_KEPT, 0)
+
+
+_KEPT, _MARKS = "_kamra_kept_writes", "_kamra_savepoint_writes"
+
+
+def _keep_count() -> None:
+	"""Teach the database what a rollback to a savepoint leaves: the writes made
+	before it. Frappe sets its count to 0 (`check_transaction_status`), so a read
+	called after one (`undo_everything`) took the transaction for empty and
+	rolled back all of it, what the request had written too. Each savepoint keeps
+	the writes made before it; rolling back to it, they are what is left. One
+	taken outside `savepoint` (plain SQL) keeps all there were. A whole commit or
+	rollback forgets them."""
+	from frappe.database.database import Database
+
+	if getattr(Database, _MARKS, None):
+		return
+	savepoint, rollback, commit = Database.savepoint, Database.rollback, Database.commit
+
+	def now(db) -> int:
+		return kept(db) + db.transaction_writes
+
+	@functools.wraps(savepoint)
+	def kamra_savepoint(self, *args, **kwargs):
+		# what Frappe takes, passed on as it comes: one more argument of its does not break this (review 68N-8, 🟡 1)
+		save_point = args[0] if args else kwargs.get("save_point")
+		writes = now(self)
+		savepoint(self, *args, **kwargs)
+		self.__dict__.setdefault(_MARKS, {})[save_point] = writes
+
+	@functools.wraps(rollback)
+	def kamra_rollback(self, *args, **kwargs):
+		save_point = kwargs.get("save_point")
+		writes = now(self)
+		rollback(self, *args, **kwargs)
+		if save_point:
+			self.__dict__[_KEPT] = self.__dict__.get(_MARKS, {}).get(save_point, writes)
+		elif not self._disable_transaction_control:  # disabled, Frappe rolls nothing back
+			forget(self)
+
+	@functools.wraps(commit)
+	def kamra_commit(self, *args, **kwargs):
+		commit(self, *args, **kwargs)
+		if not self._disable_transaction_control:
+			forget(self)
+
+	def forget(db) -> None:
+		db.__dict__.pop(_KEPT, None)
+		db.__dict__.pop(_MARKS, None)
+
+	Database.savepoint, Database.rollback, Database.commit = kamra_savepoint, kamra_rollback, kamra_commit
+	setattr(Database, _MARKS, True)
+
+
+_keep_count()
 
 
 def undo_to(save_point: str, writes: int) -> None:

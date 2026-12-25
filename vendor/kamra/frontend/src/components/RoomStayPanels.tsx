@@ -20,6 +20,7 @@ import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { shownDate } from "../lib/shownDates"
 import VirtualCardCheck, { VirtualCardAsk, asksWhose, paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
+import { chargeText } from "../lib/chargeText"
 
 
 const inputCls =
@@ -331,7 +332,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
     ...(guest?.charges ?? []).map((c) => ({
       key: c.name,
       date: c.posting_date,
-      label: c.description || t(c.charge_type),
+      label: chargeText(c.charge_type, c.description, t, { date: shownDate, money: fmtMoney }) || t(c.charge_type),
       amount: Number(c.total || c.amount || 0),
       pay: false,
     })),

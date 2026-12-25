@@ -18,3 +18,4 @@ kamra_uy.patches.v1_0.sin_restaurante_ni_banquetes
 kamra_uy.patches.v1_0.extras_al_iva_de_su_factura
 kamra_uy.patches.v1_0.triple_precio_completo_con_doble_libre
 kamra_uy.patches.v1_0.despegar_comision_en_el_hotel
+kamra_uy.patches.v1_0.caja_lo_que_debia_al_cobrar

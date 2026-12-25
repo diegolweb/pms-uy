@@ -318,6 +318,11 @@ def _dates_preview(reservation: str, check_in: str, check_out: str, window: int)
 	code = _web_refusal(res, check_in, check_out)
 	if code:
 		return code, None
+	from kamra import sold_terms
+	# a non-refundable booking keeps its dates (D-HR-178): new dates or more
+	# nights are for the hotel to give, as an exception
+	if sold_terms.of(res)["non_refundable"]:
+		return "non_refundable", None
 	if (str(res.check_in_date), str(res.check_out_date)) == (check_in, check_out):
 		return "same_dates", None
 	today = getdate(nowdate())
@@ -801,6 +806,9 @@ def by_token(token: str, *, lock: bool = False) -> tuple[object | None, str | No
 
 def _terms(doc) -> str:
 	if doc.kind == "dates":
+		from kamra import sold_terms
+		if doc.reservation and sold_terms.of(frappe.get_doc("Reservation", doc.reservation))["non_refundable"]:
+			return _("This booking is non-refundable: if you cancel, 100% of the stay is charged and there is no refund.")
 		return _("New dates up to {0} days before arrival, if there are rooms. The nights you keep keep "
 		         "their price and new nights are at today's price. If the total goes up you pay the "
 		         "difference before the change; if it goes down, the hotel refunds the difference.").format(

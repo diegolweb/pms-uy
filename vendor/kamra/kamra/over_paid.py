@@ -11,7 +11,11 @@ screen asks for that money back. Only a person knows whether it is the guest's:
 this tells the desk, and neither gives money back nor marks a debt.
 
 And when the last room of a group still to leave is cancelled or does not come,
-with the group's bill not settled (HR-501): no check-out will ask for it."""
+with the group's bill not settled (HR-501): no check-out will ask for it. Or when
+that last room checks out and the fees of the rooms the group pays that did not
+come are still to pay: its check-out does not settle them when the group's bill
+does not pay it (Position.fees_with), and the bell of the room that did not come
+kept quiet, this one still to leave (HR 68A)."""
 
 from __future__ import annotations
 
@@ -106,7 +110,15 @@ def bell_if_group_left(res, before: str) -> str | None:
 	return _quietly(_group_left, res)
 
 
-def _group_left(res) -> str | None:
+def bell_if_fees_left(res) -> str | None:
+	"""Rings when this room checked out the last of its group and the fees of the
+	rooms the group pays that did not come are not paid. What it said."""
+	if not res.get("group_booking"):
+		return None
+	return _quietly(_group_left, res, True)
+
+
+def _group_left(res, fees_only: bool = False) -> str | None:
 	from frappe import _
 
 	from kamra.group_money import _NOT_THE_GUESTS, LIVE, Position
@@ -129,6 +141,8 @@ def _group_left(res) -> str | None:
 	# what is charged for a room that did not come is on its own bill, and the group pays it too
 	position = Position(group)
 	fees = position.unpaid_fees() if position.pays() else []
+	if fees_only and not fees:
+		return None  # its check-out settled the bill: what is left there is not for the bell
 	collect = round(max(0.0, balance - part) + sum(f.balance for f in fees), 2)
 	part, back = round(part, 2), round(back, 2)
 	if max(collect, part, back) < 0.01:

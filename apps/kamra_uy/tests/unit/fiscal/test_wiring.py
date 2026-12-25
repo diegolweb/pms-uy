@@ -37,6 +37,22 @@ def test_the_cash_invoice_expects_the_two_documents_core_asks_for() -> None:
     assert "export_mix: single" in rules
 
 
+def test_the_booking_iva_copies_that_a_rut_is_never_an_export_in_core() -> None:
+    """HR-269 (D-HR-179): `pure/uy_tax.booking_room_rate` cobra el IVA a una empresa con RUT uruguayo aunque el huésped
+    no resida, porque en core las seis reglas de no residente piden `buyer: [consumer]` (la empresa cae en las de
+    residente). Si core cambia eso, esta copia cambia con él."""
+    rules = (PACKAGE.parents[2] / "services/core/config/iva-rules.uy.yaml").read_text().split("\n  - id: ")[1:]
+    when = {block.split("\n", 1)[0]: next((ln.strip() for ln in block.splitlines() if ln.strip().startswith("when:")), "")
+            for block in rules}
+    non_resident = {rid: w for rid, w in when.items() if "residency: non_resident" in w}
+    assert sorted(non_resident) == sorted(
+        ["no_residente", "no_residente_cuenta", "no_residente_sin_documento", "no_residente_sin_documento_cuenta",
+         "no_residente_hotel_no_inscripto", "no_residente_hotel_no_inscripto_cuenta"])
+    assert all(w.startswith("when: {buyer: [consumer], ") for w in non_resident.values()), non_resident
+    source = (PACKAGE / "pure/uy_tax.py").read_text()
+    assert "if declared == NON_RESIDENT and not buyer_has_rut:" in source
+
+
 def test_check_in_closing_voiding_and_guest_changes_are_hooked() -> None:
     events = _hooks()["doc_events"]
     assert "kamra_uy.fiscal.events.on_reservation_validate" in _flat(events["Reservation"]["validate"])

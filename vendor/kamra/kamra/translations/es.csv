@@ -1400,6 +1400,14 @@ Min. stay through,Estadía mín. durante
 Min. stay on arrival,Estadía mín. al llegar
 Refunds through {0},La devolución por {0}
 "Rate plan {0} belongs to {1}, not to this connection's property {2}.","El plan de tarifa {0} pertenece a {1}, no a la propiedad {2} de esta conexión."
+The non-refundable rate is no longer offered for these dates.,La tarifa no reembolsable ya no se ofrece para estas fechas.
+A non-refundable direct-booking rate plan cannot be mapped to a channel.,Un plan de tarifa no reembolsable de venta directa no se puede asociar a un canal.
+A non-refundable rate plan must use a Percent modifier.,Un plan de tarifa no reembolsable debe usar un modificador de tipo porcentaje.
+A non-refundable rate plan needs a discount between 0% and 90% (Modifier Value from -90 to below 0).,Un plan de tarifa no reembolsable necesita un descuento de entre el 0 % y el 90 % (valor del modificador de -90 a menos de 0).
+A non-refundable rate plan must bill nightly.,Un plan de tarifa no reembolsable debe cobrarse por noche.
+A non-refundable rate plan cannot be the default rate plan.,Un plan de tarifa no reembolsable no puede ser el plan de tarifa predeterminado.
+Property {0} already has an active non-refundable rate plan ({1}).,La propiedad {0} ya tiene un plan de tarifa no reembolsable activo ({1}).
+The non-refundable discount must be more than 0% and at most 90%.,El descuento no reembolsable debe ser mayor que el 0 % y de como mucho el 90 %.
 This connection is not active.,Esta conexión no está activa.
 Rate plan {0} is priced per person; Kamra sends one price per room.,El plan de tarifa {0} tiene precio por persona; Kamra envía un precio por habitación.
 "Room type {0} belongs to {1}, not to this connection's property {2}.","El tipo de habitación {0} pertenece a {1}, no a la propiedad {2} de esta conexión."
@@ -1939,7 +1947,7 @@ Reason: {0},Motivo: {0}
 Payment link of {0} annulled.,Enlace de pago de {0} anulado.
 The link of {0} was already paid: the booking was not cancelled. Wait for the payment to show on it and cancel it then.,El enlace de {0} ya se pagó: la reserva no se canceló. Espere a que el pago aparezca en ella y cancélela entonces.
 The link of {0} was already paid: give the payment back once it shows on the booking.,El enlace de {0} ya se pagó: devuelva el pago cuando aparezca en la reserva.
-"Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.","Ya está pagado en {0}: {1}{2:,.2f}. Queda apuntado en la cuenta al hacer el check-out."
+"Of what was paid in {0}, check-out records {1}{2:,.2f} on the bill.","De lo pagado en {0}, el check-out apunta {1}{2:,.2f} en la cuenta."
 "{0} more than this stay costs was paid in {1}. It is not given back automatically.","En {1} sobran {0}: se pagó más de lo que cuesta la estadía. No se devuelven de forma automática."
 "{0} of what was paid in {1} goes back to the guest once the virtual card is charged. It is not given back automatically.","De lo pagado en {1}, {0} se le devuelven al huésped cuando se cobre la tarjeta virtual. No se devuelven de forma automática."
 "The virtual card is charged already: {0} of what was paid in {1} goes back to the guest. It is not given back automatically.","La tarjeta virtual ya se cobró: de lo pagado en {1}, se le devuelven {0} al huésped. No se devuelven de forma automática."
@@ -2330,4 +2338,4 @@ rate plan,plan tarifario
 code,código
 name,nombre
 Only {0} is due back to the guest: the rest pays for the rooms of the group that are still booked.,Solo se le deben {0} al huésped: el resto paga las habitaciones del grupo que siguen reservadas.
-"{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back to the virtual card of {2}, not to the guest. It is not given back automatically.","De lo que la tarjeta virtual pagó en {1}, {0} es más que su parte de esta estancia: vuelve a la tarjeta virtual de {2}, no al huésped. No se devuelve de forma automática."
+"{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back to the virtual card of {2}, not to the guest. It is not given back automatically.","De lo que la tarjeta virtual pagó en {1}, {0} es más que su parte de esta estadía: vuelve a la tarjeta virtual de {2}, no al huésped. No se devuelve de forma automática."

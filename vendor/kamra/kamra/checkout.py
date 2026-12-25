@@ -199,11 +199,16 @@ def _refund_sources(res, doc, guests, cards_of=()) -> tuple[list, list]:
 	guest's (their part of each, channel_payments.paid_by_the_guest) and the
 	card's (what check-out took as the card's, and the payments named in `cards_of`). Set against nothing, a refund
 	would take the newest payment of its mode, maybe the card's: the guest's
-	refund receipt would cite the charge to the platform. ([], []) otherwise."""
+	refund receipt would cite the charge to the platform. Nor the lines an app wrote for its record of the card charged
+	outside Kamra's bills (`lines`, hook kamra_paid_outside_bills_of): that money is the platform's sale the card paid
+	there and the tax on it, never the guest's. Set against such a line, the next check-out wrote it again and, with
+	the guest's money given back, did not let the stay leave («the guest is owed», 68N). ([], []) otherwise."""
 	from kamra.channel_payments import VIRTUAL_CARD, is_virtual_card_payment
 	if res.get("ota_collect") != VIRTUAL_CARD:
 		return [], []
 	from kamra.api import _left_of_payment
+	from kamra.reservation_state import paid_outside_bills_of
+	app = (paid_outside_bills_of([res.name]).get(res.name) or {}).get("lines") or ""
 	theirs, cards = [], []
 	for p, guest in zip(doc.payments, guests, strict=True):
 		if flt(p.amount) <= 0 or p.payment_kind == "Security Deposit" \
@@ -213,7 +218,7 @@ def _refund_sources(res, doc, guests, cards_of=()) -> tuple[list, list]:
 		mode = "Cash" if p.mode == "Foreign Cash" else p.mode
 		if is_virtual_card_payment(p) or p.name in cards_of:
 			cards.append((p.name, left, mode))
-		elif guest.amount > 0:
+		elif guest.amount > 0 and not (app and (p.get("idempotency_key") or "").startswith(app)):
 			theirs.append((p.name, round(min(left, guest.amount), 2), mode))
 	return ([x for x in theirs[::-1] if x[1] > EPS], [x for x in cards[::-1] if x[1] > EPS])
 
@@ -461,7 +466,7 @@ def _checkout_context(reservation: str) -> dict:
 	# gap is usually an unposted room night that check-out will add.
 	posted_charge_names: set[str] = set()
 	posted_charges = 0.0
-	from kamra.folio import paid_by_group
+	from kamra.folio import paid_by_group, shown_line_totals
 	from kamra.group_money import settled_with
 	group_pays = paid_by_group(res)
 	last_of_group = settled_with(res)
@@ -521,13 +526,15 @@ def _checkout_context(reservation: str) -> dict:
 			received = sum(flt(p.amount) for p in doc.payments if flt(p.amount) > 0)
 			refunded = -sum(flt(p.amount) for p in doc.payments if flt(p.amount) < 0)
 			lines = []
+			# each line as the bill's total rounds it: the nights add up to what is charged (L67-p-2)
+			shown = shown_line_totals(doc)
 			for c in doc.charges or []:
 				grp = group_for_charge(c.charge_type, c.description or "")
 				posts_at = c.name not in posted_charge_names
 				line = {"name": c.name, "charge_type": c.charge_type,
 				        "description": c.description,
 				        "posting_date": str(c.posting_date or ""),
-				        "amount": flt(c.amount), "gst_amount": flt(c.gst_amount),
+				        "amount": flt(c.amount), "gst_amount": round(shown[c.name] - flt(c.amount), 6),
 				        "is_alcohol": 1 if c.get("is_alcohol") else 0,
 				        "group": grp, "folio": doc.name,
 				        "folio_type": doc.folio_type or "Guest",
@@ -722,7 +729,9 @@ def _checkout_context(reservation: str) -> dict:
 		if flt(row.get("paid")) > EPS:
 			notices.append({
 				"code": f"settled_elsewhere_{n}",
-				"message": _("Already paid in {0}: {1}{2:,.2f}. Check-out records it on the bill.").format(
+				# what of it check-out records on the bill, said as that: not the movement's amount, which the booking's
+				# page says (68N, L68-d-1: «Ya está pagado en Caja Mayor: US$20,00» of a movement of 200)
+				"message": _("Of what was paid in {0}, check-out records {1}{2:,.2f} on the bill.").format(
 					row["by"], symbol, Amount(row["paid"], locale))})
 		if row.get("left"):
 			said = [_("{0} more than this stay costs was paid in {1}. "

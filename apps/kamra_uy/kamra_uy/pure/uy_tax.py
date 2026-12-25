@@ -85,7 +85,10 @@ def booking_room_rate(declared: str, night: date, buyer_has_rut: bool = False, r
 	"""El IVA de una noche como lo factura core (services/core/config/iva-rules.uy.yaml, gana la primera que encaja):
 
 	- quien no reside en Uruguay, 0 todo el año (exportación de servicios, Decreto 220/998, art. 34, num. 14; la copia
-	  del documento la toma recepción en el check-in y el hotel está en el MINTUR), también facturado a un RUT;
+	  del documento la toma recepción en el check-in y el hotel está en el MINTUR), salvo facturado a un RUT uruguayo:
+	  esa es una empresa uruguaya y paga como la de aquí, sea quien sea el huésped (D-HR-179). La empresa extranjera,
+	  con su identificación fiscal del exterior, no tiene RUT uruguayo (`buyer_has_rut` False): 0, como el huésped
+	  (D-HR-180);
 	- quien reside, la tasa de habitación en la alta temporada (del 16 de noviembre al domingo de Pascua, Decreto
 	  267/001) y, facturado a un comprador con RUT (contribuyente de IVA), todas las noches; fuera de ella, 0;
 	- salvo que el RUT sea una agencia de viajes inscripta en el MINTUR con su constancia vigente hasta `agency_until`
@@ -93,10 +96,11 @@ def booking_room_rate(declared: str, night: date, buyer_has_rut: bool = False, r
 	  quien no tiene RUT (0 fuera de la alta temporada, la tasa de habitación dentro); las de después, como un RUT más.
 
 	`declared` es el valor del campo (RESIDENT o NON_RESIDENT). ValueError con cualquier otro: sin declaración no se
-	sabe qué cobrar."""
+	sabe qué cobrar. `buyer_has_rut`: facturado a una empresa con RUT uruguayo válido (`model.valid_rut`, el dígito
+	verificador de la DGI; `booking.residence.buyer_has_rut`)."""
 	if declared not in (RESIDENT, NON_RESIDENT):
 		raise ValueError(f"sin residencia declarada: {declared!r}")
-	if declared == NON_RESIDENT:
+	if declared == NON_RESIDENT and not buyer_has_rut:
 		return Decimal(0)
 	rut = buyer_has_rut and not (agency_until is not None and night <= agency_until)
 	if rut or turismo.en_alta_temporada(night):

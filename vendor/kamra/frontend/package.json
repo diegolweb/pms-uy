@@ -27,6 +27,7 @@
     "dates:check": "node scripts/local-dates-check.mjs",
     "offline:check": "node scripts/offline-check.mjs",
     "bill:check": "node scripts/bill-check.mjs",
+    "charge-text:check": "node scripts/charge-text-check.mjs",
     "money:check": "node scripts/money-check.mjs",
     "screen-defaults:check": "node scripts/screen-defaults-check.mjs",
     "refund:check": "node scripts/refund-check.mjs",

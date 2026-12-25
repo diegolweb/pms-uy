@@ -3294,7 +3294,7 @@ def t49():
 		calls |= set(re.findall(r'"(kamra\.\w+\.\w+)"', f.read_text()))
 	assert len(calls) > 50, f"suspiciously few frontend calls found: {len(calls)}"
 	# dotted strings that are NOT api calls (localStorage keys etc.)
-	calls -= {"kamra.kds.chime"}
+	calls -= {"kamra.kds.chime", "kamra.camera.device"}
 
 	missing = []
 	for path in sorted(calls):

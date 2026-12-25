@@ -111,9 +111,20 @@ def test_a_non_resident_pays_no_iva_any_night(llegada, salida) -> None:
     assert set(_rates(uy_tax.NON_RESIDENT, llegada, salida).values()) == {Decimal("0")}
 
 
-def test_a_non_resident_with_a_rut_still_pays_no_iva_as_core_bills_it() -> None:
-    # core: «no_residente» va antes que las de residente y no mira el comprador
-    assert set(_rates(uy_tax.NON_RESIDENT, "2027-07-10", "2027-07-12", rut=True).values()) == {Decimal("0")}
+def test_a_non_resident_billed_to_a_uruguayan_rut_pays_like_a_uruguayan_company_as_core_bills_it() -> None:
+    # D-HR-179: con RUT uruguayo es una empresa uruguaya; core: las de no residente piden `buyer: [consumer]`
+    assert set(_rates(uy_tax.NON_RESIDENT, "2027-07-10", "2027-07-12", rut=True).values()) == {Decimal("10")}
+    assert set(_rates(uy_tax.NON_RESIDENT, "2026-11-14", "2026-11-17", rut=True).values()) == {Decimal("10")}
+    # la agencia del MINTUR con su constancia vigente, como con un huésped de aquí: exenta fuera de la alta temporada
+    def rate(night):
+        return uy_tax.booking_room_rate(uy_tax.NON_RESIDENT, night, buyer_has_rut=True, agency_until=date(2027, 8, 1))
+
+    assert set(uy_tax.booking_room_rates(uy_tax.NON_RESIDENT, "2027-07-10", "2027-07-12", buyer_has_rut=True,
+                                         agency_until=date(2027, 8, 1)).values()) == {Decimal("0")}
+    assert (rate(date(2027, 7, 10)), rate(date(2027, 3, 27)), rate(date(2027, 8, 2))) == (
+        Decimal("0"), Decimal("10"), Decimal("10"))
+    # sin RUT uruguayo (el huésped, o una empresa extranjera con su identificación fiscal, D-HR-180): 0, exportación
+    assert set(_rates(uy_tax.NON_RESIDENT, "2026-12-20", "2026-12-23", rut=False).values()) == {Decimal("0")}
 
 
 def test_a_resident_buyer_with_a_rut_pays_every_night_all_year() -> None:

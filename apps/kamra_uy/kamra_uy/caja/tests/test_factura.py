@@ -271,6 +271,107 @@ class TestFactura(FiscalCase):
 		                 ("AB123456", "AR", "passport"))
 		self.assertEqual(out["invoice"]["cfe_type"], "e-factura-exportacion")
 
+	def foreign_stay(self, gstin: str | None = None) -> str:
+		"""Una reserva de un huésped con pasaporte argentino y su copia; con `gstin`, a la empresa con ese RUT («», la
+		empresa sin RUT: la ficha no guarda otra identificación, HR-460)."""
+		res = self.booking(uy_document_country="Argentina", residence_country="Argentina", id_type="Passport",
+		                   id_number="AB123456", id_file="/private/files/ut-pasaporte.png")
+		if gstin is not None:
+			agency.ensure_fields()
+			company = frappe.get_doc({"doctype": "Corporate Account", "gstin": gstin,
+			                          "company_name": f"UT Empresa {uuid.uuid4().hex[:6]}"}).insert(ignore_permissions=True)
+			frappe.db.set_value("Reservation", res, "company", company.name)
+		return res
+
+	def test_a_foreign_guest_billed_to_a_uruguayan_rut_gets_an_e_factura_at_10_with_the_iva_inside(self):
+		# HR-269 (D-HR-179): con RUT uruguayo es una empresa uruguaya; su IVA aunque el huésped sea extranjero
+		res = self.foreign_stay(GOOD_RUT)
+		self.assertTrue(residence.buyer_has_rut(frappe.get_doc("Reservation", res)))
+		mov = self.movement(res, resident="No")
+		seen = self.as_user(DESK_USER, factura.preview, mov["name"])
+		self.assertEqual((seen["cfe_type"], seen["export"]), ("e-factura", False))
+		self.assertEqual([(ln["rate"], ln["reason_code"], ln["amount"]) for ln in seen["lines"]],
+		                 [("10", "residente_hospedaje", "350.00")])
+		mark = len(self.core.calls)
+		out = self.generate(mov["name"], buyer={**seen["buyer"], "address": "Rambla 1", "city": "Maldonado"})
+		[asked] = self.asked_since(mark)
+		self.assertEqual(asked["buyer"], {"type": "rut"})
+		self.assertTrue(asked["guest"]["document"]["copy_on_file"])
+		[(body, _h)] = self.sent()
+		self.assertEqual((body["buyer"]["type"], body["buyer"]["rut"]), ("rut", GOOD_RUT))
+		self.assertTrue(body["prices_include_iva"])  # el IVA, dentro de lo cobrado
+		# a core va la tasa y su motivo (la categoría es de Kamra y no viaja)
+		self.assertEqual([(ln["rate"], ln["reason_code"], ln["unit_amount"]) for ln in body["lines"]],
+		                 [("10", "residente_hospedaje", "350.00")])
+		self.assertEqual((out["invoice"]["cfe_type"], out["invoice"]["total"]), ("e-factura", "350.00"))
+
+	def test_the_preview_warns_when_the_invoice_does_not_carry_the_vat_the_nights_were_charged(self):
+		"""L68c-d4-2 (68N-13): la vista previa avisa (`vat_differs`) si la factura que se prepara no lleva el IVA con que se
+		cobraron las noches, antes de llegar y en casa, residente o no, con «Sí» o «No», con el RUT de la empresa puesto o
+		quitado en el modal. Solo avisa: el comprobante y sus tasas siguen siendo los de su comprador (D-HR-179/180)."""
+		agency.ensure_fields()
+		company = frappe.get_doc({"doctype": "Corporate Account", "gstin": GOOD_RUT,
+		                          "company_name": f"UT Empresa {uuid.uuid4().hex[:6]}"}).insert(ignore_permissions=True)
+		currency = frappe.get_cached_value("Property", PROP, "currency")
+		wrong, seen = [], 0
+		for status in ("Confirmed", "Checked In"):
+			for country in ("Uruguay", "Argentina"):
+				for answer in ("Sí", "No"):
+					for nights_vat in (True, False):
+						frappe.db.savepoint("ut_iva_aviso")
+						res = self.stay_of(status, None, country, True)
+						frappe.db.set_value("Reservation", res, "company", company.name)
+						for row in frappe.get_doc("Reservation", res).night_rates:  # con lo que se cobraron
+							frappe.db.set_value("Reservation Night Rate", row.name, "gst_rate", 10 if nights_vat else 0)
+						frappe.db.set_value("Reservation", res, "tax_amount", 20 if nights_vat else 0)
+						mov = self.movement(res, "220.00" if nights_vat else "200.00", answer)
+						for rut in (True, False):
+							shown = self.as_user(DESK_USER, factura.preview, mov["name"],
+							                     None if rut else json.dumps({"rut": None}))
+							seen += 1
+							# el comprobante de su comprador, sin cambios: con RUT, e-Factura con IVA; sin él, el de «Sí»/«No»
+							cfe = "e-factura" if rut else "e-ticket" if answer == "Sí" else factura.EXPORT_CONSUMER_TYPE
+							goes_with_vat = rut or answer == "Sí"
+							self.assertEqual((shown["cfe_type"], any(Decimal(ln["rate"]) > 0 for ln in shown["lines"])),
+							                 (cfe, goes_with_vat))
+							expected = None if nights_vat == goes_with_vat else (
+								{"charged": True, "vat": "20.00", "currency": currency} if nights_vat else {"charged": False})
+							got = shown.get("vat_differs")
+							if got != expected:
+								old = bool(shown["resident_charged"]) and shown["resident_charged"] != answer  # HR-503
+								wrong.append((status, country, answer, nights_vat, rut, got, expected, old))
+						frappe.db.rollback(save_point="ut_iva_aviso")
+		self.assertEqual(seen, 32)
+		self.assertEqual(wrong, [])
+		# la seña de una cancelada no factura las noches: nada que avisar
+		res = self.stay_of("Confirmed", None, "Argentina", True)
+		frappe.db.set_value("Reservation", res, "company", company.name)
+		for row in frappe.get_doc("Reservation", res).night_rates:
+			frappe.db.set_value("Reservation Night Rate", row.name, "gst_rate", 10)
+		mov = self.movement(res, "220.00", "No")
+		frappe.db.set_value("Reservation", res, "status", "Cancelled")
+		self.assertIsNone(self.as_user(DESK_USER, factura.preview, mov["name"], json.dumps({"rut": None})).get("vat_differs"))
+
+	def test_a_foreign_company_with_its_foreign_tax_id_gets_the_export_invoice_at_0(self):
+		# D-HR-180: la empresa extranjera no tiene RUT uruguayo; su identificación fiscal del exterior (NIFE), al 0 %
+		# en la ficha de la empresa, el RUT vacío (un CUIT no se guarda: HR-460); su identificación va en la factura
+		res = self.foreign_stay("")
+		self.assertFalse(residence.buyer_has_rut(frappe.get_doc("Reservation", res)))
+		mov = self.movement(res, resident="No")
+		self.assertEqual(self.as_user(DESK_USER, factura.preview, mov["name"])["cfe_type"], "e-factura-exportacion")
+		mark = len(self.core.calls)
+		company = {"name": "UT Empresa Extranjera SA", "doc_type": "nife", "doc": "30712345678", "country": "AR"}
+		out = self.generate(mov["name"], buyer={**company, **HOME})
+		[asked] = self.asked_since(mark)
+		self.assertEqual(asked["buyer"], {"type": "consumer"})
+		self.assertEqual(asked["guest"], {"document": {"country": "AR", "copy_on_file": True}})
+		[(body, _h)] = self.sent()
+		self.assertEqual([(ln["rate"], ln["reason_code"]) for ln in body["lines"]], [("0", "no_residente")])
+		self.assertEqual({k: body["buyer"].get(k) for k in ("type", "name", "doc_type", "doc_number", "country")},
+		                 {"type": "consumer", "name": company["name"], "doc_type": "nife", "doc_number": "30712345678",
+		                  "country": "AR"})
+		self.assertEqual((out["invoice"]["cfe_type"], out["invoice"]["total"]), ("e-factura-exportacion", "350.00"))
+
 	# --- (3) no-show: la seña ---------------------------------------------------------------------------------------
 
 	def test_a_no_show_is_invoiced_as_a_forfeit(self):

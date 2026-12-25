@@ -523,6 +523,7 @@ def save_movement(data, confirm_mismatch=False):
 
 	before = {f: doc.get(f) for f in FISCAL}
 	method = doc.payment_method
+	was = None if doc.is_new() else (doc.reservation, doc.currency, flt(doc.amount, 2))
 	if "includes_paid" in clean:
 		clean.setdefault("paid_before", 0)  # otra respuesta: la cifra de la anterior ya no vale
 	doc.update(clean)
@@ -539,6 +540,10 @@ def save_movement(data, confirm_mismatch=False):
 			channel := _card_channel(reservation)):
 		frappe.local.response["code"] = "virtual_card_ask"
 		frappe.throw(rules.ASK_VIRTUAL_CARD.format(channel=channel))
+	# lo que debía la reserva cuando se puso el monto (68J): se mira después de confirmar; hasta entonces, como antes
+	due_now = bool(doc.reservation) and was != (doc.reservation, doc.currency, flt(doc.amount, 2))
+	if due_now or not doc.reservation:
+		doc.stay_due, doc.stay_due_set = 0, 0
 	if not doc.is_new() and rules.live_invoice(doc) and not confirm:
 		changed = any(cstr(before[f]) != cstr(doc.get(f)) if f != "amount" else
 		              flt(before[f], 2) != flt(doc.get(f), 2) for f in FISCAL)
@@ -568,6 +573,10 @@ def save_movement(data, confirm_mismatch=False):
 		_settle_saved(movement)  # en la misma transacción: si choca, se repite entero o no se guarda nada (HR-521)
 	# confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
 	frappe.db.commit()
+	if due_now:
+		from kamra_uy.caja import saldo
+
+		saldo.note_stay_due(movement)
 	return _read_saved(movement)
 
 

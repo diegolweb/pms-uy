@@ -11,6 +11,8 @@
   "includes_paid",
   "paid_before",
   "recheck_group",
+  "stay_due",
+  "stay_due_set",
   "currency",
   "description",
   "payment_method",
@@ -91,6 +93,26 @@
    "no_copy": 1,
    "read_only": 1,
    "description": "Se pone al corregirlo y se quita al mirar si lo que ya pagó a la cuenta del grupo le sigue alcanzando. Si quedó puesto, lo mira la próxima salida del grupo o el próximo guardado."
+  },
+  {
+   "fieldname": "stay_due",
+   "fieldtype": "Float",
+   "precision": "2",
+   "label": "Lo que debía la reserva al poner el monto",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "De una reserva suelta sin tarjeta virtual: lo que debía fuera de Caja Mayor cuando se puso el monto, en la moneda del hotel (la cifra de su ficha). Es lo que el movimiento salda: lo que la cuenta suba después se pide, y si baja, la salida dice lo que sobra. Nunca se lee el monto (D-HR-153)."
+  },
+  {
+   "fieldname": "stay_due_set",
+   "fieldtype": "Check",
+   "label": "Con lo que debía la reserva",
+   "default": "0",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Puesto si «Lo que debía la reserva al poner el monto» vale. Sin él, el movimiento salda todo lo pendiente, como antes."
   },
   {
    "fieldname": "currency",
@@ -341,7 +363,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-19 23:00:00.000000",
+ "modified": "2026-12-23 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Caja",
  "name": "UY Cash Movement",

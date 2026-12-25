@@ -34,6 +34,7 @@ import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { listDate, listStamp } from "../lib/localDates"
 import { shownDate } from "../lib/shownDates"
 import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, paymentKeyFor, virtualCardMode } from "../components/VirtualCardCheck"
+import { chargeText as lineText } from "../lib/chargeText"
 
 
 const inr = (n: unknown) =>
@@ -185,6 +186,8 @@ interface InvoiceData {
     total: number
     service_code: string | null
   }[]
+  /** {row: what the line says on the bill}: the lines add up to the bill's total (folio.shown_line_totals) */
+  shown_totals?: Record<string, number>
   guest: {
     guest_id?: string
     name: string
@@ -335,8 +338,12 @@ export default function FolioView() {
   const paper = useTIn(data?.language)
   const printing = usePrinting()
   const { t: g, tn: gn, lang } = printing ? paper : desk
+  // what Kamra wrote on a line, with its night and amount in the bill's language (lib/chargeText)
+  const paperLine = { date: (d: string) => listDate(d, lang), money: (n: number) => withCur(inr(n)) }
   const [siblings, setSiblings] = useState<SiblingFolio[]>([])
   const [error, setError] = useState<string | null>(null)
+  // the bill itself would not load (another property's folio, a lost connection): said, never "Loading…" for ever
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   // the hand-posted charge types: the property's desk panel may keep fewer (Uruguay: no food, minibar,
@@ -441,9 +448,12 @@ export default function FolioView() {
   const [gwNote, setGwNote] = useState<string | null>(null)
 
   const load = useCallback(() => {
+    let got = false
     if (name)
       call<InvoiceData>("kamra.api.folio_invoice", { folio: name })
         .then((d) => {
+          got = true
+          setLoadError(null)
           setData(d)
           // the virtual card's part is asked first, on its own: it opens with a card, not with cash, and marked as charged
           // to it, or check-out would ask for it again (once a payment: then it is the desk's pick). The rest is the guest's
@@ -475,7 +485,10 @@ export default function FolioView() {
             : []
         })
         .then((s) => s && setSiblings(s))
-        .catch((e) => setError(serverError(e)))
+        .catch((e) => {
+          setError(serverError(e))
+          if (!got) setLoadError(serverError(e))
+        })
   }, [name, fromCardRow])
 
   useEffect(load, [load])
@@ -611,6 +624,12 @@ export default function FolioView() {
     return () => { live = false; clearTimeout(timer) }
   }, [refundAskKey])
 
+  if (!data && loadError)
+    return (
+      <p role="alert" className="mx-auto my-10 max-w-xl rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-center text-sm text-rose-700">
+        {translate(loadError)}
+      </p>
+    )
   if (!data || !paper.ready)
     return <p className="py-10 text-center text-sm text-zinc-400">{t("Loading…")}</p>
 
@@ -657,6 +676,9 @@ export default function FolioView() {
   // a guest in house: the nights come one by one, so what counts is the bill at check-out
   const toPay = data.at_checkout ? data.at_checkout.due : Math.max(0, folio.balance)
   const credit = data.at_checkout ? data.at_checkout.credit : Math.max(0, -folio.balance)
+  // a link is the guest's: while the platform's virtual card has its part to pay, never that part, nor what their own
+  // money in Caja Mayor paid of theirs (guest_due), or the server refuses it
+  const toLink = data.stay.virtual_card && data.stay.guest_due != null ? Math.min(toPay, data.stay.guest_due) : toPay
   // the gateway's own payments have their button on the line: here they go last
   const byGateway = (p: { reference: string | null }) =>
     Boolean(p.reference && refundable?.payments.some((r) => r.reference === p.reference))
@@ -772,11 +794,11 @@ export default function FolioView() {
               })}
             </div>
           )}
-          {open && toPay > 0 && loc.integrations.payment_gateways.length > 0 && (
+          {open && toLink > 0 && loc.integrations.payment_gateways.length > 0 && (
             <Button
               variant="outline"
               disabled={busy}
-              onClick={() => setLinkForm({ folio: folio.name, amount: String(toPay) })}
+              onClick={() => setLinkForm({ folio: folio.name, amount: String(toLink) })}
               title={data.stay.contact_preference === "Booker" && data.stay.booked_by_name
                 ? t("Creates a payment link for the balance and copies it: send it to who booked, {name}", {
                     name: data.stay.booked_by_name + (data.stay.booked_by_phone ? ` (${data.stay.booked_by_phone})` : "") })
@@ -1484,6 +1506,8 @@ export default function FolioView() {
                     {folio.charges.map((c, i) => {
                       // a voided line and its reversal stay on the bill; neither is voided or moved again
                       const voided = !!c.reversal_of || folio.charges.some((r) => r.reversal_of === c.name)
+                      // the line as the bill's total rounds it: its nights add up to what is charged
+                      const shown = data.shown_totals?.[c.name] ?? c.total
                       return (
                       <Fragment key={c.name ?? i}>
                         <tr className={voided ? "text-zinc-400" : undefined}>
@@ -1509,8 +1533,8 @@ export default function FolioView() {
                           <td className="py-2 pr-3">
                             {/* on the guest's bill an allowance reads as a discount */}
                             <span className="font-medium">{g(c.charge_type === "Allowance" ? "Discount" : c.charge_type)}</span>
-                            {c.description && (
-                              <span className="text-zinc-500"> - {c.description}</span>
+                            {lineText(c.charge_type, c.description, g, paperLine) && (
+                              <span className="text-zinc-500"> - {lineText(c.charge_type, c.description, g, paperLine)}</span>
                             )}
                             {voided && (
                               <span className="ml-1 rounded bg-zinc-100 px-1 text-xs text-zinc-500">{g("Voided")}</span>
@@ -1530,8 +1554,8 @@ export default function FolioView() {
                           )}
                           <td className="py-2 pr-3 text-right">{inr(c.amount)}</td>
                           {taxed && <td className="py-2 pr-3 text-right">{c.gst_rate}%</td>}
-                          {taxed && <td className="py-2 pr-3 text-right">{inr(c.gst_amount)}</td>}
-                          <td className="py-2 text-right font-medium">{inr(c.total)}</td>
+                          {taxed && <td className="py-2 pr-3 text-right">{inr(shown - c.amount)}</td>}
+                          <td className="py-2 text-right font-medium">{inr(shown)}</td>
                           {editable && (
                             <td className="sticky right-0 bg-white py-2 pl-3 text-right print:hidden sm:whitespace-nowrap">
                               {c.charge_type !== "Allowance" && !voided &&

@@ -330,6 +330,8 @@ def _reservation(link: _Link) -> dict:
 		"first_name": first_name or None,
 		# HR-464: se vendió sin devolución; la de una plataforma, no: manda la política de la plataforma
 		"non_refundable": res.source != "OTA" and sold["non_refundable"],
+		# NR-3 (D-HR-178): vendida con la tarifa no reembolsable de la web, no solo en fechas no reembolsables (T3)
+		"non_refundable_rate": bool(sold.get("rate_plan")),
 		# HR-468: los días gratis con que se vendió, si hoy ya pasaron y cancelar cuesta el 100 %; al alojado, no
 		"late_cancel_days": 0 if res.source == "OTA" or res.status in ("Checked In", "Checked Out")
 		else sold_terms.late_cancel_days(sold, res.check_in_date),

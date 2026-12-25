@@ -441,9 +441,15 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	the extra guests it allows by arrangement. Its quote's `late_cancel_days`:
 	see sold_terms.late_cancel_days.
 
+	While the property offers the non-refundable rate (kamra.non_refundable)
+	and the dates are not non-refundable already, that quote also carries
+	`non_refundable_offer` {amount_after_tax, advance_due, saving}: the same
+	stay, voucher and all, on that plan, and what it saves on the flexible
+	price; else None.
+
 	`held_token`: the status token of the guest's own unpaid booking, which
 	`book` would replace: the room it holds is not sold to anybody else."""
-	from kamra import sold_terms
+	from kamra import non_refundable, sold_terms
 	from kamra.pricing import (
 		NightWithoutPrice,
 		capacity_overflow,
@@ -522,6 +528,20 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 				# cancellation days they are sold with
 				q["late_cancel_days"] = sold_terms.late_cancel_days(
 					sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
+				q["non_refundable_offer"] = None
+				nr_plan = non_refundable.offered(property, rules)
+				if nr_plan:
+					nq = quote(property, rt, check_in_date, check_out_date,
+					           a, c, meal_plans[0] or None, rate_plan=nr_plan,
+					           voucher_code=voucher, pets=int(pets or 0),
+					           smaller_room_exclude=mine)
+					q["non_refundable_offer"] = {
+						"amount_after_tax": nq["amount_after_tax"],
+						"advance_due": _payment_split(prop, nq["amount_after_tax"],
+						                              nq.get("stay_rules"), nights)["advance_due"],
+						"saving": _money(property, float(q["amount_after_tax"] or 0)
+						                 - float(nq["amount_after_tax"] or 0)),
+					}
 				row["quote"] = q
 				row["plans"] = plans
 				# the stay rules of the dates (seasons and stay restrictions),
@@ -649,9 +669,14 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	search_stay; a type the dates refuse has `free` 0 and the `reason` (and
 	`minimum_nights` when the stay is too short).
 
+	`non_refundable_rate`: whether the property offers the non-refundable rate
+	(kamra.non_refundable); a type whose dates are not non-refundable already
+	then also has, for each party, `nr_amount` and `nr_advance_due`: the same
+	on that plan, without the voucher, as book_rooms(non_refundable=1) prices it.
+
 	`held_token`: the status token of the guest's own unpaid booking (one room
 	or several): its rooms are not sold to anybody else."""
-	from kamra import sold_terms
+	from kamra import non_refundable, sold_terms
 	from kamra.localization import default_currency, pack_for
 	from kamra.pricing import NightWithoutPrice, quote, stay_restriction_error, stay_rules_refusal
 	from kamra.siu.availability import stays_left
@@ -668,6 +693,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	voucher = _usable_voucher(property, voucher_code, nights)
 	plan = _room_only_plan(property)
+	nr_plan = non_refundable.web_plan(property)
 	policy, tiers = {f: prop.get(f) for f in sold_terms.POLICY_FIELDS}, sold_terms.tiers_of(property)
 	types = []
 	for rt in frappe.get_all("Room Type", filters=_room_type_filters(property), pluck="name",
@@ -694,6 +720,13 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 					"advance_due": _money(property, _advance_terms(
 						prop, q["amount_after_tax"], q.get("stay_rules"), nights)[0]),
 				}
+				if nr_plan and not (q.get("stay_rules") or {}).get("non_refundable"):  # non_refundable.offered
+					nq = quote(property, rt, check_in_date, check_out_date, party, 0, plan,
+					           rate_plan=nr_plan, smaller_room_exclude=mine)
+					row["by_guests"][str(party)].update(
+						nr_amount=_money(property, nq["amount_after_tax"]),
+						nr_advance_due=_money(property, _advance_terms(
+							prop, nq["amount_after_tax"], nq.get("stay_rules"), nights)[0]))
 		except NightWithoutPrice:
 			frappe.clear_last_message()  # the desk's reason is not for the guest
 			row.update(by_guests={}, reason=frappe._("These dates are closed to new bookings."))
@@ -716,6 +749,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 		"nights": nights,
 		"max_guests": MOST_GUESTS_ONLINE,
 		"voucher": _voucher_terms(property, voucher),
+		"non_refundable_rate": bool(nr_plan),
 		"types": types,
 	}
 
@@ -1358,16 +1392,18 @@ def _hold_is_live(res) -> bool:
 def _deposit_left(res) -> float:
 	"""What is left of the advance the booking page asked for, never more than
 	what is left to pay on the booking now. The main room of a web booking of
-	several rooms (book_rooms) is asked for all of them: what its group still
-	needs (stay_due counts the rooms it pays for)."""
+	several rooms (book_rooms) is asked for all of them: what each one still
+	needs. The main room's stay_due counts the nights of the rooms it pays for, but
+	not what waits on another room's own bill (its cleaning fee, its pets): that is
+	in that room's stay_due (group_money.Position.due), and asked here too."""
 	from kamra.api import stay_due
 
 	rooms = _web_group(res) or [res]
 	left = round(sum(float(r.advance_due or 0) - float(r.advance_paid or 0) for r in rooms), 2)
 	if left <= 0:
 		return left
-	due = stay_due(res.name)
-	return left if due is None else min(left, due)
+	dues = [stay_due(r.name) for r in rooms]
+	return left if None in dues else min(left, round(sum(dues), 2))
 
 
 def _guest_folio(reservation: str):
@@ -1543,7 +1579,7 @@ def book(property: str, room_type: str, check_in_date: str,
          meal_plan: str = "", special_requests: str = "", addons=None,
          voucher_code: str = "", idempotency_key: str = "", pets: int = 0,
          child_ages=None, marketing_consent: int = 0, return_url: str = "", source_tag: str = "",
-         replaces: str = "", seen_priced_guests=None):
+         replaces: str = "", seen_priced_guests=None, non_refundable: int = 0):
 	"""Create a Website booking. `source_tag` is the src / utm_source tag of
 	the booking link the guest came in on, kept on the reservation when the
 	property has booking links on (#560). An existing guest profile is reused when
@@ -1574,6 +1610,11 @@ def book(property: str, room_type: str, check_in_date: str,
 	booked from (HR-483). When the room would now be priced for another party -
 	a smaller room sold or freed meanwhile -, nothing is booked: PriceChanged,
 	and the page sends the guest back to the search.
+
+	`non_refundable` 1: on the property's non-refundable rate (search_stay's
+	`non_refundable_offer`), sold with no refund on cancellation. When it is no
+	longer offered for this stay, nothing is booked (NonRefundableNotOffered)
+	and the page searches again.
 	"""
 	if not guest_name.strip() or not phone.strip():
 		frappe.throw(frappe._("Name and phone are required."))
@@ -1582,6 +1623,7 @@ def book(property: str, room_type: str, check_in_date: str,
 	_within_online_stay(_public_property(frappe.get_cached_doc("Property", property)),
 	                    date_diff(check_out_date, check_in_date))
 	child_ages, addons = _child_ages(child_ages), _extras(addons)
+	rate_plan = _non_refundable_plan(non_refundable, property, [room_type], check_in_date, check_out_date)
 
 	held, free = _ask_about_the_hold(replaces, property, idempotency_key)
 	answer = _book(
@@ -1589,7 +1631,7 @@ def book(property: str, room_type: str, check_in_date: str,
 		adults=adults, children=children, meal_plan=meal_plan, special_requests=special_requests, addons=addons,
 		voucher_code=voucher_code, idempotency_key=idempotency_key, pets=pets, child_ages=child_ages,
 		marketing_consent=marketing_consent, return_url=return_url, source_tag=source_tag,
-		seen_priced_guests=seen_priced_guests)
+		seen_priced_guests=seen_priced_guests, rate_plan=rate_plan)
 	if answer.pop("wants_link", False):
 		answer.update(_link_of_a_new_booking(answer["reservation"], answer["advance_due"], return_url))
 	return answer
@@ -1617,6 +1659,18 @@ def _ask_about_the_hold(replaces: str, property: str, key: str | None) -> tuple:
 AGREED_NIGHT_PRICES = "kamra_agreed_night_prices"
 
 
+def _non_refundable_plan(asked, property: str, room_types, check_in_date: str, check_out_date: str) -> str | None:
+	"""The non-refundable rate plan a web booking that `asked` for it is made on
+	(None when it did not): checked before anything is asked or booked, outside
+	the lost-race retries, so a refusal books nothing and keeps its class."""
+	if not cint(asked):
+		return None
+	from kamra.non_refundable import plan_to_book
+
+	return plan_to_book(property, room_types, check_in_date, check_out_date,
+	                    agreed=frappe.flags.get(AGREED_NIGHT_PRICES) is not None)
+
+
 def _agreed_nights(rooms: int) -> list | None:
 	"""The nightly prices a site app agreed for THIS web booking, one
 	[{date, price}] list per room in the order the rooms are booked: book and
@@ -1640,12 +1694,12 @@ def _agreed_nights(rooms: int) -> list | None:
 def _book(held, free: bool, property: str, room_type: str, check_in_date: str, check_out_date: str,
           guest_name: str, phone: str, *, email, adults, children, meal_plan, special_requests, addons,
           voucher_code, idempotency_key, pets, child_ages, marketing_consent, return_url, source_tag,
-          seen_priced_guests):
+          seen_priced_guests, rate_plan=None):
 	"""book, once the hold it takes the place of was asked about. Until the booking is saved (no_way_back) nothing is
 	asked of anybody outside, so a lost transaction starts over from here."""
 	def same_stay(res) -> bool:
-		return (res.room_type, str(res.check_in_date), str(res.check_out_date)) == (
-			room_type, str(check_in_date), str(check_out_date))
+		return (res.room_type, str(res.check_in_date), str(res.check_out_date), res.get("rate_plan") or None) == (
+			room_type, str(check_in_date), str(check_out_date), rate_plan or None)
 
 	def keep(res) -> dict:
 		res = frappe.get_doc("Reservation", res.name)
@@ -1714,7 +1768,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	try:
 		q = price_quote(
 			property, room_type, check_in_date, check_out_date,
-			int(adults), int(children), meal_plan or None,
+			int(adults), int(children), meal_plan or None, rate_plan=rate_plan,
 			voucher_code=voucher_code or None, pets=int(pets or 0), night_prices=agreed_nights,
 		)
 	except NightWithoutPrice:
@@ -1774,6 +1828,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 					"confirms the sleeping arrangement and price") if above else None,
 				pets=int(pets or 0),
 				meal_plan=meal_plan or None,
+				rate_plan=rate_plan,
 				voucher_code=voucher_code or None,
 				night_prices=agreed_nights,
 				source="Website",
@@ -2032,7 +2087,7 @@ def _kept_group(main) -> dict:
 def book_rooms(property: str, rooms, check_in_date: str, check_out_date: str, guest_name: str, phone: str,
                email: str = "", meal_plan: str = "", special_requests: str = "", voucher_code: str = "",
                idempotency_key: str = "", marketing_consent: int = 0, return_url: str = "",
-               source_tag: str = "", replaces: str = "", seen_total=None):
+               source_tag: str = "", replaces: str = "", seen_total=None, non_refundable: int = 0):
 	"""Book several rooms at once for one party, as book does one: all of them or
 	none. `rooms` = [{room_type, guests}, ...] (JSON ok), two or more, one per
 	room, the first the main room. Each room is its own reservation, all of them
@@ -2053,7 +2108,9 @@ def book_rooms(property: str, rooms, check_in_date: str, check_out_date: str, gu
 	rooms in proportion to their price (the last takes the rounding), and the
 	voucher is used once. A retry with the same `idempotency_key` gets the same
 	booking. The rest as book. Its rooms count on book's rate limit, one each
-	(_count_rooms_on_book_limit)."""
+	(_count_rooms_on_book_limit). `non_refundable` 1: every room on the
+	non-refundable rate, priced so (search_rooms' `nr_amount`), or nothing is
+	booked when it is no longer offered for this stay (as book)."""
 	_count_rooms_on_book_limit(_rooms_asked(rooms))
 	if not guest_name.strip() or not phone.strip():
 		frappe.throw(frappe._("Name and phone are required."))
@@ -2064,13 +2121,15 @@ def book_rooms(property: str, rooms, check_in_date: str, check_out_date: str, gu
 	if seen_total in (None, ""):
 		frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the search to "
 		                      "see the current price."), exc=PriceChanged)
+	rate_plan = _non_refundable_plan(non_refundable, property, [rt for rt, _g in lines], check_in_date,
+	                                 check_out_date)
 
 	held, free = _ask_about_the_hold(replaces, property, idempotency_key)
 	answer = _book_rooms(
 		held, free, property, lines, check_in_date, check_out_date, guest_name, phone, email=email,
 		meal_plan=meal_plan, special_requests=special_requests, voucher_code=voucher_code,
 		idempotency_key=idempotency_key, marketing_consent=marketing_consent, source_tag=source_tag,
-		seen_total=seen_total)
+		seen_total=seen_total, rate_plan=rate_plan)
 	if answer.pop("wants_link", False):
 		answer.update(_link_of_a_new_booking(answer["reservation"], answer["advance_due"], return_url))
 	return answer
@@ -2087,7 +2146,8 @@ def _voucher_shares(amount: float, weights: list[float]) -> list[float]:
 
 
 def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date: str, meal_plan: str | None = None,
-                 voucher_code: str | None = None, night_prices: list | None = None) -> dict:
+                 voucher_code: str | None = None, night_prices: list | None = None,
+                 rate_plan: str | None = None) -> dict:
 	"""What book_rooms charges for `lines` ([(room_type, guests)], one per
 	room) - the one calculation, for whoever needs to know it before booking.
 	Every room is quoted before any is saved (pricing.priced_party); a percent
@@ -2104,7 +2164,8 @@ def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date:
 	[{date, price}] list per room, its nights at those prices (pricing.quote
 	refuses a voucher with them). A stay longer than the online cap
 	(_within_online_stay) is refused before any night is quoted: book_rooms
-	checks it first anyway, the panel's quotes go through here too."""
+	checks it first anyway, the panel's quotes go through here too. `rate_plan`:
+	every room on it (the non-refundable rate)."""
 	from kamra.pricing import NightWithoutPrice, quote, stay_rules_refusal
 
 	prop = _public_property(frappe.get_cached_doc("Property", property))
@@ -2116,13 +2177,13 @@ def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date:
 	try:
 		for i, (room_type, guests) in enumerate(lines):
 			listed.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
-			                    night_prices=night_prices[i] if night_prices else None))
+			                    rate_plan=rate_plan, night_prices=night_prices[i] if night_prices else None))
 		shares = [None] * len(lines)
 		if terms and terms["kind"] == "amount":
 			shares = _voucher_shares(terms["value"], [_money(property, q["amount_after_tax"]) for q in listed])
 		for (room_type, guests), share in zip(lines, shares, strict=True):
 			priced.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
-			                    voucher_code=voucher, voucher_amount=share) if voucher else None)
+			                    rate_plan=rate_plan, voucher_code=voucher, voucher_amount=share) if voucher else None)
 	except NightWithoutPrice:
 		frappe.clear_last_message()  # the desk's reason is not for the guest
 		frappe.throw(frappe._("These dates are closed to new bookings."))
@@ -2145,7 +2206,7 @@ def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date:
 @retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
 def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str, check_out_date: str,
                 guest_name: str, phone: str, *, email, meal_plan, special_requests, voucher_code, idempotency_key,
-                marketing_consent, source_tag, seen_total):
+                marketing_consent, source_tag, seen_total, rate_plan=None):
 	"""book_rooms, once the hold it takes the place of was asked about (_book)."""
 	import json
 	from collections import Counter
@@ -2158,8 +2219,8 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 
 	def same_stay(res) -> bool:
 		rooms = _web_group(res)
-		return bool(rooms) and (str(res.check_in_date), str(res.check_out_date)) == (
-			str(check_in_date), str(check_out_date)) and sorted(
+		return bool(rooms) and (str(res.check_in_date), str(res.check_out_date), res.get("rate_plan") or None) == (
+			str(check_in_date), str(check_out_date), rate_plan or None) and sorted(
 			(r.room_type, cint(r.adults) + cint(r.children)) for r in rooms) == sorted(lines)
 
 	if held and not free:
@@ -2199,7 +2260,7 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 	if agreed and voucher:
 		from kamra.pricing import refuse_with_night_prices
 		refuse_with_night_prices(frappe._("a voucher"))
-	price = _price_rooms(property, lines, check_in_date, check_out_date, meal_plan, voucher, agreed)
+	price = _price_rooms(property, lines, check_in_date, check_out_date, meal_plan, voucher, agreed, rate_plan)
 	priced, shares = price["rooms"], price["shares"]
 	if all(abs(frappe.utils.flt(seen_total) - t) >= 0.005 for t in (price["list_total"], price["total"])):
 		frappe.throw(frappe._("The price of these rooms changed while you were booking. Go back to the search to "
@@ -2238,7 +2299,7 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 				made[i] = create_booking(
 					property=property, room_type=room_type, check_in_date=check_in_date,
 					check_out_date=check_out_date, guest=guest, guest_name=guest_name, phone=phone,
-					adults=guests, children=0, meal_plan=meal_plan or None, voucher_code=voucher,
+					adults=guests, children=0, meal_plan=meal_plan or None, rate_plan=rate_plan, voucher_code=voucher,
 					voucher_share=shares[i] or 0, night_prices=agreed[i] if agreed else None, source="Website",
 					booking_type="Group",
 					group_booking=group.name, assign_room=assign_room, status=status,
@@ -2386,6 +2447,8 @@ def booking_status(token: str) -> dict:
 		"advance_paid": paid,
 		"balance_at_hotel": round(max(0.0, total - max(due, paid)), 2),
 		"non_refundable": sold["non_refundable"],
+		# sold on the non-refundable rate (not just on non-refundable dates)
+		"non_refundable_rate": bool(sold.get("rate_plan")),
 		# as of today: what cancelling would cost once it is paid
 		"late_cancel_days": sold_terms.late_cancel_days(sold, res.check_in_date),
 		"hold_expires_on": _zoned(res.hold_expires_on) if live else None,

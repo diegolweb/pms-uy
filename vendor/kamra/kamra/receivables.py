@@ -344,8 +344,11 @@ def create_ar_invoice(account: str, lines, reference: str | None = None,
 def ar_invoice(folio: str):
 	"""One AR bill's lines and totals, whether it came from a stay or was
 	raised on the account - what the invoice drawer shows and prints."""
+	from kamra.folio import shown_line_totals
+
 	doc = frappe.get_doc("Folio", folio)
 	assert_property_access(doc.property)
+	shown = shown_line_totals(doc)  # the lines add up to the bill's total
 	return {
 		"folio": doc.name,
 		"folio_type": doc.folio_type,
@@ -361,7 +364,7 @@ def ar_invoice(folio: str):
 		           "transaction_code": c.transaction_code,
 		           "description": c.description, "qty": c.qty, "rate": c.rate,
 		           "amount": c.amount, "gst_rate": c.gst_rate,
-		           "gst_amount": c.gst_amount, "total": c.total}
+		           "gst_amount": c.gst_amount, "total": c.total, "shown_total": shown[c.name]}
 		          for c in doc.charges],
 	}
 

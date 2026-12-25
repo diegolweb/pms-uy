@@ -679,3 +679,179 @@ class TestAdvanceOfEachRoom(WebRoomsCase):
 		self.policy(booking_payment_mode="Pay at hotel")
 		shown = self.search(2)[self.dbl]["by_guests"]["2"]
 		self.assertEqual(shown["advance_due"], 0)
+
+
+class TestWhatIsQuotedIsCharged(WebRoomsCase):
+	"""68-K2 (L67-p2-3): the web charges what it quotes for several rooms, the
+	cleaning fee of each one too, by the card form (_deposit_left) or on the
+	gateway's page (the link book_rooms made); each room then stands Confirmed,
+	owes only what the booking says is left at the hotel, and nobody is given
+	anything back, before and once they arrive. One room, as before."""
+
+	def policy(self, **values):
+		frappe.db.set_value("Property", PROP, values)
+		frappe.clear_document_cache("Property", PROP)
+
+	def paid(self, rooms: list[tuple[str, int]], via: str = "card") -> tuple[dict, float]:
+		"""Book from the quote and pay: by the card in the web, what it takes (_deposit_left) on
+		the link the page asks for (booking_payment_link); or on the gateway's page, the link
+		book_rooms made. (book_rooms' answer, what was charged)."""
+		shown = [self.search(sum(g for _rt, g in rooms))[rt]["by_guests"][str(g)] for rt, g in rooms]
+		out = self.book_rooms(rooms)
+		quoted = round(sum(x["advance_due"] for x in shown), 2)
+		self.assertEqual(round(sum(x["amount"] for x in shown), 2), out["amount_after_tax"])
+		self.assertEqual(out["advance_due"], quoted)
+		if via == "card":
+			left = public_api._deposit_left(frappe.get_doc("Reservation", out["reservation"]))
+			self.assertEqual(left, quoted)  # what the card takes is what was quoted
+			public_api.booking_payment_link(out["status_token"])
+		folio = self.folio(out["reservation"])
+		charged = float(folio.payment_link_amount)
+		self.assertEqual(charged, quoted)
+		self.assertTrue(payments.settle_payment_link(folio.name, folio.payment_link_id, charged))
+		return out, charged
+
+	def assert_as_the_booking_says(self, out: dict, charged: float):
+		from kamra.group_deposit import deposit_state
+		from kamra.group_money import in_the_end
+
+		rooms = self.rooms_of(out)
+		self.assertEqual({r.status for r in rooms}, {"Confirmed"})  # none «Pendiente de pago»
+		status = public_api.booking_status(out["status_token"])
+		self.assertEqual((status["amount_after_tax"], status["advance_paid"]), (out["amount_after_tax"], charged))
+		at_hotel = round(out["amount_after_tax"] - charged, 2)
+		self.assertEqual(status["balance_at_hotel"], at_hotel)
+		self.assertEqual(round(sum(api.stay_due(r.name) for r in rooms), 2), at_hotel)
+		for r in rooms:
+			# what each other room cost is paid, or still to pay (the main room's due holds the others')
+			if r.name == out["reservation"]:
+				continue
+			account = api.stay_account(r.name)
+			self.assertEqual(round(account["paid"] + account["due"] + account.get("covered", 0.0), 2),
+			                 account["total"], r.name)
+		if not at_hotel:
+			self.assertEqual([deposit_state(frappe.get_doc("Reservation", r.name))["due"] for r in rooms],
+			                 [0.0] * len(rooms))
+		self.assertEqual(in_the_end(out["group_booking"]).over(), [])  # nothing to give back
+		self.assertEqual(public_api._deposit_left(frappe.get_doc("Reservation", out["reservation"])), 0.0)
+
+	def arrive(self, out: dict, main_first: bool = True):
+		"""Every room checks in on its day, the main room first or last, and the night audit
+		posts their first night: then the group's money goes where it belongs (group_money.settle)."""
+		from kamra.folio import post_room_night
+
+		frappe.db.set_value("Property", PROP, "business_date", self.ci)
+		frappe.clear_document_cache("Property", PROP)
+		self.at(self.ci, "kamra.folio", "kamra.business_date", "kamra.ledger", "kamra.checkin", "kamra.api", "kamra.books")
+		rooms = self.rooms_of(out)
+		rooms.sort(key=lambda r: (r.name != out["reservation"]) == main_first)
+		for r in rooms:
+			api.check_in(r.name, room=frappe.db.get_value("Room", {"property": PROP, "room_type": r.room_type}, "name"))
+		for r in rooms:
+			post_room_night(frappe.get_doc("Reservation", r.name), self.ci)
+		return rooms
+
+	def assert_in_house_as_the_booking_says(self, out: dict, charged: float):
+		from kamra.group_money import in_the_end
+
+		at_hotel = round(out["amount_after_tax"] - charged, 2)
+		rooms = self.rooms_of(out)
+		self.assertEqual({r.status for r in rooms}, {"Checked In"})
+		self.assertEqual(round(sum(api.stay_due(r.name) for r in rooms), 2), at_hotel)
+		self.assertEqual(in_the_end(out["group_booking"]).over(), [])
+		if not at_hotel:  # and the bill of each one, as it stands now
+			for r in rooms:
+				folio = frappe.db.get_value("Folio", {"reservation": r.name, "folio_type": "Guest"}, "balance")
+				self.assertLessEqual(float(folio or 0), 0.005, r.name)
+
+	def test_two_rooms_with_the_cleaning_fee_charge_both_fees(self):
+		self.policy(cleaning_fee=40)
+		out, charged = self.paid([(self.dbl, 2), (self.apt, 4)])
+		saved = round(sum(float(r.amount_after_tax) for r in self.rooms_of(out)), 2)
+		self.assertEqual(charged, saved)  # each room's total holds its own fee
+		self.assert_as_the_booking_says(out, charged)
+
+	def test_two_rooms_with_the_cleaning_fee_on_the_gateways_page(self):
+		self.policy(cleaning_fee=40)
+		out, charged = self.paid([(self.dbl, 2), (self.apt, 4)], via="page")
+		self.assert_as_the_booking_says(out, charged)
+
+	def test_three_rooms_with_the_cleaning_fee(self):
+		self.policy(cleaning_fee=40)
+		for via in ("card", "page"):
+			with self.subTest(via=via):
+				frappe.db.savepoint("web_rooms_each")
+				out, charged = self.paid([(self.dbl, 2), (self.trp, 3), (self.apt, 4)], via=via)
+				self.assertEqual(charged, out["amount_after_tax"])
+				self.assert_as_the_booking_says(out, charged)
+				frappe.db.rollback(save_point="web_rooms_each")
+
+	def test_with_the_cleaning_fee_each_bill_is_paid_once_they_arrive(self):
+		self.policy(cleaning_fee=40)
+		for main_first in (True, False):
+			for via in ("card", "page"):
+				with self.subTest(main_first=main_first, via=via):
+					frappe.db.savepoint("web_rooms_each")
+					out, charged = self.paid([(self.dbl, 2), (self.apt, 4)], via=via)
+					self.arrive(out, main_first)
+					self.assert_in_house_as_the_booking_says(out, charged)
+					frappe.db.rollback(save_point="web_rooms_each")
+
+	def test_two_rooms_without_the_cleaning_fee_as_before(self):
+		for via in ("card", "page"):
+			with self.subTest(via=via):
+				frappe.db.savepoint("web_rooms_each")
+				out, charged = self.paid([(self.dbl, 2), (self.apt, 4)], via=via)
+				self.assertEqual(charged, round(sum(float(r.amount_after_tax) for r in self.rooms_of(out)), 2))
+				self.assert_as_the_booking_says(out, charged)
+				frappe.db.rollback(save_point="web_rooms_each")
+
+	def test_an_advance_beyond_the_main_rooms_part_with_the_cleaning_fee(self):
+		# 99 %: more than the group's nights and the main room's fee
+		self.policy(booking_payment_mode="Advance percent", advance_percent=99, cleaning_fee=40)
+		out, charged = self.paid([(self.dbl, 2), (self.apt, 4)])
+		self.assertLess(charged, out["amount_after_tax"])
+		self.assert_as_the_booking_says(out, charged)
+
+	def test_a_small_advance_with_the_cleaning_fee(self):
+		self.policy(booking_payment_mode="Advance percent", advance_percent=30, cleaning_fee=40)
+		out, charged = self.paid([(self.dbl, 2), (self.apt, 4)])
+		self.assert_as_the_booking_says(out, charged)
+
+	def test_an_advance_without_the_cleaning_fee(self):
+		self.policy(booking_payment_mode="Advance percent", advance_percent=30)
+		out, charged = self.paid([(self.dbl, 2), (self.apt, 4)])
+		self.assert_as_the_booking_says(out, charged)
+
+	def test_one_room_with_the_cleaning_fee_as_before(self):
+		self.policy(cleaning_fee=40)
+		shown = self.search(2)[self.dbl]["by_guests"]["2"]
+		out = public_api.book(PROP, self.dbl, self.ci, self.co, "UT Web One", PHONE, email="web-one@example.com", adults=2)
+		res = frappe.get_doc("Reservation", out["reservation"])
+		self.assertEqual(public_api._deposit_left(res), shown["advance_due"])
+		self.assertEqual(public_api._deposit_left(res), api.stay_due(res.name))
+
+	def test_one_room_with_a_pet_as_before(self):
+		# book_rooms and search_rooms take no pets: only a booking of one room (book) brings one from the web
+		from kamra.folio import _pet_charge
+
+		for basis in ("Per stay", "Per night"):
+			for cleaning in (0, 40):
+				with self.subTest(basis=basis, cleaning=cleaning):
+					frappe.db.savepoint("web_rooms_each")
+					self.policy(pets_allowed=1, pet_charge=15, pet_charge_basis=basis, cleaning_fee=cleaning)
+					shown = self.search(2)[self.dbl]["by_guests"]["2"]
+					out = public_api.book(PROP, self.dbl, self.ci, self.co, "UT Web Pet", PHONE, email="web-pet@example.com",
+					                      adults=2, pets=1)
+					res = frappe.get_doc("Reservation", out["reservation"])
+					amount, tax = _pet_charge(res)
+					self.assertEqual(amount, 15 * (3 if basis == "Per night" else 1))
+					pet = round(amount * (1 + tax / 100), 2)
+					self.assertEqual(round(float(res.advance_due), 2), round(shown["advance_due"] + pet, 2))
+					self.assertEqual(public_api._deposit_left(res), round(float(res.advance_due), 2))
+					self.assertEqual(public_api._deposit_left(res), api.stay_due(res.name))
+					folio = self.folio(res.name)
+					self.assertTrue(payments.settle_payment_link(folio.name, folio.payment_link_id, float(folio.payment_link_amount)))
+					self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Confirmed")
+					self.assertEqual(api.stay_due(res.name), 0.0)
+					frappe.db.rollback(save_point="web_rooms_each")

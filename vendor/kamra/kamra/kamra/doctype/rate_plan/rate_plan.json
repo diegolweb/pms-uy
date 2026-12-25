@@ -15,6 +15,7 @@
   "modifier_type",
   "modifier_value",
   "cancellation_policy",
+  "non_refundable",
   "is_default",
   "disabled",
   "sb_day_use",
@@ -67,6 +68,13 @@
    "fieldname": "cancellation_policy",
    "fieldtype": "Small Text",
    "label": "Cancellation Policy"
+  },
+  {
+   "default": "0",
+   "description": "Sold with no refund on cancellation; direct bookings only, never mapped to a channel",
+   "fieldname": "non_refundable",
+   "fieldtype": "Check",
+   "label": "Non-refundable"
   },
   {
    "default": "0",
@@ -127,7 +135,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-09 00:40:00.000000",
+ "modified": "2026-12-23 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Rate Plan",

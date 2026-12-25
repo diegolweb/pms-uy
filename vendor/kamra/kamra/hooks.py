@@ -570,7 +570,21 @@ override_whitelisted_methods = {
 # it, "currency" and "symbol" it was paid in, and "per", how much of that currency one of the
 # property's is; with "card" True, "guest_paid", what the guest paid on the stay's bills of their
 # own (not the app's lines, the card's nor the platform's), which pays first what the desk typed
-# (channel_payments._typed_left); "by", where it was recorded ("Cash book CB-00012"), which the booking's page and
+# (channel_payments._typed_left), and "lines", the start of the idempotency keys of the lines it writes on the bills
+# for it: a refund to the guest is never set against them (checkout._refund_sources); and, its amount in the property's
+# currency known, "card_unspent", that amount less what it settled on the bills charged to the card and what was given
+# back of its lines, with "card_slack", what is not said of it: less what the card still pays, what goes back to the card,
+# as the stay's check-out says it, which the booking's page says too (channel_payments._card_back_said), and, charged in
+# another currency than the property's, "card_currency", "card_symbol" and "card_per" (how much of it one of the
+# property's is), the check-out's currency for it (channel_payments._card_back_text); of every one, "written", its
+# amount as the desk wrote it ("US$200.00"), "written_amount", that in the property's currency (None if not known
+# now; "written_slack", what the exchange may put on it) and "settled", what of it is on the bills already (or of
+# Kamra's own it includes): the booking's page says its amount, and apart what it settles beyond it
+# (channel_payments._written); of a loose one (no group nor virtual card) whose app knows what the stay owed
+# when its amount was set, "upto", what it may still settle (that less what it settled: what the bill went up by
+# since is asked), and "keeps" with "keeps_slack", what its money still covers (the least of that and its amount,
+# less what it settled): what is left of it once the bill is settled is said beyond "keeps_slack"
+# (channel_payments._loose_left_in_caja); without "upto" it settles all the bill owes; "by", where it was recorded ("Cash book CB-00012"), which the booking's page and
 # the Today board say (channel_payments.paid_outside_shown)}} for those with such money.
 # With it, a stay paid that way is not asked for it again before it leaves, and, once the virtual
 # card is charged, what of it goes back to the guest is said until the app records it was given

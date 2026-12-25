@@ -1157,6 +1157,7 @@ export default function CheckInDialog(props: {
                 uploaded={flow.guest.id_photo_on_file}
                 onUploaded={load}
                 label={t("Photograph the guest's ID")}
+                webcam
               />
               {(isForeign(details.nationality, flow.guest.home_nationality) || !!flow.guest.visa_type) && (
                 <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
@@ -1236,6 +1237,7 @@ export default function CheckInDialog(props: {
                       uploaded={flow.guest.visa_on_file}
                       onUploaded={load}
                       label={t(flow.vocabulary.visa_photo_label)}
+                      webcam
                     />
                   )}
                 </div>

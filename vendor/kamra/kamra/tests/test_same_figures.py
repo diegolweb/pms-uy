@@ -387,3 +387,47 @@ class SameFiguresTestCase(AuditTestCase):
 		res = frappe.get_doc("Reservation", b)
 		kind = {c: frappe.db.get_value("Folio", target_folio(res, c), "folio_type") for c in ("Room", "Late Checkout")}
 		self.assertEqual(kind, {"Room": "Guest", "Late Checkout": "Company"})
+
+	def test_the_nights_of_a_platform_s_stay_cut_short_add_up_to_what_it_charges(self):  # HR lote 67, L67-p-2
+		"""Three nights sold by a platform for 200 + 10%, cut to two before arrival: 133.34 + 10% is 146.67, and each
+		night on its own 73.34. The check-out sheet, its room subtotal and the bill say the nights add up to 146.67."""
+		from decimal import ROUND_HALF_UP, Decimal
+
+		def cents(x):  # as a screen writes it
+			return float(Decimal(str(x)).quantize(Decimal("0.01"), ROUND_HALF_UP))
+
+		def said(lines):
+			return round(sum(cents(ln["amount"] + ln["gst_amount"]) for ln in lines), 2)
+
+		frappe.db.set_value("Property", PROP, "whole_price_follows_dates", 1)
+		cases = [(fee, collect, billed) for fee in (0, 40) for collect in ("OTA", "Virtual card") for billed in (0, 1)]
+		for n, (fee, collect, billed) in enumerate(cases):
+			with self.subTest(cleaning_fee=fee, collect=collect, first_night_billed=billed):
+				frappe.db.set_value("Property", PROP, "cleaning_fee", fee)
+				frappe.clear_document_cache("Property", PROP)
+				x = make_reservation(PROP, self.rt, d(0), d(3), room=make_room(PROP, self.rt, f"3{n:02d}"), source="OTA",
+				                     channel="Booking.com", ota_ref=f"UT67P2{n}", ota_collect=collect).name
+				frappe.db.set_value("Reservation", x, {
+					"auto_price": 0, "amount_before_tax": 200, "tax_amount": 20, "amount_after_tax": 220})
+				for k, row in enumerate(frappe.get_all("Reservation Night Rate", filters={"parent": x}, pluck="name",
+				                                       order_by="stay_date")):
+					frappe.db.set_value("Reservation Night Rate", row, {"rate": (66.67, 66.67, 66.66)[k], "gst_rate": 10})
+				api.amend_stay(x, d(0), d(2), confirm_price=1)
+				self.assertEqual(self.cost(x), 146.67)  # 133.34 + 10%, rounded once
+				api.check_in(x)
+				if billed:  # the night audit billed the first night
+					post_room_night(frappe.get_doc("Reservation", x), d(0))
+				sheet = checkout.checkout_context(x)
+				split, room = sheet["bill_split"], sheet["groups"]["Room"]
+				self.assertEqual(said(split["will_post_lines"]), split["will_post"])  # «Se carga en el check-out»
+				self.assertEqual(said(room["lines"]), room["amount"])  # the room's subtotal
+				self.assertEqual(said([ln for ln in room["lines"] if ln["charge_type"] == "Room"]), 146.67)
+				self.assertEqual(round(sum(g["amount"] for g in sheet["groups"].values()), 2), split["at_checkout"])
+				self.assertEqual(round(split["on_folio_now"] + split["will_post"], 2), split["at_checkout"])
+				bill = next(f["folio"] for f in sheet["folios"] if f["side"] == "guest")
+				post_remaining_nights(frappe.get_doc("Reservation", x))  # the sheet only previews them
+				inv = api.folio_invoice(bill)  # the bill, on the screen and on paper
+				self.assertEqual(round(sum(cents(v) for v in inv["shown_totals"].values()), 2),
+				                 cents(inv["folio"]["grand_total"]))
+				self.assertEqual(round(sum(inv["shown_totals"][c["name"]] for c in inv["folio"]["charges"]
+				                           if c["charge_type"] == "Room"), 2), 146.67)

@@ -41,7 +41,8 @@ def tiers_of(property: str) -> list[dict]:
 	         "label": t.label} for t in rows]
 
 
-def build(policy: dict, tiers: list[dict], non_refundable=False, season: str | None = None) -> dict:
+def build(policy: dict, tiers: list[dict], non_refundable=False, season: str | None = None,
+          rate_plan: str | None = None) -> dict:
 	return {
 		"free_cancel_days": cint(policy.get("free_cancel_days")),
 		"cancellation_fee": policy.get("cancellation_fee") or "None",
@@ -49,15 +50,23 @@ def build(policy: dict, tiers: list[dict], non_refundable=False, season: str | N
 		"tiers": tiers,
 		"non_refundable": bool(non_refundable),
 		"season": season if non_refundable else None,
+		# the non-refundable rate plan it was sold on (kamra.non_refundable),
+		# when that and not its dates is what makes it non-refundable
+		"rate_plan": rate_plan if non_refundable else None,
 	}
 
 
 def today(res) -> dict:
-	"""What a booking with these dates and room type would be sold on now."""
+	"""What a booking with these dates and room type would be sold on now. A
+	direct booking on a non-refundable rate plan is non-refundable whatever its
+	dates; a platform booking never is by plan (the platform's policy rules it)."""
 	from kamra.pricing import stay_season_rules
 	policy = frappe.db.get_value("Property", res.property, POLICY_FIELDS, as_dict=True) or {}
 	rules = stay_season_rules(res.property, res.check_in_date, res.check_out_date, res.room_type)
-	return build(policy, tiers_of(res.property), rules["non_refundable"], rules["season"])
+	by_plan = bool(res.get("rate_plan")) and res.get("source") != "OTA" and bool(
+		cint(frappe.db.get_value("Rate Plan", res.rate_plan, "non_refundable")))
+	return build(policy, tiers_of(res.property), rules["non_refundable"] or by_plan, rules["season"],
+	             res.rate_plan if by_plan else None)
 
 
 def kept(res) -> dict | None:

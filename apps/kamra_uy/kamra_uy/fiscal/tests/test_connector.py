@@ -74,13 +74,16 @@ class FakeCore:
 		return not self.seasons or high_season(day)
 
 	def _rate(self, guest: dict, buyer: dict, day: str) -> tuple[str, str, str]:
-		# D-HR-74 (HR-344): manda el país del documento, no dónde vive; el documento extranjero con su copia es
-		# exportación también facturado a un RUT (la regla 1 de iva-rules.uy.yaml no mira el comprador)
+		# D-HR-179 (HR-269): con RUT uruguayo es una empresa uruguaya y paga el 10 todo el año, aunque el huésped sea
+		# extranjero (las reglas de no residente de iva-rules.uy.yaml piden `buyer: [consumer]`); la agencia del MINTUR,
+		# que core exime fuera de la alta temporada, aquí es un RUT más
+		if buyer.get("type") == "rut":
+			return "10", "residente_hospedaje", "minimum"
+		# D-HR-74 (HR-344): sin RUT manda el país del documento, no dónde vive; el documento extranjero con su copia es
+		# exportación (también la empresa extranjera con su identificación fiscal, que no tiene RUT: D-HR-180)
 		document = guest.get("document") or {}
 		if document.get("country") not in (None, "UY") and document.get("copy_on_file"):
 			return "0", "no_residente", "export_and_assimilated"
-		if buyer.get("type") == "rut":  # el comprador con RUT paga el 10 todo el año
-			return "10", "residente_hospedaje", "minimum"
 		if not self._high_season(day):
 			return "0", "hospedaje_fuera_temporada", "exempt"
 		return "10", "residente_hospedaje", "minimum"
@@ -459,7 +462,9 @@ class TestTheDocumentDecides(FiscalCase):
 				sent = self.core.bodies("/v1/fiscal/cfe")[-1]["buyer"]
 				self.assertEqual((sent["country"], sent["doc_type"], sent["doc_number"]), (code, kind, "4567890"))
 
-	def test_a_company_invoice_with_export_nights_carries_the_foreign_adults_and_the_copy(self):
+	def test_a_uruguayan_company_with_foreign_guests_pays_its_iva_and_keeps_the_copy(self):
+		# D-HR-179/180 (HR-269): con RUT uruguayo es una empresa uruguaya, al 10 aunque sus huéspedes sean extranjeros;
+		# sin noches de exportación, la factura no lleva el anexo (model.needs_annex), y la copia queda unida al CFE
 		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": "UT Empresa Anexo",
 		                          "gstin": "21-999999-0016"}).insert(ignore_permissions=True).name
 		res = self.checked_in(company=company, uy_document_country="Argentina", nationality="ARG")
@@ -473,31 +478,30 @@ class TestTheDocumentDecides(FiscalCase):
 		connector.process_reservation(res.name)
 		[sent] = self.core.bodies("/v1/fiscal/cfe")
 		self.assertEqual(sent["buyer"]["type"], "rut")
-		self.assertEqual({ln["rate"] for ln in sent["lines"]}, {"0"})
-		titular = frappe.db.get_value("Guest", res.guest, "full_name")
-		self.assertEqual(sent["guests_annex"], [
-			{"name": titular, "nationality": "AR", "country": "AR", "doc_type": "passport", "doc_number": "P123"},
-			{"name": "UT Acompañante BR", "nationality": "BR", "country": "BR", "doc_type": "passport",
-			 "doc_number": "BR777"}])
+		self.assertEqual({ln["rate"] for ln in sent["lines"]}, {"10"})
+		self.assertNotIn("guests_annex", sent)
 		self.assertTrue(all("tax_category" not in ln for ln in sent["lines"]))
 		[cfe] = self.documents(res)
 		self.assertEqual(cfe.document_copy, "/private/files/ut-pasaporte.png")
 
 	def test_the_annex_reads_the_demonym_kamra_keeps_as_the_country_of_the_passport(self):
-		# HR-433: Kamra 2.8.6 guarda «Argentine»; el acompañante con pasaporte entra con AR, no se pierde
+		# HR-433: Kamra 2.8.6 guarda «Argentine»; el acompañante con pasaporte entra con AR, no se pierde. El anexo solo
+		# viaja con noches de exportación a un RUT, que desde D-HR-179 no hay: se mide en lo que arma el conector
 		company = frappe.get_doc({"doctype": "Corporate Account", "company_name": "UT Empresa Gentilicio",
 		                          "gstin": "21-999999-0016"}).insert(ignore_permissions=True).name
 		res = self.checked_in(company=company, uy_document_country="Argentina", nationality="Argentine")
 		frappe.get_doc({"doctype": "Stay Occupant", "parent": res.name, "parenttype": "Reservation",
 		                "parentfield": "occupants", "full_name": "UT Acompañante AR", "age": 40, "id_type": "Passport",
 		                "id_number": "AR777", "nationality": "Argentine"}).db_insert()
-		connector.process_reservation(res.name)
-		[sent] = self.core.bodies("/v1/fiscal/cfe")
+		res = frappe.get_doc("Reservation", res.name)
 		titular = frappe.db.get_value("Guest", res.guest, "full_name")
-		self.assertEqual(sent["guests_annex"], [
+		self.assertEqual(connector.guest_inputs(res)["annex"], [
 			{"name": titular, "nationality": "AR", "country": "AR", "doc_type": "passport", "doc_number": "P123"},
 			{"name": "UT Acompañante AR", "nationality": "AR", "country": "AR", "doc_type": "passport",
 			 "doc_number": "AR777"}])
+		connector.process_reservation(res.name)
+		[sent] = self.core.bodies("/v1/fiscal/cfe")
+		self.assertEqual(({ln["rate"] for ln in sent["lines"]}, "guests_annex" in sent), ({"10"}, False))
 
 	def test_what_core_will_not_issue_together_goes_out_in_one_cfe_per_part(self):
 		self.core.split = True
@@ -1379,7 +1383,7 @@ class TestGroupMasterFolio(FiscalCase):
 		                          "company": self.company, "check_in_date": d(0), "check_out_date": d(2),
 		                          "status": "Confirmed"}).insert(ignore_permissions=True)
 		# dos habitaciones del grupo, a nombre de su empresa (kamra.api.pickup_group_room les pone la del grupo), con
-		# pasaporte argentino y su copia: exportación, a un RUT
+		# pasaporte argentino y su copia, a un RUT uruguayo: su IVA, el 10 (D-HR-179)
 		self.main, self.other = (
 			make_reservation(PROP, self.rt, d(0), d(2), status="Checked In", room=make_room(PROP, self.rt, f"G{n}"),
 			                 company=self.company, group_booking=self.gb.name,
@@ -1460,7 +1464,8 @@ class TestGroupMasterFolio(FiscalCase):
 		                 [(model.charge_text("Food & Beverage", "UT Cena del grupo", d(0), False), "300.00")])
 		self.assertEqual(len(self.core.bodies("/v1/fiscal/cfe")), 3)
 
-	def test_the_annex_carries_the_guests_of_the_room_each_cfe_bills(self):
+	def test_each_cfe_of_the_master_bills_its_room_at_the_rut_rate_and_the_annex_lists_its_guests(self):
+		# el anexo de cada habitación lleva a los suyos; a core no viaja, que sin exportación no va (D-HR-179)
 		frappe.get_doc({"doctype": "Stay Occupant", "parent": self.other.name, "parenttype": "Reservation",
 		                "parentfield": "occupants", "full_name": "UT Acompañante BR", "age": 40,
 		                "id_type": "Passport", "id_number": "BR777", "nationality": "Brazil"}).db_insert()
@@ -1473,10 +1478,11 @@ class TestGroupMasterFolio(FiscalCase):
 		for res in (self.main, self.other):
 			_check_in, night = self.documents(res)
 			sent = json.loads(night.request_json)
-			self.assertEqual(({ln["rate"] for ln in sent["lines"]}, sent["buyer"]["type"]), ({"0"}, "rut"))
+			self.assertEqual(({ln["rate"] for ln in sent["lines"]}, sent["buyer"]["type"]), ({"10"}, "rut"))
+			self.assertNotIn("guests_annex", sent)
 			[extra] = [c for c in master.charges if c.reservation == res.name and str(c.posting_date) == d(2)]
 			self.assertEqual(sum(float(ln["unit_amount"]) for ln in sent["lines"]), float(extra.amount))
-			annex[res.name] = [g["name"] for g in sent["guests_annex"]]
+			annex[res.name] = [g["name"] for g in connector.guest_inputs(frappe.get_doc("Reservation", res.name))["annex"]]
 		titular = {r.name: frappe.db.get_value("Guest", r.guest, "full_name") for r in (self.main, self.other)}
 		self.assertEqual(annex, {self.main.name: [titular[self.main.name]],
 		                         self.other.name: [titular[self.other.name], "UT Acompañante BR"]})

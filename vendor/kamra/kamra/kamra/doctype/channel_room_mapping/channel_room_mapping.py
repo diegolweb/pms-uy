@@ -5,6 +5,10 @@ from frappe.model.document import Document
 
 class ChannelRoomMapping(Document):
 	def validate(self):
+		# the non-refundable rate is sold on the hotel's own website only
+		# (kamra.non_refundable): no channel is ever sent its price
+		if self.rate_plan and frappe.db.get_value("Rate Plan", self.rate_plan, "non_refundable"):
+			frappe.throw(_("A non-refundable direct-booking rate plan cannot be mapped to a channel."))
 		# a connection pushes one property's inventory: its mappings may only
 		# name that property's room types
 		if not (self.connection and self.room_type):

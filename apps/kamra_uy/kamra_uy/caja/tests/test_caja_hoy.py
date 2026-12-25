@@ -341,7 +341,9 @@ class TestCajaHoy(AuditTestCase):
 		frappe.db.set_value(saldo.DOCTYPE, name, "virtual_card", None)  # uno de antes de HR-559
 		asks = (kamra_api.reservation_detail(res.name).get("collection") or {}).get("ask")
 		self.assertEqual([(a["movement"], a["amount"]) for a in asks], [(name, card)])
-		self.assertEqual(self.told(res)[1], round(flt(res.amount_after_tax), 2))  # no cuenta: se pide todo, la tarjeta entera
+		# no cuenta: se pide todo, la tarjeta entera, y lo del huésped aparte, como la salida (68-K1)
+		col = kamra_api.reservation_detail(res.name)["collection"]
+		self.assertEqual((col["due"], col["guest_owes"]), (card, round(flt(res.amount_after_tax) - card, 2)))
 		self.assertIn("virtual_card_ask", [b["code"] for b in checkout_context(res.name)["blockers"]])
 		frappe.set_user(DESK_USER)
 		try:
@@ -605,7 +607,7 @@ class TestCajaHoy(AuditTestCase):
 				self.assertEqual(bcu_down.call_count, 1)  # el fallo, guardado: nadie espera otra vez
 		finally:
 			frappe.cache.delete_value([key, f"{key}:miss"])
-		self.assertEqual((state, due, back, row[1]), ("to_collect", round(flt(res.amount_after_tax), 2), 0.0, card))
+		self.assertEqual((state, due, back, row[1]), ("to_collect", card, 0.0, card))  # lo del huésped, aparte (68-K1)
 		self.assertIn((PROP, "USD", str(day)), asked)
 		frappe.cache.set_value(key, ["40", str(frappe.utils.add_days(day, -1))], expires_in_sec=60)
 		try:
@@ -786,6 +788,42 @@ class TestCajaHoy(AuditTestCase):
 		finally:
 			frappe.set_user("Administrator")
 		return round(flt(frappe.db.get_value("Folio", guest_folio(res.name), "balance")), 2)
+
+	def test_leaving_before_its_day_the_dialog_asks_what_the_page_and_the_check_out_ask(self):
+		"""68J (hallazgo de 68H, de antes): alojada y antes del día previsto, el diálogo de salida (`checkout_context`, el
+		`keep` de `saldo.before_check_out`, HR-511) guardaba como del huésped lo que ya estaba en la cuenta y el movimiento
+		salda: pagada entera en Caja con un extra cargado antes del movimiento, pedía 44 con la ficha en 0; con la tarjeta
+		virtual cobrada en Caja («Sí») y un minibar de 110, pedía 135 (el minibar y los 25 del IVA del huésped) con la ficha
+		en 110. Ahora el diálogo, la ficha y la salida dicen lo mismo."""
+		from unittest.mock import patch
+
+		from kamra import api as kamra_api
+		from kamra.checkout import checkout_context
+		from kamra.folio import open_folio
+		from kamra.tests.audit_fixtures import make_room_type
+		from kamra_uy.caja.tests import test_saldo as _saldo
+		from kamra_uy.payments.tests.fixtures import make_uy_property
+
+		def asks(res) -> tuple:
+			"""(lo que pide el diálogo, lo que dice la ficha, lo que pide la salida)."""
+			ctx = checkout_context(res.name)
+			frappe.local.document_cache = {}
+			page = round(flt(kamra_api.reservation_detail(res.name)["money"]["due"]), 2)
+			return round(sum(flt(c["amount"]) for c in ctx["collect"]), 2), page, self.leaves(res)
+
+		res = self.stay("Checked In")
+		kamra_api.add_folio_charge(open_folio(frappe.get_doc("Reservation", res.name)), "Misc", "UT 68J extra", 40)
+		self.move(res, flt(res.amount_after_tax), "Tarjeta")
+		self.assertEqual(asks(res), (0.0, 0.0, 0.0))  # pedía 44
+		helper = _saldo.TestSaldo("test_the_movement_pays_the_platform_s_card_and_check_out_asks_for_nothing")
+		helper.n = 0
+		make_uy_property(_saldo.PROP)
+		helper.rt = make_room_type(_saldo.PROP, "UYS")
+		res, folio = _saldo.TestSaldo.sold_by(helper, "Booking.com", "1", "68JB")
+		with patch("kamra_uy.fiscal.fx.quote", return_value=("40", None)):
+			self.move(res, 250, "Tarjeta", card="Sí")
+		kamra_api.add_folio_charge(folio, "Laundry", "UT 68J minibar", 100, gst_rate=0)
+		self.assertEqual(asks(res), (110.0, 110.0, 110.0))  # pedía 135
 
 	def test_paid_in_caja_the_page_the_deposit_and_arrivals_say_it_paid_with_the_same_figure(self):
 		"""L65D-1 🟠: con todo pagado en Caja Mayor antes de llegar, la ficha decía «Pagado 0 · Saldo pendiente», «Pago de la
@@ -1267,7 +1305,9 @@ class TestCajaHoy(AuditTestCase):
 					card = card_due(res.name)
 					self.assertEqual(card, 250.0)
 					# antes de abrir la salida: la ficha (la tarjeta y lo suyo), «Hoy» (la tarjeta primero), el pago y el enlace
-					self.assertEqual(self.told(res), ("to_collect", card + owes, back, ("in_house", card)))
+					self.assertEqual(self.told(res), ("to_collect", card, back, ("in_house", card)))
+					# lo suyo, aparte de la tarjeta, como la salida (68-K1)
+					self.assertEqual(kamra_api.reservation_detail(res.name)["collection"]["guest_owes"], owes)
 					self.assertEqual(kamra_api.reservation_detail(res.name)["deposit"]["due"], owes)
 					self.assertEqual(link(res, folio), owes or "nada que pedir")
 					# la salida: la tarjeta entera y lo que le falta a su dinero, nada más
@@ -1347,7 +1387,9 @@ class TestCajaHoy(AuditTestCase):
 					                            idempotency_key=f"virtual-card:ut553m:{res.name}")
 					frappe.local.document_cache = {}
 				detail = kamra_api.reservation_detail(res.name)
-				self.assertEqual((detail["money"]["due"], detail["collection"]["due"]), (due, due))
+				# arriba, todo; el aviso, la tarjeta y lo del huésped aparte (68-K1)
+				self.assertEqual((detail["money"]["due"], detail["collection"]["due"] + detail["collection"]["guest_owes"]),
+				                 (due, due))
 				self.assertEqual(detail["money"]["outside"]["amount"], 100.0)
 				self.assertIn(name, detail["money"]["outside"]["by"])
 
@@ -1383,7 +1425,7 @@ class TestCajaHoy(AuditTestCase):
 			# guardada: nadie va a la red (el enlace y «Pago» la piden desde HR-553n, pero la encuentran)
 			with patch("kamra_uy.localization.uruguay.bcu_quotes") as bcu_net, patch("kamra_uy.fiscal.fx.fetch_later"):
 				frappe.local.document_cache = {}
-				self.assertEqual(self.told(res), ("to_collect", 285.0, 0.0, ("in_house", 250.0)))
+				self.assertEqual(self.told(res), ("to_collect", 250.0, 0.0, ("in_house", 250.0)))  # 35 suyos, aparte (68-K1)
 				self.assertEqual(kamra_api.reservation_detail(res.name)["deposit"]["due"], 35.0)
 				self.assertEqual(self.link_left(res, folio), 35.0)
 			bcu_net.assert_not_called()
@@ -1519,6 +1561,120 @@ class TestCajaHoy(AuditTestCase):
 				detail = kamra_api.reservation_detail(res.name)
 				frappe.cache.delete_value([key, f"{key}:miss"])
 				self.assertEqual((detail["collection"]["due"], detail["deposit"]["due"], self.link_left(res, folio)),
-				                 (285.0, 35.0, 35.0))  # antes: 385, 135, 135
+				                 (250.0, 35.0, 35.0))  # antes: 385, 135, 135; la tarjeta, y lo suyo aparte (68-K1)
 		finally:
 			frappe.cache.delete_value([key, f"{key}:miss"])
+
+	# --- (13) 68H (L67-p2-4, de antes): «Cuenta» pide lo que la ficha y la salida, sin lo ya pagado en Caja --------------
+
+	def bill_asks(self, res) -> tuple:
+		"""(lo que «Cuenta» dice que queda al check-out, el importe con que abre su enlace, si el servidor lo deja crear),
+		como lo calcula FolioView: `at_checkout.due` o, sin él, el saldo; el enlace, con la tarjeta virtual por cobrar, solo
+		lo del huésped (`guest_due`). Sin enlace que ofrecer, `True`."""
+		from unittest.mock import patch
+
+		from kamra import api as kamra_api
+		from kamra.folio import open_folio
+
+		folio = open_folio(frappe.get_doc("Reservation", res.name))
+		frappe.local.document_cache = {}
+		data = kamra_api.folio_invoice(folio)
+		at = data.get("at_checkout")
+		to_pay = round(flt(at["due"]) if at else max(0.0, flt(data["folio"]["balance"])), 2)
+		stay = data["stay"]
+		link = min(to_pay, flt(stay["guest_due"])) if stay.get("virtual_card") and stay.get("guest_due") is not None \
+			else to_pay
+		if link <= 0.005:
+			return to_pay, 0.0, True
+		with patch("kamra.payments.create_payment_link", return_value={"url": "https://pago.example/ut"}):
+			try:
+				kamra_api.folio_payment_link(folio, round(link, 2))
+			except frappe.ValidationError as e:
+				return to_pay, round(link, 2), str(e)
+		return to_pay, round(link, 2), True
+
+	def check_out_asks(self, res) -> float:
+		"""Lo que pide la salida: alojada (la de una por llegar, como si hubiera llegado), sus noches cargadas y saldada con
+		Caja como al salir (`leaves`, settle_for_checkout); la tarjeta virtual por cobrar, en su cuenta."""
+		return self.leaves(res)
+
+	def caja_cases(self, status: str):
+		"""(nombre, la reserva, si se mide su salida) de cada combinación: tarjeta en recepción (cobra el hotel) y tarjeta
+		virtual de la plataforma cobrada en Caja («Sí») o con dinero del huésped («No»), entera o en parte. Alojadas, las de
+		tarjeta virtual como las vende la plataforma (250 de la tarjeta + 25 del IVA del huésped, `sold_by`)."""
+		from unittest.mock import patch
+
+		from kamra import api as kamra_api
+		from kamra.channel_payments import card_due
+		from kamra.folio import open_folio
+
+		def bill(r):
+			return open_folio(frappe.get_doc("Reservation", r.name))
+
+		res = self.stay(status)
+		kamra_api.add_folio_charge(bill(res), "Misc", "UT 68H extra", 40)  # una por llegar con algo ya en su cuenta
+		self.move(res, flt(res.amount_after_tax), "Tarjeta")
+		yield "tarjeta en recepción, entera", res, True
+		stays = [self.stay(status) for _ in range(2)]
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": f"UT 68H {status}",
+		                        "status": "Confirmed", "check_in_date": d(0), "check_out_date": d(2)}).insert(
+			ignore_permissions=True).name
+		for s in stays:
+			frappe.db.set_value("Reservation", s.name, "group_booking", group)
+		frappe.local.document_cache = {}
+		kamra_api.add_folio_charge(bill(stays[1]), "Misc", "UT 68H extra", 40)
+		self.move(stays[0], round(flt(stays[0].amount_after_tax) + 500, 2), "Tarjeta")
+		# por llegar, la salida de una sola habitación del grupo no es la del grupo: solo alojadas
+		yield "tarjeta en recepción, en parte (grupo)", stays[1], status == "Checked In"
+		quote = patch("kamra_uy.fiscal.fx.quote", return_value=("40", None))
+		if status == "Checked In":
+			helper = _saldo.TestSaldo("test_the_movement_pays_the_platform_s_card_and_check_out_asks_for_nothing")
+			helper.n = 0
+			make_uy_property(_saldo.PROP)
+			helper.rt = make_room_type(_saldo.PROP, "UYS")
+			for tag, case, amount, card, extra in (
+					("HA", "tarjeta virtual cobrada en Caja, entera", 250, "Sí", 0),
+					("HB", "tarjeta virtual cobrada en Caja, queda un extra", 250, "Sí", 100),
+					("HC", "tarjeta virtual, el huésped paga lo suyo en Caja", 25, "No", 0),
+					("HD", "tarjeta virtual, el huésped paga en Caja parte de lo suyo", 10, "No", 0),
+					("HE", "tarjeta virtual, el huésped paga en Caja parte de lo suyo y un extra", 60, "No", 100)):
+				res, folio = _saldo.TestSaldo.sold_by(helper, "Booking.com", "1", f"68{tag}")
+				with quote:
+					self.move(res, amount, "Tarjeta", card=card)
+				if extra:
+					kamra_api.add_folio_charge(folio, "Laundry", "UT 68H minibar", extra, gst_rate=0)
+				yield case, res, True
+			return
+		for case, amount, card, extra in (("tarjeta virtual cobrada en Caja, entera", None, "Sí", 0),
+		                                  ("tarjeta virtual cobrada en Caja, queda un extra", None, "Sí", 40),
+		                                  ("tarjeta virtual, el huésped paga en Caja parte de un extra", 50, "No", 100)):
+			res = self.stay(status, collect="Virtual card", channel="Expedia")
+			if extra:
+				kamra_api.add_folio_charge(bill(res), "Misc", "UT 68H extra", extra)
+			with quote:
+				self.move(res, amount or card_due(res.name), "Tarjeta", card=card)
+			yield case, res, False
+
+	def test_the_bill_asks_what_the_page_and_the_check_out_ask_after_caja(self):
+		"""L67-p2-4 (68H, de antes): con la estancia pagada en Caja Mayor, «Cuenta» decía «Queda por pagar al check-out»
+		todo lo de la salida y abría un enlace por eso (146,67) que el servidor rechazaba (417), mientras la ficha decía 0.
+		Ahora, alojada y antes de llegar, entera y en parte, con tarjeta en recepción o la virtual: «Cuenta» pide lo que la
+		ficha y la salida (por llegar, sin las noches aún en su cuenta, nunca más que la ficha), y su enlace, si lo ofrece,
+		el servidor lo crea."""
+		from kamra import api as kamra_api
+
+		rows = []
+		for status in ("Checked In", "Confirmed"):
+			for case, res, leaves in self.caja_cases(status):
+				bill, link, made = self.bill_asks(res)
+				page = round(flt(kamra_api.reservation_detail(res.name)["money"]["due"]), 2)
+				rows.append((status, case, bill, page, self.check_out_asks(res) if leaves else None, link, made))
+		table = "\n".join(" | ".join(str(x) for x in r) for r in rows)
+		for status, case, bill, page, out, _link, made in rows:
+			with self.subTest(f"{status}: {case}"):
+				self.assertIs(made, True, table)  # nunca propone un enlace que el servidor rechace
+				self.assertLessEqual(bill, page + 0.005, table)  # ni pide más que la ficha
+				if status == "Checked In":
+					self.assertEqual((bill, page), (out, out), table)
+				elif out is not None:
+					self.assertEqual(page, out, table)

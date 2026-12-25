@@ -168,7 +168,7 @@ def deposit_state(res) -> dict:
 		owes = _stay_balances([res.name]).get(res.name) or {}
 		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
 	if not res.get("group_booking") or not paid_by_group(res):
-		return _with_outside(res, _with_card(res, state))
+		return _said(_with_outside(res, _with_card(res, state)))
 	state = _of_the_group(res, state)
 	to_come = res.status in (*WAITING, "Confirmed")
 	owes = _stay_balances([res.name]).get(res.name) if to_come or state["due"] > 0 else None
@@ -179,26 +179,49 @@ def deposit_state(res) -> dict:
 		left = flt(owes["due"]) + (0.0 if by.get("company") else covered)
 		due = min(state["due"], max(0.0, advance_amount(res.property, left)))
 		state = {**state, "due": due, "covered": covered,
-		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due}
-	return _with_outside(res, _with_card(res, state))
+		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due,
+		         # who pays `covered`, as the page says it (api._stay_balances): «Pago» says it apart (68N-12)
+		         **({"covered_by": by} if covered > 0 and by else {})}
+	return _said(_with_outside(res, _with_card(res, state)))
+
+
+def _said(state: dict) -> dict:
+	"""`deposit_state` with `still_due`, what «Pago» says is still to pay of the stay when that is not `due`: the figure of
+	its page, «Hoy» and the check-out (68N-12). `due` keeps what it was for (what secures the booking, its link, what is
+	asked at the check-in, what holds it): in a group, it counts what the main room still pays of this room (`covered`),
+	which this guest is not asked (`own_due`) and «Pago» says apart; in house, with the platform's virtual card and money of
+	the guest's own in Caja Mayor, it is only the guest's (_theirs_outside sets it), and the card's part is still to pay
+	too. Only when it differs from `due`: elsewhere «Pago» says `due`."""
+	if "still_due" in state or "own_due" not in state:
+		return state
+	still = min(flt(state["due"]), flt(state["own_due"]))
+	return {**state, "still_due": still} if still < flt(state["due"]) else state
 
 
 def _with_outside(res, state: dict) -> dict:
 	"""`deposit_state` of a stay to come or in house with what the desk took for it outside Kamra's bills (Caja
 	Mayor) received, as its page, «Hoy» and the check-out count it (channel_payments.paid_outside_now, D-HR-172):
 	asked only for what is still missing, and, with all the stay owes paid so, offered no payment (`can_take`).
-	`outside`: {amount, by}, what of `paid` it is and where it was recorded. Of a virtual card's stay, only its card charged
+	`outside`: {amount, by}, what of `paid` it is and where it was recorded, `written` and `beyond`, its amount as the desk
+	wrote it and what it settles beyond that (channel_payments._written, 68N), and `over` {amount}, what is left in
+	Caja beyond what the stay owes (a loose movement, 68J; channel_payments._loose_left_in_caja). Of a virtual card's stay, only its card charged
 	there (`card` True): then nothing is left to charge to the card either (`card_due`), as «Por cobrar» and the check-out
 	say; the guest's own money there goes back after the card is charged (D-HR-169/170) and changes nothing here."""
 	from kamra.channel_payments import _CENT, paid_outside_now
 	from kamra.pricing import advance_amount
-	got = paid_outside_now(res)
+	got = paid_outside_now(res, said=True)
 	if not got:
 		return _theirs_outside(res, state)
+	if got.get("said"):  # it pays nothing more (its check-out opened): its line as the page says it, and nothing else
+		# changes: what «Pago» asks is as without it. Without it, «Pago» lost the line the page still said (review 68d)
+		return {**state, "outside": {"amount": 0.0, "by": got["by"], **({"card": True} if got.get("card") else {}),
+		                             **{k: got[k] for k in ("written", "beyond") if got.get(k)}}}
 	take = got["amount"]
 	out = {**state, "paid": advance_amount(res.property, flt(state["paid"]) + take),
 	       "due": max(0.0, advance_amount(res.property, flt(state["due"]) - take)),
-	       "outside": {"amount": take, "by": got["by"]}}
+	       "outside": {"amount": take, "by": got["by"], **({"over": got["over"]} if got.get("over") else {}),
+	                   # its amount as written and what it settles beyond it, as the booking's page says (68N, _written)
+	                   **{k: got[k] for k in ("written", "beyond") if got.get(k)}}}
 	if "own_due" in state:
 		out["own_due"] = min(out["due"], max(0.0, advance_amount(res.property, flt(state["own_due"]) - take)))
 	if got.get("card"):
@@ -210,19 +233,21 @@ def _with_outside(res, state: dict) -> dict:
 
 
 def _theirs_outside(res, state: dict) -> dict:
-	"""`deposit_state` of a stay in house its platform's virtual card pays, whose guest paid outside Kamra's bills
-	(Caja Mayor) money of their own («No», channel_payments.guests_outside_left): it pays their own part (the tax of
+	"""`deposit_state` of a stay to come or in house its platform's virtual card pays, whose guest paid outside Kamra's
+	bills (Caja Mayor) money of their own («No», channel_payments.guests_outside_left): it pays their own part (the tax of
 	their document, the extras) by its amount, never the card, and `due` is what is still theirs to pay, the figure of
-	the page's notice, the link and the check-out (D-HR-170/172; HR-553l). `outside`, what of `paid` it is and where it
-	was recorded, once it pays all their part; what it has beyond goes back after the card, as the notice says."""
-	from kamra.channel_payments import _CENT, VIRTUAL_CARD, card_due, guests_outside_left
-	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") != "Checked In":
+	the page's notice, the link and the check-out (D-HR-170/172; HR-553l); before arrival, that and what is left to
+	charge to the card, as the page and «Hoy» tell it, and nothing to take once both are paid (`can_take`). Before,
+	«Pago» did not count it there and asked for all of it again (68-K1, L67-d2-1). `outside`, what of `paid` it is and
+	where it was recorded, once it pays all their part; what it has beyond goes back after the card, as the notice says."""
+	from kamra.channel_payments import _CENT, _TO_COME, VIRTUAL_CARD, card_due, guests_outside_left
+	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") not in ("Checked In", *_TO_COME):
 		return state
 	from kamra.reservation_state import paid_outside_bills_of
 	got = paid_outside_bills_of([res.name]).get(res.name) or {}
 	if got.get("card") is not False:
 		return state
-	from kamra.api import stay_due
+	from kamra.api import stay_account, stay_due
 	from kamra.pricing import advance_amount
 	left = stay_due(res.name)
 	if left is None:
@@ -231,21 +256,38 @@ def _theirs_outside(res, state: dict) -> dict:
 	# as the check-out does: else, once it is no longer kept, «Pago» asked them again for all their part (HR-553n)
 	theirs = guests_outside_left(res, ask=True)
 	own = max(0.0, round(left - card_due(res.name), 2))  # theirs: all the stay owes but the card's part
-	take = min(theirs, own)
-	due = advance_amount(res.property, own - take)
+	# their money pays their own part first, also when the group's bill has money over (D-HR-175): that is the group's,
+	# and the check-out gives it back from that bill. Read with it (stay_account pays the room's own with it first), «Pago»
+	# counted in house nothing of the resident's tax paid in Caja and said 200 paid of 220 (review 68u, 🟠 1)
+	alone = stay_account(res.name, with_group=False) if res.get("group_booking") else None
+	mine = max(own, round(flt(alone["due"]) - card_due(res.name), 2)) if alone else own
+	take = min(theirs, mine)
+	due = advance_amount(res.property, max(0.0, own - take))
 	out = {**state, "paid": advance_amount(res.property, flt(state["paid"]) + take), "due": due, "guest_due": due}
-	if due <= _CENT:
-		on_bills = max(0.0, flt(got.get("paid")) - theirs) if got.get("amount") is not None else 0.0
-		out["outside"] = {"amount": round(on_bills + take, 2), "by": got.get("by")}
+	if res.get("status") == "Checked In" and card_due(res.name) > _CENT:
+		# in house `due` is only the guest's; «Pago» says still to pay the card's part with it, as the page, «Hoy» and the
+		# check-out, and as it says with no money of theirs in Caja (L68c-d4-1: 44 of a stay that still owed 244, 68N-12)
+		out["still_due"] = advance_amount(res.property, due + card_due(res.name))
+	if res.get("status") != "Checked In":  # to come: the card's part is still asked, as the page says (collection)
+		out.update(due=max(0.0, advance_amount(res.property, flt(state["due"]) - take)),
+		           guest_due=min(due, flt(state.get("guest_due", due))))
+		if due <= _CENT and card_due(res.name) <= _CENT:
+			out["can_take"] = False  # all of it is paid: nothing to record nor to send a link for (not an advance of 0)
+	on_bills = max(0.0, flt(got.get("paid")) - theirs) if got.get("amount") is not None else 0.0
+	if due <= _CENT and on_bills + take > _CENT:  # not «paid in Caja Mayor: 0» when nothing of the stay was theirs (68-K1)
+		out["outside"] = {"amount": round(on_bills + take, 2), "by": got.get("by"),
+		                  **({"written": got["written"]} if got.get("written") else {})}  # its amount (68N)
 	return out
 
 
 def _with_card(res, state: dict) -> dict:
-	"""`deposit_state` of a booking to come whose stay the platform's virtual card
+	"""`deposit_state` of a booking to come or in house whose stay the platform's virtual card
 	pays, with `card_due`, what may be charged to that card now, and `guest_due`,
 	what is asked of the guest: the rest of `due`, the card charged or not."""
 	from kamra.channel_payments import VIRTUAL_CARD, card_due_today, guest_part
-	if res.get("ota_collect") != VIRTUAL_CARD or not state["can_take"]:
+	# in house too, as the page and the check-out split it: the card's part and the guest's own (the nights the hotel
+	# added, their tax, the extras), not all of it as one figure (68-K1)
+	if res.get("ota_collect") != VIRTUAL_CARD or not (state["can_take"] or res.get("status") == "Checked In"):
 		return state
 	return {**state, "card_due": card_due_today(res),
 	        "guest_due": guest_part(res, state["due"])}

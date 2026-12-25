@@ -327,6 +327,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
         <CameraCapture
           title={shot.who !== "main" && shot.kind === "id" ? translate("Picture of the ID") : translate("Guest photo")}
           facing={shot.who !== "main" && shot.kind === "id" ? "environment" : "user"}
+          frame={shot.who !== "main" && shot.kind === "id" ? "document" : undefined}
           onUse={(data) => void takeShot(data)}
           onClose={() => setShot(null)}
         />

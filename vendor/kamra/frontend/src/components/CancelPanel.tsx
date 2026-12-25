@@ -28,6 +28,8 @@ interface Preview {
   free_cancel_days: number
   /** its dates were non-refundable when it was sold */
   non_refundable?: boolean
+  /** sold on the website's non-refundable rate (its Rate Plan), not on non-refundable dates */
+  non_refundable_rate?: boolean
   inside_window: boolean
   fee_basis: string
   estimated_fee: number
@@ -107,6 +109,10 @@ export default function CancelPanel({ row, status, reload, beside }: {
               {tn(preview.days_before_arrival, "{n} day before arrival.", "{n} days before arrival.")}{" "}
               {preview.unsecured ? (
                 t("It is not paid yet - cancelling is free.")
+              ) : preview.non_refundable_rate ? (
+                t("Non-refundable rate: the whole stay ({amount}) will be charged.", {
+                  amount: money(preview.estimated_fee),
+                })
               ) : preview.non_refundable ? (
                 t("Sold as non-refundable - the whole stay ({amount}) will be charged.", {
                   amount: money(preview.estimated_fee),

@@ -12,6 +12,7 @@ import { useAuth } from "../lib/auth"
 import { downloadCsv } from "../lib/csv"
 import CityLedgerPayment from "./CityLedgerPayment"
 import AllowanceRequests from "../components/AllowanceRequests"
+import { chargeText } from "../lib/chargeText"
 import { serverLang, t as translate, useUILanguage } from "../lib/i18n"
 import { shownDate } from "../lib/shownDates"
 
@@ -1305,7 +1306,9 @@ type Invoice = {
   charges_total: number
   tax_total: number
   grand_total: number
-  lines: { posting_date: string; transaction_code?: string; description: string; qty: number; rate: number; amount: number; gst_rate: number; total: number }[]
+  lines: { posting_date: string; transaction_code?: string; charge_type?: string; description: string; qty: number; rate: number; amount: number; gst_rate: number; total: number
+    /** the line as the bill's total rounds it (folio.shown_line_totals) */
+    shown_total?: number }[]
 }
 
 function InvoiceView(props: { folio: string; company: string; onClose: () => void }) {
@@ -1365,12 +1368,12 @@ function InvoiceView(props: { folio: string; company: string; onClose: () => voi
                   <td className="whitespace-nowrap py-2 pr-3">{shownDate(l.posting_date)}</td>
                   <td className="py-2 pr-3">
                     {l.transaction_code ? <span className="mr-1.5 font-mono text-xs text-zinc-400">{l.transaction_code}</span> : null}
-                    {l.description}
+                    {chargeText(l.charge_type, l.description, translate, { date: shownDate, money: fmtMoney })}
                   </td>
                   <td className="py-2 pr-3 text-right tabular-nums">{l.qty}</td>
                   <td className="py-2 pr-3 text-right tabular-nums">{fmtMoney(l.amount)}</td>
                   <td className="py-2 pr-3 text-right tabular-nums">{l.gst_rate}%</td>
-                  <td className="py-2 text-right tabular-nums">{fmtMoney(l.total)}</td>
+                  <td className="py-2 text-right tabular-nums">{fmtMoney(l.shown_total ?? l.total)}</td>
                 </tr>
               ))}
             </tbody>

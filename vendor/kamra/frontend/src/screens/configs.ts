@@ -14,6 +14,7 @@ const HkTaskMediaPanel = lazy(() =>
   import("../components/HkMedia").then((m) => ({ default: m.HkTaskMediaPanel })),
 )
 const ReservationDetail = lazy(() => import("./ReservationDetail"))
+const NonRefundableRate = lazy(() => import("../components/NonRefundableRate"))
 import { getLang } from "../lib/dir"
 import { locale, sellsAlcohol } from "../lib/money"
 
@@ -149,6 +150,7 @@ export const ratePlansConfig: ScreenConfig = {
     { field: "is_default", label: "Default plan", type: "check" },
     { field: "disabled", label: "Disabled (unpublished)", type: "check", hint: "Tick to unpublish; clear to activate at booking" },
   ],
+  top: NonRefundableRate,
 }
 
 const roomTypeSource = {

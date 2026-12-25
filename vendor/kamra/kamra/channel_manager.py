@@ -2179,7 +2179,8 @@ def _import_rate_plan_mappings(conn, details: dict, index: dict, dry_run: int) -
 	(connection, external_rate_id)."""
 	from frappe.utils import get_system_timezone
 	plans = {}
-	for p in frappe.get_all("Rate Plan", filters={"property": conn.property, "disabled": 0},
+	# the non-refundable rate is the website's only (kamra.non_refundable): never matched to a provider plan
+	for p in frappe.get_all("Rate Plan", filters={"property": conn.property, "disabled": 0, "non_refundable": 0},
 	                        fields=["name", "code", "rate_plan_name", "modifier_type"]):
 		for key in (p.code, p.rate_plan_name):
 			if key:

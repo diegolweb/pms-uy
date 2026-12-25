@@ -305,7 +305,9 @@ function ImageTile({ guestId, kind, has, label, empty, facing, canStore = true, 
         </div>
       )}
       {camera && (
-        <CameraCapture title={translate(label)} facing={facing} onUse={(d) => void save(d)} onClose={() => setCamera(false)} />
+        <CameraCapture title={translate(label)} facing={facing} frame={kind === "photo" ? undefined : "document"}
+          onUse={(d) => void save(d)} onClose={() => setCamera(false)}
+          onUpload={() => { setCamera(false); fileRef.current?.click() }} />
       )}
     </div>
   )

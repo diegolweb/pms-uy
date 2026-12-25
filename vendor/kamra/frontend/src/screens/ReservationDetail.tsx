@@ -220,6 +220,10 @@ function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, on
     if ((c.guest_refund ?? 0) > 0)
       line += " " + translate("Charge {card} to it; then {amount} goes back to the guest.",
         { card: inr(c.due), amount: inr(c.guest_refund ?? 0) })
+    // and what the guest owes of their own, apart from the card's part, as the check-out splits it (68-K1)
+    else if ((c.guest_owes ?? 0) > 0)
+      line += " " + translate("Charge {card} to it; the guest pays only their own part: {amount}.",
+        { card: inr(c.due), amount: inr(c.guest_owes ?? 0) })
     if (ended && canBill)
       action = (
         <Button variant="outline" className="mt-2 min-h-11" disabled={busy} onClick={() => void declare(true)}
@@ -424,6 +428,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
             uploaded={false}
             onUploaded={reload}
             label={translate("Photograph the guest's ID")}
+            webcam
           />
         </div>
       ) : null}
@@ -768,6 +773,10 @@ export default function ReservationDetail({
     </Button>
   ) : null
   const money = d.money
+  // what the virtual card brought in Caja Mayor beyond its part of the stay (paid_outside_shown, `card_back`)
+  const cardBack = Number(money.outside?.card_back ?? 0)
+  // and that in the currency the card was charged in, when not the hotel's, as the check-out writes it (review 68d)
+  const cardText = money.outside?.card_text
   // the money that keeps an unpaid hold from lapsing, as the job that releases it counts it: on
   // any of its bills, and with the group's bill's (Waiting for payment)
   const heldBy = Number(d.paid_on_bills ?? 0)
@@ -880,7 +889,22 @@ export default function ReservationDetail({
             : d.status === "Waitlist"
             ? translate("On the waitlist: nothing is charged until a room is free and the booking is confirmed.")
             : money.outside
-            ? translate("Paid in {by}: {amount}.", { by: money.outside.by ?? "", amount: inr(money.outside.amount) })
+            ? [(money.outside.written || Number(money.outside.amount) > 0) &&
+                // its amount, as written on it (68N: what it settles now said 156,67 or 220 of a movement of 200)
+                translate("Paid in {by}: {amount}.", { by: money.outside.by ?? "", amount: money.outside.written || inr(money.outside.amount) }),
+                // and what it settles beyond that amount, said apart with what it is (68N)
+                Number(money.outside.beyond?.amount ?? 0) > 0 && (money.outside.beyond?.card
+                  ? translate("As it is the virtual card, it also covers {amount}: what the platform sold, with the guest's tax.", { amount: inr(money.outside.beyond?.amount ?? 0) })
+                  : translate("It also covers {amount}: a Caja Mayor movement settles the whole stay.", { amount: inr(money.outside.beyond?.amount ?? 0) })),
+                // what is left there beyond what the stay owes, as the check-out says it (68J-K)
+                money.outside.over && translate(
+                  "{amount} more than this stay costs was paid in {by}. It is not given back automatically.",
+                  { amount: inr(money.outside.over.amount), by: money.outside.by ?? "" }),
+                // what the virtual card brought there beyond its part goes back to it, as the check-out says (68-K1)
+                cardBack > 0 && translate(
+                  "{amount} of what the virtual card paid in {by} is more than its part of this stay: it goes back to the virtual card of {channel}, not to the guest. It is not given back automatically.",
+                  { amount: cardText || inr(cardBack), by: money.outside.by ?? "", channel: d.collection?.channel || translate("The OTA") }),
+              ].filter(Boolean).join(" ")
             : money.source === "folio"
             ? d.status === "Checked In"
               ? translate("As the guest folio will stand at check-out, every night included.")

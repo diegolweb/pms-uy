@@ -276,7 +276,7 @@
   "If this email is registered with us, we have sent password reset instructions to it. Please check your inbox.": "Si este correo está registrado, le enviamos instrucciones para restablecer la contraseña. Revise su bandeja de entrada.",
   "Choose a new password": "Elija una contraseña nueva",
   "Your password has expired": "Su contraseña venció",
-  "Pick a password you have not used on this hotel before.": "Elija una contraseña que no haya usado antes en este hotel.",
+  "Enter the new password twice.": "Ingrese la contraseña nueva dos veces.",
   "Enter your current password, then the new one twice.": "Ingrese su contraseña actual y la nueva dos veces.",
   "To reset your password, ask for a link from the sign-in screen.": "Para restablecer la contraseña, pida un enlace en la pantalla de inicio de sesión.",
   "Keep it as a forfeited deposit": "Retenerlo sin devolver",
@@ -495,5 +495,9 @@
   " Registration card": " Ficha de registro",
   "Click a folio to post charges, settle and print the GST invoice": "Abra un folio para registrar cargos, liquidar el saldo e imprimir la factura",
   "Send booking details": "Enviar información de la reserva",
-  "Resend payment confirmation": "Reenviar confirmación de pago"
+  "Resend payment confirmation": "Reenviar confirmación de pago",
+  "Offer a non-refundable rate on the website": "Ofrecer tarifa no reembolsable en la web",
+  "Discount (%)": "Descuento (%)",
+  "Guests who choose it pay in full when booking and get no refund if they cancel. Website and front desk only: it is never sent to your channels.": "Quien la elige paga el total al reservar y no recibe devolución si cancela. Solo para la web y recepción: no se envía a Booking, Expedia, Airbnb ni Despegar.",
+  "Non-refundable rate: the whole stay ({amount}) will be charged.": "Tarifa no reembolsable: se cobra la estadía completa ({amount})."
 }

@@ -1094,7 +1094,8 @@ def preview(name: str, buyer=None):
 	"""Lo que enseña el modal de «Generar factura» (D-SC-4): tipo de comprobante, líneas con su tasa (el IVA va dentro),
 	el comprador y lo que la ley pide de él y falta; `export`, si lleva alguna línea de exportación (se guarda la copia del
 	documento, sea cual sea el comprobante); `resident_charged`, con qué residencia se cobró la estancia, para avisar si el
-	movimiento dice otra, y entonces `reference_amounts`, el total de la reserva. `buyer` (opcional): lo que ya escribió en el modal."""
+	movimiento dice otra, y entonces `reference_amounts`, el total de la reserva; `vat_differs`, si esta factura no lleva el
+	IVA con que se cobraron las noches (`_vat_differs`). `buyer` (opcional): lo que ya escribió en el modal."""
 	doc = _movement_for(name)
 	missing = _check_invoiceable(doc)
 	if missing:
@@ -1109,7 +1110,31 @@ def preview(name: str, buyer=None):
 	charged = _resident_charged_of(doc)
 	# el aviso dice también el total de la reserva, por si el movimiento se quedó en el de antes de llegar (HR-503)
 	total = _reference_amounts(doc.reservation, doc.property) if charged and charged != doc.resident else None
-	return {**shown, "resident_charged": charged, "reference_amounts": total}
+	return {**shown, "resident_charged": charged, "reference_amounts": total, "vat_differs": _vat_differs(doc, plan)}
+
+
+def _vat_differs(doc, plan: dict) -> dict | None:
+	"""Si la factura que se prepara no lleva el IVA con que se cobraron las noches de la estancia (L68c-d4-2), en cualquier
+	estado de la reserva: {"charged": True, "vat", "currency"}, se cobró con IVA (lo que pagó de IVA, en la moneda de la
+	reserva) y sale sin él; {"charged": False}, al revés. Se cobró con IVA si las noches llevan el que paga un residente
+	(`residence.iva_charged`, también antes de llegar: el RUT de una empresa uruguaya lo pone al no residente, D-HR-179); la
+	factura lo lleva si alguna línea tiene tasa. Solo avisa: el comprobante es el de su comprador (D-HR-179/180) y lo decide
+	quien factura (D-HR-153). None sin reserva, con la seña de una cancelada o un no-show (no factura las noches) y donde
+	ninguno paga IVA (fuera de temporada)."""
+	from kamra_uy.booking import residence
+
+	if not doc.reservation:
+		return None
+	res = frappe.get_doc("Reservation", doc.reservation)
+	if _kind(res) != TOTAL_ROOM_KIND:
+		return None
+	charged = residence.iva_charged(res)
+	if charged is None or charged == any(model.dec(ln["rate"]) > 0 for ln in plan["lines"]):
+		return None
+	if not charged:
+		return {"charged": False}
+	return {"charged": True, "vat": model.money(residence._tax_with_extras(res)),
+	        "currency": frappe.get_cached_value("Property", res.property, "currency")}
 
 
 def _previewed(plan: dict, missing: bool = False) -> dict:

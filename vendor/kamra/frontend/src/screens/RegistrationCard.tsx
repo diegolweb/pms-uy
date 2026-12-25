@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
-  Camera, ArrowLeft, BedDouble, Plus, Printer, Receipt, Trash2 } from "lucide-react"
+  Camera, ArrowLeft, BedDouble, Plus, Printer, Receipt, Trash2, Upload } from "lucide-react"
 import { Link, useParams } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
 import EditableNationality from "../components/EditableNationality"
@@ -14,6 +14,8 @@ import { cn } from "../lib/utils"
 import { otaPlatform } from "../lib/otaPlatform"
 import { listDate, listStamp } from "../lib/localDates"
 import RoomChangeDialog from "../components/RoomChangeDialog"
+import CameraCapture from "../components/CameraCapture"
+import { useDeskCamera } from "../lib/deskCamera"
 
 
 /** Printable Guest Registration Card (GRC) - sign at check-in. The card, in the
@@ -187,9 +189,32 @@ function OccupantsEditor(props: {
     props.occupants.length ? props.occupants : [emptyOccupant()],
   )
   const [busy, setBusy] = useState(false)
+  // On the desk's computer: the webcam for an occupant's ID, next to the file.
+  const desk = useDeskCamera()
+  const [shooting, setShooting] = useState<number | null>(null)
+  const [idBusy, setIdBusy] = useState<number | null>(null)
+  const [idErr, setIdErr] = useState<string | null>(null)
+  const idInputs = useRef<Record<number, HTMLInputElement | null>>({})
 
   function set(i: number, patch: Partial<Occupant>) {
     setRows((r) => r.map((row, j) => (j === i ? { ...row, ...patch } : row)))
+  }
+
+  /** The occupant's ID, from a file or from the camera: the same endpoint. */
+  async function uploadOccupantId(i: number, row: string, read: () => Promise<string>) {
+    setIdBusy(i)
+    setIdErr(null)
+    try {
+      const r = await call<{ file: string }>(
+        "kamra.api.upload_occupant_id",
+        { reservation: props.reservation, row, image: await read() },
+      )
+      set(i, { id_file: r.file })
+    } catch (e) {
+      setIdErr(serverError(e))
+    } finally {
+      setIdBusy(null)
+    }
   }
 
   async function save() {
@@ -273,7 +298,19 @@ function OccupantsEditor(props: {
               value={o.id_number ?? ""}
               onChange={(e) => set(i, { id_number: e.target.value })}
             />
-            {o.row ? (
+            {o.row && idBusy === i ? (
+              <span className="px-2 py-1 text-xs font-medium text-zinc-500">{translate("Saving…")}</span>
+            ) : o.row ? (<>
+              {desk && (
+                <button
+                  type="button"
+                  onClick={() => setShooting(i)}
+                  className="flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-xs font-medium text-zinc-500 hover:border-brand-400 hover:text-brand-700"
+                >
+                  <Camera className="size-3.5" aria-hidden />
+                  {translate("Take photo")}
+                </button>
+              )}
               <label
                 className={`flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium ${
                   o.id_file
@@ -282,30 +319,23 @@ function OccupantsEditor(props: {
                 }`}
                 title={(o.id_file ? translate("Replace this occupant's ID document") : translate("Capture or upload this occupant's ID document"))}
               >
-                <Camera className="size-3.5" aria-hidden />
-                {o.id_file ? translate("ID ✓ Replace") : translate("Capture ID")}
+                {desk ? <Upload className="size-3.5" aria-hidden /> : <Camera className="size-3.5" aria-hidden />}
+                {o.id_file ? translate("ID ✓ Replace") : desk ? translate("Upload") : translate("Capture ID")}
                 <input
+                  ref={(el) => { idInputs.current[i] = el }}
                   type="file"
                   accept="image/*"
                   capture="environment"
                   className="hidden"
-                  onChange={async (e) => {
+                  onChange={(e) => {
                     const f = e.target.files?.[0]
-                    if (!f || !o.row) return
-                    const r = await call<{ file: string }>(
-                      "kamra.api.upload_occupant_id",
-                      {
-                        reservation: props.reservation,
-                        row: o.row,
-                        image: await fileToDataUrl(f),
-                      },
-                    )
-                    set(i, { id_file: r.file })
                     e.target.value = ""
+                    if (!f || !o.row) return
+                    void uploadOccupantId(i, o.row, () => fileToDataUrl(f))
                   }}
                 />
               </label>
-            ) : (
+            </>) : (
               <span className="text-xs text-zinc-400" title={translate("Save the register first, then capture this occupant's ID")}>{translate("save row → ID")}</span>
             )}
             </>)}
@@ -343,6 +373,22 @@ function OccupantsEditor(props: {
           {busy ? translate("Saving…") : translate("Save register")}
         </Button>
       </div>
+      {idErr && <p className="mt-2 text-xs font-medium text-rose-700">{translate(idErr)}</p>}
+      {shooting !== null && rows[shooting]?.row && (
+        <CameraCapture
+          title={translate("Picture of the ID")}
+          facing="environment"
+          frame="document"
+          onUse={(data) => {
+            const i = shooting
+            const row = rows[i].row
+            setShooting(null)
+            if (row) void uploadOccupantId(i, row, async () => data)
+          }}
+          onUpload={() => { const i = shooting; setShooting(null); idInputs.current[i]?.click() }}
+          onClose={() => setShooting(null)}
+        />
+      )}
     </div>
   )
 }
@@ -544,6 +590,10 @@ export default function RegistrationCard() {
   const [error, setError] = useState<string | null>(null)
   const [changingRoom, setChangingRoom] = useState(false)
   const [uploading, setUploading] = useState<string | null>(null)
+  // On the desk's computer: the webcam for the guest's documents, next to the file.
+  const desk = useDeskCamera()
+  const [shooting, setShooting] = useState<"id" | "address" | null>(null)
+  const docInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
   const load = useCallback(() => {
     if (name)
@@ -587,14 +637,15 @@ export default function RegistrationCard() {
       ]
     : []
 
-  async function upload(kind: "id" | "address", f: File) {
+  /** A document from a file or from the camera: the same endpoint. */
+  async function upload(kind: "id" | "address", read: () => Promise<string>) {
     if (!d?.guest.guest_id) return
     setUploading(kind)
     try {
       await call("kamra.api.upload_guest_document", {
         guest: d.guest.guest_id,
         kind,
-        image: await fileToDataUrl(f),
+        image: await read(),
       })
       load()
     } catch (e) {
@@ -867,30 +918,70 @@ export default function RegistrationCard() {
                   ["id", t("Guest ID"), d.guest.id_file],
                   ["address", t("Address proof"), d.guest.address_proof_file],
                 ] as const
-              ).map(([kind, label, url]) => (
-                <label
-                  key={kind}
-                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm hover:bg-zinc-50"
-                >
-                  <span className="flex items-center gap-2">
-                    <Camera className="size-4 text-zinc-400" aria-hidden />
-                    {translate(label)}
-                  </span>
-                  <span className="text-xs font-medium text-brand-700">
-                    {uploading === kind ? t("Saving…") : url ? t("Replace") : t("Capture")}
-                  </span>
+              ).map(([kind, label, url]) => {
+                const input = (
                   <input
+                    ref={(el) => { docInputs.current[kind] = el }}
                     type="file"
                     accept="image/*"
                     capture="environment"
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0]
-                      if (f) upload(kind, f)
+                      e.target.value = ""
+                      if (f) void upload(kind, () => fileToDataUrl(f))
                     }}
                   />
-                </label>
-              ))}
+                )
+                const name = (
+                  <span className="flex items-center gap-2">
+                    <Camera className="size-4 text-zinc-400" aria-hidden />
+                    {translate(label)}
+                  </span>
+                )
+                return desk ? (
+                  <div
+                    key={kind}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm"
+                  >
+                    {name}
+                    {uploading === kind ? (
+                      <span className="text-xs font-medium text-brand-700">{t("Saving…")}</span>
+                    ) : (
+                      <span className="flex items-center gap-3 text-xs font-medium text-brand-700">
+                        <button type="button" onClick={() => setShooting(kind)} className="hover:underline">
+                          {t("Take photo")}
+                        </button>
+                        <label className="cursor-pointer hover:underline">
+                          {url ? t("Replace") : t("Upload")}
+                          {input}
+                        </label>
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <label
+                    key={kind}
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm hover:bg-zinc-50"
+                  >
+                    {name}
+                    <span className="text-xs font-medium text-brand-700">
+                      {uploading === kind ? t("Saving…") : url ? t("Replace") : t("Capture")}
+                    </span>
+                    {input}
+                  </label>
+                )
+              })}
+              {shooting && (
+                <CameraCapture
+                  title={shooting === "id" ? t("Guest ID") : t("Address proof")}
+                  facing="environment"
+                  frame="document"
+                  onUse={(data) => { const kind = shooting; setShooting(null); void upload(kind, async () => data) }}
+                  onUpload={() => { const kind = shooting; setShooting(null); docInputs.current[kind]?.click() }}
+                  onClose={() => setShooting(null)}
+                />
+              )}
               {d.guest.id_file && d.guest.guest_id && loc.integrations.verify_guest_id && (
                 <ReadIdButton guest={d.guest.guest_id} idType={d.guest.id_type}
                               idTypes={loc.id_types} onDone={load} />

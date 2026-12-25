@@ -219,6 +219,9 @@ export interface ScreenConfig {
   deleteNote?: string | ((row: Row) => Promise<string[]>)
   /** Custom section rendered in the drawer below the form (existing rows only). */
   extra?: ComponentType<{ row: Row; reload: () => void }>
+  /** A block on top of the list (68M: the website's non-refundable rate on Rate Plans): `reload`
+   *  repaints the list, `changed` moves each time a record is saved or deleted from here. */
+  top?: ComponentType<{ reload: () => void; changed: number }>
   /** The permission type on the doctype that shows `extra`. */
   extraPerm?: string
   /** Replace the generic edit form with a bespoke detail panel (existing rows).
@@ -709,6 +712,8 @@ export function ResourceScreen({
     [debounced, filterVals, dateFrom, dateTo, nearestFirst, showPast],
   )
 
+  // saves and deletes made here, for the block on top (config.top) to read its own state again
+  const [changed, setChanged] = useState(0)
   const editingRef = useRef(editing)
   editingRef.current = editing
   const asked = useRef(0)
@@ -882,6 +887,7 @@ export function ResourceScreen({
         await updateResource(config.doctype, editing.name, payload)
       }
       setEditing(null)
+      setChanged((n) => n + 1)
       load()
     } catch (e) {
       setError(serverError(e))
@@ -920,6 +926,7 @@ export function ResourceScreen({
     try {
       await deleteResource(config.doctype, editing.name)
       setEditing(null)
+      setChanged((n) => n + 1)
       load()
     } catch (e) {
       setError(serverError(e))
@@ -952,6 +959,11 @@ export function ResourceScreen({
         </div>
       </CardHeader>
       <CardContent>
+        {config.top && (
+          <Suspense fallback={null}>
+            <config.top reload={load} changed={changed} />
+          </Suspense>
+        )}
         {error && !editing && (
           <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
             {translate(error)}

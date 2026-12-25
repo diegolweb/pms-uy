@@ -2162,8 +2162,10 @@ export interface ReservationDetail {
     source?: "folio" | "booking" | "none" | "ota" | "group"
     /** No-show / cancelled with no folio: the advance to hand back. */
     refund_due?: number
-    /** What of `paid` the desk took outside the bills before the stay leaves (Caja Mayor, D-HR-172), and where. */
-    outside?: { amount: number; by: string | null }
+    /** What of `paid` the desk took outside the bills before the stay leaves (Caja Mayor, D-HR-172), and where; `over`, what is left there beyond what the stay owes (68J). */
+    /** `written`, the amount the desk wrote on it, in its currency (68N: the line says that, not what it settles now); `beyond`, what it settles beyond that amount (`card`: the virtual card charged there, the platform's sale and the guest's tax on it; else what the stay owed) */
+    /** `card_back`, what of it goes back to the virtual card charged there, and `card_text`, that written in the currency it was charged in when not the property's, as the check-out says it (review 68d) */
+    outside?: { amount: number; by: string | null; over?: { amount: number }; written?: string; beyond?: { amount: number; card?: boolean }; card_back?: number; card_text?: string }
     /** What its group's main room, or a company on credit (its group's or its own), still pays for it (paid is money that came in). */
     covered?: number
     covered_by?: { reservation?: string; company?: string }
@@ -2421,6 +2423,21 @@ export const answerCardPayment = (payment: string, card: boolean) =>
 export const markCardDeclined = (reservation: string, declined: boolean) =>
   call<{ reservation: string; card_declined: { by: string | null; on: string } | null }>(
     "kamra.channel_payments.mark_card_declined", { reservation, declined: declined ? 1 : 0 })
+
+/** The website's non-refundable rate (NR-2): one Rate Plan of the property, never mapped to a channel.
+ *  `offered` is the plan switched on; `discount_pct` the percent off (10 = 10% off); `plan` null until first saved. */
+export interface NonRefundableOffer {
+  offered: boolean
+  discount_pct: number
+  plan: string | null
+}
+
+export const getNonRefundableOffer = (property: string) =>
+  call<NonRefundableOffer>("kamra.non_refundable.get_offer", { property })
+
+export const setNonRefundableOffer = (property: string, offered: boolean, discountPct: number) =>
+  call<NonRefundableOffer>("kamra.non_refundable.set_offer",
+    { property, offered: offered ? 1 : 0, discount_pct: discountPct })
 
 export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming" | "unknown" | "ask"
 

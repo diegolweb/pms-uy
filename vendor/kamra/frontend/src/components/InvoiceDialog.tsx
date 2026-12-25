@@ -18,7 +18,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import { ExternalLink, Printer, X } from "lucide-react"
-import ResidentChargedNote from "./ResidentChargedNote"
+import InvoiceVatNote from "./InvoiceVatNote"
 import { Button } from "./ui/button"
 import { useT, useUILanguage } from "../lib/i18n"
 import { fmtAmount } from "../lib/money"
@@ -335,7 +335,7 @@ export default function InvoiceDialog(props: {
 
           {mode === "generate" && pre && (
             <>
-              <ResidentChargedNote chosen={m.resident} charged={pre.resident_charged}
+              <InvoiceVatNote differs={pre.vat_differs}
                 amount={m.amount} currency={m.currency} booking={pre.reference_amounts} />
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
                 <dt className="text-zinc-500">{t("Document")}</dt>

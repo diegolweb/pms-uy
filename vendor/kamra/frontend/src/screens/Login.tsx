@@ -30,7 +30,10 @@ export default function Login(props: { onSuccess: () => void }) {
   const [pwd, setPwd] = useState("")
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [mode, setMode] = useState<"sign-in" | "forgot">("sign-in")
+  // ?forgot=1 opens on "Reset password" (a dead link from the reset email lands here)
+  const [mode, setMode] = useState<"sign-in" | "forgot">(() =>
+    new URLSearchParams(window.location.search).has("forgot") ? "forgot" : "sign-in",
+  )
   const [resetSent, setResetSent] = useState(false)
   // Two-factor accounts: the password was right and the code is missing.
   const [step, setStep] = useState<SecondStep | null>(null)

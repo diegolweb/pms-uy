@@ -136,6 +136,28 @@ def _booked_rounding(stays: dict, fees: dict | None = None, anchors: dict | None
 	return out
 
 
+def shown_line_totals(folio) -> dict[str, float]:
+	"""{row: what the line costs as a screen shows it, in cents} of a bill, so its lines add up to its total
+	(grand_total) on every screen that lists them. A line keeps its tax to the fraction of a cent (_recalculate)
+	and the bill rounds the stay once (_booked_rounding): two nights of 66.67 + 10% are 73.34 each on their own and
+	146.67 together (HR lote 67, L67-p-2). The cent the lines' own rounding leaves goes on the stay's last night (a
+	room night, else another line of the booking's total), so the nights say what the bill charges. Only what is
+	shown: no line, no figure the bill keeps, changes."""
+	rows = list(folio.get("charges") or [])
+	shown = {c.name: Decimal(str(c.total or 0)).quantize(CENT, ROUND_HALF_UP) for c in rows}
+	off = Decimal(str(folio.get("grand_total") or 0)).quantize(CENT, ROUND_HALF_UP) - sum(shown.values(), Decimal(0))
+	# half a cent a line at most, and the cent the bill rounds a stay by: more is not rounding, so it is not hidden
+	if off and abs(off) <= CENT * (len(rows) + 2) / 2:
+		voided = {c.reversal_of for c in rows if c.get("reversal_of")}
+		kept = [c for c in rows if c.get("auto_posted") and c.charge_type in BOOKING_CHARGES and float(c.amount or 0) > 0
+		        and not c.get("reversal_of") and c.name not in voided]
+		last = max(kept, key=lambda c: (c.charge_type == "Room", str(c.get("stay_date") or c.posting_date or ""),
+		                                c.idx or 0), default=None)
+		if last is not None:
+			shown[last.name] += off
+	return {name: float(x) for name, x in shown.items()}
+
+
 def restate_stay_folios(reservation: str) -> None:
 	"""The open bills holding lines of a stay whose total changed, worked out
 	again: _booked_rounding reads that total, so a bill saved before (a stay
@@ -309,18 +331,24 @@ def beyond_total(res, stands: bool = True) -> float:
 		return 0.0
 	left = res._voucher_left(nights, res.discount_amount)
 	bill = sum(sum(res._night_money(row, left=left)) for row in nights) \
-		+ sum(res._fixed_levy_money(len(nights), nights[0].gst_rate))
+		+ sum(res._fixed_levy_money(len(nights), nights[0].gst_rate)) + stay_fees_money(res, stands)
+	more = res._money_digits(bill - float(res.amount_after_tax or 0))
+	# each night is rounded on its own (Reservation._total_follows_nights)
+	return more if abs(more) > 0.01 * (len(nights) + 1) else 0.0
+
+
+def stay_fees_money(res, stands: bool = True) -> float:
+	"""What the stay's one-time fees (the cleaning fee, the pets: STAY_FEES) cost on its bills, their tax included (that of
+	the guest's document too, _stay_fee): each by its line once posted (with `stands`, only if it was not voided), else as
+	booked. `res`: the booking."""
 	billed = dict(frappe.db.sql(
 		"""SELECT fc.charge_type, SUM(IF(%(all)s OR """ + NOT_VOIDED + """, fc.total, 0))
 		   FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
 		   WHERE fc.auto_posted = 1 AND IFNULL(fc.reversal_of, '') = '' AND fc.charge_type IN %(fees)s
 		     AND """ + _OF_STAY + " GROUP BY fc.charge_type",
 		{"res": res.name, "all": 0 if stands else 1, "fees": tuple(STAY_FEES.values())}))
-	for kind, (amount, tax) in (("Cleaning Fee", _cleaning_fee(res)), ("Pet Charge", _pet_charge(res))):
-		bill += float(billed[kind]) if kind in billed else amount * (1 + tax / 100)
-	more = res._money_digits(bill - float(res.amount_after_tax or 0))
-	# each night is rounded on its own (Reservation._total_follows_nights)
-	return more if abs(more) > 0.01 * (len(nights) + 1) else 0.0
+	return sum(float(billed[kind]) if kind in billed else amount * (1 + tax / 100)
+	           for kind, (amount, tax) in (("Cleaning Fee", _cleaning_fee(res)), ("Pet Charge", _pet_charge(res))))
 
 
 def void_stay_lines(reservation: str, reason: str, outside: tuple | None = None) -> None:

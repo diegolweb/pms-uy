@@ -261,6 +261,33 @@ describe("A guest in house, whose nights come one by one", () => {
     assert.equal(await page.getByRole("spinbutton", { name: "Amount" }).inputValue(), "209")
   })
 
+  test("with the platform's virtual card still to charge, the link is only the guest's part (68H)", async () => {
+    // what is left at check-out is the card's 250 and the guest's 35 (their money in Caja paid the rest of theirs): the
+    // server refuses a link to the guest for the card's part, so it opens with theirs
+    const server = new Server()
+    server.payments = [{ payment_kind: "Payment", posting_date: "2026-11-18", mode: "Cash", amount: 100, reference: null }]
+    server.extra = {
+      at_checkout: { due: 285, credit: 0 },
+      stay: { reservation: "RES-T-1", status: "Checked In", virtual_card: "Expedia", virtual_card_due: 0, guest_due: 35 },
+    }
+    const page = await opened(server)
+    await page.getByText("Left to pay at check-out").waitFor()
+    await page.getByRole("button", { name: "Payment link" }).click()
+    assert.equal(await page.getByRole("spinbutton", { name: "Amount" }).inputValue(), "35")
+  })
+
+  test("all the guest's part paid, no link is offered, though the card's part is left (68H)", async () => {
+    const server = new Server()
+    server.payments = [{ payment_kind: "Payment", posting_date: "2026-11-18", mode: "Cash", amount: 100, reference: null }]
+    server.extra = {
+      at_checkout: { due: 250, credit: 0 },
+      stay: { reservation: "RES-T-1", status: "Checked In", virtual_card: "Expedia", virtual_card_due: 0, guest_due: 0 },
+    }
+    const page = await opened(server)
+    await page.getByText("Left to pay at check-out").waitFor()
+    assert.equal(await page.getByRole("button", { name: "Payment link" }).count(), 0)
+  })
+
   test("a refund at the desk says which payment it gives back, the gateway's last", async () => {
     const server = new Server()
     server.extra = { at_checkout: { due: 0, credit: 500 }, refundable: PAID }

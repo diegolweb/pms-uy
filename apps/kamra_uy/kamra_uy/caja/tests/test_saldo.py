@@ -167,8 +167,11 @@ class TestSaldo(AuditTestCase):
 	# --- (3) un cargo nuevo tras saldar: otra línea, `:2` -------------------------------------------------------
 
 	def test_a_charge_after_settling_is_settled_by_the_next_call_with_key_two(self):
+		# un movimiento de antes, sin lo que debía la reserva al ponerle el monto (68J): salda todo lo pendiente, también
+		# un cargo de después, con la clave siguiente
 		res, folio = self.stay()
 		mov = self.movement(res)["name"]
+		frappe.db.set_value("UY Cash Movement", mov, {"stay_due": 0, "stay_due_set": 0})
 		self.settle(res)
 		self.post(folio, charge=30)
 		self.settle(res)
@@ -176,6 +179,20 @@ class TestSaldo(AuditTestCase):
 		self.assertEqual([(round(r.amount, 2), r.idempotency_key) for r in rows],
 		                 [(120.0, f"caja:{mov}:{folio}:1"), (30.0, f"caja:{mov}:{folio}:2")])
 		self.assertEqual(self.balance(folio), 0)
+
+	def test_a_charge_after_the_movement_is_asked_and_not_settled(self):  # 68J (INV-67a, 5)
+		# con la cifra de cuando se le puso el monto, el movimiento salda eso y no más: el cargo de después se pide. La
+		# cifra, la de su cuenta (120): la de su ficha (`note_stay_due`) es la de la reserva de la plantilla, no la del folio
+		res, folio = self.stay()
+		mov = self.movement(res)["name"]
+		self.assertEqual(frappe.db.get_value("UY Cash Movement", mov, "stay_due_set"), 1)
+		frappe.db.set_value("UY Cash Movement", mov, "stay_due", 120)
+		self.settle(res)
+		self.post(folio, charge=30)
+		self.settle(res)
+		rows = self.caja_lines(folio)
+		self.assertEqual([(round(r.amount, 2), r.idempotency_key) for r in rows], [(120.0, f"caja:{mov}:{folio}:1")])
+		self.assertEqual(self.balance(folio), 30)
 
 	# --- (4) si se le debe algo al huésped, no se toca nada ---------------------------------------------------------
 
@@ -362,7 +379,8 @@ class TestSaldo(AuditTestCase):
 				finally:
 					frappe.set_user("Administrator")
 				self.assertEqual(self.balance(folio), 0)
-				self.assertGreater(len(self.paid(folio)), len(before))
+				if name != "EN":  # la tarjeta («Sí») va ENTERA en cuanto se salda (68J): sin nada del huésped, nada más aquí
+					self.assertGreater(len(self.paid(folio)), len(before))
 				if paid:
 					self.assertEqual(self.paid(folio), paid)
 
@@ -1460,7 +1478,7 @@ class TestSaldoGroup(AuditTestCase):
 					self.assertEqual(self.asked(stay), 0)
 					self.assertEqual(self.balance(guest_folio(stay)), 0)  # la noche, sin publicar y sin saldar
 					self.assertEqual([m.split(". ")[0] for m in self.says(stay)],
-					                 ["Already paid in Caja Mayor: US$110,00"])
+					                 ["Of what was paid in Caja Mayor, check-out records US$110,00 on the bill."])
 					self.assertEqual(self.goes(stay), [110])
 
 	def balance(self, folio: str) -> float:

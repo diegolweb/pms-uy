@@ -9,6 +9,19 @@ import { useAuth } from "../lib/auth"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "../components/ui/button"
 
+/** The two refusals of Frappe's update_password a person can act on: the
+ *  link's key expired or was used (410, a plain {message}, no
+ *  _server_messages), and a password the policy finds too easy to guess
+ *  (417 from handle_password_test_fail: its message is a warning <div> and a
+ *  <ul> of suggestions, in HTML; the message's sanitizer drops their class and
+ *  style). Anything else keeps the generic text. */
+function refusal(e: unknown): "link" | "weak" | null {
+  const { status, body } = e as { status?: number; body?: string }
+  if (status === 410) return "link"
+  if (status === 417 && /<(div|ul)[\s>]/.test(body ?? "")) return "weak"
+  return null
+}
+
 const inputCls =
   "w-full rounded border border-[#E2E8F0] bg-[#ffffff] px-3 py-2 text-sm " +
   "text-[#191c1e] placeholder:text-[#6f7a71] " +
@@ -28,6 +41,7 @@ export default function UpdatePassword() {
   const [confirm, setConfirm] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [linkDead, setLinkDead] = useState(false)
   const [done, setDone] = useState(false)
 
   const mismatch = useMemo(
@@ -47,6 +61,26 @@ export default function UpdatePassword() {
           className="mt-4 inline-block text-sm font-medium text-[#1E7B4F] hover:underline"
         >
           {t("Back to sign in")}
+        </Link>
+      </Shell>
+    )
+  }
+
+  // the email's link no longer works: say so, and where to get a new one
+  if (linkDead) {
+    return (
+      <Shell>
+        <h1 className="mb-1 text-lg font-semibold text-[#1C3F38]">
+          {t("This link no longer works")}
+        </h1>
+        <p className="mb-4 text-sm text-[#3f4941]" role="alert">
+          {t("It has expired or has already been used. Ask for a new one from the sign-in screen and we will send it to your email.")}
+        </p>
+        <Link
+          to="/login?forgot=1"
+          className="block w-full rounded bg-[#1E7B4F] py-2 text-center text-sm font-medium text-white hover:bg-[#00613a]"
+        >
+          {t("Ask for a new link")}
         </Link>
       </Shell>
     )
@@ -78,7 +112,11 @@ export default function UpdatePassword() {
         navigate("/", { replace: true })
       }
     } catch (e) {
-      setError(serverError(e))
+      const why = refusal(e)
+      if (why === "link") setLinkDead(true)
+      else if (why === "weak")
+        setError(t("That password is too easy to guess. Use 3 or 4 unrelated words, or 12 characters or more, with no names or dates."))
+      else setError(serverError(e))
     } finally {
       setBusy(false)
     }
@@ -95,7 +133,7 @@ export default function UpdatePassword() {
       </h1>
       <p className="mb-4 text-sm text-[#6f7a71]">
         {byKey
-          ? t("Pick a password you have not used on this hotel before.")
+          ? t("Enter the new password twice.")
           : t("Enter your current password, then the new one twice.")}
       </p>
 
@@ -131,8 +169,12 @@ export default function UpdatePassword() {
             autoComplete="new-password"
             value={pwd}
             onChange={(e) => setPwd(e.target.value)}
+            aria-describedby="password-rule"
             required
           />
+          <span id="password-rule" className="mt-1 block text-xs text-[#6f7a71]">
+            {t("Make it hard to guess: 3 or 4 unrelated words, or 12 characters or more. No names or dates.")}
+          </span>
         </label>
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-[#3f4941]">
