@@ -158,9 +158,10 @@ def deposit_state(res) -> dict:
 	room's to pay, is what is asked of this guest at the desk (checkin._deposit).
 	When the platform's virtual card pays the stay, also how a payment opens
 	(_with_card). A booking cancelled or a no-show secures nothing any more: `due`
-	is only what it owes, as its bill says (channel_payments.over_on_card)."""
+	is only what it owes, as its bill says (channel_payments.over_on_card). Of the main room still to come, `expected` is
+	what `due` is worked out from, the rooms it pays included (_expected_of_main)."""
 	from kamra.api import _deposit_state, _stay_balances
-	from kamra.channel_payments import ENDED, over_on_card
+	from kamra.channel_payments import ENDED, _own_part, over_on_card, paid_outside_shown
 	from kamra.folio import paid_by_group
 	from kamra.pricing import advance_amount
 	state = _deposit_state(res)
@@ -170,8 +171,15 @@ def deposit_state(res) -> dict:
 	if not res.get("group_booking") or not paid_by_group(res):
 		return _said(res, _with_outside(res, _with_card(res, state)))
 	state = _of_the_group(res, state)
-	to_come = res.status in (*WAITING, "Confirmed")
-	owes = _stay_balances([res.name]).get(res.name) if to_come or state["due"] > 0 else None
+	asked = state.pop("asked", None)
+	to_come, in_house = res.status in (*WAITING, "Confirmed"), res.status == "Checked In"
+	owes = _stay_balances([res.name]).get(res.name) if to_come or in_house or state["due"] > 0 else None
+	page = None  # in house, the figure of its page, «Hoy», the link and the check-out
+	if in_house and owes and not owes.get("unknown"):
+		shown = paid_outside_shown({res.name: owes})[res.name]
+		page = max(0.0, flt(shown["due"]))
+		if "group_over" not in shown:  # what is over on the group's bill pays nothing of its own (api.stay_account)
+			owes = _own_part(owes)
 	if owes and owes.get("source") == "group":
 		state = {**state, "paid": advance_amount(res.property, flt(owes["paid"]))}
 	if owes and state["due"] > 0:
@@ -182,7 +190,34 @@ def deposit_state(res) -> dict:
 		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due,
 		         # who pays `covered`, as the page says it (api._stay_balances): «Pago» says it apart (68N-12)
 		         **({"covered_by": by} if covered > 0 and by else {})}
-	return _said(res, _with_outside(res, _with_card(res, state)))
+	if asked:
+		state = _expected_of_main(state, *asked)
+	state = _with_outside(res, _with_card(res, state))
+	return _said(res, state) if page is None else _in_house_says(res, state, page)
+
+
+def _expected_of_main(state: dict, asked: float, money: float, agreed: bool) -> dict:
+	"""`deposit_state` of a group's main room still to come, whose `due` is what all the rooms it pays lack: `expected` on
+	that same base, or «Pago» said 528 expected and 1.056 still due, and nothing told why. `asked`, what was asked for
+	them all; `money`, what the group holds of it. What of that is not in `paid` paid the others: they say it, and it is not
+	expected here again, so that expected less received is still due. `agreed`: one amount for the whole group, no
+	percentage. It only says it: neither what confirms the rooms nor what the web asked is read from here."""
+	paid = flt(state["paid"])
+	expected = max(min(asked, paid), asked - max(0.0, money - paid))
+	if state["due"] > 0:  # never more than what is still to pay for them, as `due`
+		expected = min(expected, paid + state["due"])
+	return {**state, "expected": round(expected, 2), **({"pct": 0.0} if agreed else {})}
+
+
+def _in_house_says(res, state: dict, page: float) -> dict:
+	"""`deposit_state` of a room in house its group's bill pays, with `still_due`, what is still to pay of the stay, as its
+	page (`page`) and the check-out say it, when that is not `due`: `due` is what is left of its advance, which the
+	group's money pays, and netted what is over on the group's bill with the guest's own extras. «Pago» said 30, or 0,
+	where the page, «Hoy», the link and the check-out say 40 (L69-d1-1)."""
+	from kamra.channel_payments import _CENT
+	from kamra.pricing import advance_amount
+	still = advance_amount(res.property, page)
+	return state if abs(still - flt(state["due"])) <= _CENT else {**state, "still_due": still}
 
 
 def _said(res, state: dict) -> dict:
@@ -203,11 +238,14 @@ def _card_stay_says(res, state: dict) -> dict:
 	guest's own in Caja Mayor only the guest's (L68c-d4-1), and what was charged to the card beyond what it pays for
 	counted in it as paid, when it goes back to the card and pays nothing of the guest's (over_on_card): of a stay cut
 	short, «Pago» said 0 where its page and the check-out say 40 (review 68u2; 69B). To come, only that last one is not in
-	`due`: what its advance lacks without it, never more than its page says; it is the guest's (`guest_due`)."""
+	`due`: what its advance and the extras on its bills lack without it, never more than its page says; it is the guest's
+	(`guest_due`). With the extras taken for a part the advance does not ask, «Pago» said 0 where the page and the
+	check-out say 15 (lote 70)."""
 	from kamra.channel_payments import _CENT, _TO_COME, VIRTUAL_CARD, over_on_card, paid_outside_shown
 	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") not in ("Checked In", *_TO_COME):
 		return state
 	from kamra.api import _stay_balance
+	from kamra.folio import extras_on_bills
 	from kamra.pricing import advance_amount
 	money = _stay_balance(res.name)
 	if money.get("unknown"):
@@ -218,7 +256,8 @@ def _card_stay_says(res, state: dict) -> dict:
 	if res.get("status") != "Checked In":
 		if not over:
 			return state
-		still = max(0.0, still - max(0.0, flt(money["total"]) - flt(state["expected"])))
+		extras = extras_on_bills([res.name]).get(res.name, 0.0)  # paid first: asked with the advance (api._deposit_state)
+		still = max(0.0, still - max(0.0, flt(money["total"]) - extras - flt(state["expected"])))
 	still = advance_amount(res.property, still)
 	if abs(still - flt(state["due"])) <= _CENT:
 		return state
@@ -265,7 +304,10 @@ def _theirs_outside(res, state: dict) -> dict:
 	their document, the extras) by its amount, never the card, and `due` is what is still theirs to pay, the figure of
 	the page's notice, the link and the check-out (D-HR-170/172; HR-553l); before arrival, that and what is left to
 	charge to the card, as the page and «Hoy» tell it, and nothing to take once both are paid (`can_take`). Before,
-	«Pago» did not count it there and asked for all of it again (68-K1, L67-d2-1). `outside`, what of `paid` it is and
+	«Pago» did not count it there and asked for all of it again (68-K1, L67-d2-1). It pays first the extras chosen at
+	booking that are on no bill yet, which the advance does not hold (api._deposit_state): what is left of them is theirs
+	too, and only what is left of the money pays the rest. Taken whole off the advance, 35 of an extra of 50 paid the
+	card's: 165 where the page says 215 (L69-p1-2). `outside`, what of `paid` it is and
 	where it was recorded, once it pays all their part; what it has beyond goes back after the card, as the notice says."""
 	from kamra.channel_payments import _CENT, _TO_COME, VIRTUAL_CARD, card_due, guests_outside_left
 	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") not in ("Checked In", *_TO_COME):
@@ -275,6 +317,7 @@ def _theirs_outside(res, state: dict) -> dict:
 	if got.get("card") is not False:
 		return state
 	from kamra.api import stay_account, stay_due
+	from kamra.folio import extras_to_bill
 	from kamra.pricing import advance_amount
 	left = stay_due(res.name)
 	if left is None:
@@ -292,9 +335,13 @@ def _theirs_outside(res, state: dict) -> dict:
 	due = advance_amount(res.property, max(0.0, own - take))
 	out = {**state, "paid": advance_amount(res.property, flt(state["paid"]) + take), "due": due, "guest_due": due}
 	if res.get("status") != "Checked In":  # to come: the card's part is still asked, as the page says (collection)
-		out.update(due=max(0.0, advance_amount(res.property, flt(state["due"]) - take)),
-		           guest_due=min(due, flt(state.get("guest_due", due))))
-		if due <= _CENT and card_due(res.name) <= _CENT:
+		card = card_due(res.name)
+		extras = extras_to_bill([res.name]).get(res.name, 0.0) if take > _CENT else 0.0
+		more = min(due, max(0.0, extras - take))
+		all_due = min(card + due, max(0.0, flt(state["due"]) - max(0.0, take - extras)) + more)
+		out.update(due=advance_amount(res.property, all_due),
+		           guest_due=min(due, max(flt(state.get("guest_due", due)), more, advance_amount(res.property, all_due - card))))
+		if due <= _CENT and card <= _CENT:
 			out["can_take"] = False  # all of it is paid: nothing to record nor to send a link for (not an advance of 0)
 	on_bills = max(0.0, flt(got.get("paid")) - theirs) if got.get("amount") is not None else 0.0
 	if due <= _CENT and on_bills + take > _CENT:  # not «paid in Caja Mayor: 0» when nothing of the stay was theirs (68-K1)
@@ -317,7 +364,8 @@ def _with_card(res, state: dict) -> dict:
 
 
 def _of_the_group(res, state: dict) -> dict:
-	"""`deposit_state` of a room its group's bill pays, by what the group holds."""
+	"""`deposit_state` of a room its group's bill pays, by what the group holds. Of the main room still to come, also
+	`asked`, for _expected_of_main: what was asked for all the rooms, what the group holds, and if that was agreed."""
 	from kamra.pricing import advance_amount
 	main, has = main_room_has(res.group_booking)
 	if state["due"] <= 0 and res.name != main:
@@ -328,11 +376,13 @@ def _of_the_group(res, state: dict) -> dict:
 	asked = sum(_asked(r, main) for r in _rooms_on_bill(res.group_booking, (*WAITING, "Confirmed", *ARRIVED))
 	            if res.name != main or r.status not in ARRIVED)
 	agreed = flt(frappe.db.get_value("Group Booking", res.group_booking, "deposit_due"))
-	if agreed > 0:
-		asked = min(asked, agreed)
+	less = 0 < agreed < asked
+	if less:
+		asked = agreed
 	if res.name == main:
 		lacks = round(asked - money, 2)
-		return {**state, "due": advance_amount(res.property, lacks) if lacks > short else 0.0}
+		return {**state, "due": advance_amount(res.property, lacks) if lacks > short else 0.0,
+		        "asked": (asked, money, less)}
 	return {**state, "due": 0.0} if money > 0 and round(asked - money, 2) <= short else state
 
 

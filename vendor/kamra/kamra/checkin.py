@@ -764,6 +764,11 @@ def save_guest_details(reservation: str, phone: str | None = None,
 			changes["id_number"] = stored
 		elif "•" not in id_number:
 			changes["id_number"] = id_number.strip()
+	# the profile may be another room's too: its document stays there
+	from kamra.guest_documents import own_profile
+	was = res.guest
+	own_profile(res, changes, residence_country, at_desk=True)
+	moved = res.guest != was
 	current = frappe.db.get_value("Guest", res.guest, list(changes), as_dict=True) \
 		if changes else {}
 	changes = {k: v for k, v in changes.items() if (current or {}).get(k) != v}
@@ -777,7 +782,7 @@ def save_guest_details(reservation: str, phone: str | None = None,
 	if residence_country is not None:
 		from kamra import localization as loc
 		loc.save_residence_country(loc.pack_for(res.property), res.guest, residence_country)
-	if {"id_type", "id_number", "nationality"} & set(changes):
+	if moved or {"id_type", "id_number", "nationality"} & set(changes):
 		from kamra.localization import guest_document_changed
 		guest_document_changed(guest=res.guest)
 	return price_by_document(reservation)

@@ -345,7 +345,7 @@ function ReservationList(props: {
                 row.precheckin_status !== "Submitted" &&
                 row.precheckin_token && (
                   <button
-                    className="ml-2 font-medium text-brand-700 hover:underline"
+                    className="ml-2 whitespace-nowrap font-medium text-brand-700 hover:underline"
                     onClick={(e) => {
                       e.stopPropagation()
                       navigator.clipboard
@@ -559,7 +559,9 @@ function InHouseTable({
   return (
     // the table or the list by the width of ITS box, not the screen's: at 768 the box is 470 and at 1024 403,
     // and the table needs 531 in Spanish (HUÉSPED 99 · HABITACIÓN 71 · ORIGEN 75 · SALDO 97 · ESTADÍA 61 ·
-    // CHECK-OUT 128), so there the list, as on phones; from 34rem (544) the table: 556 at 1280 (HR-564c)
+    // CHECK-OUT 128), so there the list, as on phones; from 34rem (544) the table: 556 at 1280 (HR-564c).
+    // Up to 48rem (768) the table is compact: the room under the name, the stay in two whole lines and no initials;
+    // with every column on one line it needs some 750, and at 1280 it broke names and stays in three (70E)
     <div className="@container">
     {/* phones and narrow boxes: one card per guest, nothing to scroll sideways */}
     <ul className="divide-y divide-zinc-100 @min-[34rem]:hidden">
@@ -618,7 +620,7 @@ function InHouseTable({
         <thead>
           <tr className="text-start text-[11px] font-medium uppercase tracking-wider text-zinc-400">
             <th className="pb-2 ps-1 font-medium">{t("Guest")}</th>
-            <th className="pb-2 font-medium">{t("Room")}</th>
+            <th className="hidden pb-2 pe-3 font-medium @min-[48rem]:table-cell">{t("Room")}</th>
             <th className="pb-2 pe-2 font-medium">{t("Source")}</th>
             <th className="pb-2 font-medium">{t("Balance")}</th>
             <th className="pb-2 font-medium">{t("Stay")}</th>
@@ -634,21 +636,24 @@ function InHouseTable({
                 onClick={() => navigate(`/grc/${row.name}`)}
                 className="cursor-pointer hover:bg-zinc-50/70"
               >
-                <td className="py-2.5 ps-1">
+                <td className="py-2.5 pe-3 ps-1">
                   <div className="flex items-center gap-2.5">
-                    <Avatar name={row.guest_name} />
+                    <Avatar name={row.guest_name} className="hidden @min-[48rem]:grid" />
                     <span className="font-medium text-zinc-800">
                       {row.guest_name}
+                      <span className="block whitespace-nowrap text-xs font-normal tabular-nums text-zinc-500 @min-[48rem]:hidden">
+                        {row.room ? t("Room {room}", { room: row.room.split("-").pop() ?? "" }) : t("No room yet")}
+                      </span>
                     </span>
                   </div>
                 </td>
-                <td className="py-2.5 tabular-nums text-zinc-600">
+                <td className="hidden py-2.5 pe-3 tabular-nums text-zinc-600 @min-[48rem]:table-cell">
                   {row.room ? row.room.split("-").pop() : t("No room yet")}
                 </td>
                 <td className="whitespace-nowrap py-2.5 pe-2">
                   <SourceBadge row={row} />
                 </td>
-                <td className="py-2.5">
+                <td className="py-2.5 pe-3">
                   {row.balance_due == null ? (
                     <span className="text-zinc-400">—</span>
                   ) : due > 0 ? (
@@ -669,9 +674,10 @@ function InHouseTable({
                     <span className="tabular-nums text-zinc-400">{withCur(inr0(0))}</span>
                   )}
                 </td>
-                <td className="py-2.5 text-zinc-500">
-                  <span className="whitespace-nowrap">{tn(row.nights, "{n} night", "{n} nights")}</span> ·{" "}
-                  <span className="whitespace-nowrap">{tn(row.adults, "{n} adult", "{n} adults")}</span>
+                <td className="py-2.5 pe-3 text-zinc-500">
+                  <span className="block whitespace-nowrap @min-[48rem]:inline">{tn(row.nights, "{n} night", "{n} nights")}</span>
+                  <span className="hidden @min-[48rem]:inline"> · </span>
+                  <span className="block whitespace-nowrap @min-[48rem]:inline">{tn(row.adults, "{n} adult", "{n} adults")}</span>
                 </td>
                 <td className="py-2.5 pe-1 text-end">
                   <div className="tabular-nums text-zinc-600">
@@ -843,6 +849,7 @@ export default function Today() {
     const unpaid = !!arriving && isUnpaid(arriving.status)
     // held out of service today (Room Blocks): shown as on the full board
     const blocked = !occupied && !!room.block
+    const camera = occupied || (!blocked && room.housekeeping_status === "Clean")
     const item = "flex w-full items-center px-3 py-2.5 text-start hover:bg-zinc-50"
     const openRoom = (tab?: RoomTab) => {
       setRoomMenu(null)
@@ -891,8 +898,10 @@ export default function Today() {
           {room.room_type_name && (
             <div className="mt-1 w-full truncate text-xs opacity-80 max-sm:tracking-tight" data-room-type>{room.room_type_name}</div>
           )}
-          {/* room on the end side for the photo button, so it never covers the label */}
-          <div className="mt-1.5 truncate pe-6 text-[9px] font-medium uppercase tracking-wide opacity-80">
+          {/* room on the end side for the photo button, so it never covers the label; a tile without the button gives
+              the label its whole width: «Fuera de servicio» was cut in it (70E) */}
+          <div className={cn("mt-1.5 truncate text-[9px] font-medium uppercase tracking-wide opacity-80",
+            camera ? "pe-6" : "max-sm:tracking-tight")}>
             {occupied
               ? t("Occupied")
               : arriving
@@ -903,12 +912,14 @@ export default function Today() {
           </div>
           {/* ponytail: glance balance; drawer still has full money */}
           {stay?.balance_due != null && Number(stay.balance_due) > 0 && (
-            <div className="mt-0.5 pe-6 text-[9px] font-semibold leading-tight tabular-nums">
-              {withCur(inr0(stay.balance_due))} {t("due")}
+            // two whole lines, the amount beside the photo button: «US$188,00 pendiente de pago» took three (70E)
+            <div className="mt-0.5 whitespace-nowrap text-[9px] font-semibold leading-tight tabular-nums">
+              <div className="tracking-tight">{t("Due")}</div>
+              <div>{withCur(inr0(stay.balance_due))}</div>
             </div>
           )}
         </button>
-        {(occupied || (!blocked && room.housekeeping_status === "Clean")) && (
+        {camera && (
           <RoomMediaButton room={room.name} />
         )}
         {roomMenu === room.name && (
@@ -1303,7 +1314,7 @@ export default function Today() {
           </span>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(4,auto)] md:grid-cols-2 xl:grid-cols-[repeat(4,auto)]">
             {hkStats.map((s) => {
               const body = (
                 <>
@@ -1314,7 +1325,7 @@ export default function Today() {
                   <span className="text-xs text-zinc-500">{translate(s.label)}</span>
                 </>
               )
-              const cls = "flex items-center gap-2 rounded-lg border border-zinc-200 px-3 py-2"
+              const cls = "flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-2"
               // the board's link only where the property's desk panel shows it
               return pathShown("/housekeeping-board") ? (
                 <Link to="/housekeeping-board" key={s.label} className={`${cls} hover:border-brand-300`}>

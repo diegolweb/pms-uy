@@ -308,7 +308,7 @@ export default function TapeChart() {
     if (!sel || !datesOpen || !datesChanged || !datesValid) return
     let live = true
     setError(null)
-    amendStayPreview(sel.name, draft.check_in, draft.check_out)
+    amendStayPreview(sel.name, draft.check_in, draft.check_out, true)
       .then((p) => live && setDatePreview(p))
       .catch((e) => live && setError(serverError(e)))
     return () => {

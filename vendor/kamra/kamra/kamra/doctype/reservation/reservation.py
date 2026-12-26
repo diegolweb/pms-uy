@@ -1787,12 +1787,13 @@ class Reservation(Document):
 				) + hint
 			)
 
-	def validate_no_overlap(self):
+	def validate_no_overlap(self, lock: bool = True):
 		"""A physical room can hold only one live reservation per night.
 
 		This check is the seed of Kamra's no-overbooking guarantee: it runs
 		on every insert/update, regardless of whether a human or an AI agent
-		created the booking.
+		created the booking. `lock` off: a preview, which only looks
+		(api.amend_stay_preview); the save that follows checks it again.
 		"""
 		if not self.room or self.status in (
 			"Cancelled", "No Show", "Checked Out", "Waitlist",
@@ -1805,7 +1806,7 @@ class Reservation(Document):
 		# makes the second transaction wait, and the locking read below
 		# then sees the first one's committed reservation — check-then-
 		# insert alone would let two simultaneous requests both pass
-		frappe.db.get_value("Room", self.room, "name", for_update=True)
+		number = frappe.db.get_value("Room", self.room, "room_number", for_update=lock) or self.room
 		# a day-use stay occupies [check_in, check_in + 1 day) — GREATEST
 		# normalises both sides of the comparison
 		conflict = frappe.db.sql(
@@ -1819,8 +1820,7 @@ class Reservation(Document):
 			  AND GREATEST(check_out_date,
 			               DATE_ADD(check_in_date, INTERVAL 1 DAY)) > %(check_in)s
 			LIMIT 1
-			FOR UPDATE
-			""",
+			""" + ("FOR UPDATE" if lock else ""),
 			{
 				"room": self.room,
 				"name": self.name or "new",
@@ -1831,7 +1831,7 @@ class Reservation(Document):
 		if conflict:
 			frappe.throw(
 				_("Room {0} is already booked ({1}) for these dates.").format(
-					self.room, conflict[0][0]
+					number, conflict[0][0]
 				),
 				title=_("Double booking blocked"),
 				exc=InventoryRefused,

@@ -51,6 +51,10 @@ import {
 
 export type InvoiceMode = "generate" | "view" | "credit"
 
+/** `main_apart`: another room of the group is invoiced, and the main one, with no movement of its own, has this collected
+ *  in Kamra: it goes on no invoice. It only warns. */
+type Preview = InvoicePreview & { main_apart?: { amount: string; currency: string } | null }
+
 const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
 
@@ -160,7 +164,7 @@ export default function InvoiceDialog(props: {
   const lang = useUILanguage()
   const [m, setM] = useState(props.movement)
   const [mode, setMode] = useState<InvoiceMode>(props.mode)
-  const [pre, setPre] = useState<InvoicePreview | null>(null)
+  const [pre, setPre] = useState<Preview | null>(null)
   const [buyer, setBuyer] = useState<Buyer>(EMPTY_BUYER)
   const [company, setCompany] = useState(false)
   const [amount, setAmount] = useState(liveAmount(props.movement.invoice).replace(".", ","))
@@ -347,6 +351,15 @@ export default function InvoiceDialog(props: {
                   className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
                   {t("{amount} of this stay is still to be collected: it is not on this invoice.", {
                     amount: `${pre.still_due.currency} ${fmtAmount(pre.still_due.amount, pre.still_due.currency)}`,
+                  })}
+                </p>
+              )}
+              {/* another room of the group is invoiced: what the main one paid in Kamra goes on no invoice (70D) */}
+              {pre.main_apart && (
+                <p role="status" data-testid="invoice-main-apart"
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                  {t("The group's main room has {amount} collected in Kamra that is not on this invoice.", {
+                    amount: `${pre.main_apart.currency} ${fmtAmount(pre.main_apart.amount, pre.main_apart.currency)}`,
                   })}
                 </p>
               )}

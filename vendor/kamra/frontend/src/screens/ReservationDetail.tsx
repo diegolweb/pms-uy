@@ -295,7 +295,8 @@ function Card(props: {
   useUILanguage()
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4">
-      <div className="mb-3 flex items-center justify-between">
+      {/* on a phone the actions go under the title when they don't fit beside it, instead of breaking in two */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="flex items-center gap-2 text-sm font-semibold text-zinc-700">
           <span className="text-zinc-400">{props.icon}</span>
           {translate(props.title)}
@@ -377,7 +378,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
               {d.status === "Confirmed" && d.precheckin_status !== "Submitted" && d.precheckin_token && (
                 <button
                   type="button"
-                  className="ml-2 font-medium text-brand-700 hover:underline"
+                  className="ml-2 whitespace-nowrap font-medium text-brand-700 hover:underline"
                   onClick={() => {
                     navigator.clipboard
                       .writeText(`${window.location.origin}/checkin/${d.precheckin_token}`)
@@ -1112,7 +1113,7 @@ export default function ReservationDetail({
                 allowed("Reservation", "handle_stays", ["Front Desk", "Hotel Admin"]) && (
                   <button
                     type="button"
-                    className="text-xs font-medium text-brand-700 hover:underline"
+                    className="whitespace-nowrap text-xs font-medium text-brand-700 hover:underline"
                     onClick={() => setChangingGuest(true)}
                   >{translate("Change guest")}</button>
                 )}
@@ -1120,7 +1121,7 @@ export default function ReservationDetail({
                 <Link
                   to={`/guests/${encodeURIComponent(d.guest.name)}`}
                   onClick={onClose}
-                  className="text-xs font-medium text-brand-700 hover:underline"
+                  className="whitespace-nowrap text-xs font-medium text-brand-700 hover:underline"
                 >{translate("Guest journey →")}</Link>
               )}
             </span>

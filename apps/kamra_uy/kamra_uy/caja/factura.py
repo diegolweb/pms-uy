@@ -41,7 +41,7 @@ from frappe.utils import cint, cstr, flt
 
 from kamra.authz import ADMIN, act_as, assert_property_access
 from kamra.reads import reads_only
-from kamra_uy.caja import rules, venta
+from kamra_uy.caja import rules, saldo, venta
 from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _reference_amounts, _require_admin_for, _resident_charged_of, caja_roles, is_admin
 from kamra_uy.caja.rules import DOCTYPE
 from kamra_uy.core.client import CoreError
@@ -1110,7 +1110,8 @@ def preview(name: str, buyer=None):
 	movimiento dice otra, y entonces `reference_amounts`, el total de la reserva; `vat_differs`, si esta factura no lleva el
 	IVA con que se cobraron las noches (`_vat_differs`); `amount`, el importe de la factura, y `payments`, de dónde sale cada
 	parte (lo del movimiento y lo cobrado en Kamra: `venta.collected`); `still_due`, lo que a la estancia le queda por cobrar, que
-	no entra en ella (`venta.still_due`; solo avisa). `buyer` (opcional): lo que ya escribió en el modal."""
+	no entra en ella (`venta.still_due`; solo avisa); `main_apart`, lo cobrado en Kamra a la principal del grupo que no va en
+	ninguna (`venta.main_apart`; solo avisa). `buyer` (opcional): lo que ya escribió en el modal."""
 	doc = _movement_for(name)
 	missing = _check_invoiceable(doc)
 	if missing:
@@ -1127,8 +1128,10 @@ def preview(name: str, buyer=None):
 	# el aviso dice también el total de la reserva, por si el movimiento se quedó en el de antes de llegar (HR-503)
 	total = _reference_amounts(doc.reservation, doc.property) if charged and charged != doc.resident else None
 	left = venta.still_due(doc)
-	due = {"amount": model.money(left), "currency": frappe.get_cached_value("Property", doc.property, "currency")} if left else None
-	return {**shown, "still_due": due, "amount": snap["amount"], "payments": snap["payments"], "resident_charged": charged,
+	home = frappe.get_cached_value("Property", doc.property, "currency")
+	due = {"amount": model.money(left), "currency": home} if left else None
+	main = venta.main_apart(doc)
+	return {**shown, "still_due": due, "main_apart": {"amount": model.money(main), "currency": home} if main else None, "amount": snap["amount"], "payments": snap["payments"], "resident_charged": charged,
 	        "reference_amounts": total, "vat_differs": _vat_differs(doc, plan)}
 
 
@@ -1156,8 +1159,28 @@ def _vat_differs(doc, plan: dict) -> dict | None:
 		return None
 	if not charged:
 		return {"charged": False}
-	return {"charged": True, "vat": model.money(residence.tax_charged(res)),
+	return {"charged": True, "vat": model.money(_vat_charged(res)),
 	        "currency": frappe.get_cached_value("Property", res.property, "currency")}
+
+
+def _vat_charged(res) -> Decimal:
+	"""El IVA que se cobró por las habitaciones que entran en la factura de esta: la suya y, si es la principal de un grupo,
+	el de las que paga la cuenta del grupo, que factura ella, menos las que tienen su movimiento (su factura es otra) y las
+	que no se alojaron. Con una empresa a crédito, que paga esa cuenta, solo la suya. Decía solo el de la principal: 48 de
+	96 (70D)."""
+	from kamra_uy.booking import residence
+
+	total = residence.tax_charged(res)
+	position, _bill = saldo._group_bill(res.get("group_booking"))
+	if not position or position.main_name != res.name or position.on_credit:
+		return total
+	others = [n for n in position.covered if n != res.name]
+	apart = set(frappe.get_all(DOCTYPE, filters={"reservation": ("in", others or [""]), "amount": (">", 0)},
+	                           pluck="reservation"))
+	for other in (frappe.get_doc("Reservation", n) for n in others if n not in apart):
+		if _kind(other) == TOTAL_ROOM_KIND:
+			total += residence.tax_charged(other)
+	return total
 
 
 def _previewed(plan: dict, missing: bool = False) -> dict:

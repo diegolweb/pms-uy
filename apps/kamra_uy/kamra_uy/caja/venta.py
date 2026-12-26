@@ -10,7 +10,8 @@ tarjeta virtual, un enlace, el mostrador, lo que puso la plataforma) no tenía p
   lo ya devuelto ahí. Lo que el monto ya incluye no se suma otra vez (`_inside`);
 - menos lo que va a volver al huésped o a la tarjeta, con las cifras que dicen la ficha y la salida (`_going_back`).
 
-Lo que a la estancia le queda por cobrar no entra: `still_due` lo dice, para avisar antes de facturar (69C2).
+Lo que a la estancia le queda por cobrar no entra: `still_due` lo dice, para avisar antes de facturar (69C2). Ni, facturando
+otra habitación de un grupo, lo cobrado en Kamra a la principal: lo dice `main_apart` (70D).
 
 Solo lee. Sin reserva, o si no hay nada de eso, el importe del movimiento, tal cual."""
 
@@ -29,6 +30,7 @@ NO_RATE = ("Falta la cotización del dólar para sumar a la factura lo cobrado e
            "minutos.")
 
 
+@saldo.only_own_rate()
 def collected(doc) -> list[dict]:
 	"""[{"where", "mode", "amount"}], en la moneda del movimiento: lo suyo primero y después lo de Kamra. Suman el importe de
 	la factura; vacía, si todo lo cobrado se devuelve."""
@@ -39,11 +41,19 @@ def collected(doc) -> list[dict]:
 	position, bill = saldo._group_bill(res.get("group_booking"))
 	apart = _in_kamra(res.name, bill if position and position.main_name == res.name else None)
 	worth = saldo._worth([doc]).get(doc.name)
-	if not worth:  # en pesos y sin la cotización de su día: ni se puede sumar ni las pantallas dicen lo que se devuelve
-		if apart:
-			frappe.throw(NO_RATE, rules.CajaConflict)
+	if not worth:  # en pesos y sin la cotización de su día: la espera, salvo que el importe sea el del monto, sin sumar ni
+		# devolver nada, que no depende de ella. Lo que se devuelve lo dicen ya las pantallas con la última guardada: sin
+		# mirarlo, la factura iba por 17.200 pesos mientras la salida avisaba de devolver 1.200 (70F)
+		with saldo.only_own_rate(False):
+			last = saldo._worth([doc]).get(doc.name)
+			if apart or (last and _parts(res, doc, apart, *last) != alone):
+				frappe.throw(NO_RATE, rules.CajaConflict)
 		return alone
-	own, margin = worth
+	return _parts(res, doc, apart, *worth)
+
+
+def _parts(res, doc, apart: list[dict], own: float, margin: float) -> list[dict]:
+	"""Los cobros de `collected` con el monto en la moneda del hotel (`own`) y el margen del cambio."""
 	kamra = round(sum(p["amount"] for p in apart), 2)
 	back = _going_back(res, doc, own, margin)
 	per = flt(doc.amount) / own
@@ -94,6 +104,18 @@ def still_due(doc) -> float:
 		lacks = min(lacks, round(bill - sum(spare.values()), 2))
 		owes += lacks if lacks > (slack if spare else 0.0) else 0.0
 	return round(owes, 2) if owes > saldo.CENT else 0.0
+
+
+def main_apart(doc) -> float:
+	"""Lo cobrado en Kamra a la habitación principal del grupo y en la cuenta del grupo, en la moneda de la Property, cuando
+	el movimiento es de otra habitación y la principal no tiene el suyo: no va en esta factura ni en ninguna. No se suma:
+	puede ser de otra persona, y el comprador lo decide quien factura (D-HR-153); solo se avisa (70D). Si no, 0."""
+	group = frappe.db.get_value("Reservation", doc.reservation, "group_booking") if doc.reservation else None
+	position, bill = saldo._group_bill(group)
+	main = position.main_name if position else None
+	if not main or main == doc.reservation or frappe.db.exists(rules.DOCTYPE, {"reservation": main, "amount": (">", 0)}):
+		return 0.0
+	return round(sum(p["amount"] for p in _in_kamra(main, bill)), 2)
 
 
 def _guests_money(res, doc) -> bool:
@@ -165,13 +187,9 @@ def _inside(res, doc, own: float, margin: float, kamra: float) -> float:
 
 def _paid_then(room: str, at) -> tuple[float, float]:
 	"""(lo cobrado en Kamra por una suelta cuando se puso el monto; lo que la plataforma puso después: su línea llega al
-	alojarse y el monto puede llevarla). El momento de un cobro es el de su primer asiento: el check-in apunta otro al pasar
-	el anticipo a la cuenta, y con el último parecía cobrado después del monto."""
+	alojarse y el monto puede llevarla). El momento de un cobro es el de su primer asiento (`saldo.first_booked`)."""
 	rows = saldo.apart_rows(room, None)
-	first: dict[str, object] = {}
-	for e in frappe.get_all("Folio Ledger Entry", filters={"source_name": ("in", [p.name for p in rows] or [""])},
-	                        fields=["source_name", "creation"], order_by="creation asc"):
-		first.setdefault(e.source_name, e.creation)
+	first = saldo.first_booked([p.name for p in rows])
 	then = [p for p in rows if p.name not in first or first[p.name] <= at]
 	late = [p for p in rows if p not in then and p.mode == "OTA Prepaid"]
 	return round(sum(flt(p.amount) for p in then), 2), round(sum(flt(p.amount) for p in late), 2)

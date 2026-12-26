@@ -22,6 +22,8 @@ is two lines of opposite sign, by the means it was paid: no till sees them."""
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 import frappe
 from frappe.utils import flt
 
@@ -207,6 +209,7 @@ class Position:
 		self.payer = self.own.get(self.main_name)
 		self.ahead: dict = {}  # what `in_the_end` counts on the bill and is still on each room's own folio
 		self.outside: float | None = None  # what the money outside Kamra's bills pays first (`outside_first`), once read
+		self.brought = 0.0  # what an app is still to write on the main room's folio, less what is given back (`main_gives_back`)
 		# a line that names no booking (the cleaning fee, the pets) is of its folio's
 		billed = bills.billed
 		self.to_bill = {}
@@ -368,7 +371,7 @@ class Position:
 		from kamra.reservation_state import paid_outside_bills_of
 		got = paid_outside_bills_of([self.main_name]).get(self.main_name) or {}
 		if got.get("card") is not True or not got.get("lines"):
-			return 0.0
+			return max(0.0, self.brought)
 		keys, left = (got["lines"], f"{VIRTUAL_CARD_KEY}{got['lines']}"), 0.0
 		for p in frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": self.payer.name},
 		                        order_by="idx asc", fields=["amount", "idempotency_key", "reference"]):
@@ -376,7 +379,7 @@ class Position:
 				left += flt(p.amount)
 			elif flt(p.amount) < 0 and not (p.reference or "").startswith(ADVANCE_TO):
 				left = max(0.0, left + flt(p.amount))
-		return round(left, 2)
+		return max(0.0, round(left + self.brought, 2))
 
 	def next_move(self, ahead: bool = False, leaving: bool = False) -> tuple | None:
 		"""(folio, the other folio, whose, amount, {mode: amount there is}, back?):
@@ -444,10 +447,8 @@ class Position:
 			move = self.next_move(ahead=True) if self.pays() else None
 			if not move:
 				break
-			source, target, whose, x, _modes, back = move
-			for f, amount in ((source, x if back else -x), (target, -x if back else x)):
-				f.take(amount)
-			target.came[whose] = round(target.came_from(whose) + (-x if back else x), 2)
+			source, _target, whose, x, _modes, back = move
+			self._make(move)
 			if source is self.own.get(whose):
 				self.ahead[whose] = round(self.ahead.get(whose, 0.0) + (-x if back else x), 2)
 		# the fees of a web booking's room whose folio is not open yet: what waits for it there
@@ -460,6 +461,22 @@ class Position:
 					self.waits[n], self.theirs[n] = round(self.waits[n] - x, 2), round(self.theirs[n] - x, 2)
 					self.from_main[n] = x
 		return self
+
+	def _make(self, move: tuple) -> None:
+		"""A move of `next_move`, only in this reading."""
+		source, target, whose, x, _modes, back = move
+		for f, amount in ((source, x if back else -x), (target, -x if back else x)):
+			f.take(amount)
+		target.came[whose] = round(target.came_from(whose) + (-x if back else x), 2)
+
+	def _run(self, leaving: bool = False) -> None:
+		"""What `settle`, or `main_leaves` (`leaving`), would write, only in this reading."""
+		if leaving and not self.bill:  # `main_leaves` opens it
+			self.bill = _Folio(frappe._dict(name="", balance=0.0, reservation=None), [])
+		for _i in range(4 * len(self.rooms) + 4):
+			if not (move := self.next_move(leaving=leaving)):
+				break
+			self._make(move)
 
 	def over(self) -> list[tuple[str, str, float]]:
 		"""[(booking, folio, what it has to give back)] once everything the group
@@ -759,6 +776,34 @@ def main_leaves(res) -> bool:
 	return moved
 
 
+def main_gives_back(group: str, brings: float) -> float:
+	"""What the check-out of the group's main room, its own nights a platform's, gives back to its guest off its folio
+	once an app writes there `brings`, its virtual card charged outside Kamra's bills. Worked out as the check-out does:
+	`settle`, then `main_leaves` each time its sheet is read, and what is over is given back, until nothing is."""
+	position = Position(group)
+	if not position.payer or not position.pays():
+		return 0.0
+	main, payer = position.main_name, position.payer
+	position.main.status = "Checked In"
+	if not position.bill and any(r.status == "Checked In" for r in position._others()):
+		position.bill = _Folio(frappe._dict(name="to come", balance=0.0, reservation=None), [])  # their first night opens it
+	payer.take(brings)
+	position.brought, given = brings, 0.0
+	for _i in range(len(position.rooms) + 4):
+		position._run()
+		sheet = position
+		if position.outside_first():
+			sheet = deepcopy(position)  # the sheet is read and undone: the check-out writes it
+			sheet._run(leaving=True)
+		over = round(-sheet.payer.balance - sheet.held.get(main, 0.0) - sheet._card_back(main)
+		             - (0.0 if main in sheet.covered else sheet.to_bill[main]), 2)
+		if over < CENT:
+			break
+		payer.take(-over)
+		position.brought, given = position.brought - over, round(given + over, 2)
+	return given
+
+
 def _lock(position: Position) -> None:
 	# a booking is always locked before its folio
 	frappe.db.get_value("Reservation", position.main_name or (position.bill and position.bill.reservation)
@@ -792,6 +837,23 @@ def pay_group_part(stay: str, folio: str, amount: float, mode: str) -> float:
 	_move(group, own, position.bill, stay, x, {mode: flt(amount), **own.by_mode()}, False)
 	settle(group)  # and from there, the fees nobody paid
 	return x
+
+
+def bill_to_pay(folio: str) -> str:
+	"""The bill a payment goes on: `folio`; or, given the name of a group (checkout.checkout_context, when its bill is not
+	open yet: its last room leaves the day it came, before its first night is posted), that group's bill, opened for it as
+	the check-out opens it (`_move`). Only with a room in house whose check-out settles it: any other time the name is
+	left as it is, and there is no such bill."""
+	if not folio or not frappe.db.exists("Group Booking", folio):
+		return folio
+	position = Position(folio)
+	if not any(r.status == "Checked In" and position.last(n) for n, r in position.rooms.items()):
+		return folio
+	from kamra.crs import assert_property_access
+	from kamra.folio import open_group_folio
+	assert_property_access(next(iter(position.rooms.values())).property)
+	_lock(position)
+	return open_group_folio(folio)
 
 
 def _rehang(position: Position) -> None:

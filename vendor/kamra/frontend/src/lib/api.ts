@@ -2300,13 +2300,15 @@ export const amendStayPreview = (
   reservation: string,
   check_in_date: string,
   check_out_date: string,
-  early_arrival = 0,
+  /** the new dates are for the room it has (amend_stay follows): one that is taken is refused before the price.
+   *  Not at an early check-in, which may still change the room */
+  same_room = false,
 ) =>
   call<RepricePreview>("kamra.api.amend_stay_preview", {
     reservation,
     check_in_date,
     check_out_date,
-    early_arrival,
+    same_room: same_room ? 1 : 0,
   })
 
 export const amendStay = (
@@ -2330,7 +2332,7 @@ export async function amendStayConfirmed(
   check_out_date: string,
   ask: (p: RepricePreview) => boolean,
 ) {
-  const p = await amendStayPreview(reservation, check_in_date, check_out_date)
+  const p = await amendStayPreview(reservation, check_in_date, check_out_date, true)
   if (p.needs_confirmation && !ask(p)) return null
   return amendStay(reservation, check_in_date, check_out_date, p.needs_confirmation ? 1 : 0)
 }

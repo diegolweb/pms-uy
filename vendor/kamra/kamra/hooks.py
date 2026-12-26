@@ -563,6 +563,7 @@ override_whitelisted_methods = {
 # and returns {reservation: {"whole": it settles all its own bill owes, whatever its
 # amount; "amount": in the property's currency, what it paid beyond what it already
 # settled on the bills and what of Kamra's own it includes, or None if not known now;
+# "elsewhere", what it settled on the group's bill or another room's and "amount" still has, left out for the others;
 # "slack": what may be missing of a group's bill without asking it; "card": True if
 # it was the platform's virtual card, False if the guest's own money, None if it is
 # still to ask; "paid", with "card" False, all it paid in the property's currency,

@@ -132,7 +132,8 @@ def stay_property(reservation: str, *args, **kwargs) -> str | None:
 
 
 def folio_property(folio: str, *args, **kwargs) -> str | None:
-	return frappe.db.get_value("Folio", folio, "property")
+	# or a group's, whose bill the payment opens (group_money.bill_to_pay)
+	return frappe.db.get_value("Folio", folio, "property") or frappe.db.get_value("Group Booking", folio, "property")
 
 
 def asked_property(property: str, *args, **kwargs) -> str:

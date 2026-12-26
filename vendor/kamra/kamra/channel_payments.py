@@ -252,7 +252,7 @@ def _with_held(money: dict) -> dict:
 	kamra.group_money)."""
 	if not money:
 		return {}
-	from kamra.group_money import in_the_end
+	from kamra.group_money import in_the_end, main_gives_back
 	held: dict = {}
 	out: dict = {}
 	groups: dict = {}
@@ -279,6 +279,10 @@ def _with_held(money: dict) -> dict:
 				# on its own, and the group's bill hangs from it: what is over on its virtual card, too
 				card, own = over_on_card(r, {**money[r.name], "held": held.get(r.name, 0.0)})
 				mine += [(None, card or -own)] if card or own < -_CENT else []
+			elif money[r.name].get("unknown"):
+				# its bill could not be read now: its posted balance misses the nights to come, and is no money to give back
+				# («Por cobrar» said 160 to give back of a stay that owes 40; 70B). Only what the group has over, above
+				pass
 			elif flt(money[r.name].get("outside_over")) > _CENT:
 				# its virtual card charged in Caja Mayor («Sí») for its part whole, which the guest's money had paid: theirs
 				# goes back to them, as the check-out gives it back (68-K1, L67-d3-1). The main room in house that is not the
@@ -290,11 +294,14 @@ def _with_held(money: dict) -> dict:
 				if r.name == group.main_name and r.name not in group.covered and r.status in (*_TO_COME, "Checked In"):
 					# before arrival too, its balance before the stop at 0 (_unstopped): as once in house (L68b-d-3)
 					back = max(back, round(-_unstopped(r, money[r.name]) - sum(x for _f, x in mine), 2))
-				if r.name == group.main_name and group.payer:
+				if r.name == group.main_name and group.payer and any(f is not group.payer for f in group.unpaid_fees()):
 					# what the check-out pays with it of the fees nobody paid of the rooms that will not come is not given back
 					# (group_money.Position.next_move: the main room's money pays them, once Caja's is on its bill): the page
-					# said 20 to give back that the check-out took to the other room's fee (L68b-d-1)
-					back = round(back - min(back, sum(f.balance for f in group.unpaid_fees() if f is not group.payer)), 2)
+					# said 20 to give back that the check-out took to the other room's fee (L68b-d-1). Only with what it has
+					# beyond what the group still lacks: with another room to come unpaid, the page said 0 and it gave 120
+					brings = flt(money[r.name].get("paid")) - flt(before[r.name].get("paid"))
+					back = min(back, round(main_gives_back(r.group_booking, brings) - sum(
+						x for f, x in mine if f == group.payer.name), 2))
 				mine += [(None, back)] if back > _CENT else []
 			elif r.name == group.main_name and r.name not in group.covered and r.ota_collect == VIRTUAL_CARD \
 					and r.status in (*_TO_COME, "Checked In") and not money[r.name].get("card_outside") \
@@ -311,8 +318,12 @@ def _with_held(money: dict) -> dict:
 				# check-out, which then goes back with the rest of the card's, went untold: «Por cobrar» said 59,33 to give
 				# back where the check-out gives 66,66 («No», resident, part paid; 68N-10c)
 				fees = sum(f.balance for f in group.unpaid_fees() if f is not group.payer) if group.payer else 0.0
-				left = lambda took: round(took - min(took, fees), 2) if group.payer else took  # noqa: E731
 				bill = group.bill.name if group.bill else None
+				# what the card was charged beyond its part, and is not in `mine` yet, goes back to the card and pays no fee, as
+				# the check-out does (group_money.payer_has): with the fee of a room cancelled late, the page said 90 to give
+				# back to the card and the check-out gave 100 (70B)
+				card = max(0.0, group._card_back(r.name) - sum(x for f, x in mine if f != bill)) if fees else 0.0
+				left = lambda took: round(took - min(max(0.0, took - card), fees), 2) if group.payer else took  # noqa: E731
 				back = left(round(-_unstopped(r, money[r.name]) - sum(x for f, x in mine if f != bill), 2))
 				# what the netted figure left out is not on the bill before the check-out: what may go back of it now (the
 				# refunds of a room still to come, api._group_room_back) stays as it was
@@ -321,7 +332,8 @@ def _with_held(money: dict) -> dict:
 				mine += [(None, back)] if back > _CENT else []
 				if late > _CENT and back > _CENT:
 					out[r.name] = {"at_check_out": late}
-			if r.name == group.main_name and r.name not in group.covered and r.status in (*_TO_COME, "Checked In"):
+			if r.name == group.main_name and r.name not in group.covered and r.status in (*_TO_COME, "Checked In") \
+					and not money[r.name].get("unknown"):
 				# its virtual card charged beyond its part, and its guest owing of their own: all of that goes back to the card and
 				# they pay theirs, as at the check-out (over_on_card), as said of a room that hangs the bill above. Netted, «Por
 				# cobrar» gave 102,66 back to the card where the check-out gives 133,33, and the page took what the guest
@@ -364,11 +376,13 @@ def _own_part(m: dict) -> dict:
 	room in): that is the group's money, which the check-out gives back from that bill, not what this room owes or has
 	in its favour. Read so, the money its guest paid in Caja Mayor pays their own part as at the check-out, on the screens
 	(paid_outside_shown) as on the page (_with_held): with the group's over netted, «Pago» counted the 20 of the
-	resident's tax paid there before arrival and not once in house (review 68u, 🟠 1)."""
+	resident's tax paid there before arrival and not once in house (review 68u, 🟠 1). `over_apart` says how much was
+	left out, for _outside_in_groups."""
 	over = flt(m.get("group_over"))
 	if over <= 0:
 		return m
-	return {**{k: v for k, v in m.items() if k != "group_over"}, "due": round(flt(m.get("due")) + over, 2)}
+	return {**{k: v for k, v in m.items() if k != "group_over"}, "due": round(flt(m.get("due")) + over, 2),
+	        "over_apart": over}
 
 
 def _paid_outside(money: dict, shown: bool = False) -> dict:
@@ -391,10 +405,12 @@ def _paid_outside(money: dict, shown: bool = False) -> dict:
 	if not money:
 		return money
 	rows = {r.name: r for r in frappe.get_all("Reservation", filters={"name": ("in", list(money))},
-	                                          fields=["name", "status", "ota_collect", "group_booking", "property"])}
+	                                          fields=["name", "status", "ota_collect", "group_booking", "property",
+	                                                  "booked_check_out_date"])}
 	groups = {r.group_booking for r in rows.values() if r.group_booking}
 	mates = {r.name: r for r in frappe.get_all("Reservation", filters={"group_booking": ("in", list(groups))},
-	                                           fields=["name", "status", "ota_collect", "group_booking"])} if groups else {}
+	                                           fields=["name", "status", "ota_collect", "group_booking",
+	                                                   "booked_check_out_date"])} if groups else {}
 	got = paid_outside_bills_of([*rows, *(n for n in mates if n not in rows)])
 	if not got:
 		return money
@@ -694,8 +710,8 @@ def _group_left(m: dict, pool: float, slack: float) -> dict:
 def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: dict | None = None) -> dict:
 	"""{room: what of its bill the money its group's rooms paid outside Kamra's bills pays}, as the check-out of the
 	last of them settles it (the app that records it, HR-510; D-HR-153/165): a movement pays its own room's bill whole,
-	whatever its amount, and what it has beyond that (its `amount`, without what it settled already nor what of Kamra's
-	it includes) pays what the rooms owe of the group's bill and the others, its own room's part first and then the
+	whatever its amount, and what it has beyond that (its `amount`, without what it settled already, on the group's bill or
+	another room's too (`elsewhere`), nor what of Kamra's it includes) pays what the rooms owe of the group's bill and the others, its own room's part first and then the
 	others, by name, up to where it reaches; what is missing is asked unless it is within the `slack` (a dollar, and the
 	exchange). Of a room's `due`, its part of the group's bill (`group_share`, of one to come; `group_part`, of the last
 	one in) is not its own bill's. A room its platform's virtual card pays is the card's to pay, unless its own movement
@@ -708,7 +724,12 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 	_paid_outside's `caja_guest` (HR-553m: else the screens counted it twice). The rooms not in `money` are worked out
 	here, so the drawer and «Hoy» tell the same. What the group's bill lacks and is in no room's `due` (`group_owes`,
 	with more than one in house) is paid before what the other rooms owe of their own, as the check-out does
-	(saldo._settle_with_another): the same money paid both (69F). `spare`, filled in: {group: (what its rooms' money has
+	(saldo._settle_with_another): the same money paid both (69F). The `slack` forgives what is missing of the group's bill
+	only: of what another room owes of its own, the check-out asks all that money does not reach (as _settle_with_another
+	does), and a small minibar said 0 (70B). And of the last room in, while the group's bill has money over (`over_apart`),
+	its check-out pays nothing of its own with that money, but what a virtual card's guest paid of their own there: it
+	collects the room's own and gives the group's back, unless a room of the group left early (saldo._refund_due, _owes,
+	_settle_own); the page said 0 to collect where it collects 40 (70B). `spare`, filled in: {group: (what its rooms' money has
 	beyond their own, the slack)}, for _group_left."""
 	from kamra.api import _stay_balances
 
@@ -727,13 +748,15 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 	          and r.ota_collect == VIRTUAL_CARD and o.get("card") is False and o.get("amount") is not None}
 	if not pools and not cards:
 		return {}
+	early = {r.group_booking for r in rooms.values() if r.get("booked_check_out_date")}
 	owing = [r for r in rooms.values() if r.group_booking in pools and r.status in live and r.ota_collect != VIRTUAL_CARD]
 	need = [r.name for r in owing] + sorted(cards | guests)
 	rows = {n: money[n] for n in need if n in money}
 	rows.update({n: m for n, m in _stay_balances([n for n in need if n not in rows]).items()
 	             if not m.get("unknown")} if any(n not in rows for n in need) else {})
 	rows = {n: _own_part(m) for n, m in rows.items()}  # what each owes of its own (68N-8)
-	dues = {n: max(0.0, flt(m.get("due"))) for n, m in rows.items()}
+	alone = {r.name for r in owing if flt((rows.get(r.name) or {}).get("over_apart")) > 0 and r.group_booking not in early}
+	dues = {n: 0.0 if n in alone else max(0.0, flt(m.get("due"))) for n, m in rows.items()}
 	own: dict = {}
 	for n, o in got.items():
 		r = rooms.get(n)
@@ -768,7 +791,7 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 					whole = round(min(max(0.0, _unstopped(r, m) + over), max(0.0, mine + over)), 2)
 				whole = own[n] = round(min(max(0.0, flt(o["amount"])), max(0.0, whole - card_due(n))), 2)
 		if r.group_booking in pools and o.get("amount") is not None and not platforms(r, o):
-			pools[r.group_booking][0] += max(0.0, flt(o["amount"]) - whole)
+			pools[r.group_booking][0] += max(0.0, flt(o["amount"]) - flt(o.get("elsewhere")) - whole)
 	if spare is not None:
 		spare.update({g: (round(pool[0], 2), pool[1]) for g, pool in pools.items()})
 	lacks, asked = dict.fromkeys(pools, 0.0), dict.fromkeys(pools, 0.0)  # of the group's bill; in the rooms' `due`
@@ -793,9 +816,15 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 		if first.get(r.name):
 			own[r.name] = round(own.get(r.name, 0.0) + first[r.name], 2)
 		due = round(dues.get(r.name, 0.0) - own.get(r.name, 0.0), 2)
-		take = min(due, pool[0])
+		m = rows.get(r.name) or {}
+		# its part of the group's bill first, forgiven within the slack; then its own, to the cent
+		part = min(due, max(0.0, flt(m.get("group_share")) + flt(m.get("group_part")) - first.get(r.name, 0.0)))
+		take = min(part, pool[0])
 		pool[0] -= take
-		out[r.name] = round(own.get(r.name, 0.0) + (due if due - take <= pool[1] else take), 2)
+		pays = part if part - take <= pool[1] else take
+		take = min(round(due - part, 2), pool[0])
+		pool[0] -= take
+		out[r.name] = round(own.get(r.name, 0.0) + pays + take, 2)
 	return out
 
 
@@ -2873,6 +2902,9 @@ def _to_collect_load(load: Load, property: str, rows: list, today: date) -> dict
 		done += len(part)
 		shown += sum(1 for r in part if got[3][r.name])
 	_work_out(load, [r for r in rows[done:] if r.name in more], today, *got)
+	# one whose bill another request held is read again, once, after all the others: with several screens open at once, a
+	# row or two came without their figure («No se pudo leer su cuenta»)
+	_work_out(load, [r for r in rows if (got[0].get(r.name) or {}).get("unknown")], today, *got)
 	money, folios, kinds, lines = got
 	more -= {n for n in outside if not (money.get(n) or {}).get("outside_back")}  # no place beyond the cap
 	return _to_collect_rows(_shown([r for r in rows if r.name in lines], lines, done, more),

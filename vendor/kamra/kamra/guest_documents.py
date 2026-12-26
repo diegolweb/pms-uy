@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import base64
 import mimetypes
+from datetime import timedelta
 
 import frappe
 from frappe import _
 from frappe.utils import add_days, getdate, nowdate
 
 from kamra.authz import require_perm
-from kamra.localization import document_country_field, pack_for
+from kamra.localization import document_country_field, guest_residence, pack_for
+from kamra.panel_language import kept_lang
 
 # a document that ends within this many days is flagged as "expiring"
 EXPIRING_DAYS = 30
@@ -241,3 +243,258 @@ def remove_guest_file(guest: str, kind: str) -> dict:
 	_drop(guest, _field(kind))
 	frappe.db.set_value("Guest", guest, _field(kind), None)
 	return {"ok": True}
+
+
+# ── one profile, two people ───────────────────────────────────────────────
+#
+# A booking of several rooms, a group or two bookings under the same name and
+# phone share one profile, and the ID is kept on the profile: the document of
+# one room would answer for the other, with its tax and its invoice. A document
+# written from a booking therefore goes first through own_profile, which gives
+# that booking the profile of the person the document is of.
+
+# what is of the document and not of how to reach the guest: a new phone, email
+# or address never gives anybody a profile of their own
+DOCUMENT_FIELDS = ("id_type", "id_number", "nationality", "date_of_birth", "id_expiry_date",
+                   "visa_type", "visa_number", "visa_expiry_date")
+_LIVE = ("Pending Payment", "Confirmed", "Checked In")
+# what a new profile takes from the shared one, besides the consent and the
+# blacklist (which are not written on insert)
+_CONTACT_FIELDS = ("first_name", "last_name", "phone", "email", "guest_category", "vip", "guest_notes")
+# of the person, taken too unless the document is of another country: it may be
+# the same person, whose number is being corrected
+_PERSON_FIELDS = ("date_of_birth", "visa_type", "visa_number", "visa_expiry_date")
+_REST_FIELDS = ("id_type", "nationality", "id_place_of_issue", "id_issue_date", "id_expiry_date", "gender",
+                "address_line", "city", "residence_country")
+_MARKS = ("blacklisted", "blacklist_reason", "marketing_consent", "marketing_consent_date",
+          "marketing_consent_source")
+
+
+def own_profile(res, typed: dict, country: str | None = None, photo: bool = False,
+                at_desk: bool = False) -> str:
+	"""The profile a document about to be written from booking `res` belongs on.
+	The booking is moved to it when it is another one (`res.guest` too).
+
+	`typed` is {Guest field: value} (only DOCUMENT_FIELDS count), `country` the
+	country that issued the document, `photo` says a picture of it comes too, and
+	`at_desk` that whoever types it has the profile's country on the screen: a
+	number of the same type of document, or of a guest in house, keeps it.
+	Typed by the guest, it keeps it with the same nationality.
+
+	- The document the profile already has: the same profile. Nobody is
+	  duplicated, not even in two rooms at once.
+	- Another document, or the first one: the profile that already has it, if
+	  one of the same person does. If none does, and the profile is shared with
+	  another live stay of the same nights or group, a new one without the other
+	  person's number. A profile nobody else is in is written on, as always:
+	  two stays on different dates are one guest who comes back.
+
+	Nobody loses anything by it: the pictures of the document on the shared
+	profile served both, so the other profile gets a copy where it has none (the
+	guest's own replaces it), and what else it knows of the person unless the
+	country is another one. A profile left with no stay is removed."""
+	if not res.get("guest"):
+		return res.get("guest")
+	field = document_country_field(pack_for(res.property))
+	country = _country_name(country) if field else None
+	profile = frappe.get_doc("Guest", res.guest)
+	given = {f: typed[f] for f in DOCUMENT_FIELDS if typed.get(f) not in (None, "")}
+	if not photo and not (country and country != profile.get(field)) \
+			and all(_same_text(v, profile.get(f)) for f, v in given.items()):
+		return profile.name  # nothing of the document changes
+	others = _sharing(res)
+	known = _known_country(profile, field, [res.name, *(o.name for o in others)]) if country else None
+	had = known or (profile.get(field) if field else None)
+	if _same_document(profile, given, country, had):
+		return profile.name
+	nationality = not profile.nationality or _same_text(given.get("nationality") or profile.nationality,
+	                                                    profile.nationality)
+	if country and had:
+		same = country == had
+	elif country or not field:
+		same = nationality
+	else:  # no country written: the profile's stays, unless this looks like another person's document
+		same = not profile.id_number or (at_desk and res.status == "Checked In") or (
+			given.get("id_type") in (None, profile.id_type) and (at_desk or nationality))
+	to = _profile_with(profile, given, country, field, res, bool(others))
+	if not to:
+		if not others:
+			return profile.name
+		to = _new_profile(profile, country or (profile.get(field) if field and same else None), field)
+	_carry(profile, to, person=same or not profile.id_number, rest=same)
+	_move_booking(res, profile, to)
+	return to
+
+
+def _same_text(a, b) -> bool:
+	return str(a or "").strip().casefold() == str(b or "").strip().casefold()
+
+
+def _country_name(value: str | None) -> str | None:
+	"""A Country by its name or its two-letter code; None for anything else (who
+	saves it refuses it)."""
+	value = (value or "").strip()
+	if not value:
+		return None
+	return frappe.db.exists("Country", value) or (
+		frappe.db.get_value("Country", {"code": value.lower()}, "name") if len(value) == 2 else None)
+
+
+def _sharing(res) -> list:
+	"""The other live stays on this booking's profile that cannot be the same
+	person's next visit: a night in common, or the same group."""
+	def nights(r):
+		first = getdate(r.check_in_date)
+		return first, max(getdate(r.check_out_date), first + timedelta(days=1))  # day use is its day
+	start, end = nights(res)
+	out = []
+	for r in frappe.get_all("Reservation", filters={"guest": res.guest, "name": ("!=", res.name),
+	                                                "status": ("in", _LIVE)},
+	                        fields=["name", "check_in_date", "check_out_date", "group_booking"]):
+		first, last = nights(r)
+		if (first < end and start < last) or (r.group_booking and r.group_booking == res.get("group_booking")):
+			out.append(r)
+	return out
+
+
+def _known_country(profile, field: str | None, stays: list) -> str | None:
+	"""The country of the profile's document: the one written or, without it, the
+	one the pack already takes for one of its stays (a national ID, say)."""
+	if not field:
+		return None
+	if profile.get(field):
+		return profile.get(field)
+	pack = pack_for(frappe.db.get_value("Reservation", stays[0], "property"))
+	for stay in stays:
+		country = (guest_residence(pack, stay) or {}).get("country")
+		if country:
+			return country
+	return None
+
+
+def _same_number(a: str | None, b: str | None) -> bool:
+	"""Whether two ID numbers are one, however they were punctuated. One masked
+	at an earlier check-out (its last digits) matches the whole number."""
+	def plain(v):
+		return "".join(c for c in str(v or "") if c.isalnum() or c == "•").casefold()
+	a, b = plain(a), plain(b)
+	if not a or not b:
+		return False
+	if "•" in a or "•" in b:
+		tail_a, tail_b = a.lstrip("•"), b.lstrip("•")
+		return bool(tail_a and tail_b) and (a.endswith(tail_b) if len(tail_b) <= len(tail_a) else b.endswith(tail_a))
+	return a == b
+
+
+def _same_document(profile, given: dict, country: str | None, known: str | None) -> bool:
+	"""Whether what is written is the document the profile has, or completes it.
+	A profile with no number and no country has none yet."""
+	if country and known and country != known:
+		return False
+	if given.get("id_number"):
+		return _same_number(given["id_number"], profile.id_number)
+	if not profile.id_number and not (known and country):
+		return False
+	return not (given.get("id_type") and profile.id_type) or given["id_type"] == profile.id_type
+
+
+def _profile_with(profile, given: dict, country: str | None, field: str | None, res, shared: bool) -> str | None:
+	"""Another profile of the same person (the name, with the phone, the email or
+	a room of the same group) that already has this document: its number or,
+	where neither has a number, its country."""
+	number = given.get("id_number")
+	if not number and not (country and (shared or not profile.id_number)):
+		return None
+	fields = ["name", "phone", "email", "id_number", *([field] if field else [])]
+	group = set(frappe.get_all("Reservation", filters={"group_booking": res.group_booking}, pluck="guest")) \
+		if res.get("group_booking") else set()
+	phones = {p for p in (profile.phone, given.get("phone")) if p}
+	for g in frappe.get_all("Guest", filters={"full_name": profile.full_name, "name": ("!=", profile.name)},
+	                        fields=fields, order_by="creation asc"):
+		if not (g.phone in phones or (g.email and g.email == profile.email) or g.name in group):
+			continue
+		theirs = g.get(field) if field else None
+		if number:
+			if _same_number(number, g.id_number) and not (country and theirs and country != theirs):
+				return g.name
+		elif not g.id_number and theirs == country:
+			return g.name
+	return None
+
+
+def _new_profile(profile, country: str | None, field: str | None) -> str:
+	new = frappe.get_doc({"doctype": "Guest", **{f: profile.get(f) for f in _CONTACT_FIELDS}})
+	if field:
+		new.set(field, country)
+	new.insert(ignore_permissions=True)
+	return new.name
+
+
+def _carry(profile, to: str, person: bool, rest: bool) -> None:
+	"""What the profile `to` lacks and the shared one has (own_profile says what)."""
+	meta = frappe.get_meta("Guest")
+	fields = [f for f in ("vip", "guest_notes", *_MARKS, *(_PERSON_FIELDS if person else ()),
+	                      *(_REST_FIELDS if rest else ())) if meta.has_field(f) and profile.get(f)]
+	has = frappe.db.get_value("Guest", to, fields, as_dict=True) if fields else {}
+	lacks = {f: profile.get(f) for f in fields if not has.get(f)}
+	if lacks:
+		frappe.db.set_value("Guest", to, lacks, update_modified=False)
+	_copy_files(profile, to, ("id_file", "address_proof_file", *(("visa_file", "photo") if person else ())))
+
+
+def _copy_files(profile, to: str, fields: tuple) -> None:
+	for field in fields:
+		url = not frappe.db.get_value("Guest", to, field) and profile.get(field)
+		name = url and frappe.db.get_value("File", {"attached_to_doctype": "Guest", "attached_to_name": profile.name,
+		                                            "file_url": url})
+		if not name:
+			continue
+		old = frappe.get_doc("File", name)
+		copy = frappe.get_doc({  # as bytes: read as text, a very small picture would be written back broken
+			"doctype": "File", "file_name": old.file_name, "attached_to_doctype": "Guest", "attached_to_name": to,
+			"attached_to_field": field, "is_private": 1, "content": old.get_content(encodings=[]),
+		}).insert(ignore_permissions=True)
+		frappe.db.set_value("Guest", to, field, copy.file_url, update_modified=False)
+
+
+def _move_booking(res, profile, to: str) -> None:
+	"""The booking and its own documents to the profile `to`. Not the change of
+	guest of the desk (api.change_booking_guest): it is the same booking of the
+	same person, so its photo, its signature and its online check-in stay."""
+	from kamra.api import _BOOKING_GUEST_DOCS
+	name = frappe.db.get_value("Guest", to, "full_name")
+	frappe.db.set_value("Reservation", res.name, {"guest": to, "guest_name": name})
+	res.guest, res.guest_name = to, name
+	for doctype in _BOOKING_GUEST_DOCS:
+		meta = frappe.get_meta(doctype)
+		if not (meta.has_field("guest") and meta.has_field("reservation")):
+			continue
+		values = {"guest": to, **({"guest_name": name} if meta.has_field("guest_name") else {})}
+		for row in frappe.get_all(doctype, filters={"reservation": res.name, "guest": profile.name}, pluck="name"):
+			frappe.db.set_value(doctype, row, values, update_modified=False)
+	res.add_comment("Comment", _("Guest changed from {0} to {1}.", lang=kept_lang()).format(
+		f"{profile.full_name} ({profile.name})", f"{name} ({to})"))
+	_drop_if_unused(profile, field=document_country_field(pack_for(res.property)))
+
+
+def _drop_if_unused(profile, field: str | None) -> None:
+	"""The profile the booking left, once no stay is on it (what it knew is on the
+	other one): removed for good or, where something else still names it (a
+	message, a lost item) or someone wrote a comment on it, without its document
+	and pictures. No personal data stays where no check-out would ever clear it."""
+	if frappe.db.exists("Reservation", {"guest": profile.name}):
+		return
+	# deleting it takes its timeline with it
+	if not frappe.db.exists("Comment", {"reference_doctype": "Guest", "reference_name": profile.name, "comment_type": "Comment"}):
+		frappe.db.savepoint("drop_guest")
+		try:
+			frappe.delete_doc("Guest", profile.name, ignore_permissions=True, delete_permanently=True)
+			return
+		except frappe.LinkExistsError:
+			frappe.db.rollback(save_point="drop_guest")
+			frappe.clear_last_message()
+	for kept in GUEST_FILES.values():
+		_drop(profile.name, kept)
+	meta = frappe.get_meta("Guest")
+	gone = (*DOCUMENT_FIELDS, *_REST_FIELDS, *GUEST_FILES.values(), *([field] if field else []))
+	frappe.db.set_value("Guest", profile.name, {f: None for f in gone if meta.has_field(f)}, update_modified=False)

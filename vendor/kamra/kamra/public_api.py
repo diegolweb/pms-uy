@@ -957,9 +957,17 @@ def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
 	res = _res_by_token(token)
 	if res.status not in ACTIVE_STATUSES:
 		frappe.throw(frappe._("This booking is no longer active."))
+	if res.precheckin_status == "Verified":
+		frappe.throw(frappe._("Check-in details were already verified by the desk."))
+	# another room of the booking has its own guest: this document is not theirs
+	from kamra.guest_documents import own_profile
+	was = res.guest
+	staying = res.status == "Checked In"
+	own_profile(res, {} if staying else {"id_type": id_type, "id_number": id_number.strip(), "nationality": nationality},
+	            photo=bool(staying and id_image))
 	# the Guest profile is shared by all their stays: identity the desk
 	# verified on any current stay stays locked, not only on this one
-	if res.precheckin_status == "Verified" or frappe.db.exists("Reservation", {
+	if frappe.db.exists("Reservation", {
 			"guest": res.guest, "precheckin_status": "Verified",
 			"status": ("in", ACTIVE_STATUSES)}):
 		frappe.throw(frappe._("Check-in details were already verified by the desk."))
@@ -1003,7 +1011,7 @@ def precheckin_submit(token: str, id_type: str = "", id_number: str = "",
 	})
 	if occupants:
 		_merge_precheckin_occupants(res, occupants)
-	if id_file:
+	if id_file or res.guest != was:
 		from kamra.localization import guest_document_changed
 		guest_document_changed(guest=res.guest)
 
@@ -2383,6 +2391,16 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 	}
 
 
+def _same_contact(a: str | None, b: str | None) -> bool:
+	"""One profile, or two that a booking of several rooms split by their
+	documents (guest_documents.own_profile): the same name, and the phone or the
+	email, as either may have been changed in one of them since."""
+	if not a or not b or a == b:
+		return a == b
+	one, other = (frappe.db.get_value("Guest", g, ["full_name", "phone", "email"]) for g in (a, b))
+	return bool(one and other) and one[0] == other[0] and any(x and x == y for x, y in zip(one[1:], other[1:], strict=True))
+
+
 def _standing_main(res):
 	"""The room booking_status answers for: for a room of a web booking of several
 	rooms (book_rooms), its main room while that one stands. The property may
@@ -2401,7 +2419,7 @@ def _standing_main(res):
 		return res
 	row = frappe.db.get_value("Reservation", main, ["group_booking", "source", "status", "guest"], as_dict=True)
 	if (not row or row.group_booking != group or row.source != "Website" or row.status == "Cancelled"
-			or not row.guest or row.guest != res.get("guest")):
+			or not row.guest or not _same_contact(row.guest, res.get("guest"))):
 		return res
 	return frappe.get_doc("Reservation", main)
 

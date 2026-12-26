@@ -437,8 +437,8 @@ export default function DepositPanel(props: {
           )}
 
           {mode === "link" && !link && (
-            <div className="flex gap-2">
-              <Button disabled={busy || !(Number(amount) > 0)} onClick={sendLink}>
+            <div className="flex flex-wrap gap-2">
+              <Button className="whitespace-nowrap" disabled={busy || !(Number(amount) > 0)} onClick={sendLink}>
                 {busy ? t("Creating…") : t("Create link for {amt}", { amt: fmt(Number(amount) || 0) })}
               </Button>
               <Button variant="ghost" onClick={() => setMode(null)}>

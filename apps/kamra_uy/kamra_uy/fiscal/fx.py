@@ -156,6 +156,33 @@ def stored_rate(property: str, currency: str, on: date | str | None = None) -> D
 	return getattr(found, bcu.FISCAL_SIDE.lower()) if found else None
 
 
+def last_known(property: str, currency: str, on: date | str | None = None) -> Decimal | None:
+	"""Mientras no está la cotización de una operación del día `on` (Redis reiniciado, un feriado hasta las 12, el BCU
+	caído), la última guardada anterior a ella, o None: la de otro día (`_stored`) o la que la caja trajo del BCU
+	(Exchange Rate «Online», sin su margen; está en la base, así que sobrevive a un reinicio), la más cercana. La de la
+	caja de ese mismo día es la misma cotización del BCU. Nunca una tecleada, y nunca la red. SOLO para los saldos de Caja
+	Mayor (`caja.saldo._worth`), que la cambian por la buena en cuanto llega: la factura espera a la suya (D-HR-74)."""
+	currency = (currency or "").strip().upper()
+	if currency == HOME:
+		return Decimal(1)
+	code = _code(currency)
+	day = _now(property).date() if on is None else on if isinstance(on, date) else date.fromisoformat(str(on))
+	at_home = frappe.get_cached_value("Property", property, "currency") == currency
+	rows = frappe.get_all("Exchange Rate", filters={
+		"property": property, "currency": HOME if at_home else currency, "source": "Online", "disabled": 0,
+		"rate_date": ("<=", day), "market_rate": (">", 0)}, fields=["rate_date", "market_rate"],
+		order_by="rate_date desc", limit=1)
+	since = rows[0].rate_date if rows else day - timedelta(days=bcu.FISCAL_LOOKBACK_DAYS)
+	for back in range(1, min((day - since).days, bcu.FISCAL_LOOKBACK_DAYS) + 1):
+		if found := _stored(code, day - timedelta(days=back)):
+			return getattr(found, bcu.FISCAL_SIDE.lower())
+	if not rows:
+		return None
+	# la caja guarda unidades de la casa por 1 de la otra, a 9 decimales: a 4, los pesos que publicó el BCU
+	rate = Decimal(str(rows[0].market_rate))
+	return round(1 / rate if at_home else rate, 4)
+
+
 def fetch_later(property: str, currency: str, on: date | str) -> None:
 	"""Pide al fondo, una vez a la vez por día y moneda, la cotización que una lista no encontró guardada (`stored_rate`):
 	la siguiente mirada ya la tiene. La lista no la espera."""

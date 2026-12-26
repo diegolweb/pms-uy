@@ -43,6 +43,7 @@ import { VirtualCardAsk } from "./VirtualCardCheck"
 import {
   CASH_CURRENCIES,
   PAYMENT_METHODS,
+  methodName,
   deleteMovement,
   invoiceLive,
   isInvoiceMismatch,
@@ -525,7 +526,7 @@ export default function CashMovementDialog(props: {
                   <select className={inputCls} disabled={readOnly} value={form.payment_method}
                     onChange={(e) => set("payment_method", e.target.value as PaymentMethod)}>
                     <option value="">—</option>
-                    {PAYMENT_METHODS.map((p) => <option key={p} value={p}>{p}</option>)}
+                    {PAYMENT_METHODS.map((p) => <option key={p} value={p}>{t(methodName(p))}</option>)}
                   </select>
                 </label>
 

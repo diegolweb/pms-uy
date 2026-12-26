@@ -22,6 +22,7 @@ import { listDate } from "../lib/localDates"
 import {
   CASH_CURRENCIES,
   PAYMENT_METHODS,
+  methodName,
   exportMovements,
   invoiceLive,
   invoiceMissing,
@@ -329,7 +330,7 @@ export default function CajaMayor() {
           <select className={fieldCls} value={filters.payment_method ?? ""}
             onChange={(e) => set("payment_method", e.target.value as PaymentMethod | "")}>
             <option value="">{t("All")}</option>
-            {PAYMENT_METHODS.map((p) => <option key={p} value={p}>{p}</option>)}
+            {PAYMENT_METHODS.map((p) => <option key={p} value={p}>{t(methodName(p))}</option>)}
           </select>
         </label>
         <label className="block">
@@ -387,7 +388,7 @@ export default function CajaMayor() {
                   <td className={"whitespace-nowrap px-2.5 py-2 text-end font-medium tabular-nums " + (Number(r.amount) < 0 ? "text-rose-700" : "")}>
                     {money(r.amount, r.currency)}
                   </td>
-                  <td className="whitespace-nowrap px-2.5 py-2">{r.payment_method}</td>
+                  <td className="whitespace-nowrap px-2.5 py-2">{t(methodName(r.payment_method))}</td>
                   <td className="px-2.5 py-2"><Unsplit text={r.reference ?? ""} /></td>
                   <td className="px-2.5 py-2">
                     {/* the warning under the number, not beside it: the table fits at 1280 */}

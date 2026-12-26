@@ -2128,6 +2128,8 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 		frappe.throw(_("kind must be Payment, Advance or Security Deposit."))
 	if float(amount) <= 0:
 		frappe.throw(_("Amount must be positive."))
+	from kamra.group_money import bill_to_pay
+	folio = bill_to_pay(folio)  # the group's, not open yet, that the check-out sheet asks for
 	_pin_guard(folio, pin)
 	held = _booking_waiting_for_payment(folio)
 	group = None if kind == "Security Deposit" else frappe.db.get_value(
@@ -6522,12 +6524,13 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 	id_fields = {k: v for k, v in (("id_type", id_type),
 	                               ("id_number", (id_number or "").strip()),
 	                               ("nationality", nationality)) if v}
+	res_doc = frappe.get_doc("Reservation", reservation)
 	if id_fields:
-		frappe.db.set_value("Guest", booked["guest"], id_fields)
+		from kamra.guest_documents import own_profile
+		frappe.db.set_value("Guest", own_profile(res_doc, id_fields), id_fields)
 
 	# what the walk-in counter did itself, recorded under this operator
 	from kamra.checkin import record_step
-	res_doc = frappe.get_doc("Reservation", reservation)
 	record_step(res_doc, "billing_check", "done", note="Walk-in",
 	            payer="Company" if company else "Guest")
 	if id_fields.get("id_number"):
@@ -9402,7 +9405,7 @@ def movable_rooms(reservation: str, check_in_date: str | None = None,
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
 def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str,
-                       early_arrival: int = 0):
+                       early_arrival: int = 0, same_room: int = 0):
 	"""What new dates would do to the bill, before anything changes: the
 	current and new totals and the new nightly rates. The nights the booking
 	already had keep their price; the added ones are priced from today's rules. amend_stay needs confirm_price=1 when the total
@@ -9410,6 +9413,11 @@ def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str
 	rate-change policy does to nights already on the folio: kept at their
 	charged rate (kept_difference is what the desk may give back as an
 	allowance) or credited (credit_total, posted by Kamra).
+
+	same_room=1: the stay will take the new dates in the room it has, so a room
+	another booking or a block has on them is refused here, as amend_stay would:
+	the desk never agrees a price for nights the stay cannot have. Without it
+	only the price is given: who arrives early may still be put in another room.
 
 	early_arrival=1 previews check_in(early_arrival=1) instead: the arrival
 	moves to today and the passed dates are not used."""
@@ -9421,8 +9429,13 @@ def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str
 	from kamra.channel_payments import keep_platform_nights
 	keep_platform_nights(doc, check_in_date, check_out_date)
 	_keep_booked_nights(doc, check_in_date, check_out_date)
-	return _reprice_preview(doc, check_in_date=check_in_date,
-	                        check_out_date=check_out_date)
+	out = _reprice_preview(doc, check_in_date=check_in_date,
+	                       check_out_date=check_out_date)
+	if cint(same_room):
+		# the stay as it is saved, for blocked_by: the nights it already has are its own, also under a block. Set after the price
+		doc._doc_before_save = frappe.get_doc("Reservation", reservation)
+		doc.validate_no_overlap(lock=False)
+	return out
 
 
 @frappe.whitelist()

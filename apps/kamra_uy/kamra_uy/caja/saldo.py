@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import contextmanager
 
 import frappe
 from frappe.utils import flt, get_datetime, getdate, now_datetime
@@ -95,6 +96,7 @@ CENT = 0.01
 # en la última de un grupo, una diferencia de hasta 1 dólar no se pide, ni cambia si un movimiento es dinero nuevo
 ROUNDING = 1.0
 FX_MARGIN = 1.05  # el cambio del mostrador no es el del BCU
+OWN_RATE = "kamra_uy_caja_own_rate"  # en `frappe.flags`: solo la cotización del día de cada cobro (`only_own_rate`)
 REFERENCE = "Caja Mayor {movement} · {method}"  # (la referencia de la línea en el folio)
 
 
@@ -588,14 +590,30 @@ def keep_rate(movement) -> None:
 		pass
 
 
+@contextmanager
+def only_own_rate(on: bool = True):
+	"""Dentro, un cobro en pesos solo vale con la cotización de su día (`_worth`): el importe de una factura
+	(`venta.collected`), que la espera (D-HR-74). Con `on` False, otra vez también con la última guardada, como las
+	pantallas: para saber si hay que esperarla."""
+	before = frappe.flags.get(OWN_RATE)
+	frappe.flags[OWN_RATE] = on
+	try:
+		yield
+	finally:
+		frappe.flags[OWN_RATE] = before
+
+
 def _worth(movements: list, ask: bool = True, later: bool = True) -> dict:
-	"""{movimiento: (su importe en la moneda de la Property, margen del cambio)}; sin el que espera la cotización. Sin
-	`ask`, solo con la cotización ya guardada (`fx.stored_rate`), nunca la red: «Hoy» y la ficha no esperan al BCU; la que
-	falta se pide al fondo (`fx.fetch_later`; sin `later`, ni eso: para lo que solo se enseña) y ese movimiento, mientras,
-	no cuenta. Con `ask`, se espera al BCU como mucho `fx.WITHIN_S` en total (HR-553n)."""
+	"""{movimiento: (su importe en la moneda de la Property, margen del cambio)}. Sin `ask`, solo con la cotización ya
+	guardada (`fx.stored_rate`), nunca la red: «Hoy» y la ficha no esperan al BCU; la que falta se pide al fondo
+	(`fx.fetch_later`; sin `later`, ni eso: para lo que solo se enseña). Con `ask`, se espera al BCU como mucho
+	`fx.WITHIN_S` en total (HR-553n). Mientras la de su día no está, con o sin `ask`, la última guardada anterior
+	(`fx.last_known`), así que las pantallas y la salida dicen lo mismo; al llegar la buena, la diferencia cabe en el margen
+	del cambio. Sin contarlo, se volvía a pedir lo ya pagado y no se decía lo que se devuelve (70D: reiniciado, y las
+	mañanas tras un feriado). Sin ninguna, el movimiento falta. La factura solo cuenta con la suya (`only_own_rate`)."""
 	from kamra_uy.fiscal import fx
 
-	out, waiting = {}, set()
+	out, waiting, last = {}, set(), {}
 	for m in movements:
 		home = frappe.get_cached_value("Property", m.property, "currency")
 		if m.currency == home:
@@ -606,13 +624,17 @@ def _worth(movements: list, ask: bool = True, later: bool = True) -> dict:
 			try:
 				rate = flt(fx.quote(m.property, "USD", on, within=fx.WITHIN_S)[0])
 			except fx.FxPendingError:
-				continue
+				rate = 0.0
 		else:
 			rate = flt(fx.stored_rate(m.property, "USD", on))
-			if not rate:
-				if later:
-					waiting.add((m.property, str(getdate(on)) if on else None))
-				continue
+			if not rate and later:
+				waiting.add((m.property, str(getdate(on)) if on else None))
+		if not rate and not frappe.flags.get(OWN_RATE):
+			if (m.property, on) not in last:
+				last[m.property, on] = flt(fx.last_known(m.property, "USD", on))
+			rate = last[m.property, on]
+		if not rate:
+			continue
 		out[m.name] = (round(flt(m.amount) / rate if home == "USD" else flt(m.amount) * rate, 2), FX_MARGIN)
 	for property, on in waiting:
 		if on:
@@ -926,7 +948,9 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 	como se escribió (`written`), en la moneda de la Property (`written_amount`, con la cotización guardada) y lo que ya saldó
 	en las cuentas o de Kamra (`settled`): la ficha dice el importe y, aparte, lo que salda además de él (68N). La cotización
 	solo para esos y una vez por movimiento (`_worth`), y la ya guardada: nunca la red, salvo `ask` (la salida, que ya la
-	pide); sin ella, `amount` None, que no cuenta. Lo ya saldado, en una consulta. `by`, dónde se apuntó («Caja Mayor
+	pide); sin ella, `amount` None, que no cuenta. Lo ya saldado, en una consulta; lo de otras cuentas del grupo, aparte
+	(`elsewhere`): `amount` no lo resta, y las pantallas no lo cuentan otra vez para las demás (70B: una que pagó 150 y ya
+	salió los tenía en la cuenta del grupo; la última decía 100 y su salida cobraba 250). `by`, dónde se apuntó («Caja Mayor
 	CM-00177»), lo dicen la ficha y «Hoy» (HR-553c). De un «Sí» cobrado en otra moneda que la del hotel, esa y cuánto de
 	ella es uno de la Property (`card_currency`, `card_symbol`, `card_per`: la ficha dice lo que vuelve a la tarjeta en ella,
 	como la salida, `_card_paid_in`; revisión 68d)."""
@@ -956,14 +980,23 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 	# de un «Sí», lo que saldó cobrado a la tarjeta y lo devuelto de sus líneas: lo que la salida resta de lo que trajo para
 	# decir lo que vuelve a la tarjeta (`_card_spent`, `_card_left`); la ficha dice esa cifra (`card_unspent`, 68N-5)
 	carded: dict = {}
+	# de uno de un grupo, lo que saldó en cuentas de otras habitaciones y en la del grupo, que cuelga de la principal
+	elsewhere: dict = {}
 	lines: dict = {}
 	if need or loose or yes:
-		for line, key, amount in frappe.db.sql(
-				"""SELECT p.name, p.idempotency_key, p.amount FROM `tabFolio Payment` p JOIN `tabFolio` f ON f.name = p.parent
-				   WHERE p.parenttype = 'Folio' AND f.reservation IN %s
+		own = {m.reservation for m in need + loose + yes}
+		groups = {stays[n].group_booking for n in own if stays[n].group_booking}
+		for line, key, amount, account in frappe.db.sql(
+				"""SELECT p.name, p.idempotency_key, p.amount, f.reservation FROM `tabFolio Payment` p
+				   JOIN `tabFolio` f ON f.name = p.parent
+				   WHERE p.parenttype = 'Folio' AND (f.reservation IN %s OR f.reservation IN (
+				         SELECT r.name FROM `tabReservation` r WHERE r.group_booking IN %s))
 				     AND (p.idempotency_key LIKE %s OR p.idempotency_key LIKE %s)""",
-				(tuple({m.reservation for m in need + loose + yes}), f"{KEY}%", f"{CARD_KEY}%")):
+				(tuple(own), tuple(groups) or ("",), f"{KEY}%", f"{CARD_KEY}%")):
 			name = key.removeprefix(CARD_KEY).removeprefix(KEY).split(":")[0]
+			if account not in own:
+				elsewhere[name] = elsewhere.get(name, 0.0) + flt(amount)
+				continue
 			posted[name] = posted.get(name, 0.0) + flt(amount)
 			lines[line] = name
 			if key.startswith(CARD_KEY):
@@ -1012,6 +1045,7 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 				              **({} if amount is not None else {"text": _money(m.property, flt(m.amount), m.currency)}),
 				              "date": str(getdate(m.movement_date)) if m.movement_date else None, "mode": m.payment_method}
 			if amount is not None:
+				whole = amount  # el escrito: con él, no con lo que queda, compara la salida lo que incluye y mide el cambio (70F)
 				if got["card"] is False:
 					# lo ya devuelto al huésped (HR-553b), en la moneda de la Property, como el resto; `given`, en la del
 					# movimiento: con lo que se leyó, lo que apunta «Ya se le devolvió» (`api.given_back`)
@@ -1027,10 +1061,14 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 				# Kamra, que es suyo (D-HR-170). Contado como incluido, en un grupo la línea de la ficha decía que salda
 				# además 40 (u 84, con la limpieza) cuando eran 20, el IVA del residente (68N-3)
 				if stay.group_booking and got["card"] is not True:
-					included = _included(m, stay.group_booking, amount, margin)
+					included = _included(m, stay.group_booking, whole, margin)
 					amount -= included
 					got["settled"] = round(got["settled"] + included, 2)  # lo de Kamra que incluye: su importe ya lo saldó
-				got.update(amount=round(amount, 2), slack=ROUNDING + max(0.0, amount) * (margin - 1) if stay.group_booking else 0.0)
+				if elsewhere.get(m.name):
+					got["elsewhere"] = round(elsewhere[m.name], 2)
+				# el margen del cambio, del importe entero como la salida (`_settle_rest`, `_left_over`), menos lo que ya se usó de él
+				got.update(amount=round(amount, 2), slack=ROUNDING + max(0.0, whole * (margin - 1) + min(0.0, amount))
+				           if stay.group_booking else 0.0)
 		out[m.reservation] = got  # uno por reserva: `reservation` es único en el movimiento
 	return out
 
@@ -1539,10 +1577,19 @@ def _amount_set(movement) -> tuple:
 
 
 def _later(rows: list, at) -> set:
-	"""Las líneas de una cuenta que se apuntaron después de ese momento: lo dice su asiento en el libro (la fecha de creación
-	de la línea es la de la cuenta)."""
-	return set(frappe.get_all("Folio Ledger Entry", filters={
-		"source_name": ("in", rows or [""]), "creation": (">", at)}, pluck="source_name"))
+	"""Las líneas de una cuenta que se apuntaron después de ese momento: lo dice su primer asiento en el libro (`first_booked`)."""
+	return {name for name, booked in first_booked(rows).items() if booked > at}
+
+
+def first_booked(rows: list) -> dict:
+	"""{línea de una cuenta: cuándo se apuntó}, la hora de su primer asiento en el libro (la fecha de creación de la línea es
+	la de la cuenta). El check-in apunta otro asiento al pasar un anticipo a la cuenta: con él, lo cobrado antes de llegar
+	parecía cobrado después del importe del movimiento (70D)."""
+	first: dict = {}
+	for e in frappe.get_all("Folio Ledger Entry", filters={"source_name": ("in", rows or [""])},
+	                        fields=["source_name", "creation"], order_by="creation asc"):
+		first.setdefault(e.source_name, e.creation)
+	return first
 
 
 def _booked_then(room: str, at) -> tuple[float, float]:

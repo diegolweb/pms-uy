@@ -813,6 +813,11 @@ def _checkout_context(reservation: str) -> dict:
 			"message": _("{0}'s virtual card did not go through: {1} stays on the bill, to be claimed from {0}. "
 			             "Nothing is charged to the guest for it.").format(
 				res.get("channel") or "OTA", f"{symbol}{Amount(declined, locale):,.2f}")})
+	for c in collect:
+		# the group's bill the nights of this check-out open is undone with them: whoever takes this money is told whose bill
+		# it is, and opens it (group_money.bill_to_pay). Its trial name was sent, and collecting said there is no such bill
+		if c["folio_type"] == "Group" and not frappe.db.exists("Folio", c["folio"]):
+			c["folio"] = res.group_booking
 	# what the collect step takes: more than is owed when the virtual card is charged its whole
 	# part after the guest paid theirs; what goes back to the guest then waits for it
 	take = max(owed, round(sum(c["amount"] for c in collect), 2))

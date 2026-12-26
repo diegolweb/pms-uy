@@ -8289,6 +8289,7 @@
   "The stay was charged VAT ({vat}) and this invoice goes out without VAT.": "A estadia foi cobrada com IVA ({vat}) e esta fatura sai sem IVA.",
   "The stay was charged no VAT and this invoice goes out with VAT.": "A estadia foi cobrada sem IVA e esta fatura sai com IVA.",
   "{amount} of this stay is still to be collected: it is not on this invoice.": "Faltam {amount} por cobrar desta estadia: não entram nesta fatura.",
+  "The group's main room has {amount} collected in Kamra that is not on this invoice.": "No quarto principal do grupo há {amount} cobrados no Kamra que não entram nesta fatura.",
   "Nothing with status “{status}” in this search.": "Não há nada no estado «{status}» com esta busca.",
   "Search in all statuses": "Buscar em todos os estados",
   "{n} infant": "{n} bebê",
