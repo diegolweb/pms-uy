@@ -45,6 +45,7 @@ def sweep() -> dict:
 	# llevan `movement` y no `reservation` (HR-485)
 	movements = frappe.get_all(connector.DOCTYPE, filters={"status": "Pending", "movement": ["is", "set"]},
 	                           pluck="movement", order_by="creation asc", limit=BATCH * 4)
+	connector.commit()  # el cerrojo de cada movimiento, lo primero de su transacción: ve lo último que se guardó (72A)
 	for name in list(dict.fromkeys(movements))[:BATCH]:
 		try:
 			factura.process_movement(name)
@@ -70,8 +71,11 @@ def sweep() -> dict:
 	changed = frappe.get_all(connector.DOCTYPE, filters={
 		"movement": ["is", "set"], "modified": [">=", add_to_date(now_datetime(), hours=-MOVEMENT_SYNC_HOURS)]},
 		pluck="movement", order_by="modified asc", limit=BATCH * 4)
+	connector.commit()
 	for name in list(dict.fromkeys(changed)):
 		try:
+			# en fila con quien lo está facturando: sin el cerrojo, lo que se leyó cambiaba antes de escribirlo (1020, 72A)
+			frappe.db.get_value(factura.DOCTYPE, name, "name", for_update=True)
 			factura.refresh_movement(name)
 			connector.commit()
 		except Exception:

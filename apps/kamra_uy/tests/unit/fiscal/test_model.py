@@ -492,7 +492,7 @@ def test_manual_issue_rejects_what_core_would_not_take(fields, fragment) -> None
 # ── el CFE en el folio de recepción (HR-307; kamra.localization.folio_fiscal_documents) ─────────────────────────────
 PAGE = "/facturas?property=Hotel%20Roosevelt"
 ISSUED_ROW = {"kind": "Original", "status": "Sent", "core_status": "issued", "cfe_type": "e-ticket", "serie": "A",
-              "number": "1234", "pdf_url": "https://example.org/cfe/A-1234.pdf",
+              "number": "1234", "name": "cfe1", "issued_via": "provider",
               "issued_at": "2026-12-07T15:00:05-03:00"}
 
 
@@ -518,13 +518,13 @@ def test_an_issued_cfe_shows_its_type_series_number_and_pdf_and_no_link() -> Non
     assert block == {
         "title": model.DESK_TITLE, "state": "issued", "text": "", "notice": "",
         "documents": [{"label": "e-Ticket", "state": "issued", "number": "Serie A, número 1234", "text": "",
-                       "url": "https://example.org/cfe/A-1234.pdf", "date": "2026-12-07"}],
+                       "url": "/factura?n=cfe1", "date": "2026-12-07"}],
         "link": None,
     }
 
 
 def test_a_cfe_in_contingency_has_no_number_and_leads_to_the_pending_invoices() -> None:
-    row = {**ISSUED_ROW, "core_status": "contingency", "serie": None, "number": None, "pdf_url": None,
+    row = {**ISSUED_ROW, "core_status": "contingency", "serie": None, "number": None,
            "issued_at": None}
     block = model.desk_block([row], [], PAGE)
     assert block["state"] == "contingency"

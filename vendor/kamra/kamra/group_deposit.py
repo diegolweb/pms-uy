@@ -169,7 +169,7 @@ def deposit_state(res) -> dict:
 		owes = _stay_balances([res.name]).get(res.name) or {}
 		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
 	if not res.get("group_booking") or not paid_by_group(res):
-		return _adds_up(_said(res, _with_outside(res, _with_card(res, state))))
+		return _adds_up(_with_extras_to_bill(res, _said(res, _with_outside(res, _with_card(res, state)))))
 	state = _of_the_group(res, state)
 	asked = state.pop("asked", None)
 	to_come, in_house = res.status in (*WAITING, "Confirmed"), res.status == "Checked In"
@@ -193,7 +193,7 @@ def deposit_state(res) -> dict:
 	if asked:
 		state = _expected_of_main(state, *asked)
 	state = _with_outside(res, _with_card(res, state))
-	return _adds_up(_said(res, state) if page is None else _in_house_says(res, state, page))
+	return _adds_up(_with_extras_to_bill(res, _said(res, state)) if page is None else _in_house_says(res, state, page))
 
 
 def _expected_of_main(state: dict, asked: float, money: float, agreed: bool) -> dict:
@@ -262,6 +262,35 @@ def _card_stay_says(res, state: dict) -> dict:
 	if abs(still - flt(state["due"])) <= _CENT:
 		return state
 	return {**state, "still_due": still, **({} if res.get("status") == "Checked In" else {"guest_due": still})}
+
+
+def _with_extras_to_bill(res, state: dict) -> dict:
+	"""`still_due` of a stay to come whose advance is all of its price, with the extras chosen at booking that are on no bill
+	yet: the advance does not hold them (api._deposit_state) and nothing else said them, so with nothing paid «Pago» said
+	200 where the page, «Hoy», the link and the check-in say 250 (72A). Of what is the guest's (`guest_due`) too: the
+	platform's card does not pay them. Only when that is all there is between both figures: an advance of a part of the
+	price is still that part. `due` stays what secures the booking. The first payment opens the bill and puts them on it."""
+	from kamra.channel_payments import _CENT, _TO_COME, over_on_card, paid_outside_shown
+	still = flt(state.get("still_due", state["due"]))
+	if res.get("status") not in _TO_COME or still <= _CENT:
+		return state
+	from kamra.folio import extras_to_bill
+	extras = extras_to_bill([res.name]).get(res.name, 0.0)
+	if extras <= _CENT:
+		return state
+	from kamra.api import _stay_balance
+	from kamra.pricing import advance_amount
+	money = _stay_balance(res.name)
+	if money.get("unknown"):
+		return state
+	shown = paid_outside_shown({res.name: money})[res.name]
+	over, owes = over_on_card(res, shown)
+	page = owes if over else flt(shown["due"])  # the page's figure (api.reservation_detail)
+	# to the currency's advance decimals, as the rest of «Pago»
+	if abs(advance_amount(res.property, page - extras) - still) > _CENT:
+		return state
+	page = advance_amount(res.property, page)
+	return {**state, "still_due": page, **({"guest_due": round(flt(state["guest_due"]) + page - still, 2)} if "guest_due" in state else {})}
 
 
 def _adds_up(state: dict) -> dict:

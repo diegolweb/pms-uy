@@ -104,6 +104,7 @@ Only a housekeeping supervisor can set a room to {0}.,Solo un supervisor de piso
 Only a housekeeping supervisor can put a room back in service.,Solo un supervisor de pisos puede volver a poner en servicio una habitación.
 Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.,Tarea atrasada: {0} en la habitación {1}. Lleva {2} min de atraso. Se avisó a recepción.
 Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin.,Tarea atrasada: {0} en la habitación {1}. Lleva {2} min de atraso. Se avisó a administración.
+{0} rooms still to clean: {1},Quedan {0} habitaciones sin limpiar: {1}
 Room {0} is ready for today's arrival.,La habitación {0} está lista para la llegada de hoy.
 Today's cleaning: {0} occupied rooms,Limpieza de hoy: {0} habitaciones ocupadas
 Today's cleaning: 1 occupied room,Limpieza de hoy: 1 habitación ocupada
@@ -845,6 +846,26 @@ Charges to the room are allowed unless you block them.,Se permiten cargos a la h
 Wish farewell and return the remaining deposit of {0}.,"Despídase y devuelva el resto del depósito, {0}."
 Booking notes: {0},Notas de la reserva: {0}
 Enter a valid email address.,Ingrese un correo electrónico válido.
+Your {0} panel account,Su cuenta del panel del {0}
+"Hi {0}, an account has been created for you at {1}. Before you can log in, you'll need to set your password.","Hola, {0}. Se ha creado una cuenta para usted en {1}. Antes de iniciar sesión, debe definir su contraseña."
+Your login ID is:,Su usuario es:
+Or copy and paste:,O copie y pegue este enlace:
+"If you weren't expecting this account, you can safely ignore this email.","Si no esperaba esta cuenta, puede ignorar este correo."
+Welcome! Please sign in to continue.,Le damos la bienvenida. Inicie sesión para continuar.
+Sign In,Iniciar sesión
+Forgot password?,¿Olvidó su contraseña?
+Forgot Password?,¿Olvidó su contraseña?
+"Please enter your email, we'll send you password reset link",Ingrese su correo y le enviaremos un enlace para restablecer la contraseña
+Please check your email.,Revise su correo electrónico.
+Didn't receive the link?,¿No recibió el enlace?
+Please enter a valid email.,Ingrese un correo electrónico válido.
+"Invalid credentials, try again.","Credenciales no válidas, inténtelo de nuevo."
+Sign up,Regístrese
+Let's setup your account.,Configuremos su cuenta.
+Click below to reset your password.,Haga clic abajo para restablecer su contraseña.
+"If you didn't request this, you can safely ignore this email. Your password won't be changed.","Si no lo solicitó, ignore este correo. Su contraseña no se cambiará."
+Use strong passwords.,Use contraseñas seguras.
+Your password has expired. Please set a new password.,Su contraseña venció. Defina una nueva.
 Enter their name.,Ingrese su nombre.
 That account can't be managed here.,Esa cuenta no se puede gestionar aquí.
 Pick at least one role.,Elija al menos un rol.
@@ -1157,6 +1178,25 @@ You will get offers from {0} on WhatsApp. Reply STOP at any time to opt out.,Rec
 You will no longer get offers from {0}. Booking and stay messages continue. Reply START to opt in again.,Ya no recibirá ofertas de {0}. Los mensajes de reserva y estancia continúan. Responda START para volver a suscribirse.
 AI Provider,Proveedor de IA
 "Your AI provider will act as {0}, within your role. Prices, taxes and availability stay in Kamra. Every action is recorded under your name in the Activity log.","Su proveedor de IA actuará como {0}, con los permisos de su rol. Los precios, los impuestos y la disponibilidad se gestionan en Kamra. Cada acción se registra con su nombre en el registro de Actividad."
+Could not connect,No se pudo conectar
+Back to Kamra,Volver a Kamra
+Property,Propiedad
+Allow,Permitir
+Deny,Denegar
+Sign in first.,Primero inicie sesión.
+Access denied.,No se dio el permiso.
+Pick a property.,Elija una propiedad.
+You don't have access to that property.,Usted no tiene acceso a esa propiedad.
+This site has no property yet.,Este sitio todavía no tiene ninguna propiedad.
+"AI access over MCP is turned off for every property you can open. A hotel admin can turn it on under Settings, AI access (MCP).","El acceso de IA por MCP está desactivado en todas las propiedades que usted puede abrir. Un administrador del hotel puede activarlo en Configuración, Acceso de IA (MCP)."
+Your Kamra user has no MCP access. Ask your hotel admin for MCP Read or MCP Manage.,Su usuario de Kamra no tiene acceso por MCP. Pida al administrador del hotel el rol «MCP Read» o «MCP Manage».
+Unknown client. Re-add the connector so Claude can register.,Cliente desconocido. Vuelva a agregar el conector para que Claude pueda registrarse.
+response_type must be code.,response_type debe ser «code».
+PKCE S256 is required.,Hace falta PKCE S256.
+code_challenge is required.,Falta code_challenge.
+client_id is required.,Falta client_id.
+redirect_uri is not allowed.,redirect_uri no está permitido.
+redirect_uri does not match the registered client.,redirect_uri no coincide con el del cliente registrado.
 Tax,Impuestos
 {0} bill from {1},Factura de {0} de {1}
 {0} to {1},{0} a {1}

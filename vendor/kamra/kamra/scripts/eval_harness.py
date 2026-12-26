@@ -8244,12 +8244,13 @@ def t313():
 def t314():
 	from kamra import housekeeping
 	task = frappe.get_doc("Housekeeping Task", _hk_task())
+	late = frappe.utils.add_to_date(task.due_by, minutes=12)
 	from unittest.mock import patch
 	told = []
 	with patch("kamra.housekeeping._notify_role",
 	           lambda prop, role, body: told.append((role, body))):
-		housekeeping._escalate(task, 1, 12)
-		housekeeping._escalate(task, 2, 60)
+		housekeeping._escalate([task], 1, late)
+		housekeeping._escalate([task], 2, late)
 	assert told[0][0] == "Front Desk" and "front desk" in told[0][1], told
 	assert told[1][0] == "Hotel Admin" and "hotel admin" in told[1][1], told
 	assert "supervisor" not in told[0][1] and "manager" not in told[1][1], told

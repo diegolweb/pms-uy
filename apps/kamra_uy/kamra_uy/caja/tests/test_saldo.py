@@ -379,7 +379,7 @@ class TestSaldo(AuditTestCase):
 				finally:
 					frappe.set_user("Administrator")
 				self.assertEqual(self.balance(folio), 0)
-				if name != "EN":  # la tarjeta («Sí») va ENTERA en cuanto se salda (68J): sin nada del huésped, nada más aquí
+				if collect == "property":  # la tarjeta («Sí») va ENTERA en cuanto se salda (68J), y con ella su IVA (72A): nada más aquí
 					self.assertGreater(len(self.paid(folio)), len(before))
 				if paid:
 					self.assertEqual(self.paid(folio), paid)

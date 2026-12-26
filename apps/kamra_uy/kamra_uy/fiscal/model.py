@@ -16,6 +16,7 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from urllib.parse import quote
 
 from kamra_uy.fiscal import texts
 from kamra_uy.fiscal.nationalities import DEMONYMS
@@ -716,7 +717,6 @@ def cfe_fields(cfe: dict) -> dict:
 		"cae_expires_on": cfe.get("cae_expires_on"),
 		"security_code": cfe.get("security_code"),
 		"qr_url": cfe.get("qr_url"),
-		"pdf_url": cfe.get("pdf_url"),
 		"dgi_status": cfe.get("dgi_status"),
 		"issued_via": cfe.get("issued_via"),
 		"issued_at": cfe.get("issued_at"),
@@ -742,6 +742,13 @@ def is_newer(new: str | None, old: str | None) -> bool:
 	return _instant(new) > _instant(old)
 
 
+def print_url(row: dict) -> str | None:
+	"""La hoja impresa de un CFE (/factura, 72C), si lo emitió Gsoft. El apuntado a mano no la tiene: no tenemos sus datos."""
+	if row.get("core_status") != "issued" or row.get("issued_via") != "provider" or not row.get("name"):
+		return None
+	return f"/factura?n={quote(row['name'], safe='')}"
+
+
 # ── bloque impreso ───────────────────────────────────────────────────────────────────────────────────────────────
 def print_block(fields: dict, issuer_rut: str | None) -> dict:
 	"""Lo que la factura enseña del CFE: tipo, serie y número, código de seguridad, CAE, QR y la leyenda de la DGI.
@@ -762,7 +769,7 @@ def print_block(fields: dict, issuer_rut: str | None) -> dict:
 		"number": fields.get("number") if issued else None,
 		"security_code": fields.get("security_code") if issued else None,
 		"qr_url": fields.get("qr_url") if issued else None,
-		"pdf_url": fields.get("pdf_url") if issued else None,
+		"pdf_url": print_url(fields),
 		"cae": cae,
 		"issuer_rut": issuer_rut,
 		"verify_text": VERIFY_TEXT if issued else "",
@@ -790,9 +797,14 @@ def desk_state(row: dict) -> str:
 	return "pending"
 
 
+def stopped_text(row: dict) -> str:
+	"""Lo que se lee de un CFE parado, que no sale sin que alguien lo mire."""
+	return STATUS_TEXTS["rejected"] if row.get("core_status") == "rejected" else NEEDS_ATTENTION
+
+
 def _desk_text(row: dict, state: str) -> str:
 	if state == "attention":
-		return STATUS_TEXTS["rejected"] if row.get("core_status") == "rejected" else NEEDS_ATTENTION
+		return stopped_text(row)
 	if state == "pending":
 		return STATUS_TEXTS["queued"] if row.get("status") == "Sent" else STATUS_TEXTS["pending"]
 	if state == "contingency":
@@ -818,7 +830,7 @@ def desk_block(rows: list[dict], tasks: list[dict], pending_url: str) -> dict | 
 			"state": state,
 			"number": number,
 			"text": "" if issued else _desk_text(row, state),
-			"url": (row.get("pdf_url") or None) if issued else None,
+			"url": print_url(row) if issued else None,
 			"date": str(row["issued_at"])[:10] if issued and row.get("issued_at") else None,
 		})
 	residence = next((t["error"] for t in tasks if t.get("error") in texts.WAITING_FOR_THE_DESK), "")
@@ -853,6 +865,12 @@ TYPE_CODES = {"e-ticket": (101, 201), "nc-e-ticket": (102, 202), "e-factura": (1
 MANUAL_VIAS = ("portal", "paper")
 # Uruguay no tiene horario de verano desde 2015: lo que recepción escribe es hora de Montevideo
 MONTEVIDEO_OFFSET = "-03:00"
+
+
+def invoice_of(row: dict) -> str:
+	"""De qué es un CFE en el título de /facturas: el movimiento de Caja Mayor, la reserva, o los dos (72B)."""
+	parts = ((row.get("movement"), "Caja Mayor {}"), (row.get("reservation"), "reserva {}"))
+	return " · ".join(text.format(name) for name, text in parts if name)
 
 
 def is_pending(row: dict) -> bool:
@@ -924,7 +942,7 @@ def corrects(original: dict) -> str:
 	number = f"{original.get('serie') or ''}-{original['number']}"
 	if not original.get("issued_at"):
 		return texts.CORRECTS.format(title=title, number=number)
-	return texts.CORRECTS_OF.format(title=title, number=number, date=_montevideo(original["issued_at"]).strftime("%d-%m-%Y"))
+	return texts.CORRECTS_OF.format(title=title, number=number, date=_montevideo(original["issued_at"]).strftime("%d/%m/%Y"))
 
 
 def _montevideo(value) -> datetime:

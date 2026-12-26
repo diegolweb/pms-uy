@@ -269,7 +269,7 @@ def pending(property: str, day: str | None = None) -> dict:
 	`day`, solo los pedidos ese día, la lista del día para el portal) con lo que hay que copiar en el portal, y las
 	reservas cuyo comprobante espera a la residencia del huésped."""
 	rows = frappe.get_all(connector.DOCTYPE, filters={"property": property, "kind": ["!=", "Reconcile"]},
-	                      fields=["name", "kind", "status", "core_status", "reservation", "cfe_type", "currency",
+	                      fields=["name", "kind", "status", "core_status", "reservation", "movement", "cfe_type", "currency",
 	                              "total", "lines_json", "core_cfe_id", "contingency_since", "overdue", "error",
 	                              "creation", "reference_number", "request_json", "references_cfe",
 	                              "source_currency", "source_fx_rate", "reason"],
@@ -295,8 +295,9 @@ def pending(property: str, day: str | None = None) -> dict:
 		currency = r.currency or request.get("currency") or ""
 		cfe_type = r.cfe_type or (f"nc-{original['cfe_type']}" if original.get("cfe_type") else None)
 		way = model.pending_way(r, now_datetime())
+		lacks_doc = r.error == forfeit.DOC_MISSING
 		items.append({
-			"name": r.name, "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
+			"name": r.name, "of": model.invoice_of(r), "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
 			"kind": r.kind, "title": model.TYPE_TITLES.get(cfe_type or "", texts.TYPE_PENDING),
 			"currency": currency, "total": r.total or "",
 			"fx": model.fx_note(currency, source.get("source_currency"), request.get("fx_rate"), source.get("source_fx_rate")),
@@ -304,13 +305,13 @@ def pending(property: str, day: str | None = None) -> dict:
 			"corrects": model.corrects(original) if original else "", "reason": (r.reason or "") if original else "",
 			"lines": [{"description": ln.get("description"), "amount": ln.get("unit_amount") or ln.get("amount"),
 			           "rate": ln.get("rate")} for ln in lines or []],
-			"way": way, "way_text": model.way_text(way, admin) if way else "" if admin else model.NEEDS_ATTENTION,
-			"why": (r.error or "") if admin and way in (None, model.CALL) else "",
+			"way": way, "way_text": "" if lacks_doc else model.way_text(way, admin) if way else model.stopped_text(r),
+			"why": (r.error or "") if admin and way in (None, model.CALL) and not lacks_doc else "",
 			"in_core": bool(r.core_cfe_id), "overdue": bool(r.overdue),
 			"recordable": model.recordable(r) and admin,
-			# la seña sin el documento del comprador (HR-347) dice qué falta, no «todavía no llegó»
-			"state": forfeit.DOC_MISSING if r.error == forfeit.DOC_MISSING else
-			texts.NOT_IN_CORE_YET if not r.core_cfe_id else model.STATUS_TEXTS.get(r.core_status or "", ""),
+			# un solo aviso por factura (72B): lo que se hace con ella (`way_text`) o, si es la seña sin el documento del
+			# comprador (HR-347), qué falta. El estado de core al lado lo repetía o decía lo contrario
+			"state": forfeit.DOC_MISSING if lacks_doc else "",
 			"codes": model.type_codes(r.cfe_type),
 		})
 	def waiting(error: str) -> list[str]:
@@ -331,7 +332,7 @@ def recorded(property: str, day: str | None = None) -> list[dict]:
 	rows = frappe.get_all(connector.DOCTYPE, filters={
 		"property": property, "kind": ["!=", "Reconcile"], "status": "Sent", "core_status": "issued",
 		"issued_via": ["in", list(model.MANUAL_VIAS)], **asked}, order_by="issued_at desc, name desc",
-		fields=["name", "reservation", "cfe_type", "serie", "number", "issued_at", "issued_via", "currency", "total",
+		fields=["name", "reservation", "movement", "cfe_type", "serie", "number", "issued_at", "issued_via", "currency", "total",
 		        "request_json"], limit=None if day else RECORDED_SHOWN)
 	guests = dict(frappe.get_all("Reservation", filters={"name": ["in", [r.reservation for r in rows] or [""]]},
 	                             fields=["name", "guest_name"], as_list=True))
@@ -339,7 +340,7 @@ def recorded(property: str, day: str | None = None) -> list[dict]:
 	for r in rows:
 		manual = json.loads(r.request_json or "{}").get("manual") or {}
 		codes = model.type_codes(r.cfe_type)
-		out.append({"name": r.name, "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
+		out.append({"name": r.name, "of": model.invoice_of(r), "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
 		            "title": model.TYPE_TITLES.get(r.cfe_type or "", texts.TYPE_PENDING), "serie": r.serie or "",
 		            "number": r.number or "", "currency": r.currency or "", "total": r.total or "", "via": r.issued_via,
 		            "issued_at": model.issued_local(r.issued_at), "codes": codes, "code": manual.get("type_code") or codes[0]})

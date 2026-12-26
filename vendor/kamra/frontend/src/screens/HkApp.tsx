@@ -80,6 +80,7 @@ export default function HkApp() {
   const { t, tn } = useT()
   const [auth, setAuth] = useState<"loading" | "anon" | "ok">("loading")
   const [supervisor, setSupervisor] = useState(false)
+  const [canBill, setCanBill] = useState(false)
   const [roles, setRoles] = useState<string[]>([])
   // a refused action (taken by someone else, not allowed…) - shown, never swallowed
   const [notice, setNotice] = useState<string | null>(null)
@@ -116,6 +117,10 @@ export default function HkApp() {
         setSupervisor(
           w.user === "Administrator" ||
             hasPerm(w.can ?? null, w.roles ?? [], "Housekeeping Task", "supervise", SUPERVISOR_ROLES),
+        )
+        setCanBill(
+          w.user === "Administrator" ||
+            hasPerm(w.can ?? null, w.roles ?? [], "Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"]),
         )
         setRoles(w.roles ?? [])
         setAuth(w.user === "Guest" ? "anon" : "ok")
@@ -158,9 +163,9 @@ export default function HkApp() {
     if (auth === "ok") void loadLocale().then((l) => setLoc({ ...l }))
   }, [auth])
   // minibar and laundry, only where the property uses them (its desk panel);
-  // until that is known, neither
+  // until that is known, neither, nor for who may not charge the guest
   const known = loc?.desk_panel !== undefined
-  const charges = known ? chargesUsed(["Minibar", "Laundry"], loc?.desk_panel) : []
+  const charges = known && canBill ? chargesUsed(["Minibar", "Laundry"], loc?.desk_panel) : []
   const laundry = known && !pathHidden("/laundry", roles, withDeskPages(APPS, loc?.desk_pages), loc?.desk_panel)
 
   async function mark(room: HkRoom, status: "Clean" | "Dirty") {

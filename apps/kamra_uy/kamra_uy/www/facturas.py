@@ -34,6 +34,28 @@ def _choices() -> list[str]:
 	return names if allowed is None else [p for p in names if p in allowed]
 
 
+def _money(property: str, amount, currency: str) -> str:
+	"""«$ 3.500,00» o «US$ 95,50», con los separadores del panel."""
+	from kamra.localization import Amount, money_locale
+
+	from kamra_uy.notifications.formato import PREFIJO
+
+	if amount in (None, ""):
+		return ""
+	return f"{PREFIJO.get(currency, f'{currency} '.lstrip())}{Amount(amount, money_locale(property)):,.2f}"
+
+
+def _as_read(property: str, row: dict) -> None:
+	"""La fecha y los importes de una factura, como se leen en el resto del panel."""
+	from kamra_uy.receipts.model import fecha
+
+	row["total"] = _money(property, row["total"], row["currency"])
+	for line in row.get("lines") or []:
+		line["amount"] = _money(property, line["amount"], row["currency"])
+	if row.get("created"):  # «2026-12-26 21:00»
+		row["created"] = f"{fecha(row['created'])} {row['created'][11:16]}"
+
+
 def get_context(context):
 	if frappe.session.user == "Guest" or not _allowed():
 		raise frappe.PermissionError("Solo el personal del hotel puede ver las facturas pendientes.")
@@ -54,6 +76,8 @@ def get_context(context):
 	context.admin = api._is_admin()
 	if property:
 		data = api.pending(property, context.day or None)
+		for row in data["items"] + data["recorded"]:
+			_as_read(property, row)
 		context.items, context.residence_missing = data["items"], data["residence_missing"]
 		context.number_missing, context.recorded = data["number_missing"], data["recorded"]
 	return context

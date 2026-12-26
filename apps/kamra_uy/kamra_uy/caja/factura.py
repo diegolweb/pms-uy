@@ -171,7 +171,7 @@ def _counts(row) -> bool:
 
 
 ROW_FIELDS = ("name", "kind", "status", "core_status", "references_cfe", "cfe_type", "serie", "number", "issued_at",
-              "issued_via", "cae", "dgi_status", "pdf_url", "qr_url", "total", "currency", "lines_json", "request_json",
+              "issued_via", "cae", "dgi_status", "qr_url", "total", "currency", "lines_json", "request_json",
               "core_cfe_id", "reference_number", "creation", "task", "error")
 
 
@@ -245,7 +245,7 @@ def _computed(doc, rows: list | None = None) -> tuple[dict, list[dict], list]:
 			"invoice_date": _issued_date(current), "invoice_by_hand": int(model.by_hand(current)),
 			"invoice_amount": flt(_row_total(current), 2), "invoice_currency": current.currency or None,
 			"invoice_credited": flt(credited, 2), "invoice_cae": current.cae or None,
-			"invoice_dgi_status": current.dgi_status or None, "invoice_pdf_url": current.pdf_url or None,
+			"invoice_dgi_status": current.dgi_status or None, "invoice_pdf_url": model.print_url(current),
 			"invoice_qr_url": current.qr_url or None})
 	credit_notes = [{"uy_cfe": n.name, "state": _state(n), "serie": n.serie or None, "number": n.number or None,
 	                 "amount": flt(_row_total(n), 2), "date": _issued_date(n)} for n in notes]
@@ -276,7 +276,7 @@ def _lacks(row) -> list[str]:
 def _part_block(row, notes: list) -> dict:
 	"""Una de las facturas de la venta, con la forma de `invoice`; `missing`, no salió y hay que volver a pedirla."""
 	return {"state": _state(row), "uy_cfe": row.name, "cfe_type": row.cfe_type or None, "serie": row.serie or None,
-	        "number": row.number or None, "invoice_date": _issued_date(row), "pdf_url": row.pdf_url or None,
+	        "number": row.number or None, "invoice_date": _issued_date(row), "pdf_url": model.print_url(row),
 	        "qr_url": row.qr_url or None, "total": _money(_row_total(row)), "currency": row.currency or None,
 	        "credited": _money(_credited(row, notes)), "cae": row.cae or None, "dgi_status": row.dgi_status or None,
 	        "by_hand": bool(model.by_hand(row)), "rates": sorted({ln["rate"] for ln in _lines(row) or []}),
@@ -313,7 +313,7 @@ def credit_notes_block(doc) -> list[dict]:
 	rows = _rows(doc.name)
 	_values, notes, invoice = _computed(doc, rows)
 	by_name = {r.name: r for r in rows}
-	out = [{**n, "amount": _money(n["amount"]), "pdf_url": by_name[n["uy_cfe"]].pdf_url or None,
+	out = [{**n, "amount": _money(n["amount"]), "pdf_url": model.print_url(by_name[n["uy_cfe"]]),
 	        **_waiting(by_name[n["uy_cfe"]])} for n in notes]
 	if invoice and invoice[0].task:  # de una venta en dos facturas (HR-500): cuál corrige cada una
 		original = {r.name: r.references_cfe for r in rows}
@@ -344,12 +344,20 @@ def refresh_movement(name: str, resident: str | None = None, asking: bool = Fals
 	changed = any(_differs(before.get(k), v) for k, v in values.items()) or had_notes != now_notes
 	if not changed:
 		return False
-	doc.db_set(values, update_modified=False)
+	# no `doc.db_set`: lee antes la fila «de antes» con sus notas de crédito FOR UPDATE, el mismo hueco del índice (`_lock`)
+	frappe.db.set_value(DOCTYPE, name, values, update_modified=False)
 	if had_notes != now_notes:
-		frappe.db.delete(CREDIT_CHILD, {"parent": name, "parenttype": DOCTYPE, "parentfield": "credit_notes"})
+		# cada una en su fila, cambiada en su sitio: borradas y vueltas a escribir bloqueaban el hueco del índice de `parent`,
+		# y dos notas de dos movimientos a la vez se esperaban la una a la otra (1213, 72A)
+		olds = [c.name for c in doc.get("credit_notes") or []]
 		for i, note in enumerate(notes, 1):
-			frappe.get_doc({"doctype": CREDIT_CHILD, "name": frappe.generate_hash(length=10), "parent": name,
-			                "parenttype": DOCTYPE, "parentfield": "credit_notes", "idx": i, **note}).db_insert()
+			if i <= len(olds):
+				frappe.db.set_value(CREDIT_CHILD, olds[i - 1], {"idx": i, **note}, update_modified=False)
+			else:
+				frappe.get_doc({"doctype": CREDIT_CHILD, "name": frappe.generate_hash(length=10), "parent": name,
+				                "parenttype": DOCTYPE, "parentfield": "credit_notes", "idx": i, **note}).db_insert()
+		for extra in olds[len(notes):]:
+			frappe.db.delete(CREDIT_CHILD, {"name": extra})
 	frappe.clear_document_cache(DOCTYPE, name)
 	return True
 
@@ -821,7 +829,7 @@ def _keep(row) -> bool:
 	entretanto (el comprador, la reserva, la cotización), y core devuelve el mismo CFE. Guardar suelta el cerrojo del
 	movimiento: se vuelve a tomar, y False si otro la mandó mientras tanto."""
 	connector.commit()
-	frappe.get_doc(DOCTYPE, row.movement, for_update=True)
+	_lock(row.movement)
 	return frappe.db.get_value(CFE, row.name, "status") == "Pending"
 
 
@@ -912,7 +920,7 @@ def process_movement(name: str) -> dict:
 	out = {"sent": 0, "pending": 0, "attention": 0}
 	core_property = client = None
 	while True:
-		frappe.get_doc(DOCTYPE, name, for_update=True)  # en cada vuelta: guardar lo enviado suelta el cerrojo
+		_lock(name)  # en cada vuelta: guardar lo enviado suelta el cerrojo
 		rows = frappe.get_all(CFE, filters={"movement": name, "status": "Pending"}, fields=["*"],
 		                      order_by="creation asc, name asc")
 		if not rows:
@@ -936,10 +944,13 @@ def process_movement(name: str) -> dict:
 
 
 def _insert(values: dict) -> str:
-	"""La fila UY CFE, a nombre de quien la pide (como connector._insert: la copia del documento la une el sistema)."""
+	"""La fila UY CFE, a nombre de quien la pide (como connector._insert: la copia del documento la une el sistema). Se
+	llama como su número (`reference_number`, único: se cuenta con el movimiento bloqueado) y no por la serie: la serie es
+	una fila que comparten todas las facturas y aquí se pide después de calcular la venta con core, así que con otra
+	generada entretanto MariaDB la daba por cambiada (1020) y dos recepcionistas a la vez veían un 500 (72A)."""
 	user = frappe.session.user
 	with act_as("Administrator"):
-		row = frappe.get_doc({"doctype": CFE, **values}).insert(ignore_permissions=True)
+		row = frappe.get_doc({"doctype": CFE, **values}).insert(ignore_permissions=True, set_name=f"UYCFE-{values['reference_number']}")
 	row.db_set({"owner": user, "modified_by": user}, update_modified=False)
 	return row.name
 
@@ -987,7 +998,7 @@ def _send_parts(movement: str, task: str, client) -> None:
 	a tomar en cada vuelta, y se relee qué falta: si el barrido mandó una entretanto, no se manda otra vez."""
 	tried: set[str] = set()
 	while True:
-		frappe.get_doc(DOCTYPE, movement, for_update=True)
+		_lock(movement)
 		pending = frappe.get_all(CFE, filters={"movement": movement, "task": task, "kind": "Original",
 		                                       "status": "Pending"}, order_by="creation asc, name asc", pluck="name")
 		if not pending or pending[0] in tried:
@@ -1031,8 +1042,16 @@ def _throw_needs(needs: list[str]) -> None:
 
 # --- la API -----------------------------------------------------------------------------------------------------------
 
+def _lock(name: str) -> None:
+	"""El movimiento, bloqueado hasta guardar. Solo su fila: `get_doc(…, for_update=True)` bloquea también el hueco de sus
+	notas de crédito en el índice, y dos notas de dos movimientos a la vez se esperaban la una a la otra (1213, 72A)."""
+	frappe.db.get_value(DOCTYPE, name, "name", for_update=True)
+
+
 def _movement_for(name: str, *, lock: bool = False):
-	doc = frappe.get_doc(DOCTYPE, name, for_update=lock)
+	if lock:
+		_lock(name)
+	doc = frappe.get_doc(DOCTYPE, name)
 	assert_property_access(doc.property)
 	_require_admin_for(doc)  # un manual es de Caja Mayor: solo ADMIN (D-SC-4, D-SC-9)
 	return doc
@@ -1403,8 +1422,8 @@ def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	in_hand = _in_hand(doc, want, guest_in_hand)
 	if want >= live and (given := saldo.given_at_the_end(doc, flt(in_hand))) > flt(doc.given_back) + saldo.CENT:
 		# anulada la factura, lo devuelto en mano que dicen sus notas sigue devuelto con la siguiente (71C)
-		doc.db_set({"given_back": given, "given_back_by": frappe.session.user, "given_back_on": now_datetime()},
-		           update_modified=False)
+		frappe.db.set_value(DOCTYPE, name, {"given_back": given, "given_back_by": frappe.session.user,
+		                                    "given_back_on": now_datetime()}, update_modified=False)
 	pieces = [(original, _note_lines(original, piece), said)
 	          for (original, piece), said in _with_in_hand(_by_invoice(issuable, notes, want), in_hand)]
 	if len(invoice) > 1:  # la nota de una de las dos facturas que core no aceptó: la sustituye esta

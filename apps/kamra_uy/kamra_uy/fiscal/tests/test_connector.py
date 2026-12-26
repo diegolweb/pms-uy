@@ -906,7 +906,7 @@ class TestClosingAndVoiding(FiscalCase):
 		self.assertEqual(item["codes"], [121, 221])
 		self.assertEqual(item["title"], "e-Factura de Exportación")
 		self.assertTrue(item["lines"])
-		self.assertEqual(item["state"], model.STATUS_TEXTS["contingency"])
+		self.assertEqual((item["state"], item["way_text"]), ("", texts.WAITING_ADMIN["portal"]))  # un solo aviso (72B)
 		self.assertEqual(api.pending(PROP, "2000-01-01")["items"], [])
 		desk = ensure_user("recepcion-facturas@roosevelt.test", ["Front Desk"])
 		manager = ensure_user("gerente-facturas@roosevelt.test", ["Hotel Admin"])
@@ -1021,7 +1021,7 @@ class TestWhoAndWhichNumber(FiscalCase):
 		self.assertIn("todavía sin registrar", note["corrects"])
 		api.record_manual(ticket.name, "portal", 101, "A", "1234", "2026-12-07T10:30")
 		[note] = [i for i in api.pending(PROP)["items"] if i["name"] == credit.name]
-		self.assertEqual(note["corrects"], "Corrige: e-Ticket A-1234 del 07-12-2026")
+		self.assertEqual(note["corrects"], "Corrige: e-Ticket A-1234 del 07/12/2026")
 		# otra vez al huésped
 		kamra_api.change_stay_company(res.name, "La paga él", company=None)
 		connector.process_reservation(res.name)

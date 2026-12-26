@@ -244,6 +244,15 @@ def _due(status: str | None, money: dict) -> float:
 	return min(0.0, round(due + flt(money.get("held")), 2)) if due < 0 else due
 
 
+def _card_line_from_outside(reservation: str) -> bool:
+	"""Whether the platform's virtual card of a stay was charged outside Kamra's bills (Caja Mayor, «Sí») and its check-out,
+	once opened, already wrote it on its bill."""
+	from kamra.reservation_state import paid_outside_bills_of
+
+	got = paid_outside_bills_of([reservation]).get(reservation) or {}
+	return got.get("card") is True and flt(got.get("settled")) > _CENT
+
+
 def _with_held(money: dict) -> dict:
 	"""{booking: api._stay_balances' row}, with what the hotel keeps of a credit
 	for now (`held`): the security deposit, and, in a group whose rooms one of
@@ -303,6 +312,18 @@ def _with_held(money: dict) -> dict:
 					back = min(back, round(main_gives_back(r.group_booking, brings) - sum(
 						x for f, x in mine if f == group.payer.name), 2))
 				mine += [(None, back)] if back > _CENT else []
+			elif r.name == group.main_name and r.name not in group.covered and r.status == "Checked In" and group.payer \
+					and group.pays() and _card_line_from_outside(r.name) and card_due(r.name) <= _CENT \
+					and group._card_back(r.name) <= _CENT:
+				# its check-out was opened and wrote there the card charged outside («Sí»): what goes back is what the check-out
+				# gives, worked out as it does and as before it was opened (main_gives_back, above). Off its bill as it is now,
+				# with all the fees nobody paid taken off, the page said 60, or 0, where the sheet still gives back 70 (72A)
+				back = main_gives_back(r.group_booking, 0.0)
+				said = round(sum(x for f, x in mine if f == group.payer.name), 2)
+				if back < said - _CENT:
+					mine = [(f, x) for f, x in mine if f != group.payer.name] + ([(group.payer.name, back)] if back > _CENT else [])
+				elif back > said + _CENT:
+					mine += [(None, round(back - said, 2))]
 			elif r.name == group.main_name and r.name not in group.covered and r.ota_collect == VIRTUAL_CARD \
 					and r.status in (*_TO_COME, "Checked In") and not money[r.name].get("card_outside") \
 					and -_unstopped(r, money[r.name]) > _CENT and card_due(r.name) <= _CENT:

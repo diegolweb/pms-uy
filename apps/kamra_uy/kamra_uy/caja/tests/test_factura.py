@@ -661,9 +661,9 @@ class TestFactura(FiscalCase):
 		[manual] = [b for m, p, b, _h in self.core.calls if p.endswith("/manual-issue")]
 		self.assertEqual((manual["via"], manual["type_code"]), ("portal", 101))
 
-	# --- (9b) con Gsoft: lo que se reintenta solo no se hace en el portal, y la hoja para imprimir (71G) -----------------
+	# --- (9b) con Gsoft: lo que se reintenta solo no se hace en el portal (71G), y la hoja para imprimir (72C) ---------
 
-	def test_with_the_provider_what_retries_alone_is_not_recorded_by_the_desk_and_the_print_link_comes_later(self):
+	def test_with_the_provider_what_retries_alone_is_not_recorded_by_the_desk_and_what_it_issued_prints(self):
 		self.core.contingency, self.core.contingency_code = True, "provider_unavailable"
 		mov = self.movement(self.booking())
 		inv = self.generate(mov["name"])["invoice"]
@@ -675,23 +675,20 @@ class TestFactura(FiscalCase):
 		# Gsoft no confirmó si salió: core ya no la emite, y se busca en el portal
 		frappe.db.set_value("UY CFE", inv["uy_cfe"], "error", "provider_ambiguous: UT")
 		self.assertEqual(self.seen(mov["name"])["invoice"]["way"], "search")
-		# sale: primero sin la hoja, que llega en otro aviso; la de su nota de crédito, en la nota
+		# sale, con su hoja (/factura); la de su nota de crédito, en la nota
 		[row] = self.rows(mov["name"])
 		cfe = self.core.cfes[row.core_cfe_id]
 		cfe.update(status="issued", serie="A", number="7", issued_via="provider", error=None,
 		           issued_at="2026-12-20T15:01:00Z", updated_at="2026-12-20T15:01:00Z")
 		connector.refresh(row.name)
 		inv = self.seen(mov["name"])["invoice"]
-		self.assertEqual((inv["state"], inv["way"], inv["recordable"], inv["pdf_url"]), ("issued", None, False, None))
-		cfe.update(pdf_url="https://gsoft.test/hoja?xNumero=7", updated_at="2026-12-20T15:01:01Z")
-		connector.refresh(row.name)
-		inv = self.seen(mov["name"])["invoice"]
-		self.assertEqual(inv["pdf_url"], "https://gsoft.test/hoja?xNumero=7")
+		self.assertEqual((inv["state"], inv["way"], inv["recordable"], inv["pdf_url"]),
+		                 ("issued", None, False, f"/factura?n={row.name}"))
 		self.core.contingency = False
 		[note] = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada")["credit_notes"]
-		frappe.db.set_value("UY CFE", note["uy_cfe"], "pdf_url", "https://gsoft.test/hoja?xNumero=8")
+		frappe.db.set_value("UY CFE", note["uy_cfe"], "issued_via", "provider")
 		[note] = self.seen(mov["name"])["credit_notes"]
-		self.assertEqual((note["state"], note["pdf_url"]), ("issued", "https://gsoft.test/hoja?xNumero=8"))
+		self.assertEqual((note["state"], note["pdf_url"]), ("issued", f"/factura?n={note['uy_cfe']}"))
 
 	def test_with_core_down_what_the_law_asks_is_asked_at_once_and_what_stopped_says_what_it_lacks(self):
 		name = self.foreigner()

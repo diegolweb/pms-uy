@@ -20,7 +20,7 @@ import json
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import validate_email_address
+from frappe.utils import get_url, validate_email_address
 
 from kamra.authz import IT_ADMIN, require_perm, restricted_properties
 from kamra.languages import site_language
@@ -54,6 +54,19 @@ ROLES = (
 ROLE_NAMES = tuple(r for r, _l, _d in ROLES)
 _NOT_CUSTOM = (*ROLE_NAMES, "Administrator", "Guest", "All", "Desk User", "Kamra Agent",
                "MCP Read", "MCP Manage")
+
+
+def _send_welcome(user, property: str) -> None:
+	"""The first email of a new account, in the name of the hotel that gives it: Frappe's says
+	"Welcome to Frappe" on a site with no name of its own. A template the site chose stays."""
+	if frappe.get_system_settings("welcome_email_template"):
+		user.send_welcome_mail_to_user()
+		return
+	hotel = frappe.db.get_value("Property", property, "property_name") or property
+	user.send_login_mail(
+		_("Your {0} panel account").format(hotel), "new_user",
+		{"link": user._reset_password(), "site_url": get_url(), "app_name": hotel},
+		wrapper="templates/emails/staff_account.html")
 
 
 def custom_roles() -> list[str]:
@@ -292,7 +305,7 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 	if not exists and str(send_welcome).lower() in ("1", "true"):
 		# theirs, not the one of the panel of whoever adds them
 		with speaking(user.language or site_language()):
-			user.send_welcome_mail_to_user()
+			_send_welcome(user, property)
 
 	after = {"roles": want_roles, "properties": want_props, "enabled": user.enabled}
 	from kamra.savings import log_action

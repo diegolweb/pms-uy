@@ -5,8 +5,9 @@ on a schedule: once a task is past due it escalates - first to the front
 desk (the duty desk that is staffed around the clock), then, once it is a
 full SLA late, to the property's Hotel Admins - and notifies over the
 property's connected WhatsApp channel (falling back to the activity log when
-no channel is wired). Completing a checkout clean for a room with an arrival
-today pings the front desk that the room is ready.
+no channel is wired). The cleans that fall due together go in one notice, in
+the bell too. Completing a checkout clean for a room with an arrival today
+pings the front desk that the room is ready.
 
 And a room's cleaning status with its work: a Dirty room has one open clean,
 and only one; a room marked Clean, Inspected or Ready has none left to do.
@@ -26,12 +27,12 @@ from frappe.utils import add_to_date, get_datetime, now_datetime, time_diff_in_s
 from kamra.authz import assert_property_access, require_roles
 from kamra.kamra.doctype.housekeeping_task.housekeeping_task import sla_minutes
 from kamra.lost_race import LOST, asked_property, property_of, retry_lost_race
-from kamra.notifications import in_desk_language, room_no
+from kamra.notifications import in_desk_language, record, room_no
 from kamra.panel_language import kept_lang
 
 HK_SUPERVISOR = "Housekeeping Supervisor"
 
-# escalation_level -> the role we notify at that level (_escalate's text must
+# escalation_level -> the role we notify at that level (_overdue_line must
 # say who was actually told)
 _ESCALATION_ROLE = {1: "Front Desk", 2: "Hotel Admin"}
 
@@ -57,35 +58,57 @@ def escalate_overdue_tasks():
 		fields=["name", "property", "room", "task_type", "priority",
 		        "due_by", "escalation_level"],
 	)
+	late = {}
 	for t in tasks:
 		overdue_min = time_diff_in_seconds(now, get_datetime(t.due_by)) / 60
 		sla = sla_minutes(t.property, t.priority)
 		# level 1 the moment it's overdue; level 2 once it's a full SLA late
 		target = 2 if overdue_min >= sla else 1
 		if target > (t.escalation_level or 0):
-			_escalate(t, target, overdue_min)
+			# the cleans that fall due together are told together; any other job, by itself
+			late.setdefault((t.property, target, t.task_type in CLEANS or t.name), []).append(t)
+	for (_property, level, _job), group in late.items():
+		_escalate(group, level, now)
 
 
-def _escalate(task, level, overdue_min):
-	if not frappe.db.exists("Housekeeping Task", {"name": task.name, "status": ("in", OPEN), "due_by": task.due_by}):
-		return  # done, or asked for again by a check-out, while the ones before were told
+def _escalate(tasks, level, now):
+	"""Raise `tasks` (all of one property) to `level` and tell who answers for it: one line for the
+	cleans of several rooms, the task's own line for a single one."""
+	still = dict(frappe.get_all("Housekeeping Task", filters={
+		"name": ("in", [t.name for t in tasks]), "status": ("in", OPEN)}, fields=["name", "due_by"], as_list=True))
+	# not the ones done, or asked for again by a check-out, while the ones before were told
+	tasks = [t for t in tasks if t.name in still and still[t.name] == t.due_by]
+	if not tasks:
+		return
 	frappe.db.set_value(
-		"Housekeeping Task", task.name,
+		"Housekeeping Task", {"name": ("in", [t.name for t in tasks])},
 		{"escalation_level": level, "breached": 1}, update_modified=False)
-	# a check-out of that room writes on this task: it must not wait for as long as the messages take
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job: each task stands on its own
+	# a check-out of those rooms writes on these tasks: it must not wait for as long as the messages take
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job: each notice stands on its own
 
-	def say():
-		text = (_("Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.")
-		        if level == 1 else
-		        _("Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin."))
-		return text.format(_(task.task_type), room_no(task.room), int(overdue_min))
-
-	body = in_desk_language(task.property, say)
-	_notify_role(task.property, _ESCALATION_ROLE.get(level, "Hotel Admin"), body)
+	property = tasks[0].property
+	rooms = sorted({room_no(t.room) for t in tasks}, key=lambda n: (len(n), n))
+	bodies = {t.name: in_desk_language(property, lambda t=t: _overdue_line(t, level, now)) for t in tasks}
+	if len(rooms) > 1:
+		body = in_desk_language(
+			property, lambda: _("{0} rooms still to clean: {1}").format(len(rooms), ", ".join(rooms)))
+		record(property, "housekeeping", body, route="/housekeeping-board")
+		told = [body]
+	else:
+		told = bodies.values()
+	for body in told:
+		_notify_role(property, _ESCALATION_ROLE.get(level, "Hotel Admin"), body)
 	from kamra.savings import log_action
-	log_action("hk_escalation", "Housekeeping Task", task.name, task.property,
-	           rationale=body)
+	for t in tasks:
+		log_action("hk_escalation", "Housekeeping Task", t.name, property, rationale=bodies[t.name])
+
+
+def _overdue_line(task, level, now) -> str:
+	text = (_("Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.")
+	        if level == 1 else
+	        _("Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin."))
+	overdue_min = time_diff_in_seconds(now, get_datetime(task.due_by)) / 60
+	return text.format(_(task.task_type), room_no(task.room), int(overdue_min))
 
 
 def set_room_cleaning(room: str, status: str, task: str) -> bool:
@@ -237,7 +260,6 @@ def dirty_occupied_rooms_of(property: str, now: datetime | None = None) -> list[
 				frappe.db.rollback(save_point=None if isinstance(e, LOST) else "morning_clean")
 				_morning_failed(property, room)
 	if done:
-		from kamra.notifications import record
 		record(property, "housekeeping", lambda: (
 			_("Today's cleaning: 1 occupied room") if len(done) == 1
 			else _("Today's cleaning: {0} occupied rooms").format(len(done))), route="/housekeeping-board")

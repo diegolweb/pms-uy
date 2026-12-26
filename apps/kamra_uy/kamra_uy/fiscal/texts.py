@@ -88,3 +88,10 @@ NOT_BY_HAND = "El número de este comprobante no se registró a mano: no se pued
 TYPE_PENDING = "Comprobante (tipo por decidir)"
 # HR-346: core pidió partir el CFE (422 split_required): la fila queda así y salen sus partes, cada una con su número
 SPLIT_INTO = "Partido en {count} comprobantes: {types}."
+
+# /factura (72C): la hoja impresa
+PRINT_TITLE = "Factura"
+PRINT_ONLY_STAFF = "Solo el personal del hotel puede ver las facturas."
+PRINT_NOT_FOUND = "No encontramos esa factura."
+PRINT_NOT_OURS = "Esta factura no se puede imprimir desde aquí: todavía no se emitió o se hizo en el portal de Factura Express."
+PRINT_LATER = "Ahora no se puede preparar la factura para imprimirla. Pruebe otra vez en unos minutos; si sigue igual, llame al Gerente."

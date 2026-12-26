@@ -16,6 +16,7 @@ import time
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import frappe
+from frappe import _
 from frappe.utils import add_to_date, get_url, now_datetime
 
 from kamra.authz import require_perm
@@ -229,48 +230,48 @@ def handle_authorize_get(params: dict[str, str]) -> tuple[int, str, str]:
 	from kamra.mcp_access import access_refusal, visible_properties
 	refusal = access_refusal(user)
 	if refusal:
-		return 403, "text/html", _error_page(refusal)
+		return 403, "text/html", _error_page(_(refusal))
 	if not frappe.db.count("Property"):
-		return 400, "text/html", _error_page("This site has no property yet.")
+		return 400, "text/html", _error_page(_("This site has no property yet."))
 	properties = visible_properties(user)
 	if not properties:
 		return 403, "text/html", _error_page(
-			"AI access over MCP is turned off for every property you can open. "
-			"A hotel admin can turn it on under Settings, AI access (MCP).")
+			_("AI access over MCP is turned off for every property you can open. "
+			  "A hotel admin can turn it on under Settings, AI access (MCP)."))
 	return 200, "text/html", _consent_page(params, user, properties)
 
 
 def _authorize_query_error(params: dict[str, str]) -> str | None:
 	if params.get("response_type") != "code":
-		return "response_type must be code."
+		return _("response_type must be code.")
 	if params.get("code_challenge_method", "S256") != "S256":
-		return "PKCE S256 is required."
+		return _("PKCE S256 is required.")
 	if not params.get("code_challenge"):
-		return "code_challenge is required."
+		return _("code_challenge is required.")
 	if not params.get("client_id"):
-		return "client_id is required."
+		return _("client_id is required.")
 	client = _client(params["client_id"])
 	if not client:
-		return "Unknown client. Re-add the connector so Claude can register."
+		return _("Unknown client. Re-add the connector so Claude can register.")
 	redirect = params.get("redirect_uri") or ""
 	if not redirect_uri_allowed(redirect):
-		return "redirect_uri is not allowed."
+		return _("redirect_uri is not allowed.")
 	if redirect not in _client_redirects(client):
-		return "redirect_uri does not match the registered client."
+		return _("redirect_uri does not match the registered client.")
 	return None
 
 
 def handle_authorize_post(form: dict[str, str]) -> tuple[int, str, str]:
 	user = frappe.session.user
 	if not user or user == "Guest":
-		return 401, "text/plain", "Sign in first."
+		return 401, "text/plain", _("Sign in first.")
 	if form.get("decision") != "allow":
 		redirect = form.get("redirect_uri") or ""
 		state = form.get("state") or ""
 		if redirect_uri_allowed(redirect):
 			sep = "&" if "?" in redirect else "?"
 			return 302, "text/plain", f"{redirect}{sep}{urlencode({'error': 'access_denied', 'state': state, 'iss': issuer_url()})}"
-		return 400, "text/html", _error_page("Access denied.")
+		return 400, "text/html", _error_page(_("Access denied."))
 
 	params = {
 		"response_type": "code",
@@ -286,15 +287,15 @@ def handle_authorize_post(form: dict[str, str]) -> tuple[int, str, str]:
 
 	property_name = form.get("property") or ""
 	if not property_name or not frappe.db.exists("Property", property_name):
-		return 400, "text/html", _error_page("Pick a property.")
+		return 400, "text/html", _error_page(_("Pick a property."))
 	from kamra.authz import restricted_properties
 	allowed = restricted_properties(user)
 	if allowed is not None and property_name not in allowed:
-		return 403, "text/html", _error_page("You don't have access to that property.")
+		return 403, "text/html", _error_page(_("You don't have access to that property."))
 	from kamra.mcp_access import access_refusal
 	refusal = access_refusal(user, property_name)
 	if refusal:
-		return 403, "text/html", _error_page(refusal)
+		return 403, "text/html", _error_page(_(refusal))
 
 	code = new_token()
 	frappe.get_doc(
@@ -485,9 +486,9 @@ def revoke_my_grants(property: str | None = None) -> dict:
 
 def _error_page(message: str) -> str:
 	return _html_shell(
-		"Could not connect",
+		_("Could not connect"),
 		f"<p>{frappe.utils.escape_html(message)}</p>"
-		"<p><a href='/kamra/assistant'>Back to Kamra</a></p>",
+		f"<p><a href='/kamra/assistant'>{_('Back to Kamra')}</a></p>",
 	)
 
 
@@ -509,23 +510,23 @@ def _consent_page(params: dict[str, str], user: str, properties: list[dict]) -> 
 		val = frappe.utils.escape_html(params.get(key) or "")
 		hidden.append(f'<input type="hidden" name="{key}" value="{val}">')
 	who = frappe.utils.escape_html(user)
-	description = frappe._(
+	description = _(
 		"Your AI provider will act as {0}, within your role. Prices, taxes and "
 		"availability stay in Kamra. Every action is recorded under your name in the Activity log."
 	).format(f"<strong>{who}</strong>")
 	return _html_shell(
-		frappe._("AI Provider"),
+		_("AI Provider"),
 		f"""
 		<p>{description}</p>
 		<form method="post" action="{issuer_url()}/authorize">
 		  <input type="hidden" name="csrf_token" value="{csrf}">
 		  {''.join(hidden)}
-		  <label>Property
+		  <label>{_("Property")}
 		    <select name="property">{''.join(options)}</select>
 		  </label>
 		  <div class="row">
-		    <button type="submit" name="decision" value="allow">Allow</button>
-		    <button type="submit" name="decision" value="deny" class="ghost">Deny</button>
+		    <button type="submit" name="decision" value="allow">{_("Allow")}</button>
+		    <button type="submit" name="decision" value="deny" class="ghost">{_("Deny")}</button>
 		  </div>
 		</form>
 		""",
@@ -534,7 +535,7 @@ def _consent_page(params: dict[str, str], user: str, properties: list[dict]) -> 
 
 def _html_shell(title: str, body: str) -> str:
 	return f"""<!doctype html>
-<html lang="en">
+<html lang="{frappe.utils.escape_html(frappe.local.lang or 'en')}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

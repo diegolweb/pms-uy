@@ -592,10 +592,9 @@
 ],
 "api.hk_post_consumable": [
 "Administrator",
+"Finance",
 "Front Desk",
 "Hotel Admin",
-"Housekeeping",
-"Housekeeping Supervisor",
 "Kamra Agent",
 "System Manager"
 ],

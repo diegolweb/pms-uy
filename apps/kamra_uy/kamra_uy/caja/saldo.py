@@ -1090,11 +1090,51 @@ def _card_paid_in(property: str, movements: list, total: float) -> dict:
 
 def given_back(movement) -> float:
 	"""Lo ya devuelto al huésped de un movimiento, en su moneda: lo que apuntó recepción («Ya se le devolvió», HR-553b) o lo
-	que acreditó la nota de crédito del administrador, lo mayor de los dos y no la suma: las dos dicen la misma devolución.
+	que acreditó la nota de crédito del administrador: si dicen la misma devolución, una vez; si no, las dos (`_together`).
 	De la nota cuenta solo lo que el monto no bajó ya (la nota por la diferencia que deja el monto en lo vivo de la factura,
 	`rules.mismatch`, ya no está en él) ni es de lo devuelto en Kamra (`beyond_amount`), y solo en la moneda del
 	movimiento. Anulada la factura, lo apuntado al anularla (`given_at_the_end`)."""
-	return round(min(flt(movement.amount), max(flt(movement.get("given_back")), _noted(movement))), 2)
+	return round(min(flt(movement.amount), _together(movement, _noted(movement))), 2)
+
+
+def _together(movement, noted: float) -> float:
+	"""Lo devuelto al huésped entre lo apuntado con «Ya se le devolvió» y lo que dicen las notas de crédito (`noted`), en la
+	moneda del movimiento. Lo apuntado ya cuenta las notas de antes. Las de después: si la factura se hizo con lo apuntado
+	ya descontado, son otra devolución; si no, son su nota cuando llegan a eso (o a eso y más), y otra devolución cuando no
+	llegan. Era siempre lo mayor de los dos: con 44 apuntados y otros 13,37 con su nota decía 44, y la salida dejaba de
+	cobrar esos 13,37 (72A). Sin la hora en que se apuntó, lo mayor."""
+	recorded = flt(movement.get("given_back"))
+	if recorded <= CENT or noted <= CENT:
+		return max(recorded, noted)
+	on = movement.get("given_back_on") or frappe.db.get_value(DOCTYPE, movement.name, "given_back_on")  # una fila que no lo trae
+	if not on:
+		return max(recorded, noted)
+	if _invoiced_after(movement, on):
+		return recorded + noted
+	before = min(noted, recorded, sum(n.hand if n.asked else n.amount for n in _live_notes(movement)
+	                                  if get_datetime(n.creation) <= get_datetime(on)))
+	new = noted - before
+	# una nota un poco corta (el cambio, el redondeo) es la de lo apuntado, o la de la última vez que se apuntó, no otra devolución
+	its_note = new >= (recorded - before) * 0.98 or any(abs(new - (recorded - was)) <= new * 0.02 for was in _recorded_before(movement))
+	return max(recorded, noted) if new <= CENT or its_note else recorded + new
+
+
+def _recorded_before(movement) -> list[float]:
+	"""Lo que decía «Ya se le devolvió» de un movimiento antes de cada vez que se apuntó más."""
+	from kamra_uy.caja.api import _plain  # el registro guarda los importes con formato
+
+	out = []
+	for data in frappe.get_all("Version", filters={"ref_doctype": DOCTYPE, "docname": movement.name}, pluck="data"):
+		out += [flt(_plain("amount", old)) for field, old, _new in json.loads(data or "{}").get("changed") or []
+		        if field == "given_back"]
+	return [was for was in out if was > CENT]
+
+
+def _invoiced_after(movement, on) -> bool:
+	"""Si la factura de ahora se hizo después de ese momento: va ya sin lo que se había apuntado como devuelto."""
+	invoice = movement.get("invoice_cfe") or frappe.db.get_value(DOCTYPE, movement.name, "invoice_cfe")
+	made = frappe.db.get_value("UY CFE", invoice, "creation") if invoice and on else None
+	return bool(made) and get_datetime(made) > get_datetime(on)
 
 
 def _noted(movement) -> float:
@@ -1115,7 +1155,7 @@ def given_at_the_end(movement, in_hand: float) -> float:
 	la factura siguiente esas notas dejan de leerse, y la salida pedía devolverlo otra vez."""
 	if not movement.get("reservation") or pays_the_card(movement) is not False:
 		return flt(movement.get("given_back"))
-	return round(min(flt(movement.amount), max(flt(movement.get("given_back")), _noted(movement) + in_hand)), 2)
+	return round(min(flt(movement.amount), _together(movement, _noted(movement) + in_hand)), 2)
 
 
 def beyond_amount(movement) -> tuple[float, float, float]:
@@ -1140,7 +1180,7 @@ def beyond_amount(movement) -> tuple[float, float, float]:
 	hand, kamra = _said_on_notes(movement)
 	# lo que contestó quien hizo la nota (71C) manda; de las notas sin pregunta se deduce, como siempre
 	free = max(0.0, min(credited - hand - kamra, noted - kamra))
-	in_kamra = _whole_within(_without(refunds, kamra), free + slack)
+	in_kamra = _of_kamra(movement, refunds, kamra, free, slack)
 	in_kamra = kamra + (free if abs(free - in_kamra) <= slack else in_kamra)
 	return diff, round(min(noted, in_kamra), 2), 0.0 if abs(left) <= slack else left
 
@@ -1151,12 +1191,73 @@ def _said_on_notes(movement) -> tuple[float, float]:
 	invoice = movement.get("invoice_cfe") or frappe.db.get_value(DOCTYPE, movement.name, "invoice_cfe")
 	if not invoice:
 		return 0.0, 0.0
+	rows = [n for n in _live_notes(movement, invoice) if n.asked]
+	return round(sum(n.hand for n in rows), 2), round(sum(n.kamra for n in rows), 2)
+
+
+def _live_notes(movement, invoice: str | None = None) -> list:
+	"""Las notas de crédito vivas de la factura de ahora, de la más antigua a la más nueva: cuándo se hizo, su importe, si
+	preguntó (`note_question`) y lo que se contestó."""
+	from kamra_uy.caja.factura import _row_total
+
+	invoice = invoice or movement.get("invoice_cfe") or frappe.db.get_value(DOCTYPE, movement.name, "invoice_cfe")
 	rows = frappe.db.sql(
-		"""SELECT n.given_in_hand, n.given_in_kamra FROM `tabUY CFE` n JOIN `tabUY CFE` o ON o.name = n.references_cfe
-		   WHERE n.movement = %(m)s AND n.kind = 'Credit note' AND IFNULL(n.given_in_hand, '') != ''
+		"""SELECT n.* FROM `tabUY CFE` n JOIN `tabUY CFE` o ON o.name = n.references_cfe
+		   WHERE n.movement = %(m)s AND n.kind = 'Credit note'
 		     AND n.status IN ('Sent', 'Pending') AND IFNULL(n.core_status, '') != 'rejected'
-		     AND (o.name = %(o)s OR o.task = %(o)s)""", {"m": movement.name, "o": invoice})
-	return round(sum(flt(r[0]) for r in rows), 2), round(sum(flt(r[1]) for r in rows), 2)
+		     AND (o.name = %(o)s OR o.task = %(o)s) ORDER BY n.creation, n.name""", {"m": movement.name, "o": invoice},
+		as_dict=True) if invoice else []
+	return [frappe._dict(creation=n.creation, amount=flt(_row_total(n)), asked=bool(n.given_in_hand),
+	                     hand=flt(n.given_in_hand), kamra=flt(n.given_in_kamra)) for n in rows]
+
+
+def _of_kamra(movement, refunds: list[float], said: float, free: float, slack: float) -> float:
+	"""De lo que acreditaron las notas que no preguntaron (`free`), lo que es de lo devuelto en Kamra (`refunds`; `said`, lo
+	que ya explican las que preguntaron). De lo devuelto antes de la nota, los importes enteros que caben en ella. De lo
+	devuelto después, solo si es justo eso, porque quien la hizo no podía contarlo: la nota de 44 devueltos en mano y, luego,
+	30 a la tarjeta se leía como 30 de la tarjeta y 14 en mano, y la salida cobraba 30 de menos (72A)."""
+	notes = [n for n in _live_notes(movement) if not n.asked] if refunds and free > CENT else []
+	if not notes:
+		return _whole_within(_without(refunds, said), free + slack)
+	# las notas entre las que no se devolvió nada en Kamra cuentan juntas (una venta en dos facturas da dos)
+	steps: list = []
+	for n in notes:
+		late = _back_in_kamra(movement, n.creation)[0]
+		if steps and len(steps[-1].late) == len(late):
+			steps[-1].each.append(n.amount)
+		else:
+			steps.append(frappe._dict(late=late, each=[n.amount]))
+	left, out = _without(refunds, said), 0.0
+
+	def take(amount: float, among: list[float], exact: bool = True) -> bool:
+		nonlocal left, out
+		took = _whole_within(among, min(amount, round(free - out, 2)) + slack)
+		if took <= CENT or (exact and abs(took - amount) > slack + CENT / 2):
+			return False
+		out, left = round(out + took, 2), _less(left, among, took)
+		return True
+
+	if take(free, left):
+		return min(out, round(free + slack, 2))
+	open_ = []
+	for step in steps:  # primero las que son justo una o varias devoluciones, juntas o cada una
+		if not take(sum(step.each), left) and (rest := [x for x in step.each if not (len(step.each) > 1 and take(x, left))]):
+			open_.append((sum(rest), step.late))
+	for amount, late in open_:  # y de las demás, lo devuelto antes de ellas que quepa entero
+		early = list(left)
+		for x in late:
+			if x in early:
+				early.remove(x)
+		take(amount, early, exact=False)
+	return min(out, round(free + slack, 2))
+
+
+def _less(left: list[float], among: list[float], taken: float) -> list[float]:
+	"""`left` sin los importes de `among` que suman `taken`."""
+	out = list(left)
+	for x in among:
+		out.remove(x)
+	return out + _without(among, taken)
 
 
 def _without(amounts: list[float], taken: float) -> list[float]:
@@ -1204,22 +1305,27 @@ def note_question(movement, amount: float) -> dict | None:
 	lowered = max(0.0, -diff)  # la diferencia que deja el monto, si bajó: esa parte de la nota ya no está en él
 	x = round(amount - lowered, 2)
 	top = round(min(amount, flt(movement.amount) - guest + lowered), 2)
-	recorded = max(0.0, flt(movement.get("given_back")) - guest)
-	if x <= CENT or flt(movement.amount) - max(guest, flt(movement.get("given_back"))) <= CENT:
+	# lo apuntado que aún no tiene su nota: nada, si la factura ya se hizo sin ello (72A)
+	recorded = 0.0 if _invoiced_after(movement, movement.get("given_back_on")) else max(0.0, flt(movement.get("given_back")) - guest)
+	if x <= CENT or flt(movement.amount) - given_back(movement) <= CENT:
 		return None  # la nota solo ajusta el monto, o ya se le devolvió todo
 	refunds, slack = _back_in_kamra(movement)
 	refunds = _without(refunds, in_kamra)
+	# lo que tiene que volver a la tarjeta y no ha vuelto (la estancia se acortó): la nota puede ser de eso, y hecha antes de
+	# devolverlo no se sabía de quién era (72A)
+	if (waits := _card_waits(movement)) > CENT:
+		refunds.append(waits)
 	whole = amount >= flt(movement.get("invoice_amount")) - credited - CENT / 2
 	if not refunds and not whole:
 		return None
 	sure = [_whole_within(refunds, x + slack)] if refunds else []
 	if recorded > CENT:
 		sure += [recorded, recorded + sum(refunds)]
-	if any(abs(x - y) <= slack + CENT / 2 for y in sure):
+	if any(abs(x - y) <= slack + CENT / 2 for y in (sure if waits <= CENT else [recorded] if recorded > CENT else [])):
 		return None
 	after = frappe._dict(movement.as_dict())
 	after.invoice_credited = round(credited + amount, 2)
-	guess = recorded if whole else amount - (beyond_amount(after)[1] - in_kamra)
+	guess = recorded if whole else amount - (_whole_within(refunds, x + slack) if waits > CENT else beyond_amount(after)[1] - in_kamra)
 	return {"guess": round(min(top, max(0.0, guess)), 2), "top": top}
 
 
@@ -1236,8 +1342,16 @@ def _whole_within(amounts: list[float], top: float) -> float:
 	return max(sums)
 
 
-def _back_in_kamra(movement) -> tuple[list[float], float]:
-	"""(cada devolución hecha en Kamra desde que se facturó un movimiento, en su moneda y con la cotización de su factura
+def _card_waits(movement) -> float:
+	"""Lo que hay que devolver a la tarjeta virtual de la plataforma y aún no volvió (`_card_back`), en la moneda del
+	movimiento con dinero del huésped."""
+	back = _card_back(frappe.get_doc("Reservation", movement.reservation), movement)
+	worth = _worth([movement], ask=False, later=False).get(movement.name) if back > CENT else None
+	return round(back * flt(movement.amount) / worth[0], 2) if worth and worth[0] else 0.0
+
+
+def _back_in_kamra(movement, since=None) -> tuple[list[float], float]:
+	"""(cada devolución hecha en Kamra desde que se facturó un movimiento (o desde `since`), en su moneda y con la cotización de su factura
 	(`venta.collected`); lo que el redondeo de esa cotización puede moverlo). De lo mismo que lleva la factura
 	(`apart_rows`; la principal de un grupo, también la cuenta del grupo): lo cobrado después de ella no va en ella, ni su
 	devolución, la del mostrador (`refund_of`) o la de la pasarela, que dice su cobro en la referencia. Sin la
@@ -1246,7 +1360,7 @@ def _back_in_kamra(movement) -> tuple[list[float], float]:
 
 	m = frappe.db.get_value(DOCTYPE, movement.name, ["reservation", "invoice_cfe"], as_dict=True) or frappe._dict()
 	invoice = movement.get("invoice_cfe") or m.invoice_cfe
-	since = frappe.db.get_value("UY CFE", invoice, "creation") if invoice else None
+	since = since or (frappe.db.get_value("UY CFE", invoice, "creation") if invoice else None)
 	worth = _worth([movement], ask=False, later=False).get(movement.name)
 	if not m.reservation or not since or not worth or not worth[0]:
 		return [], 0.0
@@ -1795,4 +1909,29 @@ def _settle_stay(res) -> list[str]:
 		from kamra.folio import post_remaining_nights
 
 		post_remaining_nights(res)
-	return settle(res)
+		return settle(res)
+	return settle(res) + _tax_with_its_card(res)
+
+
+def _tax_with_its_card(res) -> list[str]:
+	"""Se va antes de su día y su movimiento ES la tarjeta virtual («Sí»): lo que ese movimiento salda además de la tarjeta,
+	el IVA del documento de lo que vendió la plataforma (D-HR-181), junto con ella al abrir la salida, como el día previsto.
+	Las noches que faltan las publica la propia salida, así que esperaba hasta entonces: al devolver, el grupo repartía el
+	dinero del huésped con ese IVA todavía por pagar y, pagado luego, la hoja pedía devolver otra vez (70 y después 20, con
+	70 en la ficha y el día previsto; 220 y después 10; 72A). El importe es el que saldaría la salida: se prueba, con las
+	noches publicadas, y se deshace."""
+	from kamra.checkout import _NoTrace, settlement_position
+	from kamra.folio import post_remaining_nights
+
+	if res.get("ota_collect") != VIRTUAL_CARD or not _leaves_early(res):
+		return []
+	own = next((m for m in _movements(res) if m.reservation == res.name), None)
+	if not own or pays_the_card(own) is not True:
+		return []
+	keep = {f["name"]: flt(f["balance"]) - flt(f["company_part"]) for f in settlement_position(res.name)["folios"]
+	        if flt(f["balance"]) > CENT}
+	with _NoTrace("caja_tax"):
+		post_remaining_nights(frappe.get_doc("Reservation", res.name))
+		waits = [(p.parent, flt(p.amount)) for p in frappe.get_all("Folio Payment", filters={
+			"name": ("in", _settle_own(res, own, keep) or [""])}, fields=["parent", "amount"], order_by="creation asc, idx asc")]
+	return [line for folio, amount in waits if (line := _settle_folio(folio, own, amount=amount))]

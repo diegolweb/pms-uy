@@ -217,14 +217,14 @@ export default function RoomChangeDialog(props: {
               </button>
             ))}
           </div>
-          <label className="relative ml-auto">
+          <label className="relative ml-auto max-sm:w-full">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-zinc-400" aria-hidden />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder={t("Room no.")}
               aria-label={t("Search room number")}
-              className="w-32 rounded-lg border border-zinc-300 py-2 pl-8 pr-2 text-sm focus:outline-2 focus:outline-brand-600"
+              className="w-full rounded-lg border border-zinc-300 py-2 pl-8 pr-2 text-sm sm:w-40 focus:outline-2 focus:outline-brand-600"
             />
           </label>
         </div>

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=860">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>{{ title | e }}</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #ece9f7; color: #000; font-family: {{ pila }}; }
+  p { margin: 0; }
+  .barra { width: 210mm; margin: 6mm auto; text-align: right; }
+  .barra button { font: inherit; font-size: 16px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 6px;
+                  background: #2d236d; color: #fff; cursor: pointer; }
+  .aviso { max-width: 40rem; margin: 3rem auto; padding: 2rem; background: #fff; border-radius: 12px; font-size: 1rem; line-height: 1.5; }
+  .hoja { width: 210mm; height: 296.8mm; margin: 0 auto 6mm; padding: 10mm 12mm; background: #fff; display: flex; flex-direction: column;
+          font-size: 9.5pt; line-height: 1.4; }
+  .g { font-size: 12.6pt; line-height: 1.35; }
+  .hoja header { display: flex; justify-content: space-between; gap: 6mm; min-height: 39mm; }
+  .emisor { flex: 1; }
+  .logo { display: block; height: 10mm; width: auto; margin-bottom: 3mm; }
+  .nombre { font-weight: 700; font-size: 11pt; }
+  .comprobante { width: 98mm; align-self: flex-start; padding: 3mm 4mm; border: 0.3mm solid #000; text-align: center; }
+  .comprobante .tipo { font-weight: 700; }
+  .receptor { display: flex; align-items: center; gap: 5mm; min-height: 23mm; padding: 3mm 0; border-top: 0.2mm solid #000; border-bottom: 0.2mm solid #000; }
+  .recuadro { flex: none; min-width: 46mm; min-height: 12mm; padding: 1.5mm 3mm; border: 0.3mm solid #000; text-align: center;
+              display: flex; flex-direction: column; justify-content: center; font-weight: 700; white-space: nowrap; }
+  .datos { flex: 1; overflow-wrap: anywhere; }
+  .fecha { flex: none; white-space: nowrap; }
+  .hoja span { font-weight: 700; }
+  .receptor span::after, .referencia span::after { content: ":"; }
+  .referencia { padding: 2.5mm 0 0; overflow-wrap: anywhere; }
+  .cuerpo { flex: 1; padding-top: 3mm; }
+  table { border-collapse: collapse; }
+  .detalle { width: 100%; table-layout: fixed; }
+  .detalle th { padding: 1mm 1.5mm; border-bottom: 0.3mm solid #000; text-align: left; font-weight: 700; }
+  .detalle td { padding: 1mm 1.5mm; border-bottom: 0.1mm solid #999; vertical-align: top; overflow-wrap: anywhere; }
+  .detalle th:nth-child(1) { width: 20mm; } .detalle th:nth-child(3) { width: 31mm; } .detalle th:nth-child(4) { width: 31mm; }
+  .hoja .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .totales { margin: 4mm 0 0 auto; }
+  .totales th { padding: 0.8mm 6mm 0.8mm 0; text-align: left; font-weight: 400; }
+  .totales td { padding: 0.8mm 1.5mm; }
+  .totales tr:last-child > * { border-top: 0.3mm solid #000; font-weight: 700; font-size: 11pt; }
+  .adenda { margin: 5mm 0; padding: 2mm 3mm; border: 0.2mm solid #000; overflow-wrap: anywhere; }
+  .adenda p:first-child { font-weight: 700; }
+  .pie { display: flex; align-items: flex-end; gap: 4mm; border-top: 0.2mm solid #000; }
+  .sello { flex: none; }
+  .qr { width: 36mm; height: 36mm; padding: 4mm; }
+  .qr svg { display: block; width: 28mm; height: 28mm; shape-rendering: crispEdges; }
+  .sello p { padding-left: 4mm; white-space: nowrap; }
+  .leyendas { flex: 1; }
+  .vence { flex: none; text-align: right; }
+  .vence .recuadro { min-width: 52mm; font-weight: 400; }
+  .pagina { margin-top: 2mm; }
+  @page { size: A4; margin: 0; }
+  @media print {
+    body { background: none; }
+    .barra { display: none; }
+    .hoja { margin: 0; break-after: page; }
+    .hoja:last-child { break-after: auto; }
+  }
+</style>
+</head>
+<body>
+{% if found %}<div class="barra"><button type="button" onclick="window.print()">Imprimir</button></div>
+<main>{{ body }}</main>{% else %}<p class="aviso" role="status">{{ message | e }}</p>{% endif %}
+</body>
+</html>

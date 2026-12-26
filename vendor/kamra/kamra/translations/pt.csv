@@ -6,6 +6,25 @@ You will get offers from {0} on WhatsApp. Reply STOP at any time to opt out.,Voc
 You will no longer get offers from {0}. Booking and stay messages continue. Reply START to opt in again.,Você não receberá mais ofertas de {0}. As mensagens de reserva e estadia continuam. Responda START para voltar a receber.
 AI Provider,Provedor de IA
 "Your AI provider will act as {0}, within your role. Prices, taxes and availability stay in Kamra. Every action is recorded under your name in the Activity log.","Seu provedor de IA atuará como {0}, com as permissões da sua função. Preços, impostos e disponibilidade continuam no Kamra. Cada ação é registrada com seu nome no registro de Atividade."
+Could not connect,Não foi possível conectar
+Back to Kamra,Voltar ao Kamra
+Property,Propriedade
+Allow,Permitir
+Deny,Negar
+Sign in first.,Faça login primeiro.
+Access denied.,A permissão não foi concedida.
+Pick a property.,Escolha uma propriedade.
+You don't have access to that property.,Você não tem acesso a essa propriedade.
+This site has no property yet.,Este site ainda não tem nenhuma propriedade.
+"AI access over MCP is turned off for every property you can open. A hotel admin can turn it on under Settings, AI access (MCP).","O acesso de IA por MCP está desativado em todas as propriedades que você pode abrir. Um administrador do hotel pode ativá-lo em Configurações, Acesso de IA (MCP)."
+Your Kamra user has no MCP access. Ask your hotel admin for MCP Read or MCP Manage.,Seu usuário do Kamra não tem acesso por MCP. Peça ao administrador do hotel a função “MCP Read” ou “MCP Manage”.
+Unknown client. Re-add the connector so Claude can register.,Cliente desconhecido. Adicione o conector novamente para que o Claude possa se registrar.
+response_type must be code.,response_type deve ser “code”.
+PKCE S256 is required.,É necessário PKCE S256.
+code_challenge is required.,Falta code_challenge.
+client_id is required.,Falta client_id.
+redirect_uri is not allowed.,redirect_uri não é permitido.
+redirect_uri does not match the registered client.,redirect_uri não coincide com o do cliente registrado.
 {0} bill from {1},Fatura de {0} de {1}
 {0} to {1},{0} a {1}
 Billed this month,Faturado neste mês
@@ -110,6 +129,7 @@ Only a housekeeping supervisor can set a room to {0}.,Só um supervisor de gover
 Only a housekeeping supervisor can put a room back in service.,Só um supervisor de governança pode recolocar um quarto em serviço.
 Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.,Tarefa atrasada: {0} no quarto {1}. Está com {2} min de atraso. A recepção foi avisada.
 Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin.,Tarefa atrasada: {0} no quarto {1}. Está com {2} min de atraso. A administração foi avisada.
+{0} rooms still to clean: {1},Ainda há {0} quartos sem limpar: {1}
 Room {0} is ready for today's arrival.,O quarto {0} está pronto para a chegada de hoje.
 Today's cleaning: {0} occupied rooms,Limpeza de hoje: {0} quartos ocupados
 Today's cleaning: 1 occupied room,Limpeza de hoje: 1 quarto ocupado
@@ -741,6 +761,50 @@ This payment link was already paid.,Este link de pagamento já foi pago.
 The previous link was already paid: check the folio before sending another.,O link anterior já foi pago: confira o fólio antes de enviar outro.
 Pick a booking or a folio.,Escolha uma reserva ou um fólio.
 Enter a valid email address.,Digite um e-mail válido.
+Your {0} panel account,Sua conta do painel do {0}
+"Hi {0}, an account has been created for you at {1}. Before you can log in, you'll need to set your password.","Olá, {0}. Uma conta foi criada para você em {1}. Antes de entrar, você precisa definir sua senha."
+Your login ID is:,Seu usuário é:
+Complete registration,Concluir cadastro
+Or copy and paste:,Ou copie e cole este link:
+"If you weren't expecting this account, you can safely ignore this email.","Se você não esperava esta conta, pode ignorar este e-mail."
+Welcome! Please sign in to continue.,Boas-vindas! Faça login para continuar.
+Sign In,Entrar
+jane@example.com,nome@example.com
+Forgot password?,Esqueceu sua senha?
+Forgot Password?,Esqueceu sua senha?
+"Please enter your email, we'll send you password reset link",Digite seu e-mail e enviaremos um link para redefinir a senha
+Send Link,Enviar link
+Reset link emailed,Link de redefinição enviado por e-mail
+Back to sign in,Voltar ao login
+Please check your email.,Verifique seu e-mail.
+Didn't receive the link?,Não recebeu o link?
+Resend,Reenviar
+Login with password,Entrar com senha
+Email is required.,O e-mail é obrigatório.
+Password is required.,A senha é obrigatória.
+Both login and password required,Informe o usuário e a senha
+Please enter a valid email.,Digite um e-mail válido.
+"Invalid credentials, try again.",Credenciais inválidas. Tente novamente.
+Too many requests. Please try again later.,Muitas solicitações. Tente novamente mais tarde.
+Sign Up,Criar conta
+Create Account,Criar conta
+Full name is required.,O nome completo é obrigatório.
+Let's setup your account.,Vamos configurar sua conta.
+Reset password,Redefinir senha
+Click below to reset your password.,Clique abaixo para redefinir sua senha.
+The link expires in 1 minute.,O link expira em 1 minuto.
+The link expires in {0} minutes.,O link expira em {0} minutos.
+"If you didn't request this, you can safely ignore this email. Your password won't be changed.","Se você não fez esta solicitação, ignore este e-mail. Sua senha não será alterada."
+The reset password link has been expired,O link para redefinir a senha expirou
+The reset password link has either been used before or is invalid,O link para redefinir a senha já foi usado ou não é válido
+Use strong passwords.,Use senhas fortes.
+"Minimum 8 characters, including at least one number or special character.","Mínimo de 8 caracteres, com pelo menos um número ou caractere especial."
+Confirm New Password,Confirmar nova senha
+Strength:,Força:
+Poor,Fraca
+Good,Boa
+Great,Ótima
+Your password has expired. Please set a new password.,Sua senha expirou. Defina uma nova.
 "The total can be changed before check-in only, on a confirmed booking or one waiting for its payment.","O total só pode ser alterado antes do check-in, em uma reserva confirmada ou que aguarda o pagamento."
 "{0} collects the money of this booking, so its price can only be changed there.","{0} cobra esta reserva, então o preço só pode ser alterado lá."
 "{0} pays this booking with a virtual card for its exact amount, so its price can only be changed there.","{0} paga esta reserva com um cartão virtual pelo valor exato, então o preço só pode ser alterado lá."

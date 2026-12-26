@@ -29,7 +29,6 @@
   "cae_to",
   "cae_expires_on",
   "qr_url",
-  "pdf_url",
   "section_state",
   "dgi_status",
   "issued_via",
@@ -224,12 +223,6 @@
    "read_only": 1
   },
   {
-   "fieldname": "pdf_url",
-   "fieldtype": "Small Text",
-   "label": "PDF",
-   "read_only": 1
-  },
-  {
    "fieldname": "section_state",
    "fieldtype": "Section Break",
    "label": "Estado"
@@ -369,7 +362,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-26 12:00:00.000000",
+ "modified": "2026-12-26 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Fiscal",
  "name": "UY CFE",

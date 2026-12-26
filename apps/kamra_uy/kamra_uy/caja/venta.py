@@ -124,8 +124,8 @@ def _guests_money(res, doc) -> bool:
 
 def _handed(doc) -> float:
 	"""Lo que se le devolvió al huésped en mano, dicho por alguien: «Ya se le devolvió» o lo contestado al hacer la nota de
-	crédito (71C), lo mayor: las dos dicen la misma devolución."""
-	return max(flt(doc.given_back), saldo.handed(doc))
+	crédito (71C); las dos, si no dicen la misma devolución (`saldo._together`, 72A)."""
+	return saldo._together(doc, saldo.handed(doc))
 
 
 def _in_kamra(room: str, bill: str | None) -> list[dict]:

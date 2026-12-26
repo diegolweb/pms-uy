@@ -108,6 +108,9 @@ el folio y el IVA que decide `determineIva`. Solo el CFE puede ir en la otra mon
 `process_now`, `retry` y `record_manual`. `api.invoice_print_block` tiene la firma de `invoice_print_block` de los
 paquetes de Kamra: el paquete de Uruguay la puede exponer tal cual cuando la factura impresa pinte el bloque.
 
+**La hoja impresa** (72C): `/factura?n=<UY CFE>` (`www/factura.py`, que pinta `hoja.py` con lo que manda la DGI). Los datos los da core
+(`getCfePrint`): los del comprobante emitido. El enlace (`model.print_url`) lo tiene todo lo que emitió Gsoft; lo apuntado a mano, no.
+
 En la pantalla de recepción (HR-307), el paquete de Uruguay expone `api.folio_fiscal_documents` (la tarjeta del CFE en
 el folio: `model.desk_block`, con los estados de Kamra «pending», «contingency», «issued» y «attention», la serie y el
 número, el PDF y el aviso de la residencia) y `api.desk_pages` («Facturas pendientes» en el menú de recepción). La

@@ -74,7 +74,7 @@ class TestPantallas71D(pago_salida.TestPagoDiceLaSalida, gp.TestGrupoPantallasYS
 		frappe.db.set_value("Property", PROP, "deposit_pct", 100)  # toda la estancia por adelantado, como el hotel
 		frappe.clear_document_cache("Property", PROP)
 		x = self.card_stay(False, "al reservar")
-		self.assertEqual(self.figures(x), (200.0, 0.0, 200.0))  # sin nada recibido, la seña
+		self.assertEqual(self.figures(x), (250.0, 0.0, 250.0))  # sin nada recibido, con el extra, como la ficha (72A)
 		self.at_the_desk(caja.save_movement, json.dumps({
 			"reservation": x, "amount": "35.00", "currency": "USD", "payment_method": "Efectivo", "resident": "No",
 			"virtual_card": "No"}))

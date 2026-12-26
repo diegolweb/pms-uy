@@ -1848,13 +1848,14 @@ def hk_log_item(property: str, item_description: str, condition: str = "Found",
 
 
 @frappe.whitelist(methods=["POST"])
-@require_perm("Room", "update_rooms")
+@require_perm("Folio", "bill")
 @retry_lost_race(turn=property_of("Room", "room"))
 def hk_post_consumable(room: str, charge_type: str, description: str,
                        amount: float):
-	"""Housekeeping posts what they find in the room - minibar consumption or
-	laundry - onto the in-house guest's folio. Scoped to those two types so
-	the floor can't touch discounts, allowances or room charges."""
+	"""Post what was found in the room - minibar consumption or laundry - onto
+	the in-house guest's folio, from the housekeeping phone app. Scoped to those
+	two types. It is a charge to the guest: whoever may bill them posts it (the
+	front desk, an admin), not an account that only cleans."""
 	if charge_type not in ("Minibar", "Laundry"):
 		frappe.throw(_("Housekeeping can only post Minibar or Laundry."))
 	if float(amount) <= 0:
@@ -1868,7 +1869,7 @@ def hk_post_consumable(room: str, charge_type: str, description: str,
 	from kamra.pos import assert_room_charges_allowed
 	assert_room_charges_allowed(res.name)
 	# post through the governed agent user (same pattern as public bookings):
-	# the housekeeper is authorized above and scoped to two charge types, and
+	# the caller is authorized above and scoped to two charge types, and
 	# GST is still resolved server-side. Attribution is stamped below.
 	# laundry is a taxable service at the country pack's services rate (the
 	# same rate a Laundry Order bills at); minibar resolves to the F&B rate
