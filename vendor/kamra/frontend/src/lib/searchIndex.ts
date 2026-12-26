@@ -1,3 +1,5 @@
+import { IN_HOUSE_PATH } from "./routing"
+
 /** Things search (Ctrl/Cmd+K) can jump to besides the sidebar pages: the
  *  jobs people think of by name ("cash drop", "refund", "night audit") and
  *  where they are done. Pages come from the app registry; settings come
@@ -26,7 +28,7 @@ export const FEATURES: FeatureEntry[] = [
   { label: "Seasonal pricing", to: "/seasons", where: "Revenue · Seasons", keywords: ["peak", "weekend rate", "festival", "date range", "bar"] },
   { label: "Holiday packages", to: "/packages", where: "Revenue · Packages", keywords: ["package", "pacote", "carnaval", "reveillon", "holiday", "feriado", "closed package", "pricing tier"] },
   { label: "Move a guest to another room", to: "/", where: "Front Desk · Today", keywords: ["room change", "upgrade", "downgrade", "swap room"] },
-  { label: "Extend a stay", to: "/reservations", where: "Front Desk · Reservations", keywords: ["late checkout", "change dates", "amend"] },
+  { label: "Extend a stay", to: IN_HOUSE_PATH, where: "Front Desk · Reservations", keywords: ["late checkout", "change dates", "amend"] },
   { label: "Cancel a booking", to: "/reservations", where: "Front Desk · Reservations", keywords: ["no show", "cancellation fee", "waive fee"] },
   { label: "Block a room", to: "/room-blocks", where: "Front Desk · Room Blocks", keywords: ["maintenance", "out of order", "hold"] },
   { label: "Assign housekeeping", to: "/housekeeping", where: "Housekeeping", keywords: ["clean room", "turndown", "attendant", "dirty"] },

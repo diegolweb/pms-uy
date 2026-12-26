@@ -5,7 +5,10 @@ is worked out again (may_repeat): if it keeps losing, it costs the figure,
 never the request. Nothing of this reaches a request that has written
 something (undo_everything): its transaction is its own.
 
-`trial`: what is posted only to be rolled back takes no number."""
+`trial`: what is posted only to be rolled back takes no number.
+
+`Memory`: what a list (the Today board, its cards) read is not read again for
+each of its stays, nor by each one's trial, while nothing changed it."""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ from kamra.lost_race import ATTEMPTS
 
 FLAG = "kamra_reading"
 TRIAL = "kamra_trial"
+MEMORY = "kamra_read_memory"
 # how long a request that only reads may take in all to work its lost figures out again, in seconds
 PATIENCE = 3
 
@@ -132,13 +136,15 @@ def short_wait(attempt: int) -> None:
 
 
 @contextmanager
-def trial():
+def trial(only_sums: bool = False):
 	"""What is posted inside is rolled back. The bills it opens take a name of
 	their own, not the next number: the counter is one row that every request
 	saving something holds, so a read that asked it for one lost the race to
-	them (1020) and spent nobody's number but their time."""
+	them (1020) and spent nobody's number but their time. `only_sums`: nothing
+	of it is read but the bills' own lines and sums, so only those are written
+	(ledger.save_folio): no ledger, history, bell nor receipt that nobody sees."""
 	was = frappe.flags.get(TRIAL)
-	frappe.flags[TRIAL] = was or {"id": frappe.generate_hash(length=10), "bills": 0}
+	frappe.flags[TRIAL] = was or {"id": frappe.generate_hash(length=10), "bills": 0, "only_sums": only_sums}
 	try:
 		yield
 	finally:
@@ -153,6 +159,77 @@ def trial_name(prefix: str) -> str | None:
 		return None
 	now["bills"] += 1
 	return f"{prefix}-T{now['id']}-{now['bills']:03d}"
+
+
+def only_sums() -> bool:
+	"""In a trial of which only the bills' sums are read (`trial`)."""
+	return bool((frappe.flags.get(TRIAL) or {}).get("only_sums"))
+
+
+class Memory:
+	"""What a list read of its stays, for as long as it is so: nothing was
+	written since it began but what a trial says it wrote (`wrote`), and of that
+	it says which stays' lines, bills and groups are not as they were. Anything
+	else written, by whoever it is, and everything is read from the database
+	again: frappe counts the writes. The trial over, what it wrote is not there
+	(`undone`). It lives in the list's own call (channel_payments.one_load)."""
+
+	def __init__(self):
+		self.stays: set = set()  # the list's stays: what one asks is read at once for all of them
+		self.groups: set = set()  # and their groups
+		self.seen: dict = {}
+		self.docs = None  # channel_payments.Load: the bookings' documents
+		self.mark = frappe.db.transaction_writes
+		self.undone()
+
+	def undone(self) -> None:
+		self.own, self.changed = 0, set()
+
+	def holds(self) -> bool:
+		return frappe.db.transaction_writes == self.mark + self.own
+
+	def wrote(self, before: int, *what) -> None:
+		"""A trial wrote (since `before`, db.transaction_writes) only `what`: ("stay" | "bill" | "group", name)."""
+		if before == self.mark + self.own:
+			self.own = frappe.db.transaction_writes - self.mark
+			self.changed.update(what)
+
+
+def memory() -> Memory | None:
+	"""The memory of the list being worked out, if what it holds is still so."""
+	now = frappe.flags.get(MEMORY)
+	return now if now and now.holds() else None
+
+
+def once(key, read, of: tuple | None = None):
+	"""read(), once a list. Only for what no trial changes (a setting of the
+	property, a group's payer) or, with `of` ("stay" | "bill" | "group", name),
+	what it says it changed: then it is read again."""
+	now = memory()
+	if not now or (of and of in now.changed):
+		return read()
+	if key not in now.seen:
+		now.seen[key] = read()
+	return now.seen[key]
+
+
+def once_of(kind: str, name: str, read_of, of: str = "stay"):
+	"""read_of([name])[name], read once a list and at once for all of its stays
+	(`of` "group": its groups). What a trial changed is read again, by itself."""
+	now = memory()
+	if not now or (of, name) in now.changed:
+		return read_of([name])[name]
+	seen = now.seen.setdefault(kind, {})
+	if name not in seen:
+		names = {name} if now.own else {name, *(now.groups if of == "group" else now.stays)}
+		seen.update(read_of([n for n in names if n not in seen]))
+	return seen[name]
+
+
+def stay_doc(name: str):
+	"""frappe.get_doc("Reservation", name), a document of its own, from what the list read of it."""
+	now = memory()
+	return now.docs.doc(name) if now and now.docs and name in now.docs.rows else frappe.get_doc("Reservation", name)
 
 
 def _called_over_the_web(fn) -> bool:

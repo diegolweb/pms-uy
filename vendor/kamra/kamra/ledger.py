@@ -243,12 +243,73 @@ def ledger_charges(folio_doc, rows, session: str | None = None) -> None:
 def save_folio(folio_doc, session: str | None = None) -> None:
 	"""Save (or insert) a folio and post any newly appended charge rows to
 	the ledger."""
+	if save_sums(folio_doc):
+		return
 	new_rows = unsaved_charges(folio_doc)
 	if folio_doc.is_new():
 		folio_doc.insert(ignore_permissions=True)
 	else:
 		folio_doc.save(ignore_permissions=True)
 	ledger_charges(folio_doc, new_rows, session=session)
+
+
+def save_sums(folio_doc) -> bool:
+	"""In a trial of which only the bills' sums are read (reads.trial), save of a bill what they are worked out from,
+	as saving it would leave it: its row, the lines put on it and those that changed. No ledger, history, bell, receipt
+	nor link looks at it: all of it is rolled back. False when it is to be saved as ever: no such trial, a bill already
+	closed (Folio.guard_closed says what may change), one not read by folio.bill_doc or with a line taken off."""
+	from kamra.reads import MEMORY, once, only_sums
+	if not only_sums():
+		return False
+	before, changed = frappe.db.transaction_writes, set()
+	if folio_doc.is_new():
+		from frappe.model.naming import set_new_name
+		if any(folio_doc.get(d.fieldname) for d in folio_doc.meta.get_table_fields()):
+			return False
+		folio_doc._set_defaults()
+		set_new_name(folio_doc)
+		folio_doc.db_insert()
+	else:
+		were = folio_doc.flags.get("lines_were")
+		if were is None or folio_doc.status == "Closed" or any(
+				{r.name for r in rows} - {r.name for r in folio_doc.get(f)} for f, rows in were.items()):
+			return False
+		folio_doc._set_defaults()
+		for field, rows in were.items():
+			was, new = {r.name: r for r in rows}, []
+			for row in folio_doc.get(field):
+				if row.name in was:
+					if all(_same(row.get(k), v) for k, v in was[row.name].items()):
+						continue
+					row.db_update()
+				else:
+					row.name = frappe.generate_hash(length=10)
+					row.creation = row.modified = folio_doc.creation  # as a line saved with its bill
+					row.owner = row.modified_by = frappe.session.user
+					new.append(row.get_valid_dict(convert_dates_to_str=True, ignore_virtual=True))
+					row.set("__islocal", False)
+				if field == "charges":
+					changed.add(("stay", row.get("reservation") or folio_doc.reservation))
+			if new:
+				frappe.db.sql(f"INSERT INTO `tab{row.doctype}` ({', '.join(f'`{c}`' for c in new[0])}) VALUES "
+				              + ", ".join(["(" + ", ".join(["%s"] * len(new[0])) + ")"] * len(new)),
+				              [x for r in new for x in r.values()])
+		folio_doc.db_update()
+		folio_doc.flags.lines_were = {f: [frappe._dict(r.get_valid_dict(ignore_virtual=True)) for r in folio_doc.get(f)]
+		                              for f in were}
+	if now := frappe.flags.get(MEMORY):
+		stay = folio_doc.reservation
+		groups = {folio_doc.get("group_booking"), stay and once(("group of", stay), lambda: frappe.db.get_value(
+			"Reservation", stay, "group_booking"))}
+		now.wrote(before, ("bill", folio_doc.name), *changed, *(("group", g) for g in groups if g))
+	return True
+
+
+def _same(now, was) -> bool:
+	"""Whether a line's value is the one the database has: money is kept there to nine decimals."""
+	if isinstance(was, float) or isinstance(now, float):
+		return round(float(now or 0), 9) == round(float(was or 0), 9)
+	return now == was or (not now and not was) or str(now) == str(was)
 
 
 def record_payment_ledger(folio_doc, payment_row, session: str | None = None,

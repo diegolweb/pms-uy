@@ -2,8 +2,11 @@
 export const ROUTER_BASENAME = import.meta.env.PROD ? "/kamra" : "/"
 
 /** A reservation's own panel. Every link to one goes through here: the list
- *  reads `open` and nothing else. */
+ *  reads `open`, whatever the booking's status. */
 export const reservationPath = (name: string) => `/reservations?open=${encodeURIComponent(name)}`
+
+/** The bookings of the guests in the house: the list opens on Confirmed otherwise. */
+export const IN_HOUSE_PATH = `/reservations?status=${encodeURIComponent("Checked In")}`
 
 // Prefix an in-app path with the basename for a full-page navigation
 // (window.location), which the router's own navigate() would otherwise add.

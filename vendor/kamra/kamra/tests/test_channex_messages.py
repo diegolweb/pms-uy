@@ -70,12 +70,13 @@ class FakeMessages:
 			{"rate_plan_id": None, "settings": {"listing_id": "casa-sin-mapear"}}]}
 
 	def thread(self, tid, *, count=1, sender="guest", provider="BookingCom", booking=None,
-	           prop="prop-ut", meta=None, channel=None, at=None) -> None:
+	           prop="prop-ut", meta=None, channel=None, at=None, title=None) -> None:
 		"""The thread with `count` messages, the last one `sender`'s at `at`
-		(by default a minute per message: a new message, a later time)."""
+		(by default a minute per message: a new message, a later time).
+		`title`: Channex's, the guest's name (69G); none by default."""
 		at = at or f"2026-11-26T12:{min(count, 59):02d}:00.000000"
 		self.threads[tid] = {"type": "message_thread", "id": tid, "attributes": {
-			"title": "Lucía Inventada", "is_closed": False, "provider": provider,
+			"title": title, "is_closed": False, "provider": provider,
 			"message_count": count, "inserted_at": "2026-11-20T10:00:00.000000",
 			"last_message_received_at": at,
 			"last_message": {"message": SECRET, "attachments": [], "sender": sender,
@@ -434,7 +435,7 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual(self.pull()["rang"], 1)
 		row = frappe.get_doc(cmsg.DT, self.th("inq"))
 		self.assertEqual((row.reservation, row.provider, row.property), (None, "AirBNB", self.property))
-		# HR-412: the bell says it is an inquiry; the inbox keeps "Via Airbnb" (below)
+		# HR-412: the bell says it is an inquiry; with no name in the title, the inbox says "Via Airbnb" (below)
 		self.assertEqual([b.subject for b in self.bells()], ["New message from Airbnb: Inquiry, not booked yet"])
 		with patch.object(channex, "_request", side_effect=self.fake):
 			out = {t["thread"]: t for t in cmsg.threads(property=self.property)["threads"]}
@@ -458,6 +459,48 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual((out[self.th("inq")]["inquiry"], out[self.th("inq")]["guest_name"],
 		                  out[self.th("inq")]["reservation"]), (False, guest, res))
 		self.assertEqual(len(self.bells()), 1)
+
+	def test_a_thread_says_the_name_the_platform_gives_until_it_has_a_booking(self):  # 69G
+		def names() -> dict:
+			frappe.cache.delete_value(cmsg._LIVE.format(connection=self.conn.name))
+			with patch.object(channex, "_request", side_effect=self.fake):
+				return {t["thread"]: t["guest_name"] for t in cmsg.threads(property=self.property)["threads"]}
+
+		def inquiry(n: str, title, **kw) -> None:
+			self.fake.thread(self.th(n), provider="AirBNB", channel=self.ch(), title=title,
+			                 meta=None if kw else {"listing_id": "hotel-1"}, **kw)
+
+		self.fake.thread(self.th("bdc"))
+		self.pull()  # the quiet first pass
+		self.fake.channel(self.ch(), ["hotel-1"])
+		inquiry("larga", "inquiry From  Ana María ")  # the two forms Airbnb's come in
+		inquiry("sola", "Bruno")
+		inquiry("vacia", "Inquiry from")
+		self.fake.thread(self.th("exp"), provider="Expedia", title="Carla Inventada")
+		self.assertEqual(self.pull()["rang"], 4)
+		self.assertEqual({b.reference_name: b.subject for b in self.bells()}, {
+			self.th("larga"): "New message from Airbnb: Ana María · Inquiry, not booked yet",
+			self.th("sola"): "New message from Airbnb: Bruno · Inquiry, not booked yet",
+			self.th("vacia"): "New message from Airbnb: Inquiry, not booked yet",
+			self.th("exp"): "New message from Expedia: Carla Inventada"})
+		# the bell of a guest who waits for the assistant says the same
+		self.assertEqual(cmsg.bell_guest_of(self.th("larga"), None, "AirBNB"), "Ana María · Inquiry, not booked yet")
+		known = {self.th("bdc"): "Guest from Booking.com", self.th("larga"): "Ana María", self.th("sola"): "Bruno",
+		         self.th("vacia"): "Via Airbnb", self.th("exp"): "Carla Inventada"}
+		self.assertEqual(names(), known)
+
+		# indexed before the field: the next pass names it, with no bell; an empty title clears nothing
+		frappe.db.set_value(cmsg.DT, self.th("larga"), "guest_name", None)
+		self.assertEqual(names()[self.th("larga")], "Via Airbnb")
+		inquiry("sola", "")
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual(names(), known)
+
+		# with a booking, the booking's guest
+		res = self.booked(self.th("bk"))
+		inquiry("larga", "Ana María", booking=self.th("bk"))
+		self.assertEqual(self.pull()["rang"], 0)
+		self.assertEqual(names()[self.th("larga")], frappe.db.get_value("Reservation", res, "guest_name"))
 
 	def test_an_inquiry_waits_while_channex_cannot_name_the_hotel_listings(self):  # (m4)
 		self.fake.thread(self.th("bdc"), count=1)

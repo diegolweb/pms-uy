@@ -1,3 +1,5 @@
+import { IN_HOUSE_PATH } from "./routing"
+
 /** How to clear each End of Day (night audit) check. Shown under a check
  *  that has something to fix: the usual ways to fix it, a hand-off to the
  *  Kamra Agent, and what overriding it means. The override itself is the
@@ -36,7 +38,7 @@ export const CHECK_FIXES: Record<string, CheckFix> = {
     steps: [
       { text: "Zero balance: use Quick check out above, or Check out on the row." },
       { text: "Balance due: collect it from the row's Check out, or move the balance to a company or city ledger." },
-      { text: "Staying on: use Extend stay so the stay covers tonight.", to: "/reservations", cta: "Open reservations" },
+      { text: "Staying on: use Extend stay so the stay covers tonight.", to: IN_HOUSE_PATH, cta: "Open reservations" },
     ],
     override: "The stay is left in house past its departure and tonight is not charged for it. Use only if someone will fix it first thing.",
     ask: (n, d) => `${n} departures for ${d} are still in house. Check out the ones with a zero balance and list the rest with what each owes.`,
@@ -113,7 +115,7 @@ export const CHECK_FIXES: Record<string, CheckFix> = {
   },
   zero_rate: {
     why: "Rooms in house at a zero rate, usually complimentary or an entry error.",
-    steps: [{ text: "Confirm it is complimentary on purpose; otherwise correct the rate.", to: "/reservations", cta: "Open reservations" }],
+    steps: [{ text: "Confirm it is complimentary on purpose; otherwise correct the rate.", to: IN_HOUSE_PATH, cta: "Open reservations" }],
     override: "Nothing is blocked. It is only flagged.",
     ask: (n, d) => `${n} rooms are at zero rate on ${d}. List them and whether each is a booked complimentary.`,
   },

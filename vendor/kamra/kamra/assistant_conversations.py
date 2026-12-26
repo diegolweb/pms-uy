@@ -474,7 +474,7 @@ def ring_guest_message(property: str, channel: str, conversation: str, provider:
 	from kamra import channel_messages as cmsg
 	from kamra.notifications import record
 	if channel == "ota":
-		who = cmsg._guest_name(reservation, provider)
+		who = cmsg.bell_guest_of(conversation, reservation, provider)
 	else:
 		conversation = _canon(channel, conversation) or conversation
 		who = (frappe.db.get_value("Reservation", reservation, "guest_name") if reservation

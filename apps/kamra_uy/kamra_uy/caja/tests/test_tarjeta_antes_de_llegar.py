@@ -103,7 +103,8 @@ class TestTarjetaAntesDeLlegar(ta.TestTarjetaAcortada):
 		salida; pagado = lo del huésped + lo de la plataforma (220 o 200) y la línea de Caja, lo que salda el «Sí» (220), no
 		462. Con «No» (la tarjeta en Kamra y lo del huésped en Caja), antes y después de llegar dicen lo mismo, y la salida.
 		Residente y extranjero, suelta, principal y no principal, con y sin la limpieza, lo de la ficha en Kamra antes del «Sí»
-		o no, el huésped con todo, parte o nada pagado; sale a 0."""
+		o no, el huésped con todo, parte o nada pagado; sale a 0. La principal con la otra por llegar recibe eso menos lo que
+		su dinero paga de la otra, que va a la cuenta del grupo: la otra lo da por pagado, antes y después de esa salida (69A)."""
 		for yes in (True, False):
 			for resident in (True, False):
 				for room in ("suelta", "principal", "no principal"):
@@ -112,27 +113,46 @@ class TestTarjetaAntesDeLlegar(ta.TestTarjetaAcortada):
 							for paid in ("todo", "parte", "nada") if yes else ("todo", "nada"):
 								self.check_back_before(resident, room, apart, yes, kamra_first, paid)
 
+	def other_owes(self, x: str) -> float:
+		"""Lo que dice deber la ficha de la otra habitación del grupo de `x`."""
+		frappe.local.document_cache = {}
+		group = frappe.db.get_value("Reservation", x, "group_booking")
+		other = frappe.db.get_value("Reservation", {"group_booking": group, "name": ("!=", x)})
+		return round(flt(api.reservation_detail(other)["money"]["due"]), 2)
+
 	def check_back_before(self, resident, room, apart, yes, kamra_first, paid) -> None:
 		with self.subTest(yes=yes, resident=resident, room=room, apart=apart, kamra_first=kamra_first, paid=paid):
 			frappe.db.savepoint("ut_68n7a")
 			try:
 				x, pay, own = self.back_before(resident, room, apart, yes, kamra_first, paid)
 				platform = 220.0 if resident else 200.0
+				main = room == "principal"
 				before = self.screens(x)
+				owes = [self.other_owes(x)] if main else []
 				api.check_in(x, room=self.room)
 				after = self.screens(x)
+				owes += [self.other_owes(x)] if main else []
 				ctx = self.leaving(x, 3)
 				salida = self.said(ctx)
-				print("68N-7a", x, json.dumps({"antes": before, "en_casa": after, "salida": salida}, default=str))
+				print("68N-7a", x, json.dumps({"antes": before, "en_casa": after, "salida": salida, "otra": owes}, default=str))
 				said = (before["ficha"], before["hoy"], before["pago"], before["pagado"])
 				self.assertEqual(said, (after["ficha"], after["hoy"], after["pago"], after["pagado"]))
 				self.assertEqual((before["ficha"], after["ficha"]), (salida, salida))
 				if yes:
-					left = round(own - pay, 2)  # más, a cobrar al huésped; menos, a devolverle
+					# de lo que pagó de más, la principal no recibe lo que paga de la otra, por llegar: lo que cuesta (de un
+					# residente, `place`: 300 y la limpieza, con su IVA) menos lo que su ficha dice deber (69A)
+					kept = round((300.0 + (40.0 if apart else 0.0)) * 1.1 - owes[0], 2) if main else 0.0
+					left = round(own - pay + kept, 2)  # más, a cobrar al huésped; menos, a devolverle
 					self.assertEqual(said, (left, left, (max(0.0, left), round(pay + platform, 2)), round(pay + platform, 2)))
 					self.assertEqual(before["caja"], platform)
 				self.assertEqual(self.out(x), 0.0)
 				self.assertEqual(frappe.db.get_value("Reservation", x, "status"), "Checked Out")
+				if main:  # la otra dice deber lo mismo antes de llegar la principal, con ella en casa y cuando ya salió
+					self.assertEqual([*owes, self.other_owes(x)], [owes[0]] * 3)
+				if main and yes:  # y lo que la principal no recibió está en la cuenta del grupo
+					bills = frappe.get_all("Folio", filters={"folio_type": "Group", "group_booking": frappe.db.get_value(
+						"Reservation", x, "group_booking")}, pluck="balance")
+					self.assertEqual(round(-sum(flt(b) for b in bills), 2), kept)
 			finally:
 				frappe.db.rollback(save_point="ut_68n7a")
 				frappe.local.document_cache = {}

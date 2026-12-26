@@ -23,6 +23,10 @@ export interface OtaThread {
   check_out: string | null
   nights: number | null
   room_type: string | null
+  /** an inquiry's guests, as picked on Airbnb; null when unknown or booked */
+  adults?: number | null
+  children?: number | null
+  infants?: number | null
   last_at: string | null
   last_sender: "guest" | "property" | "system" | null
   unanswered: boolean

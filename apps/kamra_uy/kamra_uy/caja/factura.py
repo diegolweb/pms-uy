@@ -1,8 +1,9 @@
 """Caja Mayor: «Generar factura» y la nota de crédito de un movimiento (HR-485; D-HR-153, D-HR-154, D-HR-74, D-HR-46;
 kickoff D-SC-4 a D-SC-7 y D-SC-12).
 
-La factura sale cuando el dueño (o recepción, en la ficha de la reserva) pulsa «Generar factura», con el importe puesto a
-mano en el movimiento, el IVA dentro. El contrato está pinado en el kickoff de Caja Mayor (§4 y su añadido del 13-12):
+La factura sale cuando el dueño (o recepción, en la ficha de la reserva) pulsa «Generar factura», por todo lo cobrado por
+la estancia, una sola vez, con el IVA dentro (D-HR-163/164): el importe puesto a mano en el movimiento más lo cobrado en
+Kamra que no incluye, menos lo que se devuelve (`caja/venta.py`). El contrato está pinado en el kickoff de Caja Mayor (§4 y su añadido del 13-12):
 
 - `preview(name, buyer?)` (RES; manual, ADMIN): el tipo de comprobante, las líneas con su tasa, el comprador y lo que la
   ley pide de él y falta (`needs`), para el modal de confirmación.
@@ -40,7 +41,7 @@ from frappe.utils import cint, cstr, flt
 
 from kamra.authz import ADMIN, act_as, assert_property_access
 from kamra.reads import reads_only
-from kamra_uy.caja import rules
+from kamra_uy.caja import rules, venta
 from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _reference_amounts, _require_admin_for, _resident_charged_of, caja_roles, is_admin
 from kamra_uy.caja.rules import DOCTYPE
 from kamra_uy.core.client import CoreError
@@ -80,6 +81,7 @@ FULL_TOLERANCE = Decimal("0.005")
 LINE_RESERVATION = "Alojamiento · Reserva {reservation}"  # D-SC-6 (sale en el CFE)
 LINE_MANUAL = "Alojamiento"  # un manual sin descripción (sale en el CFE)
 ALREADY_INVOICED = "El movimiento ya tiene factura: para corregirla, primero una nota de crédito."
+ALL_GOES_BACK = "Todo lo cobrado por esta estadía se devuelve: no hay nada que facturar."
 NOT_POSITIVE = "Solo se factura un movimiento con monto mayor que 0."
 NEEDS_RESIDENT = "Indique en el movimiento si es «Residente uruguayo» antes de facturar."
 NEEDS_BUYER = "Faltan datos del comprador que la ley pide para esta factura."
@@ -295,14 +297,17 @@ def credit_notes_block(doc) -> list[dict]:
 	return out
 
 
-def refresh_movement(name: str, resident: str | None = None, asking: bool = False) -> bool:
+def refresh_movement(name: str, resident: str | None = None, asking: bool = False, apart: float | None = None) -> bool:
 	"""Copia al movimiento lo que dicen sus filas UY CFE (sin Version ni `modified`: no es un cambio de una persona) y
 	recalcula «La factura no coincide». `resident`: la residencia con que se emitió una factura nueva. `asking`: todavía no se
-	mandó a core, que puede rechazarla: aún no cuenta como «tuvo factura». True si cambió."""
+	mandó a core, que puede rechazarla: aún no cuenta como «tuvo factura». `apart`: lo que esa factura nueva lleva además del
+	monto del movimiento (`rules.mismatch`). True si cambió."""
 	doc = frappe.get_doc(DOCTYPE, name)
 	values, notes, invoice = _computed(doc)
 	if values["invoice_cfe"] and values["invoice_cfe"] != doc.invoice_cfe:
 		values["invoice_resident"] = resident or doc.resident
+	if apart is not None:
+		values["invoice_apart"] = apart
 	if invoice and not asking:
 		values["had_invoice"] = 1
 	before = {k: doc.get(k) for k in values}
@@ -502,8 +507,13 @@ def _needs(b: dict, resident: str, lines: list[dict], currency: str, fx_rate: st
 # --- las líneas y el cuerpo del CFE ---------------------------------------------------------------------------------
 
 def _snapshot(doc, b: dict) -> dict:
-	"""Lo que se confirmó en el modal: la factura sale con esto aunque el movimiento cambie después (D-SC-8)."""
-	return {"amount": _money(doc.amount), "currency": doc.currency, "resident": doc.resident,
+	"""Lo que se confirmó en el modal: la factura sale con esto aunque el movimiento cambie después (D-SC-8). `amount`, toda
+	la venta; `payments`, cada cobro con su medio y dónde se hizo (`venta.collected`)."""
+	payments = [{**p, "amount": _money(p["amount"])} for p in venta.collected(doc)]
+	if not payments:
+		frappe.throw(ALL_GOES_BACK, Unprocessable)
+	amount = sum((model.dec(p["amount"]) for p in payments), Decimal(0))
+	return {"amount": model.money(amount), "payments": payments, "currency": doc.currency, "resident": doc.resident,
 	        "payment_method": doc.payment_method, "movement_date": str(doc.movement_date),
 	        "description": cstr(doc.description).strip(), "reservation": doc.reservation or None, "buyer": b}
 
@@ -664,6 +674,7 @@ def _plan(property: str, snap: dict, client=None, core_property: str | None = No
 		core_property, client = connector.client_for(property, timeout=connector.INLINE_TIMEOUT)
 	kind = _kind(res)
 	buyer_block = _model_buyer(b)
+	# para decidir las tasas, como siempre, el medio del movimiento; al comprobante, cada cobro con el suyo
 	pays = [{"mode": snap["payment_method"], "amount": snap["amount"]}]
 	mintur = extra.get("mintur_agency_until") if buyer_block["type"] == "rut" and b["rut"] == extra.get("rut") else None
 	determined, version = connector.determine(
@@ -689,7 +700,9 @@ def _plan(property: str, snap: dict, client=None, core_property: str | None = No
 	return {"buyer": b, "buyer_block": buyer_block, "lines": lines, "rules_version": version, "fx": fx_rate,
 	        "needs": needs, "cfe_type": cfe_type, "export": export,
 	        "copy_url": extra.get("copy_url") if snap["resident"] == NO else None,
-	        "annex": extra.get("annex") or [], "payments": pays, "core_property": core_property}
+	        "annex": extra.get("annex") or [], "core_property": core_property,
+	        "payments": [{"mode": p["mode"], "amount": p["amount"]} for p in snap.get("payments") or pays],
+	        "night_rates": {ln["date"]: ln["rate"] for ln in determined}}
 
 
 def _body(movement: str, reference_number: str, snap: dict, plan: dict) -> dict:
@@ -1095,13 +1108,16 @@ def preview(name: str, buyer=None):
 	el comprador y lo que la ley pide de él y falta; `export`, si lleva alguna línea de exportación (se guarda la copia del
 	documento, sea cual sea el comprobante); `resident_charged`, con qué residencia se cobró la estancia, para avisar si el
 	movimiento dice otra, y entonces `reference_amounts`, el total de la reserva; `vat_differs`, si esta factura no lleva el
-	IVA con que se cobraron las noches (`_vat_differs`). `buyer` (opcional): lo que ya escribió en el modal."""
+	IVA con que se cobraron las noches (`_vat_differs`); `amount`, el importe de la factura, y `payments`, de dónde sale cada
+	parte (lo del movimiento y lo cobrado en Kamra: `venta.collected`); `still_due`, lo que a la estancia le queda por cobrar, que
+	no entra en ella (`venta.still_due`; solo avisa). `buyer` (opcional): lo que ya escribió en el modal."""
 	doc = _movement_for(name)
 	missing = _check_invoiceable(doc)
 	if missing:
 		return _previewed(_missing_plan(doc, missing, _parse(buyer)), missing=True)
 	try:
-		plan = _plan(doc.property, _snapshot(doc, _parse(buyer)))
+		snap = _snapshot(doc, _parse(buyer))
+		plan = _plan(doc.property, snap)
 	except CoreError as e:
 		if not _retryable(e):
 			frappe.throw(str(e)[:1000], Unprocessable)
@@ -1110,7 +1126,10 @@ def preview(name: str, buyer=None):
 	charged = _resident_charged_of(doc)
 	# el aviso dice también el total de la reserva, por si el movimiento se quedó en el de antes de llegar (HR-503)
 	total = _reference_amounts(doc.reservation, doc.property) if charged and charged != doc.resident else None
-	return {**shown, "resident_charged": charged, "reference_amounts": total, "vat_differs": _vat_differs(doc, plan)}
+	left = venta.still_due(doc)
+	due = {"amount": model.money(left), "currency": frappe.get_cached_value("Property", doc.property, "currency")} if left else None
+	return {**shown, "still_due": due, "amount": snap["amount"], "payments": snap["payments"], "resident_charged": charged,
+	        "reference_amounts": total, "vat_differs": _vat_differs(doc, plan)}
 
 
 def _vat_differs(doc, plan: dict) -> dict | None:
@@ -1118,10 +1137,11 @@ def _vat_differs(doc, plan: dict) -> dict | None:
 	estado de la reserva: {"charged": True, "vat", "currency"}, se cobró con IVA (lo que pagó de IVA, en la moneda de la
 	reserva) y sale sin él; {"charged": False}, al revés. Se cobró con IVA si las noches llevan el que paga un residente
 	(`residence.iva_charged`, también antes de llegar: el RUT de una empresa uruguaya lo pone al no residente, D-HR-179); la
-	factura lo lleva si alguna línea tiene tasa. Solo avisa: el comprobante es el de su comprador (D-HR-179/180) y lo decide
+	factura lo lleva si alguna de esas noches sale con tasa. Solo avisa: el comprobante es el de su comprador (D-HR-179/180) y lo decide
 	quien factura (D-HR-153). None sin reserva, con la seña de una cancelada o un no-show (no factura las noches) y donde
 	ninguno paga IVA (fuera de temporada)."""
 	from kamra_uy.booking import residence
+	from kamra_uy.pure import uy_tax
 
 	if not doc.reservation:
 		return None
@@ -1129,11 +1149,14 @@ def _vat_differs(doc, plan: dict) -> dict | None:
 	if _kind(res) != TOTAL_ROOM_KIND:
 		return None
 	charged = residence.iva_charged(res)
-	if charged is None or charged == any(model.dec(ln["rate"]) > 0 for ln in plan["lines"]):
+	# solo las noches en que un residente lo paga: otra línea con tasa no dice nada de ellas
+	taxed = residence.iva_rates(res, uy_tax.RESIDENT) or {}
+	billed = [model.dec(rate) > 0 for day, rate in plan["night_rates"].items() if taxed.get(day)]
+	if charged is None or not billed or charged == any(billed):
 		return None
 	if not charged:
 		return {"charged": False}
-	return {"charged": True, "vat": model.money(residence._tax_with_extras(res)),
+	return {"charged": True, "vat": model.money(residence.tax_charged(res)),
 	        "currency": frappe.get_cached_value("Property", res.property, "currency")}
 
 
@@ -1166,6 +1189,7 @@ def generate(name: str, buyer=None):
 		return _reissue(doc, missing, _parse(buyer))
 	_retire_dead(name)
 	snap = _snapshot(doc, _parse(buyer))
+	apart = flt(flt(snap["amount"]) - flt(doc.amount), 2)
 	n = frappe.db.count(CFE, {"movement": name, "kind": "Original"}) + 1
 	reference_number = f"{name}-F{n}"
 	sp = f"caja_factura_{frappe.generate_hash(length=8)}"
@@ -1196,10 +1220,10 @@ def generate(name: str, buyer=None):
 			row = _insert({**values, "request_json": json.dumps(body), "lines_json": json.dumps(plan["lines"]),
 			               "document_copy": plan["copy_url"]})
 			# lo que se ve si se corta: en curso, sin «Generar factura»
-			refresh_movement(name, resident=doc.resident, asking=True)
+			refresh_movement(name, resident=doc.resident, asking=True, apart=apart)
 			if _keep(frappe.get_doc(CFE, row)):
 				_inline(row, client)
-	refresh_movement(name, resident=doc.resident)
+	refresh_movement(name, resident=doc.resident, apart=apart)
 	connector.commit()
 	return _movement(frappe.get_doc(DOCTYPE, name))
 

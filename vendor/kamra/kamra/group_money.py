@@ -34,10 +34,14 @@ from kamra.folio import (
 	NOT_VOIDED,
 	_company_pays,
 	beyond_total,
+	_BILLS_OF_STAYS,
+	_OF_STAYS,
+	bill_doc,
 	paid_by_group,
 	stay_fees,
 	to_come_by_bill,
 )
+from kamra.reads import once, once_of, stay_doc
 
 ENDED = ("Cancelled", "No Show")
 TO_COME = ("Confirmed", "Pending Payment", "Held")
@@ -85,25 +89,91 @@ class _Folio:
 		self.balance, self.moved = round(self.balance - amount, 2), round(self.moved + amount, 2)
 
 
+def _rooms_of(groups) -> dict:
+	"""{group: what `Position` reads of it that no bill still open says}: the group, its rooms, what was paid on a
+	room's own bills already closed (`settled`) and the security deposits (`held`). Read at once for all of them."""
+	groups = list(groups)
+	out = {g: frappe._dict(rooms=[], settled={}, held={}) for g in groups}
+	for g in frappe.get_all("Group Booking", filters={"name": ("in", groups)}, fields=["name", "master_reservation", "company"]):
+		out[g.name].group = g
+	for r in frappe.get_all(
+			"Reservation", filters={"group_booking": ("in", groups)}, order_by="creation asc, name asc",
+			fields=["name", "property", "status", "amount_after_tax", "pays_own_charges", "group_booking",
+			        "company", "ota_collect", "channel", "ota_sent", "meal_plan", "over_capacity_charge", "pets",
+			        "quote_snapshot", "source", "advance_due"]):
+		out[r.group_booking].rooms.append(r)
+	group_of_room = {r.name: g for g, x in out.items() for r in x.rooms}
+	names = list(group_of_room) or [""]
+	for f in frappe.get_all("Folio", filters={"reservation": ("in", names), "folio_type": "Guest", "status": "Closed"},
+	                        fields=["reservation", {"SUM": "payments_total", "as": "paid"}], group_by="reservation"):
+		out[group_of_room[f.reservation]].settled[f.reservation] = flt(f.paid)
+	for d in frappe.get_all("Security Deposit", filters={"reservation": ("in", names), "balance": (">", 0)},
+	                        fields=["reservation", "balance"]):
+		out[group_of_room[d.reservation]].held[d.reservation] = flt(d.balance)
+	return out
+
+
+def _bills_of(groups) -> dict:
+	"""{group: what `Position` reads of its bills}: the open ones of the group and its rooms (`folios`), their payments
+	(`lines`), what each room has billed of its booking's total (`billed`) and what each bill has of each room's nights
+	(`on`). Read at once for all of them."""
+	groups = list(groups)
+	rooms = {g: [r.name for r in once_of("rooms of", g, _rooms_of, of="rooms").rooms] for g in groups}
+	names = [n for g in groups for n in rooms[g]] or [""]
+	folios = frappe.get_all("Folio", or_filters={"reservation": ("in", names), "group_booking": ("in", groups)}, filters={
+		"folio_type": ("in", ("Guest", "Group")), "status": ("!=", "Closed")},
+		fields=["name", "reservation", "folio_type", "group_booking", "balance"], order_by="creation asc")
+	lines: dict = {}
+	for p in frappe.get_all("Folio Payment", filters={
+			"parenttype": "Folio", "parent": ("in", [f.name for f in folios] or [""])}, order_by="idx asc",
+			fields=["name", "parent", "payment_kind", "mode", "amount", "reference", "refund_of"]):
+		lines.setdefault(p.parent, []).append(p)
+	billed = dict(frappe.db.sql(
+		"SELECT COALESCE(NULLIF(fc.reservation, ''), f.reservation) AS res, SUM(fc.total) FROM `tabFolio Charge` fc"
+		" JOIN `tabFolio` f ON fc.parent = f.name " + _BILLS_OF_STAYS + " WHERE " + _OF_STAYS
+		+ " AND (IFNULL(fc.reservation, '') != '' OR f.folio_type != 'Group')"
+		" AND " + BILLED_OF_TOTAL + " GROUP BY res", {"names": names}))
+	on: dict = {}
+	bills = [f.name for f in folios if f.folio_type == "Group"]
+	for bill, room, total in frappe.db.sql(
+			"SELECT parent, reservation, SUM(total) FROM `tabFolio Charge` WHERE parent IN %s AND charge_type IN %s"
+			" GROUP BY parent, reservation", (tuple(bills), tuple(_ROOM_CHARGES))) if bills else ():
+		on.setdefault(bill, {})[room] = flt(total)
+	out = {}
+	for g in groups:
+		mine = {*rooms[g]}
+		out[g] = frappe._dict(folios=[f for f in folios if f.group_booking == g or f.reservation in mine],
+		                      lines=lines, billed=billed, on=on)
+	return out
+
+
+def position_now(group: str) -> "Position":
+	"""The group's Position, only to read, worked out once a list (kamra.reads)."""
+	return once(("position", group), lambda: Position(group), of=("group", group))
+
+
+def position_in_the_end(group: str) -> "Position":
+	"""Position(group).in_the_end(), only to read, worked out once a list."""
+	return once(("position in the end", group), lambda: Position(group).in_the_end(), of=("group", group))
+
+
 class Position:
 	"""The group's rooms, folios and money as they stand now."""
 
 	def __init__(self, group: str):
-		g = frappe.db.get_value("Group Booking", group, ["master_reservation", "company"], as_dict=True)
+		of, bills = once_of("rooms of", group, _rooms_of, of="rooms"), once_of("bills of", group, _bills_of, of="group")
+		g = of.group
 		self.group, self.main_name, self.company = group, g.master_reservation, g.company
 		# a company pays its group's bill: there a guest's money is for it only when
 		# it was paid ahead
-		self.rooms = {r.name: r for r in frappe.get_all(
-			"Reservation", filters={"group_booking": group}, order_by="creation asc, name asc",
-			fields=["name", "property", "status", "amount_after_tax", "pays_own_charges", "group_booking",
-			        "company", "ota_collect", "channel", "ota_sent", "meal_plan", "over_capacity_charge", "pets",
-			        "quote_snapshot", "source", "advance_due"])}
+		self.rooms = {r.name: frappe._dict(r) for r in of.rooms}  # its own: their amounts change below
 		for r in self.rooms.values():
 			if r.status in LIVE:  # what its bills will charge; a voided fee is taken off below (BILLED_OF_TOTAL)
 				r.amount_after_tax = flt(r.amount_after_tax) + beyond_total(r, stands=False)
 		self.by_company = bool(g.company and self.rooms and _company_pays(
 			g.company, "Room", next(iter(self.rooms.values())).property))
-		credit = bool(g.company and frappe.db.get_value("Corporate Account", g.company, "credit_allowed"))
+		credit = bool(g.company and once(("credit", g.company), lambda: frappe.db.get_value(
+			"Corporate Account", g.company, "credit_allowed")))
 		# credit takes the whole bill only when the company pays the rooms, less the
 		# extras the main room pays (main_extras); if not, the lines it does pay
 		# (company_lines), and the rest is the group's to pay
@@ -115,46 +185,30 @@ class Position:
 		self.partly = {n: r for n, r in self.rooms.items() if n not in self.covered and (
 			(r.meal_plan and paid_by_group(r, "Meal Plan"))
 			or (flt(r.over_capacity_charge) > 0 and paid_by_group(r, "Extra Guests")))}
-		names = list(self.rooms) or [""]
-		rows = frappe.get_all("Folio", or_filters={"reservation": ("in", names), "group_booking": group}, filters={
-			"folio_type": ("in", ("Guest", "Group")), "status": ("!=", "Closed")},
-			fields=["name", "reservation", "folio_type", "group_booking", "balance"], order_by="creation asc")
-		lines: dict = {}
-		for p in frappe.get_all("Folio Payment", filters={
-				"parenttype": "Folio", "parent": ("in", [f.name for f in rows] or [""])}, order_by="idx asc",
-				fields=["name", "parent", "payment_kind", "mode", "amount", "reference", "refund_of"]):
-			lines.setdefault(p.parent, []).append(p)
 		self.bill, self.own = None, {}
-		for f in rows:
-			folio = _Folio(f, lines.get(f.name, []))
+		for f in bills.folios:
+			folio = _Folio(f, bills.lines.get(f.name, []))
 			if f.folio_type == "Guest":
 				self.own[f.reservation] = folio  # the newest one
 			elif f.group_booking == group:
 				self.bill = folio
 		# what was paid on a room's own bills already closed: settled, it goes nowhere
-		self.settled = {f.reservation: flt(f.paid) for f in frappe.get_all(
-			"Folio", filters={"reservation": ("in", names), "folio_type": "Guest", "status": "Closed"},
-			fields=["reservation", {"SUM": "payments_total", "as": "paid"}], group_by="reservation")}
+		self.settled = of.settled
 		self.company_part = company_lines(self.bill.name, g.company, next(iter(self.rooms.values())).property) \
 			if credit and not self.by_company and (self.covered or g.master_reservation) and self.bill else 0.0
 		if credit and not self.by_company and not self.covered and not g.master_reservation and self.bill:
 			self.company_part = max(0.0, self.bill.balance)  # all of it (company_part)
 		self.extras = main_extras(self.bill.name, group, g.company, next(iter(self.rooms.values())).property) \
 			if self.on_credit and (self.covered or g.master_reservation) and self.bill else 0.0
-		self.held = {d.reservation: flt(d.balance) for d in frappe.get_all(
-			"Security Deposit", filters={"reservation": ("in", names), "balance": (">", 0)},
-			fields=["reservation", "balance"])}
+		self.held = of.held
 		self.main = self.rooms.get(self.main_name)
 		for n in self._given_as_voucher():
 			self.own.pop(n, None)
 		self.payer = self.own.get(self.main_name)
 		self.ahead: dict = {}  # what `in_the_end` counts on the bill and is still on each room's own folio
+		self.outside: float | None = None  # what the money outside Kamra's bills pays first (`outside_first`), once read
 		# a line that names no booking (the cleaning fee, the pets) is of its folio's
-		billed = dict(frappe.db.sql(
-			"SELECT COALESCE(NULLIF(fc.reservation, ''), f.reservation) AS res, SUM(fc.total) FROM `tabFolio Charge` fc"
-			" JOIN `tabFolio` f ON fc.parent = f.name WHERE (fc.reservation IN %(names)s"
-			" OR (IFNULL(fc.reservation, '') = '' AND f.reservation IN %(names)s AND f.folio_type != 'Group'))"
-			" AND " + BILLED_OF_TOTAL + " GROUP BY res", {"names": names}))
+		billed = bills.billed
 		self.to_bill = {}
 		for r in self.rooms.values():
 			# not to the cent: the nights already there may end in part of one, and
@@ -171,7 +225,7 @@ class Position:
 			fees = n not in self.own and (r.pets or flt(frappe.get_cached_value("Property", r.property, "cleaning_fee")) > 0)
 			if self.to_bill[n] <= 0 or not (r.meal_plan or flt(r.over_capacity_charge) > 0 or fees):
 				continue
-			part = to_come_by_bill(docs.setdefault(n, frappe.get_doc("Reservation", n)))
+			part = to_come_by_bill(docs.setdefault(n, stay_doc(n)))
 			self.waits[n] = self.theirs[n] = max(0.0, part["Guest"])
 			if part["Company"] > 0 and not frappe.db.get_value("Corporate Account", r.company, "credit_allowed"):
 				self.theirs[n] += part["Company"]
@@ -180,7 +234,7 @@ class Position:
 				self.company_part = round(self.company_part + part["its company's"], 2)
 		self.to_bill_partly = self.partly_due = 0.0  # `partly_due`: of those to come, what their own page asks for
 		for n in self.partly:
-			part = to_come_by_bill(frappe.get_doc("Reservation", n)) if self.rooms[n].status in LIVE else {"Group": 0.0}
+			part = to_come_by_bill(stay_doc(n)) if self.rooms[n].status in LIVE else {"Group": 0.0}
 			self.to_bill_partly += part["Group"]
 			if credit and not self.by_company and part["Group"]:
 				self.company_part = round(self.company_part + part["its company's"], 2)
@@ -195,19 +249,19 @@ class Position:
 			for r in self._others():
 				if r.source == "Website" and r.status in LIVE and (
 						r.pets or flt(frappe.get_cached_value("Property", r.property, "cleaning_fee")) > 0):
-					doc = docs.get(r.name) or frappe.get_doc("Reservation", r.name)
+					doc = docs.get(r.name) or stay_doc(r.name)
 					fees = round(sum(a * (1 + t / 100) for a, t in stay_fees(doc)), 2)
 					if (x := min(fees, flt(r.advance_due))) >= CENT:
 						self.web_fees[r.name] = x
-		self.on_bill = {n: flt(t) for n, t in frappe.db.sql(
-			"SELECT reservation, SUM(total) FROM `tabFolio Charge` WHERE parent = %s AND charge_type IN %s"
-			" GROUP BY reservation", (self.bill.name, tuple(_ROOM_CHARGES)))} if self.bill else {}
+		self.on_bill = bills.on.get(self.bill.name, {}) if self.bill else {}
+		self._over_on_card: dict = {}  # _card_back of each room, read once: it is a picture of one moment
 
 	def _given_as_voucher(self) -> list:
 		"""The rooms cancelled whose money was given as a credit note
 		(api._do_cancel): there is none left on their folio."""
-		return [r.name for r in self.rooms.values() if r.status == "Cancelled" and frappe.db.exists(
-			"Discount Voucher", {"property": r.property, "voucher_code": ("like", f"CN-{r.name.split('-')[-1]}-%")})]
+		return [r.name for r in self.rooms.values() if r.status == "Cancelled" and once(
+			("given as voucher", r.name), lambda r=r: frappe.db.exists("Discount Voucher", {
+				"property": r.property, "voucher_code": ("like", f"CN-{r.name.split('-')[-1]}-%")}))]
 
 	def pays(self) -> bool:
 		"""Is there money of some for others here? If not, each folio is on its own.
@@ -269,14 +323,66 @@ class Position:
 		"""What of a room's money here is its virtual card's, beyond its part."""
 		if self.rooms[name].ota_collect != "Virtual card":
 			return 0.0
-		from kamra.channel_payments import _guest_payments, card_paid_over
-		res = frappe.get_doc("Reservation", name)
-		return card_paid_over(res, _guest_payments(res))
+		if name not in self._over_on_card:
+			from kamra.channel_payments import _guest_payments, card_paid_over
+			res = stay_doc(name)
+			self._over_on_card[name] = card_paid_over(res, _guest_payments(res))
+		return self._over_on_card[name]
 
-	def next_move(self, ahead: bool = False) -> tuple | None:
+	def outside_first(self) -> bool:
+		"""Does the main room's money still wait on its own folio for a group's bill that is not open, its own
+		nights not being the group's (a platform collects them)? Then nothing puts it on that bill but the main
+		room's check-out (`main_leaves`), and what the group's rooms paid outside Kamra's bills pays first (`_outside`)."""
+		return bool(self.main and self.main_name not in self.covered and self.main.status in LIVE
+		            and not (self.bill and self.bill.name))
+
+	def _outside(self) -> float:
+		"""What the group's rooms paid outside Kamra's bills pays of what the group lacks: each room's money there
+		less what that room owes of its own, as channel_payments._outside_in_groups counts it; never what its
+		platform's virtual card paid there. It goes to the group's bill (D-HR-165/175), so the main room's money pays
+		only the rest and what it has beyond goes back to its guest (69A). Worked out once a reading."""
+		if self.outside is None:
+			from kamra.channel_payments import card_due
+			from kamra.reservation_state import paid_outside_bills_of
+			self.outside = 0.0
+			for n, got in paid_outside_bills_of(list(self.rooms)).items():
+				r, card = self.rooms[n], self.rooms[n].ota_collect == "Virtual card"
+				if got.get("amount") is None or (card and got.get("card") is True):
+					continue
+				owes = 0.0
+				if r.status in LIVE:
+					owes = (self.own[n].balance if n in self.own else 0.0) + (
+						self.theirs.get(n, 0.0) if n in self.covered else self.to_bill[n])
+					if card:
+						owes += self._card_back(n) - card_due(n)
+				self.outside += max(0.0, round(flt(got["amount"]) - max(0.0, owes), 2))
+		return self.outside
+
+	def _settled_outside(self) -> float:
+		"""What an app wrote on the main room's folio for its virtual card charged outside Kamra's bills, less what was
+		given back since: the check-out writes it once its sheet is opened, and what the main room has then for the others is
+		what it had before, not that (its page said so): the guest's own money it leaves over goes back to them (D-HR-170)."""
+		if self.main.ota_collect != "Virtual card":
+			return 0.0
+		from kamra.channel_payments import VIRTUAL_CARD_KEY
+		from kamra.reservation_state import paid_outside_bills_of
+		got = paid_outside_bills_of([self.main_name]).get(self.main_name) or {}
+		if got.get("card") is not True or not got.get("lines"):
+			return 0.0
+		keys, left = (got["lines"], f"{VIRTUAL_CARD_KEY}{got['lines']}"), 0.0
+		for p in frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": self.payer.name},
+		                        order_by="idx asc", fields=["amount", "idempotency_key", "reference"]):
+			if (p.idempotency_key or "").startswith(keys):
+				left += flt(p.amount)
+			elif flt(p.amount) < 0 and not (p.reference or "").startswith(ADVANCE_TO):
+				left = max(0.0, left + flt(p.amount))
+		return round(left, 2)
+
+	def next_move(self, ahead: bool = False, leaving: bool = False) -> tuple | None:
 		"""(folio, the other folio, whose, amount, {mode: amount there is}, back?):
 		the next thing to put in its place. `back`: from the other to the first.
-		`ahead`: also what waits for a guest to arrive, as it will be in the end."""
+		`ahead`: also what waits for a guest to arrive, as it will be in the end.
+		`leaving`: the main room checks out (`main_leaves`): what it has for the others goes with it."""
 		bill, payer, main = self.bill, self.payer, self.main
 		for f in self.fees():  # a fee taken off: its money goes back where it was
 			for source, whose in ((payer, self.main_name), (bill, bill and bill.name)):
@@ -310,8 +416,11 @@ class Position:
 		if not payer:
 			return None
 		# before its guest arrives, the main room's money waits on its own folio
-		if ahead or (main.status not in TO_COME and (bill or main.status in ENDED)):
-			x = min(lacks, self.payer_has())
+		if ahead or leaving or (main.status not in TO_COME and (bill or main.status in ENDED)):
+			has = self.payer_has()
+			if has >= CENT and lacks >= CENT and (leaving or self.outside_first()):
+				lacks, has = max(0.0, round(lacks - self._outside(), 2)), round(has - self._settled_outside(), 2)
+			x = min(lacks, has)
 			if x >= CENT:
 				return payer, bill, self.main_name, x, payer.by_mode(kinds=self.kinds), False
 		unpaid = [f for f in unpaid if f is not payer]
@@ -356,12 +465,13 @@ class Position:
 		"""[(booking, folio, what it has to give back)] once everything the group
 		costs is paid, the nights to come too, each on the folio it was paid on: what
 		the main room has over because another paid after it is told on the other.
-		Read it from `in_the_end`."""
+		Read it from `in_the_end`. What the group's bill has over is told on the room
+		whose check-out settles that bill (`told_on`), None while none does."""
 		out = []
 		if self.bill and self.bill.name:
 			x = min(-self.needs(), self.bill.credit())
 			if x > ROUNDING:
-				out.append((self.main_name or self.bill.reservation, self.bill.name, x))
+				out.append((self.told_on(), self.bill.name, x))
 		mine = {}
 		for n, f in self.own.items():
 			if n in self.covered or n == self.main_name:
@@ -374,6 +484,18 @@ class Position:
 			mine[n] = mine.get(n, 0.0) + x
 		out += [(n, self.own[n].name, round(x, 2)) for n, x in mine.items() if x > ROUNDING]
 		return out
+
+	def told_on(self) -> str | None:
+		"""The room whose page, «Hoy» and «Por cobrar» tell what the group's bill has over (`over`): the one whose
+		check-out settles that bill (`last`, `settles`; D-HR-165), which gives it back. While another room of the group
+		is to come or in and none of those still to leave settles it, none: a check-out before gives none of it back,
+		so no page says to (68N-9: the main room said 100 to give back that its check-out left on the bill, and the
+		other room's said nothing of the 100 its check-out gave back). With every room gone, the main room's."""
+		live = [n for n, r in self.rooms.items() if r.status in LIVE]
+		if not live:
+			return self.main_name or self.bill.reservation
+		lasts = [n for n in live if self.last(n)]
+		return self.main_name if self.main_name in lasts else next(iter(lasts), None)
 
 	def _paid_after(self, over: float) -> dict:
 		"""{another room: its part of what the main room, still to come, has `over`}: the
@@ -587,8 +709,7 @@ def in_the_end(group: str | None) -> Position | None:
 	"""What the group will have over or owe. None: each room is on its own."""
 	if not group:
 		return None
-	position = Position(group)
-	return position.in_the_end() if position.pays() else None
+	return position_in_the_end(group) if position_now(group).pays() else None
 
 
 def settle(group: str | None) -> bool:
@@ -608,6 +729,31 @@ def settle(group: str | None) -> bool:
 		move = position.next_move()
 		if not move:
 			break
+		_move(group, *move)
+		moved, position = True, Position(group)
+	return moved
+
+
+def main_leaves(res) -> bool:
+	"""The main room of a group checks out and its own nights are not the group's (a platform collects them), with
+	rooms the group pays still to come: nothing opened the group's bill, and what the main room has for them, which
+	their pages count as paid (`in_the_end`), was still on its own folio. Its check-out gave it back and then asked the
+	others for it (69A): it goes to the group's bill first, opened for it. What is left on its folio is its guest's. Was
+	anything moved?"""
+	group = res.get("group_booking")
+	if not group or frappe.db.get_value("Group Booking", group, "master_reservation") != res.name:
+		return False
+	position = Position(group)
+	if not position.payer or not position.pays() or not position.outside_first():
+		return False
+	_lock(position)
+	position, moved, outside = Position(group), False, None
+	for _i in range(4 * len(position.rooms) + 4):
+		position.outside = outside  # as it was before the first move
+		move = position.next_move(leaving=True)
+		if not move:
+			break
+		outside = position.outside
 		_move(group, *move)
 		moved, position = True, Position(group)
 	return moved
@@ -736,8 +882,9 @@ def _move(group: str, source, target, whose: str, amount: float, modes: dict, ba
 	"""Two lines for each means of payment: out of `source` into `target`, or the
 	same lines the other way round (`back`). No target: the group's bill, opened."""
 	from kamra.folio import _business_date, _recalculate, open_group_folio
-	src = frappe.get_doc("Folio", source.name)
-	dst = frappe.get_doc("Folio", target.name if target else open_group_folio(group))
+	from kamra.ledger import save_sums
+	src = bill_doc(source.name)
+	dst = bill_doc(target.name if target else open_group_folio(group))
 	left, rows, sign = round(amount, 2), [], -1 if back else 1
 	status = frappe.db.get_value("Reservation", dst.reservation, "status")
 	for mode, has in modes.items():
@@ -754,8 +901,8 @@ def _move(group: str, source, target, whose: str, amount: float, modes: dict, ba
 				"reference": reference, "currency": frappe.get_cached_value("Property", doc.property, "currency")})))
 	for doc in (src, dst):
 		_recalculate(doc)
-		doc.save(ignore_permissions=True)
-	for doc, row in rows:
+	saved = [save_sums(doc) or doc.save(ignore_permissions=True) for doc in (src, dst)]
+	for doc, row in rows if saved != [True, True] else ():  # a trial of which only the sums are read keeps no ledger
 		_to_ledger(doc, row)
 	owner = src.reservation if src.folio_type == "Guest" else None
 	if owner and frappe.db.get_value("Reservation", owner, "status") in (*TO_COME, *ENDED):

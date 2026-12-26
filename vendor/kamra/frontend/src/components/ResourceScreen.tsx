@@ -8,7 +8,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react"
-import { useOutletContext, useSearchParams } from "react-router-dom"
+import { useLocation, useOutletContext, useSearchParams } from "react-router-dom"
 import type { ShellContext } from "../AppShell"
 import { Columns3, Download, Plus, Search, Trash2 } from "lucide-react"
 import { Sheet } from "./ui/sheet"
@@ -86,6 +86,9 @@ export type FilterSpec = {
   options?: string[]
   /** what each static option shows, when its value is a code (e.g. "1") */
   optionLabels?: Record<string, string>
+  /** the option the screen opens on (default: all), unless the address names another
+   *  (`?status=Checked In`); a search it leaves empty offers all of them */
+  initial?: string
 } & Partial<Omit<OptionSource, "linkDoctype">> & { linkDoctype?: string; optionsFrom?: "Floor" }
 
 type Opt = { value: string; label: string }
@@ -628,7 +631,31 @@ export function ResourceScreen({
   }
   const visibleCols = config.columns.filter((c) => !hiddenCols.has(c.field))
   const [debounced, setDebounced] = useState("")
-  const [filterVals, setFilterVals] = useState<Record<string, string>>({})
+  const [searchParams, setSearchParams] = useSearchParams()
+  /** What the address asks of a filter that has an `initial`; null when nothing it knows. */
+  const inAddress = (f: FilterSpec) => {
+    const val = f.initial ? searchParams.get(f.field) : null
+    return val && f.options?.includes(val) ? val : null
+  }
+  const [filterVals, setFilterVals] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      (config.filters ?? []).flatMap((f) => (f.initial ? [[f.field, inAddress(f) ?? f.initial]] : [])),
+    ),
+  )
+  // a link followed with the list already open: each one counts, also the same one again; leaving
+  // such an address goes back to `initial`, and any other move leaves the user's choice alone
+  const locationKey = useLocation().key
+  const named = useRef<Record<string, string | null>>({})
+  useEffect(() => {
+    for (const f of config.filters ?? []) {
+      if (!f.initial) continue
+      const val = inAddress(f)
+      const next = val ?? (named.current[f.field] ? f.initial : null)
+      named.current[f.field] = val
+      if (next) setFilterVals((v) => (v[f.field] === next ? v : { ...v, [f.field]: next }))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locationKey])
   const [filterOpts, setFilterOpts] = useState<Record<string, Opt[]>>({})
   useEffect(() => {
     for (const f of config.filters ?? []) {
@@ -659,6 +686,11 @@ export function ResourceScreen({
   const [showPast, setShowPast] = useState(false)
   // a search or a date range finds past stays too, as it always did
   const pastByQuery = !!(debounced || dateFrom || dateTo)
+
+  // a filter the screen opened with, not the user, may be what hides the row searched for
+  const hiding = pastByQuery && rows.length === 0
+    ? config.filters?.find((f) => f.initial && filterVals[f.field])
+    : undefined
 
   const pageSize = config.pageSize ?? 0
 
@@ -758,7 +790,6 @@ export function ResourceScreen({
   useEffect(load, [load, refreshKey])
 
   // ?open=<name> - a link from another record opens that row's panel
-  const [searchParams, setSearchParams] = useSearchParams()
   const openParam = searchParams.get("open")
   useEffect(() => {
     if (!openParam) return
@@ -1176,7 +1207,7 @@ export function ResourceScreen({
                   ))}
                 </tr>
               ))}
-              {rows.length === 0 && (
+              {rows.length === 0 && !hiding && (
                 <tr>
                   <td
                     colSpan={config.columns.length}
@@ -1189,6 +1220,19 @@ export function ResourceScreen({
             </tbody>
           </table>
         </div>
+        {/* outside the table, which is wider than a phone */}
+        {hiding && (
+          <div className="flex flex-col items-center gap-2 py-6 text-center text-sm text-zinc-500">
+            <p>
+              {t("Nothing with status “{status}” in this search.", {
+                status: t(hiding.optionLabels?.[filterVals[hiding.field]] ?? filterVals[hiding.field]),
+              })}
+            </p>
+            <Button variant="outline" onClick={() => setFilterVals((v) => ({ ...v, [hiding.field]: "" }))}>
+              {t("Search in all statuses")}
+            </Button>
+          </div>
+        )}
         {pageSize > 0 && (page > 0 || rows.length >= pageSize) && (
           <div className="mt-3 flex items-center justify-between text-sm text-zinc-500">
             <span>{t("Page {n}", { n: page + 1 })}</span>

@@ -40,6 +40,7 @@
   "invoice_currency",
   "invoice_resident",
   "invoice_credited",
+  "invoice_apart",
   "invoice_cae",
   "invoice_dgi_status",
   "invoice_pdf_url",
@@ -306,6 +307,16 @@
    "no_copy": 1
   },
   {
+   "fieldname": "invoice_apart",
+   "fieldtype": "Float",
+   "precision": "2",
+   "label": "Facturado además del monto",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Lo que la factura lleva además del monto del movimiento, en su moneda: lo cobrado en Kamra por la estancia que el monto no incluye, menos lo que se devuelve (la factura es por toda la venta). 0 en las facturas de antes."
+  },
+  {
    "fieldname": "invoice_cae",
    "fieldtype": "Data",
    "label": "CAE",
@@ -363,7 +374,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-23 12:00:00.000000",
+ "modified": "2026-12-26 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Caja",
  "name": "UY Cash Movement",

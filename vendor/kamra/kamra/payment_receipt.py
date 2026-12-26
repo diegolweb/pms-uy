@@ -88,6 +88,7 @@ def _check(reservation: str) -> tuple[dict | None, str | None]:
 	"""({"reservation": doc, "email", "row", "money"}, None) when the payment
 	confirmation of `reservation` can be sent now, else (None, why not)."""
 	from kamra.api import _booking_guest_email, _stay_balance
+	from kamra.channel_payments import paid_outside_shown
 
 	res = _booking(reservation)
 	if res.status not in RECEIPT_STATUSES:
@@ -97,10 +98,12 @@ def _check(reservation: str) -> tuple[dict | None, str | None]:
 		return None, "The bill of this booking is being updated: try again in a minute."
 	# `covered`: what the main room of its group, or a company on credit, still pays for it (in
 	# house or gone, the guest's own bill is apart from the company's: theirs is paid);
-	# `group_owes`: in house, what its group's bill, where its nights are, still lacks
+	# `group_owes`: in house, what its group's bill, where its nights are, still lacks, after what the desk took for it
+	# outside Kamra's bills (Caja Mayor), as the booking's page says
 	if not (flt(money.get("paid")) > _CENT and flt(money.get("due")) <= _CENT and (
 			flt(money.get("covered")) <= _CENT or res.status in ("Checked In", "Checked Out"))
-	        and flt(money.get("group_owes")) <= _CENT):
+	        and (flt(money.get("group_owes")) <= _CENT
+	             or flt(paid_outside_shown({res.name: money})[res.name].get("group_owes")) <= _CENT)):
 		return None, "Available once the booking is paid in full."
 	row = _last_guest_payment(res)
 	if not row:

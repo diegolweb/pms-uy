@@ -5,7 +5,10 @@ solo lo del huésped (Esperado 264 · Recibido 20 · Pendiente 44) con la ficha 
 (`card_due`) y el huésped (`guest_due`, 44) por separado, como sin dinero en Caja; `due` (lo del enlace) sigue en 44.
 (68N-11 §5) La 2.ª habitación de un grupo antes de que el grupo pague: «Todavía debe» pintaba `due`, con las noches que
 paga la principal (`covered`), y la principal y ella sumaban más que la reserva. Ahora dice lo de la ficha (`own_due`), y
-lo que paga la principal, aparte (`covered`, `covered_by`); `due` (lo que la asegura y su enlace) no cambia."""
+lo que paga la principal, aparte (`covered`, `covered_by`); `due` (lo que la asegura y su enlace) no cambia.
+(69B) Con anticipo, la principal pide todo lo que pidió la web (su limpieza, ya cargada y sin pagar, contaba como dinero
+suyo: 451,70 de 495,70); y en casa con tarjeta virtual «Pago» dice lo que falta de la estancia con cualquier anticipo
+(decía 0 con el del 0 %) y sin contar como pagado lo que la tarjeta trajo de más (decía 0 donde la salida cobra 40)."""
 
 from __future__ import annotations
 
@@ -14,7 +17,8 @@ import json
 import frappe
 from frappe.utils import flt
 from kamra import api, channel_payments
-from kamra.folio import open_folio
+from kamra.folio import open_folio, open_group_folio
+from kamra.tests.audit_fixtures import d, make_room
 
 from kamra_uy.booking.tests import test_varias_habitaciones as hr524
 from kamra_uy.caja import api as caja
@@ -99,6 +103,85 @@ class TestPagoDiceLaFichaConTarjeta(ta.TestTarjetaAcortada):
 				self.full_advance(0)
 
 
+	def test_in_house_pago_says_what_the_check_out_asks_whatever_the_advance_and_cut_short_or_not(self):
+		"""(69B) Booking, 200 por 3 noches con tarjeta virtual: anticipo del 0, 30, 99 y 100 %; residente o no; con limpieza
+		(40) o sin ella; la tarjeta por cobrar o cobrada en Kamra; del huésped en Caja («No») nada, una parte o todo lo suyo;
+		acortada a una noche antes de llegar o no; suelta, principal de un grupo con la otra cancelada y 100 de más en su
+		cuenta, o principal con otras dos por llegar (repartidas: cada par de valores sale). En casa, «Pago» = ficha = «Hoy»
+		= lo que cobra la salida al huésped y a la tarjeta; antes de llegar, lo mismo con el anticipo entero."""
+		rooms = ("suelta", "de más", "tres")
+		for a, resident in enumerate((True, False)):
+			for b, apart in enumerate((True, False)):
+				for c, card in enumerate(("por cobrar", "cobrada")):
+					for e, part in enumerate(("nada", "parte", "todo")):
+						if part != "nada" and not resident and not apart:
+							continue  # nada suyo que pagar: es el caso «nada»
+						for f, cut in enumerate((False, True)):
+							for g, pct in enumerate((0, 30, 99, 100)):
+								self.check_stay(resident, apart, card, part, cut, pct, rooms[(a + b + c + e + f + g + 1) % 3])
+
+	def in_group(self, x: str, room: str) -> None:
+		"""`x`, principal: con la otra cancelada y 100 de más en la cuenta del grupo, o con otras dos por llegar."""
+		if room == "suelta":
+			return
+		other = self.waiting_room(x, main=x)
+		group = frappe.db.get_value("Reservation", x, "group_booking")
+		if room == "tres":
+			make_room(ta.PROP, self.rt, "TA4")
+			third = api.create_booking(property=ta.PROP, room_type=self.rt, check_in_date=d(0), check_out_date=d(3),
+			                           guest_name="UT 69B C", phone="+59899640069", adults=2, tax_resident="0",
+			                           assign_room=0)["reservation"]
+			frappe.db.set_value("Reservation", third, "group_booking", group)
+			frappe.local.document_cache = {}
+			return
+		bill = open_group_folio(group)
+		api.add_folio_payment(bill, "Cash", 450.0, kind="Payment")
+		api.cancel_reservation(other, reason="UT")
+		over = round(-flt(frappe.db.get_value("Folio", bill, "balance")) - 100, 2)
+		if over > 0.005:
+			api.refund_folio_payment(bill, over, "Cash", "UT")
+		frappe.local.document_cache = {}
+
+	def check_stay(self, resident, apart, card, part, cut, pct, room) -> None:
+		with self.subTest(resident=resident, apart=apart, card=card, caja=part, cut=cut, pct=pct, room=room):
+			frappe.db.savepoint("ut_69b")
+			try:
+				self.full_advance(pct)
+				x = self.booking(resident=resident, extra_guest=False, sold=True)
+				self.platform_sold(x)
+				if apart:
+					self.apart(x, "limpieza")
+				left = round(channel_payments.card_due(x), 2)
+				own = round(flt(ficha(x)["due"]) - left, 2)
+				if amount := {"nada": 0.0, "parte": round(own / 2, 2), "todo": own}[part]:
+					caja.save_movement(json.dumps({"reservation": x, "amount": f"{amount:.2f}", "currency": "USD",
+					                               "payment_method": "Efectivo", "resident": "Sí" if resident else "No",
+					                               "virtual_card": "No"}))
+				if card == "cobrada":
+					api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", left, kind="Payment",
+					                      idempotency_key=f"virtual-card:69b{frappe.generate_hash(length=8)}")
+				self.in_group(x, room)
+				if cut:
+					api.amend_stay(x, d(0), d(1), confirm_price=1)
+				page, before = round(flt(ficha(x)["due"]), 2), pago(x)
+				if pct == 100:
+					self.assertEqual(before["dice"], page, "antes de llegar")
+				self.assertLessEqual(before["dice"], page + 0.005, "antes de llegar")
+				api.check_in(x, room=self.room)
+				said = (pago(x)["dice"], round(flt(ficha(x)["due"]), 2), max(0.0, hoy(ta.PROP, d(0), x)))
+				ctx = self.leaving(x, 1 if cut else 3)
+				out = round(sum(flt(y["amount"]) for y in ctx["collect"]), 2)  # la tarjeta por cobrar, en su línea
+				print("69B", x, resident, apart, card, part, cut, pct, room, "antes", before["dice"], page, "en casa", said, "salida", out)
+				self.assertEqual(said, (out,) * 3)
+			finally:
+				frappe.db.rollback(save_point="ut_69b")
+				frappe.local.document_cache = {}
+				self.day(0)
+				self.full_advance(0)
+				frappe.db.set_value("Property", ta.PROP, "cleaning_fee", 0)
+				frappe.clear_document_cache("Property", ta.PROP)
+
+
 class TestPagoDiceLaFichaEnGrupo(hr524.TestVariasHabitaciones):
 	"""(68N-11 §5) Las ayudas de HR-524B (reservar por la web, pagar por el aviso); sus pruebas, en su módulo."""
 
@@ -122,6 +205,63 @@ class TestPagoDiceLaFichaEnGrupo(hr524.TestVariasHabitaciones):
 					for advance in (None, 30, 99):
 						self.check_group(rooms, resident, cleaning, advance)
 
+	def test_the_main_room_asks_all_the_web_asked_and_paying_what_each_says_secures_them_all(self):
+		"""(69B) La web de Uruguay: 1, 2 y 3 habitaciones; residente o no; con limpieza (40) o sin ella; sin anticipo, 30 %,
+		99 % y entero. «Pago» de la principal pide lo que pidió la web (nunca más de lo que falta en su ficha, que con lo de
+		las otras suma lo que pidió); el enlace de cada habitación admite lo suyo; con 44 menos, faltan 44 y ninguna otra
+		queda asegurada; pagado lo que dice cada una, de una vez, todas dicen 0 y están confirmadas."""
+		for rooms in ([(self.trp, 2)], [(self.trp, 2), (self.dbl, 2)], [(self.dbl, 2), (self.trp, 3), (self.apt, 4)]):
+			for resident in ("1", "0"):
+				for cleaning in (40.0, 0.0):
+					for advance in (0, 30, 99, None):
+						self.check_asked(rooms, resident, cleaning, advance)
+
+	def check_asked(self, rooms, resident, cleaning, advance) -> None:
+		with self.subTest(rooms=len(rooms), resident=resident, cleaning=cleaning, advance=advance):
+			frappe.db.savepoint("ut_69b2")
+			try:
+				self.policy(advance, cleaning)
+				if advance == 0:
+					frappe.db.set_value("Property", WPROP, "booking_payment_mode", "Pay at hotel")
+					frappe.clear_document_cache("Property", WPROP)
+				if len(rooms) == 1:
+					out = self.book_one(*rooms[0], resident=resident)
+					names = [out["reservation"]]
+				else:
+					out = self.book_rooms(rooms, resident=resident)
+					names = [r.name for r in self.rooms_of(out)]
+				main, asked = out["reservation"], round(flt(out.get("advance_due")), 2)
+				others = [n for n in names if n != main]
+				pages = {n: round(flt(ficha(n)["due"]), 2) for n in names}
+				first = pago(main)["dice"]
+				print("69B-web", len(names), resident, cleaning, advance, "web", asked, "principal", first, pages)
+				self.assertEqual(first, min(asked, pages[main]))
+				for n in names if asked else ():
+					own = round(flt(pago(n).get("own_due", pago(n)["due"])), 2)  # lo que propone el formulario
+					api._check_link_amount(WPROP, api._left_for_a_link(frappe.get_doc("Reservation", n)), own)
+					if n != main:
+						self.assertEqual(own, pages[n], n)
+				if advance is None:
+					self.assertEqual(round(first + sum(pages[n] for n in others), 2), asked)
+				if not asked:
+					return
+				api.record_advance(main, round(first - 44, 2), "Cash")
+				self.assertEqual(pago(main)["dice"], 44.0)
+				self.assertNotIn("Confirmed", [frappe.db.get_value("Reservation", n, "status") for n in others])
+				api.record_advance(main, 44, "Cash")
+				paid = first
+				for n in others:
+					if (left := pago(n)["dice"]) > 0:
+						api.record_advance(n, left, "Cash")
+						paid = round(paid + left, 2)
+				self.assertEqual({n: pago(n)["dice"] for n in names}, dict.fromkeys(names, 0.0))
+				self.assertEqual({frappe.db.get_value("Reservation", n, "status") for n in names}, {"Confirmed"})
+				if first == asked:
+					self.assertEqual(paid, asked)
+			finally:
+				frappe.db.rollback(save_point="ut_69b2")
+				frappe.local.document_cache = {}
+
 	def check_group(self, rooms, resident, cleaning, advance) -> None:
 		with self.subTest(rooms=len(rooms), resident=resident, cleaning=cleaning, advance=advance):
 			frappe.db.savepoint("ut_68n12b")
@@ -143,9 +283,6 @@ class TestPagoDiceLaFichaEnGrupo(hr524.TestVariasHabitaciones):
 					print("68N-12b", n[-5:], n == main, json.dumps({"ficha": {k: m.get(k) for k in (
 						"due", "covered", "covered_by")}, "hoy": hoy(WPROP, self.ci, n), "pago": p}, default=str)[:600])
 					if n == main:
-						if len(names) > 1:  # de dónde sale lo que «Pago» de la principal da por tenido (lo del FIN, §3)
-							from kamra.group_deposit import _billed_of_its_total, main_room_has
-							print("68N-12b-main", n[-5:], main_room_has(out["group_booking"]), _billed_of_its_total(n))
 						if not advance:
 							self.assertEqual(p["dice"], round(flt(m["due"]), 2), n)
 						self.assertNotIn("covered_by", p)

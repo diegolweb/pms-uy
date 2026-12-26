@@ -29,9 +29,11 @@ export interface DepositState {
   covered?: number
   /** who pays `covered`, as the booking's page says it (68N-12) */
   covered_by?: { reservation?: string; company?: string } | null
+  /** in a group: the part of `due` that is this room's own, what the check-in asks; the rest is the main room's to pay */
+  own_due?: number
   /** what is still to pay of the stay when it is not `due`, as its page, «Hoy» and the check-out say: `due` keeps what secures
-   *  the booking and its link; in a group it counts what the main room pays of this one, and in house with a virtual card and
-   *  the guest's own money in Caja Mayor it is only the guest's (68N-12) */
+   *  the booking and its link; in a group it counts what the main room pays of this one, and with a virtual card
+   *  it is only what the advance lacks, or the guest's part (68N-12, 69B) */
   still_due?: number
   /** when the platform's virtual card pays the stay: what may be charged to it now (none before its first day), and the rest of `due`, its guest's */
   card_due?: number
@@ -81,7 +83,9 @@ export default function DepositPanel(props: {
   const [mode, setMode] = useState<"record" | "link" | null>(null)
   // what the platform's virtual card is charged now goes first, on its own; the rest is asked of the guest
   const cardDue = (props.virtualCard && deposit.card_due) || 0
-  const guestDue = props.virtualCard ? deposit.guest_due ?? deposit.due : deposit.due
+  // in a group, this room's own: never what the main room pays of it (69B)
+  const ownDue = deposit.own_due ?? deposit.due
+  const guestDue = props.virtualCard ? deposit.guest_due ?? ownDue : ownDue
   const [amount, setAmount] = useState("")
   const [firstMode] = useState(loc.payment_modes[0] ?? "Cash")
   const [picked, setPayMode] = useState<string | null>(null)

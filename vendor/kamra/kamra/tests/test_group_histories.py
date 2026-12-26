@@ -605,11 +605,21 @@ class Story:
 			self.told.append(f"{name} {out}")
 			self.check()
 
+	def untold(self) -> float:
+		"""What the group's bill has in its favour that no room says: with more than one of those it pays still to leave
+		(or, when it pays none and there is no main room, of all of them), none settles it, and the one that stays tells it
+		(Position.told_on, 68N-9)."""
+		live = [x for x in self.stays if self.of(x) in (*TO_COME, "Checked In")]
+		paid = [x for x in live if x not in self.own]
+		if len(paid) == 1 or (not paid and (self.main() in live or len(live) < 2)):
+			return 0.0
+		return max(0.0, -flt(frappe.db.get_value("Folio", {"folio_type": "Group", "group_booking": self.g, "status": "Open"}, "balance")))
+
 	def check(self):
 		"""What the screens say now, against the books."""
 		books, rows = self.books(), self.listed()
 		said = round(sum(x["amount"] for x in rows), 2)
-		if said > books["most"] + OK or (self.together() and said < books["least"] - OK):
+		if said > books["most"] + OK or (self.together() and said < books["least"] - self.untold() - OK):
 			raise Wrong(f"the list gives back {[(self.i(x['name']), x['amount']) for x in rows]}, {books}")
 		if len({x["folio"] for x in rows}) < len(rows):
 			raise Wrong(f"the same folio in two rows: {rows}")
@@ -800,17 +810,22 @@ class GroupHistoriesTestCase(AuditTestCase):
 
 	def test_the_card_and_the_groups_bill_both_have_money_over(self):
 		"""The group's bill hangs from the room on the virtual card: the list says what goes back from
-		each, the card's 100 too though its guest owes 930 (HR-513e)."""
+		each, the card's 100 too though its guest owes 930 (HR-513e); the bill's, on the one that stays (68N-9)."""
 		s = Story(self, "company", 5134)
 		s.cards = frappe._dict(choice=lambda _amounts: 100)  # charged to the card beyond its part
 		s.card_from_the_bill()
 		s.card_night()
 		books = s.books()
 		api.add_folio_payment(s.bill(), "Cash", round(books["cost"] - books["paid"], 2), kind="Advance")
-		self.assertEqual(sorted(x["amount"] for x in s.listed()), [100, 830])
+		self.assertEqual([x["amount"] for x in s.listed()], [100])
 		s.check()
 		s.do_the_list(whole=True)
-		self.assertEqual((s.listed(), s.card_paid(next(iter(s.card)))), ([], s.card_share(next(iter(s.card)))))
+		card = next(iter(s.card))
+		self.assertEqual((s.listed(), s.card_paid(card)), ([], s.card_share(card)))
+		for x in s.stays:
+			if x != card:
+				api.cancel_reservation(x, reason="UT")
+		self.assertEqual([(x["name"], x["folio"], x["amount"]) for x in s.listed()], [(card, s.bill(), 830)])
 
 	def test_the_main_room_pays(self):
 		self.stories("main")

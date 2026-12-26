@@ -265,7 +265,7 @@ export function CommandPalette() {
   const reachable = useMemo(() => new Set(navItems.map((n) => n.item.to).filter(Boolean)), [navItems])
   const featureResults = useMemo<Result[]>(() => {
     if (!q.trim()) return []
-    return FEATURES.filter((f) => reachable.has(f.to) || f.to === "/")
+    return FEATURES.filter((f) => reachable.has(f.to.split("?")[0]) || f.to === "/")
       .map((f) => ({ f, score: rank(`${t(f.label)} ${f.label} ${f.where} ${f.keywords.join(" ")}`, q) }))
       .filter((r) => r.score !== null)
       .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))

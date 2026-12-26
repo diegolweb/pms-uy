@@ -490,6 +490,8 @@ export interface RoomRow {
   name: string
   room_number: string
   room_type: string
+  /** absent in a snapshot kept for offline before the server sent it */
+  room_type_name?: string
   floor: string | null
   housekeeping_status: "Clean" | "Dirty" | "Inspected" | "Out of Order"
   occupancy_status: "Vacant" | "Occupied"

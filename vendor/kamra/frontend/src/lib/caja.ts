@@ -17,6 +17,16 @@ export type Resident = "Sí" | "No"
 export const CASH_CURRENCIES: CashCurrency[] = ["UYU", "USD"]
 export const PAYMENT_METHODS: PaymentMethod[] = ["Tarjeta", "Efectivo", "Transferencia", "Saldo MP", "Otro"]
 
+/** What a method is called in the panel's language, for t(): the cash book keeps its own word. */
+const METHOD_NAMES: Record<PaymentMethod, string> = {
+  Tarjeta: "Card",
+  Efectivo: "Cash",
+  Transferencia: "Bank Transfer",
+  "Saldo MP": "MP balance",
+  Otro: "Other",
+}
+export const methodName = (method: string) => METHOD_NAMES[method as PaymentMethod] ?? method
+
 export interface CashInvoice {
   state: "pending" | "issued" | "needs_attention"
   uy_cfe: string
@@ -198,6 +208,13 @@ export interface InvoicePreview {
   lines: { rate: number | string; reason_code: string | null; amount: string }[]
   buyer: Buyer
   needs: BuyerField[]
+  /** what the invoice is for: all that was collected for the stay, once, less what goes back */
+  amount?: string
+  /** where each part of it was collected, by its method; they add up to `amount` */
+  payments?: { where: "caja" | "kamra"; mode: string; amount: string }[]
+  /** what the stay still has to be collected (its card's part and the guest's, the page's figure), not on
+   *  this invoice; in the booking's currency, null when nothing is left */
+  still_due?: { amount: string; currency: string } | null
   /** only when several invoices go out, or one of them is missing (`missing`) */
   parts?: { cfe_type: string; amount: string; lines: InvoicePreview["lines"] }[]
   missing?: boolean
@@ -326,7 +343,7 @@ export const needsBuyer = (e: unknown) => (e as { status?: number }).status === 
 /** The movement's receipt to print (HR-489). */
 export const receiptUrl = (name: string) => `/recibo-caja?n=${encodeURIComponent(name)}`
 
-const cents = (s: string | null | undefined) => Math.round(Number(s ?? 0) * 100)
+export const cents = (s: string | null | undefined) => Math.round(Number(s ?? 0) * 100)
 
 /** What a credit note can still take: the invoice's total less what earlier
  *  notes credited (never the movement's amount, which a mismatch changes). */

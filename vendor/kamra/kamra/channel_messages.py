@@ -3,7 +3,8 @@
 Channex brings the guest conversations of Booking.com, Expedia and Airbnb
 through one messages API (it needs Channex's messages application on the
 property; without it every call answers 403). Kamra keeps an index only -
-Channel Message Thread: ids, counts, who spoke last, the reservation - and
+Channel Message Thread: ids, counts, who spoke last, the reservation, the
+guest's name as the platform gives it - and
 reads the messages themselves live from Channex when the desk opens a
 conversation, so there is no second copy of what guests write.
 
@@ -25,7 +26,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import frappe
 from frappe import _
@@ -64,7 +65,7 @@ _INLINE = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "imag
 _EXTENSIONS = dict(_INLINE, **{"application/pdf": ".pdf"})
 _FIELDS = ["name", "provider", "reservation", "channex_booking_id", "message_count",
            "last_message_at", "last_sender", "is_closed", "no_reply_needed", "notified_guest_at",
-           "answered_guest_at", "airbnb_inquiry"]
+           "answered_guest_at", "airbnb_inquiry", "guest_name"]
 
 
 def platform(provider: str | None) -> str:
@@ -292,18 +293,33 @@ def _unknown_guest(provider: str | None, inquiry: bool = False) -> str:
 	return _("Guest from {0}").format(platform(provider))
 
 
-def _guest_name(reservation: str | None, provider: str | None, inquiry: bool = False) -> str:
+def _title_name(title) -> str:
+	"""The guest's name in a Channex thread's title: the name alone, or "Inquiry
+	from <name>" (Airbnb); "" when it has none."""
+	name = re.sub(r"^inquiry from\b", "", " ".join(str(title or "").split()), flags=re.IGNORECASE)
+	return name.strip()[:140].rstrip()  # what a Data field holds
+
+
+def _guest_name(reservation: str | None, provider: str | None, inquiry: bool = False,
+                thread_name: str | None = None) -> str:
+	"""The booking's guest; with none, the name the platform gave the thread."""
 	name = frappe.db.get_value("Reservation", reservation, "guest_name") if reservation else None
-	return name or _unknown_guest(provider, inquiry)
+	return name or thread_name or _unknown_guest(provider, inquiry)
 
 
-def _bell_guest(reservation: str | None, provider: str | None, inquiry: bool = False) -> str:
+def _bell_guest(reservation: str | None, provider: str | None, inquiry: bool = False,
+                thread_name: str | None = None) -> str:
 	"""Who the front-desk bell names (HR-412): an Airbnb inquiry is not a guest
-	yet, so its bell says it has no booking; the inbox row and header keep
-	"Via Airbnb"."""
+	yet, so its bell says it has no booking, after the name when there is one."""
 	if inquiry and not reservation:
-		return _("Inquiry, not booked yet")
-	return _guest_name(reservation, provider, inquiry)
+		return " · ".join(filter(None, [thread_name, _("Inquiry, not booked yet")]))
+	return _guest_name(reservation, provider, inquiry, thread_name)
+
+
+def bell_guest_of(thread: str, reservation: str | None, provider: str | None) -> str:
+	"""_bell_guest of a thread already in the index."""
+	row = frappe.db.get_value(DT, thread, ["channex_booking_id", "guest_name"], as_dict=True) or frappe._dict()
+	return _bell_guest(reservation, provider, provider == "AirBNB" and not row.channex_booking_id, row.guest_name)
 
 
 def _hotel_listings(conn, channel_id: str) -> dict[str, str] | None:
@@ -493,6 +509,8 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 	if existing and existing.property != conn.property:
 		return False  # another hotel's thread id: never moved across properties
 	inquiry = _inquiry_values(conn, item, existing)
+	# a title without a name never clears the one it had
+	thread_name = _title_name(attrs.get("title")) or (existing.guest_name if existing else None)
 
 	reservation = existing.reservation if existing else None
 	if booking_id and (not reservation or booking_id != existing.channex_booking_id):
@@ -548,7 +566,7 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 		"last_message_at": last_message_at,
 		"last_sender": sender, "is_closed": cint(bool(attrs.get("is_closed"))),
 		"no_reply_needed": no_reply, "notified_count": count if quiet else max(notified, count),
-		"notified_guest_at": told_at, "answered_guest_at": answered,
+		"notified_guest_at": told_at, "answered_guest_at": answered, "guest_name": thread_name,
 	}
 	if inquiry is not None:  # a pass without the listing (a booked thread's meta is null) never clears it
 		values["airbnb_inquiry"] = inquiry
@@ -574,7 +592,8 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 	with kept_language():
 		record(conn.property, "front-desk",
 		       _("New message from {0}: {1}").format(
-		           platform(provider), _bell_guest(reservation, provider, provider == "AirBNB" and not booking_id)),
+		           platform(provider), _bell_guest(
+		               reservation, provider, provider == "AirBNB" and not booking_id, thread_name)),
 		       doctype=DT, name=tid, route=f"/ota-messages?thread={tid}")
 	return True
 
@@ -694,27 +713,55 @@ def _live(conn) -> dict:
 	return live
 
 
+def _inquiry_stay(raw) -> dict:
+	"""What the guest of an inquiry asks for, as the desk is shown it: dates,
+	nights, room type (its id) and guests of the stored airbnb_inquiry. What
+	was not read, or does not read as a date or a count, stays None."""
+	kept = inquiry_of(raw) or {}
+
+	def day(key: str) -> date | None:
+		try:
+			return date.fromisoformat(str(kept.get(key) or "")[:10])
+		except ValueError:
+			return None
+
+	start, end = day("check_in"), day("check_out")
+	nights = (end - start).days if start and end else 0
+	return {
+		"check_in": str(start) if start else None, "check_out": str(end) if end else None,
+		"nights": nights if nights > 0 else None, "room_type": kept.get("room_type") or None,
+		**{k: cint(kept[k]) if kept.get(k) is not None else None for k in ("adults", "children", "infants")},
+	}
+
+
 def _rows_out(rows: list, previews: dict) -> list[dict]:
 	names = {r.reservation for r in rows if r.reservation}
 	stays = {s.name: s for s in frappe.get_all("Reservation", filters={"name": ("in", list(names))},
 		fields=["name", "guest_name", "check_in_date", "check_out_date", "nights", "room_type"])} \
 		if names else {}
+	# with no booking yet, what the guest picked on Airbnb (kept since HR-475)
+	asks = {r.name: _inquiry_stay(r.airbnb_inquiry) for r in rows
+	        if r.provider == "AirBNB" and not r.channex_booking_id and r.reservation not in stays}
+	wanted = {s.room_type for s in [*stays.values(), *map(frappe._dict, asks.values())] if s.room_type}
 	types = {t.name: t.room_type_name for t in frappe.get_all("Room Type", filters={
-		"name": ("in", list({s.room_type for s in stays.values() if s.room_type}))},
-		fields=["name", "room_type_name"])} if stays else {}
+		"name": ("in", list(wanted))}, fields=["name", "room_type_name"])} if wanted else {}
 	out = []
 	for r in rows:
 		stay = stays.get(r.reservation)
 		inquiry = r.provider == "AirBNB" and not r.channex_booking_id  # HR-409: no booking yet
+		ask = asks.get(r.name) or {}
 		out.append({
 			"thread": r.name, "provider": r.provider, "platform": platform(r.provider),
 			"reservation": r.reservation if stay else None,
-			"guest_name": (stay.guest_name if stay else None) or _unknown_guest(r.provider, inquiry),
+			"guest_name": (stay.guest_name if stay else None) or r.guest_name \
+				or _unknown_guest(r.provider, inquiry),
 			"inquiry": inquiry,
-			"check_in": str(stay.check_in_date) if stay and stay.check_in_date else None,
-			"check_out": str(stay.check_out_date) if stay and stay.check_out_date else None,
-			"nights": cint(stay.nights) if stay else None,
-			"room_type": types.get(stay.room_type) if stay else None,
+			"check_in": str(stay.check_in_date) if stay and stay.check_in_date else ask.get("check_in"),
+			"check_out": str(stay.check_out_date) if stay and stay.check_out_date else ask.get("check_out"),
+			"nights": cint(stay.nights) if stay else ask.get("nights"),
+			"room_type": types.get(stay.room_type if stay else ask.get("room_type")),
+			# only an inquiry's: a booking's guests are on the booking
+			"adults": ask.get("adults"), "children": ask.get("children"), "infants": ask.get("infants"),
 			"last_at": str(r.last_message_at) if r.last_message_at else None,
 			"last_sender": r.last_sender or None,
 			"unanswered": _unanswered(r),

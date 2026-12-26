@@ -23,7 +23,7 @@ const ORIGIN = "http://kamra.test"
 const ENTRY = `
 import { useState } from "react"
 import { createRoot } from "react-dom/client"
-import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom"
+import { MemoryRouter, Outlet, Route, Routes, useNavigate } from "react-router-dom"
 import { AuthProvider } from "./lib/auth"
 import { CashierAuthProvider } from "./lib/cashierAuth"
 import { ResourceScreen } from "./components/ResourceScreen"
@@ -33,6 +33,7 @@ import { initLang } from "./lib/dir"
 
 function Shell() {
   const [refreshKey, setRefreshKey] = useState(0)
+  window.go = useNavigate()
   window.changed = () => setRefreshKey((k) => k + 1)
   return <Outlet context={{ refreshKey, canBook: true, openBooking: () => {} }} />
 }
@@ -112,7 +113,8 @@ async function opened(screen, rows) {
     if (url.pathname.startsWith("/api/resource/")) {
       const doctype = decodeURIComponent(url.pathname.split("/")[3])
       server.lists.push(Object.fromEntries([...url.searchParams].map(([k, v]) => [k, /^\[/.test(v) ? JSON.parse(v) : v])))
-      return json({ data: server.rows[doctype] ?? [] })
+      const status = (server.lists.at(-1).filters ?? []).find?.(([field]) => field === "status")?.[2]
+      return json({ data: (server.rows[doctype] ?? []).filter((r) => !status || r.status === status) })
     }
     if (url.pathname.endsWith("kamra.api.whoami"))
       return json({ message: { user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] } })
@@ -139,7 +141,7 @@ test("Reservations: a booking just made is there without a reload", async () => 
   const first = stay("RES-T-1", "Confirmed", "2027-06-15", "2027-06-16")
   const { page, server } = await opened("reservations", { Reservation: [first] })
   await row(page, "RES-T-1").waitFor()
-  server.rows.Reservation = [first, stay("RES-T-2", "Pending Payment", "2027-06-15", "2027-06-16")]
+  server.rows.Reservation = [first, stay("RES-T-2", "Confirmed", "2027-06-15", "2027-06-16")]
   await page.evaluate(() => window.changed())
   await row(page, "RES-T-2").waitFor()
 })
@@ -148,8 +150,64 @@ test("Reservations: a guest still in the room after the departure day is asked f
   const { page, server } = await opened("reservations", {
     Reservation: [stay("RES-T-1", "Checked In", "2027-06-10", "2027-06-13")],
   })
+  await page.getByRole("combobox").first().selectOption("") // the list opens on Confirmed
   await row(page, "RES-T-1").waitFor()
-  const asked = server.lists.find((l) => l.fields?.includes("check_out_date"))
+  const asked = server.lists.findLast((l) => l.fields?.includes("check_out_date"))
   assert.deepEqual(asked.or_filters, [["check_out_date", ">=", "2027-06-14"], ["status", "=", "Checked In"]])
   assert.ok(!asked.filters.some(([field]) => field === "check_out_date"), "the date alone does not decide")
+})
+
+// The founder, 26-12: the list opens on the confirmed ones. A guest in house or a
+// cancelled booking searched by name must not look as if it did not exist (69G).
+test("Reservations: opens on Confirmed, and a search it hides is one click away in all statuses", async () => {
+  const { page } = await opened("reservations", {
+    Reservation: [
+      stay("RES-T-1", "Confirmed", "2027-06-15", "2027-06-16"),
+      stay("RES-T-2", "Checked In", "2027-06-13", "2027-06-16"),
+    ],
+  })
+  await row(page, "RES-T-1").waitFor()
+  assert.equal(await page.getByRole("combobox").first().inputValue(), "Confirmed")
+  assert.equal(await row(page, "RES-T-2").count(), 0)
+  // the stub knows no names: the search finds nothing among the confirmed ones
+  await page.route(`${ORIGIN}/api/resource/Reservation?**`, (route) =>
+    /"Confirmed"/.test(new URL(route.request().url()).searchParams.get("filters"))
+      ? route.fulfill({ contentType: "application/json", body: '{"data": []}' })
+      : route.fallback())
+  await page.getByPlaceholder("Search…").fill("RES-T-2")
+  await page.getByText("Nothing with status “Confirmed” in this search.").waitFor()
+  await page.getByRole("button", { name: "Search in all statuses" }).click()
+  await row(page, "RES-T-2").waitFor()
+  assert.equal(await page.getByRole("combobox").first().inputValue(), "")
+  assert.equal(await page.getByPlaceholder("Search…").inputValue(), "RES-T-2", "the search stays")
+})
+
+// The night audit and the search send to a guest in the house («Extend a stay»): the
+// address names the status, and a booking's own link opens it whatever its status (69G).
+test("Reservations: the address names the status, also with the list open, and ?open= opens any booking", async () => {
+  const { page } = await opened("reservations?status=Checked%20In", {
+    Reservation: [
+      stay("RES-T-1", "Confirmed", "2027-06-15", "2027-06-16"),
+      stay("RES-T-2", "Checked In", "2027-06-13", "2027-06-16"),
+    ],
+  })
+  const status = page.getByRole("combobox").first()
+  const go = (to) => page.evaluate((path) => window.go(path), to)
+  await row(page, "RES-T-2").waitFor()
+  assert.equal(await status.inputValue(), "Checked In")
+  await go("/reservations")
+  await row(page, "RES-T-1").waitFor()
+  assert.equal(await status.inputValue(), "Confirmed")
+  await go("/reservations?status=Checked%20In")
+  await row(page, "RES-T-2").waitFor()
+  await status.selectOption("Cancelled")
+  await go("/reservations?status=Checked%20In") // the same link again
+  await row(page, "RES-T-2").waitFor()
+  await go("/reservations?status=Nonsense")
+  await row(page, "RES-T-1").waitFor()
+  assert.equal(await status.inputValue(), "Confirmed")
+  const asked = page.waitForRequest((r) => r.url().endsWith("/api/resource/Reservation/RES-T-2"))
+  await go("/reservations?open=RES-T-2")
+  await asked
+  await page.getByRole("dialog").waitFor()
 })

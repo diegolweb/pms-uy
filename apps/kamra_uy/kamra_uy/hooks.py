@@ -158,7 +158,8 @@ doc_events = {
 		"on_trash": "kamra_uy.contingency.alerts.on_reservation_change",
 	},
 	"Folio": {"on_update": ["kamra_uy.fiscal.events.on_folio_update", "kamra_uy.fiscal.forfeit.on_folio_update",
-	                      "kamra_uy.receipts.issue.on_folio_update"]},
+	                      "kamra_uy.receipts.issue.on_folio_update",
+	                      "kamra_uy.caja.saldo.on_folio_update"]},  # 69H: devolver en Kamra tras la nota de crédito
 	"Cancelled Invoice": {"after_insert": "kamra_uy.fiscal.events.on_invoice_cancelled"},
 	"Guest": {"on_update": ["kamra_uy.fiscal.events.on_guest_update", "kamra_uy.fiscal.forfeit.on_guest_update"]},
 	# HR-460: un RUT mal escrito no se guarda, y corregido rehace las facturas de quien está en casa

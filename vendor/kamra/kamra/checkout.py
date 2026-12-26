@@ -494,11 +494,13 @@ def _checkout_context(reservation: str) -> dict:
 		nights_error, elsewhere = None, []
 		if in_house:
 			from kamra.folio import post_remaining_nights
+			from kamra.group_money import main_leaves
 			elsewhere = settle_elsewhere(res.name)
 			writes = frappe.db.transaction_writes
 			frappe.db.savepoint("kamra_checkout_nights")
 			try:
 				post_remaining_nights(res)
+				main_leaves(res)  # what it has for the others of its group is theirs, not to give back
 			except LOST:
 				raise  # not the folio's fault: try the whole context again
 			except Exception as e:

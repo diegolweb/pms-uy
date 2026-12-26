@@ -82,7 +82,7 @@ from frappe.utils import flt, get_datetime, getdate, now_datetime
 from kamra.authz import assert_property_access, require_perm
 from kamra.channel_payments import VIRTUAL_CARD, VIRTUAL_CARD_KEY, card_due, follow_card
 from kamra.lost_race import LOST, retry_lost_race, stay_property
-from kamra_uy.caja.rules import DOCTYPE, FROM_KAMRA, GUESTS_OWN, NO, YES
+from kamra_uy.caja.rules import DOCTYPE, FROM_KAMRA, GUESTS_OWN, NO, YES, mismatch
 
 KEY = "caja:"
 CARD_KEY = f"{VIRTUAL_CARD_KEY}{KEY}"  # lo que el movimiento cobró a la tarjeta virtual de la plataforma
@@ -631,7 +631,7 @@ def _group_bill(group: str | None) -> tuple:
 	"""(las cuentas del grupo; la suya, si paga algo de las habitaciones). Sin grupo, (None, None)."""
 	from kamra import group_money
 
-	position = group_money.Position(group) if group else None
+	position = group_money.position_now(group) if group else None  # una vez por lista, no por cada movimiento
 	return position, position.bill.name if position and position.bill and position.pays() else None
 
 
@@ -718,6 +718,22 @@ def platform_came_meanwhile(movement) -> None:
 			return
 
 
+def apart_rows(room: str, bill: str | None) -> list:
+	"""Los cobros y devoluciones de Kamra que cuenta `_paid_apart`, uno a uno: la factura los dice con su forma de pago."""
+	from kamra.deposit import REFUND_REASON
+	from kamra.folio import ADVANCE_FROM, ADVANCE_TO
+
+	folios = frappe.get_all("Folio", filters={"reservation": room, "folio_type": "Guest"}, pluck="name")
+	rows = frappe.get_all("Folio Payment", filters={
+		"parenttype": "Folio", "parent": ("in", [*folios, *([bill] if bill else [])] or [""])},
+		fields=["name", "payment_kind", "mode", "amount", "reference", "refund_of", "idempotency_key"],
+		order_by="creation asc, idx asc")
+	out = {p.name for p in rows if p.payment_kind == "Security Deposit" or is_caja_line(p.idempotency_key)}
+	return [p for p in rows if not (
+		p.name in out or p.refund_of in out or p.mode == "Company Credit"
+		or (p.reference or "").startswith((REFUND_REASON, ADVANCE_FROM, ADVANCE_TO)))]
+
+
 def _paid_apart(room: str, bill: str | None, until=None) -> tuple[float, bool, float]:
 	"""(lo que se pagó en Kamra por una habitación fuera de Caja, menos lo devuelto; si algo es de la plataforma; 0): una seña,
 	un enlace, el mostrador, lo que la plataforma puso o se quedó de comisión (`OTA Prepaid`) y lo que recepción le cobró a
@@ -725,17 +741,7 @@ def _paid_apart(room: str, bill: str | None, until=None) -> tuple[float, bool, f
 	principal, también en la del grupo (`bill`). Sin la fianza, ni lo que paga una empresa, ni lo que Kamra pasa de una
 	cuenta a otra, ni lo devuelto de una línea de Caja: ese dinero ya se gastó. Con `until`, lo que se había pagado entonces,
 	y lo tercero es lo que la plataforma puso después."""
-	from kamra.deposit import REFUND_REASON
-	from kamra.folio import ADVANCE_FROM, ADVANCE_TO
-
-	folios = frappe.get_all("Folio", filters={"reservation": room, "folio_type": "Guest"}, pluck="name")
-	rows = frappe.get_all("Folio Payment", filters={
-		"parenttype": "Folio", "parent": ("in", [*folios, *([bill] if bill else [])] or [""])},
-		fields=["name", "payment_kind", "mode", "amount", "reference", "refund_of", "idempotency_key"])
-	out = {p.name for p in rows if p.payment_kind == "Security Deposit" or is_caja_line(p.idempotency_key)}
-	rows = [p for p in rows if not (
-		p.name in out or p.refund_of in out or p.mode == "Company Credit"
-		or (p.reference or "").startswith((REFUND_REASON, ADVANCE_FROM, ADVANCE_TO)))]
+	rows = apart_rows(room, bill)
 	platform = {p.name for p in rows if p.mode == "OTA Prepaid" or (p.idempotency_key or "").startswith(VIRTUAL_CARD_KEY)}
 	later = _later([p.name for p in rows], until) if until else set()
 
@@ -929,7 +935,7 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 	rows = frappe.get_all(DOCTYPE, filters={"reservation": ("in", list(names) or [""]), "amount": (">", 0)}, fields=[
 		"name", "property", "reservation", "amount", "currency", "payment_method", "virtual_card", "movement_date",
 		"collection_date", "includes_paid", "paid_before", "given_back", "invoice_amount", "invoice_credited",
-		"invoice_currency", "stay_due", "stay_due_set"])
+		"invoice_currency", "invoice_apart", "invoice_cfe", "stay_due", "stay_due_set"])
 	if not rows:
 		return {}
 	stays = {r.name: r for r in frappe.get_all("Reservation", filters={"name": ("in", [m.reservation for m in rows])},
@@ -1048,14 +1054,97 @@ def given_back(movement) -> float:
 	"""Lo ya devuelto al huésped de un movimiento, en su moneda: lo que apuntó recepción («Ya se le devolvió», HR-553b) o lo
 	que acreditó la nota de crédito del administrador, lo mayor de los dos y no la suma: las dos dicen la misma devolución.
 	De la nota cuenta solo lo que el monto no bajó ya (la nota por la diferencia que deja el monto en lo vivo de la factura,
-	`rules.mismatch`, ya no está en él) y solo en la moneda del movimiento."""
+	`rules.mismatch`, ya no está en él) ni es de lo devuelto en Kamra (`beyond_amount`), y solo en la moneda del
+	movimiento."""
 	credited = flt(movement.get("invoice_credited"))
 	if credited > CENT and (movement.get("invoice_currency") or movement.currency) == movement.currency:
-		live = flt(movement.get("invoice_amount")) - credited
-		credited = min(credited, max(0.0, flt(movement.amount) - live))
+		diff, in_kamra, _left = beyond_amount(movement)
+		credited = max(0.0, min(credited, diff) - in_kamra)
 	else:
 		credited = 0.0
 	return round(min(flt(movement.amount), max(flt(movement.get("given_back")), credited)), 2)
+
+
+def beyond_amount(movement) -> tuple[float, float, float]:
+	"""De la nota de crédito de una factura, en la moneda del movimiento: (lo que lo vivo de la factura es menos que el monto
+	más lo que ella lleva además, `invoice_apart`; de eso, lo que es de lo devuelto en Kamra; lo que la nota no explica con
+	todo lo devuelto en Kamra desde que se facturó, 0 si es justo eso). Lo de Kamra (la tarjeta virtual, la pasarela, el
+	mostrador) no es dinero del movimiento devuelto al huésped, y lo que se le debe sigue diciéndose. La nota cubre
+	devoluciones enteras: las que más suman de las que caben en ella; el resto, o toda si no cabe ninguna, es dinero del
+	huésped (con 50 devueltos a la tarjeta, la nota de 44 es suya y la salida cobra lo que él debe). Lo segundo lo lee
+	`given_back`; lo tercero, la marca «La factura no coincide» (`rules.mismatch`) (69H). Sin nota, no mira Kamra."""
+	apart = movement.get("invoice_apart")
+	if apart is None:  # una fila que no lo trae
+		apart = frappe.db.get_value(DOCTYPE, movement.name, "invoice_apart")
+	credited = flt(movement.get("invoice_credited"))
+	diff = round(flt(movement.amount) + flt(apart) - flt(movement.get("invoice_amount")) + credited, 2)
+	if credited <= CENT or diff <= CENT:
+		return diff, 0.0, diff
+	refunds, slack = _back_in_kamra(movement)
+	left = round(diff - sum(refunds), 2)
+	noted = min(credited, diff)
+	in_kamra = _whole_within(refunds, noted + slack)
+	return diff, noted if abs(noted - in_kamra) <= slack else in_kamra, 0.0 if abs(left) <= slack else left
+
+
+def _whole_within(amounts: list[float], top: float) -> float:
+	"""La mayor suma de importes enteros que no pasa de `top`; con más de 12, de mayor a menor."""
+	if len(amounts) > 12:
+		total = 0.0
+		for x in sorted(amounts, reverse=True):
+			total = round(total + x, 2) if round(total + x, 2) <= round(top, 2) else total
+		return total
+	sums = {0.0}
+	for x in amounts:
+		sums |= {round(t + x, 2) for t in sums if round(t + x, 2) <= round(top, 2)}
+	return max(sums)
+
+
+def _back_in_kamra(movement) -> tuple[list[float], float]:
+	"""(cada devolución hecha en Kamra desde que se facturó un movimiento, en su moneda y con la cotización de su factura
+	(`venta.collected`); lo que el redondeo de esa cotización puede moverlo). De lo mismo que lleva la factura
+	(`apart_rows`; la principal de un grupo, también la cuenta del grupo): lo cobrado después de ella no va en ella, ni su
+	devolución, la del mostrador (`refund_of`) o la de la pasarela, que dice su cobro en la referencia. Sin la
+	cotización guardada, ninguna."""
+	from kamra_uy.receipts.model import refunded_payment
+
+	m = frappe.db.get_value(DOCTYPE, movement.name, ["reservation", "invoice_cfe"], as_dict=True) or frappe._dict()
+	invoice = movement.get("invoice_cfe") or m.invoice_cfe
+	since = frappe.db.get_value("UY CFE", invoice, "creation") if invoice else None
+	worth = _worth([movement], ask=False, later=False).get(movement.name)
+	if not m.reservation or not since or not worth or not worth[0]:
+		return [], 0.0
+	position, bill = _group_bill(frappe.db.get_value("Reservation", m.reservation, "group_booking"))
+	rows = apart_rows(m.reservation, bill if position and position.main_name == m.reservation else None)
+	# el momento de una línea es el de su primer asiento (el check-in apunta otro); sin ninguno, se está guardando ahora
+	before = set(frappe.get_all("Folio Ledger Entry", filters={
+		"source_name": ("in", [p.name for p in rows] or [""]), "creation": ("<=", since)}, pluck="source_name"))
+	after = [p for p in rows if p.name not in before]
+	late = {("row", p.name) for p in after} | {("reference", p.reference) for p in after if flt(p.amount) > 0 and p.reference}
+	back = [-flt(p.amount) for p in after if flt(p.amount) < 0 and refunded_payment(p.refund_of, p.reference) not in late]
+	own, margin = worth
+	per = flt(movement.amount) / own
+	return [round(x * per, 2) for x in back], 0.0 if margin == 1.0 else round(per * CENT * (1 + sum(back) / own), 2)
+
+
+def on_folio_update(doc, method=None) -> None:
+	"""Gancho de Folio: una devolución en Kamra cambia lo que explica la nota de crédito de una factura; la marca «La
+	factura no coincide» se guarda, así que se vuelve a calcular: devolver antes o después de la nota da lo mismo (69H)."""
+	if not any(flt(p.amount) < 0 for p in doc.get("payments") or []):
+		return
+	room = doc.get("reservation") or (doc.get("group_booking") and frappe.db.get_value(
+		"Group Booking", doc.group_booking, "master_reservation"))
+	names = frappe.get_all(DOCTYPE, filters={"reservation": room, "invoice_credited": (">", CENT)}, pluck="name") if room else []
+	if names:
+		_after_change(doc, lambda _folio: [_mark_again(n) for n in names], "kamra_uy: la marca de la factura sin recalcular")
+
+
+def _mark_again(name: str) -> None:
+	doc = frappe.get_doc(DOCTYPE, name)
+	mark = int(mismatch(doc))
+	if mark != int(doc.invoice_mismatch or 0):
+		doc.db_set("invoice_mismatch", mark, update_modified=False)
+		frappe.clear_document_cache(DOCTYPE, name)
 
 
 def to_give_back(property: str) -> set:

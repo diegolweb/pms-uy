@@ -337,15 +337,22 @@ class GroupBillPaysRoomsTestCase(AuditTestCase):
 				self.assertEqual(self.refunds(), [])
 				folio = self.own_bill(c)
 				api.void_folio_charge(folio, frappe.get_doc("Folio", folio).charges[0].name, "UT forgiven")
+				# no room settles the group's bill while two are to come: it is told on the one that stays (told_on, 68N-9)
+				self.assertEqual(self.refunds(), [])
+				self.arrive(a, b)
+				self.night(0, a, b)
+				self.night(1, a, b)
+				self.day(2)
+				self.leave(a)
 				self.assertEqual(self.refunds(), [(self.bill, fee)])
+				self.assertEqual([r["name"] for r in to_collect(PROP)["rows"] if r["folio"] == self.bill], [b])
 				if by_gateway:
 					payments.record_gateway_refund(self.bill, payments.gateway_refund_reference(
 						"refund", "ut_pay", "1"), fee, "Payment Link", "UT")
 				else:
 					api.refund_folio_payment(self.bill, fee, "Cash", "UT")
 				self.assertEqual(self.refunds(), [])
-				self.arrive(a, b)
-				self.stay_and_leave((a, b))
+				self.leave(b)
 				self.even(self.cost(a, b))
 				frappe.db.rollback(save_point="ut_fee_off")
 				frappe.local.document_cache = {}

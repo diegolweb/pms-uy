@@ -6,6 +6,7 @@ surface serves the React console today and the MCP layer next.
 
 import json
 import math
+from contextlib import contextmanager, nullcontext
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import frappe
@@ -5280,8 +5281,8 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	folios = _guest_folio_sums(names)
 	# the rooms their group's bill pays (kamra.group_money)
 	from kamra.group_money import LIVE as IN_GROUP_LIVE
-	from kamra.group_money import ROUNDING, Position
-	groups = {g: Position(g).in_the_end() for g in {r.group_booking for r in resv.values() if r.group_booking}}
+	from kamra.group_money import ROUNDING, position_in_the_end
+	groups = {g: position_in_the_end(g) for g in {r.group_booking for r in resv.values() if r.group_booking}}
 	by_group = {n: groups[r.group_booking] for n, r in resv.items()
 	            if r.group_booking and n in groups[r.group_booking].covered}
 	# A guest due out has nights the night audit has not posted yet;
@@ -5301,20 +5302,23 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	for n, x in to_bill.items():
 		extras[n] = extras.get(n, 0.0) + x
 	today = getdate(nowdate())
-	settled, unknown = set(), set()
-	for n, r in resv.items():
-		if r.status != "Checked In":
-			continue
-		folio = folios.get(n)
-		if folio and not exact and n not in by_group and not r.company and r.check_out_date and getdate(r.check_out_date) > today \
-				and abs(flt(r.amount_after_tax) + extras.get(n, 0.0) - flt(folio.paid)) < 0.005:
-			settled.add(n)
-		else:  # one at a time: one that cannot be worked out does not spoil the rest
-			got = _checkout_projection([n])
-			if got or not folio:
-				folios.update(got)
-			else:  # a row another writer held: its posted figures miss the nights still to come
-				unknown.add(n)
+	settled, unknown, moved = set(), set(), {}
+	with _short_lock_waits() if any(r.status == "Checked In" for r in resv.values()) else nullcontext():
+		for n, r in resv.items():
+			if r.status != "Checked In":
+				continue
+			folio = folios.get(n)
+			if folio and not exact and n not in by_group and not r.company and r.check_out_date and getdate(r.check_out_date) > today \
+					and abs(flt(r.amount_after_tax) + extras.get(n, 0.0) - flt(folio.paid)) < 0.005:
+				settled.add(n)
+			else:  # one at a time: one that cannot be worked out does not spoil the rest
+				got = _checkout_projection([n])
+				if got or not folio:
+					folios.update(got)
+					if folio and n in got:  # what the check-out takes from its own bill to its group's (`for_others`, below)
+						moved[n] = round(flt(folio.paid) - flt(got[n].paid), 2)
+				else:  # a row another writer held: its posted figures miss the nights still to come
+					unknown.add(n)
 	if deposit_apart:
 		for d in frappe.get_all("Security Deposit", filters={
 				"reservation": ("in", list(folios) or [""]), "balance": (">", 0)}, fields=["reservation", "balance"]):
@@ -5379,6 +5383,8 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 				shares[position.group] = position._parts()
 			if (share := shares[position.group].get(name, 0.0)) > ROUNDING:
 				m["group_share"] = share
+				if position.outside_first():
+					m["share_first"] = True  # what the others paid outside Kamra's bills pays it before their own extras
 			if m["covered"] and position.on_credit:
 				m["covered_by"] = {"company": position.company}
 			elif m["covered"] and not main and position.main and position.main.status in IN_GROUP_LIVE:
@@ -5396,11 +5402,29 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 					and (covered := min(m["due"], company_takes(name))):
 				m.update(due=round(m["due"] - covered, 2), covered=covered, covered_by={
 					"company": res.company or groups[res.group_booking].company})
+		if res.group_booking and res.status in IN_GROUP_LIVE and name not in by_group \
+				and name == (position := groups[res.group_booking]).main_name:
+			# the main room, its nights a platform's: of what it has in its favour, what pays the others' (they say so) is
+			# not to give back; its check-out takes it to the group's bill (group_money.main_leaves, 69A)
+			# In house, less what the figures above already took to that bill (the projection moves it once the bill is open,
+			# as the first night will): taken off twice, every screen asked, from the check-in to that night, for 100 the
+			# check-out does not ask, and gave back less than it does (69I)
+			# `moved_ahead`: that part, for who reads what of the stay the card's own movement in Caja Mayor pays (_outside_in_groups)
+			if (gone := min(max(0.0, moved.get(name, 0.0)), max(0.0, flt(position.ahead.get(name))))) > 0:
+				m["moved_ahead"] = gone
+			if (x := round(flt(position.ahead.get(name)) - max(0.0, moved.get(name, 0.0)), 2)) > 0:
+				m["for_others"] = x
+				if m["due"] < 0:
+					m["due"] = min(0.0, round(m["due"] + x, 2))
+			# and with that bill open, what it still lacks: the check-out pays it too with what the virtual card charged
+			# outside Kamra's bills leaves over here (channel_payments._paid_outside)
+			if position.bill and position.bill.name and (lacks := position.lacks()) > ROUNDING:
+				m["bill_lacks"] = lacks
 		if res.group_booking and res.status in ("Checked In", "Checked Out"):
 			if res.status == "Checked In" and (bill := groups[res.group_booking].settles(name)):
 				# the last room of its group to leave: the group's bill is settled with it
 				m = {**m, "total": round(m["total"] + max(0.0, bill), 2), "due": round(m["due"] + bill, 2), "group_part": bill}
-				if bill < 0 and name not in by_group:
+				if bill < 0:  # also of a room the group's bill pays: its own bill is still its guest's to pay (69I)
 					m["group_over"] = -bill  # the list of what to give back tells it on its own (channel_payments._with_held)
 			elif name in by_group and (lacks := by_group[name].unpaid()) > ROUNDING:
 				m["group_owes"] = lacks  # its own bill may be paid, its group's is not: not "Paid"
@@ -5459,6 +5483,23 @@ def _guest_folio_sums(names: list) -> dict:
 _PROJECTION_LOCK_WAIT = 1
 
 
+@contextmanager
+def _short_lock_waits():
+	"""What is posted inside waits _PROJECTION_LOCK_WAIT at most for a row another writer holds; once for a whole list."""
+	if frappe.flags.get("kamra_short_lock_waits"):
+		yield
+		return
+	db = frappe.db
+	wait = db.sql("SELECT @@SESSION.innodb_lock_wait_timeout")[0][0]
+	db.sql(f"SET SESSION innodb_lock_wait_timeout = {_PROJECTION_LOCK_WAIT}")
+	frappe.flags.kamra_short_lock_waits = True
+	try:
+		yield
+	finally:
+		frappe.flags.kamra_short_lock_waits = None
+		db.sql(f"SET SESSION innodb_lock_wait_timeout = {int(wait)}")
+
+
 def _a_lock_wait(db, e: Exception) -> bool:
 	"""Whether `e` is a row another writer held: a deadlock or a lock wait that
 	timed out. frappe.db.sql raises them as QueryDeadlockError /
@@ -5489,7 +5530,8 @@ def _checkout_projection(names: list, docs: dict | None = None) -> dict:
 	from kamra.reads import may_repeat, undo_everything
 
 	read, attempt = undo_everything(), 1
-	with one_load(None):  # what it posts is read as posted, not from a list's load (HR-541)
+	# what it posts is read as posted, not from a list's load (HR-541)
+	with one_load(None), _short_lock_waits():
 		while True:
 			got, lost = _project_checkout(names, docs, read)
 			if not (read and lost and may_repeat(attempt)):
@@ -5502,7 +5544,7 @@ def _project_checkout(names: list, docs: dict | None, read: bool) -> tuple[dict,
 	row another writer held. `read`: nothing of the caller's to keep, the whole
 	transaction is undone afterwards."""
 	from kamra.folio import post_rate_lines, post_remaining_nights
-	from kamra.reads import trial, undo_to
+	from kamra.reads import MEMORY, stay_doc, trial, undo_to
 
 	db = frappe.db
 	writes = db.transaction_writes
@@ -5510,17 +5552,15 @@ def _project_checkout(names: list, docs: dict | None, read: bool) -> tuple[dict,
 	saved = [list(q._functions) for q in queues]
 	had_log = hasattr(frappe.local, "_realtime_log")
 	saved_log = list(getattr(frappe.local, "_realtime_log", None) or [])
-	wait = db.sql("SELECT @@SESSION.innodb_lock_wait_timeout")[0][0]
-	db.sql(f"SET SESSION innodb_lock_wait_timeout = {_PROJECTION_LOCK_WAIT}")
 	sp = "kamra_checkout_projection"
 	db.savepoint(sp)
 	failed, note = None, None
 	try:
-		with trial():
+		with trial(only_sums=True):
 			for name in names:
 				# `docs` carries a booking as it is about to be saved (new nightly prices),
 				# with the lines that save would post for nights already billed
-				doc = docs[name] if docs and name in docs else frappe.get_doc("Reservation", name)
+				doc = docs[name] if docs and name in docs else stay_doc(name)
 				lines = doc.flags.get("rate_change_lines")
 				if lines:
 					post_rate_lines(doc, lines)
@@ -5547,7 +5587,8 @@ def _project_checkout(names: list, docs: dict | None, read: bool) -> tuple[dict,
 					raise failed from None
 				raise
 		finally:
-			db.sql(f"SET SESSION innodb_lock_wait_timeout = {int(wait)}")
+			if known := frappe.flags.get(MEMORY):  # all it posted is undone: what the list read is so again
+				known.undone()
 			for q, fns in zip(queues, saved):
 				q._functions.clear()
 				q._functions.extend(fns)
@@ -5669,11 +5710,24 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 
 	# payment state per stay - the same rules as the reservation drawer
 	all_rows = arrivals + departures + in_house
-	from kamra.channel_payments import guests_owe, paid_outside_shown
+	from kamra.channel_payments import Load, guests_owe, one_load, paid_outside_shown
 	# what the desk took outside the bills (Caja Mayor) is paid, as «Por cobrar» counts it (D-HR-172)
-	money = guests_owe(paid_outside_shown(_stay_balances([r.name for r in all_rows])))
+	# what each stay's helpers read of it is read once for all of them (one_load, HR-541)
+	load, names = Load(), [r.name for r in all_rows]
+	load.add(names)
+	with one_load(load):
+		money = guests_owe(paid_outside_shown(_stay_balances(names)))
+	rooms = frappe.get_all(
+		"Room",
+		filters=room_filters,
+		fields=[
+			"name", "room_number", "room_type", "floor",
+			"housekeeping_status", "occupancy_status",
+		],
+		order_by="room_number asc",
+	)
 	types = {t.name: t.room_type_name for t in frappe.get_all(
-		"Room Type", filters={"name": ("in", list({r.room_type for r in all_rows}) or [""])},
+		"Room Type", filters={"name": ("in", list({r.room_type for r in all_rows + rooms}) or [""])},
 		fields=["name", "room_type_name"])}
 	link = _sends_precheckin_link()
 	for r in all_rows:
@@ -5687,15 +5741,6 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 		r["covered"] = m.get("covered", 0.0)  # still to pay by its group's main room or company: not "Paid"
 		r["covered_by"] = m.get("covered_by")
 		r["group_owes"] = m.get("group_owes", 0.0)  # in house, what its group still owes: not "Paid" either
-	rooms = frappe.get_all(
-		"Room",
-		filters=room_filters,
-		fields=[
-			"name", "room_number", "room_type", "floor",
-			"housekeeping_status", "occupancy_status",
-		],
-		order_by="room_number asc",
-	)
 	# a room held out of service today (Room Blocks), as the full board shows it
 	block_filters = {"block_status": "Active", "from_date": ("<=", date), "to_date": (">", date)}
 	if scope:
@@ -5707,6 +5752,7 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 	for r in rooms:
 		b = blocks.get(r.name)
 		r["block"] = {"reason": b.reason, "to_date": str(b.to_date)} if b else None
+		r["room_type_name"] = types.get(r.room_type) or r.room_type  # under the number, as on the full board
 
 	minutes = frappe.db.sql(
 		"""
@@ -6973,9 +7019,11 @@ def _assert_settled(doc, credit_override_reason: str | None = None) -> list[dict
 		return []
 	from kamra.checkout import settlement_position
 	from kamra.folio import post_remaining_nights
+	from kamra.group_money import main_leaves
 	from kamra.localization import money_text
 
 	post_remaining_nights(doc)
+	main_leaves(doc)
 	# the one judgement of what is owed either way, shared with the desk's
 	# check-out sheet (checkout_context)
 	position = settlement_position(doc.name)

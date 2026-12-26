@@ -16,6 +16,8 @@ import { after, afterEach, before, describe, test } from "node:test"
 import { build } from "esbuild"
 import { viteGlob } from "./esbuild-vite-glob.mjs"
 import { chromium } from "playwright"
+import tailwindcss from "@tailwindcss/vite"
+import { build as viteBuild } from "vite"
 
 const SRC = path.resolve(import.meta.dirname, "../src")
 const ORIGIN = "http://kamra.test"
@@ -61,13 +63,13 @@ const INBOXES = {
     reply: "kamra.channel_messages.reply",
     list: (rows) => ({
       app_missing: false, connected: true, is_admin: false,
-      threads: rows.map(([id, name]) => ({
+      threads: rows.map(([id, name, more]) => ({
         thread: `t${id}`, provider: "BookingCom", platform: "Booking.com", reservation: null, guest_name: name,
         inquiry: false, check_in: null, check_out: null, nights: 0, room_type: null, last_at: AT,
-        last_sender: "guest", unanswered: true, no_reply_needed: false, is_closed: false, preview: null,
+        last_sender: "guest", unanswered: true, no_reply_needed: false, is_closed: false, preview: null, ...more,
       })),
     }),
-    read: (name) => ({ messages: [{ id: name, sender: "guest", text: `I am ${name}`, at: AT, attachments: [] }] }),
+    read: (name, more) => ({ messages: [{ id: name, sender: "guest", text: `I am ${name}${more}`, at: AT, attachments: [] }] }),
   },
   whatsapp: {
     link: (id) => `/whatsapp?number=59890000${id}`,
@@ -93,7 +95,7 @@ const INBOXES = {
 
 let bundle
 let browser
-let context
+let contexts = []
 
 before(async () => {
   const out = await build({
@@ -115,15 +117,17 @@ before(async () => {
   browser = await chromium.launch()
 })
 after(() => browser?.close())
-afterEach(() => context?.close())
+afterEach(() => Promise.all(contexts.splice(0).map((c) => c.close())))
 
 /** The inbox open on Ana. `server.rows` is the list, `server.hold` the thread
  *  whose messages wait for `server.release()`, `server.fail` the one whose
- *  messages do not come, `server.sent` what went out. */
-async function opened(screen) {
+ *  messages do not come, `server.sent` what went out. With `css` it is painted
+ *  as in the panel, `width` px wide; `more` follows Ana's "I am Ana". */
+async function opened(screen, { rows = guests.slice(0, 2), more = "", css = "", width = 1280 } = {}) {
   const inbox = INBOXES[screen]
-  const server = { rows: guests.slice(0, 2), sent: [], hold: null, release: null, fail: null }
-  context = await browser.newContext({ locale: "en-GB" })
+  const server = { rows, sent: [], hold: null, release: null, fail: null }
+  const context = await browser.newContext({ locale: "en-GB", viewport: { width, height: 800 } })
+  contexts.push(context)
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
     localStorage.setItem("kamra_property", "Hotel T")
@@ -135,7 +139,8 @@ async function opened(screen) {
     if (url.pathname === "/") {
       return route.fulfill({
         contentType: "text/html",
-        body: '<!doctype html><body><div id="root"></div><script type="module" src="/app.js"></script></body>',
+        body: `<!doctype html><head><style>${css}</style></head>` +
+          '<body><div id="root"></div><script type="module" src="/app.js"></script></body>',
       })
     }
     if (url.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle })
@@ -151,7 +156,7 @@ async function opened(screen) {
         const [id, name] = guests.find(([g]) => inbox.key(g) === inbox.asked(body()))
         if (server.fail === id) return route.fulfill({ status: 502, contentType: "application/json", body: "{}" })
         if (server.hold === id) await new Promise((done) => (server.release = done))
-        return reply(inbox.read(name))
+        return reply(inbox.read(name, more))
       }
       case inbox.reply:
         server.sent.push([inbox.asked(body()), body().text])
@@ -227,3 +232,74 @@ for (const screen of Object.keys(INBOXES)) {
     })
   })
 }
+
+// Whoever answers an Airbnb inquiry sees what the guest picked there; no one
+// arrives yet, so the list never says so (69G).
+test("an inquiry says its room, dates and guests, and not an arrival", async () => {
+  const { page, server } = await opened("ota-messages")
+  server.rows = [["1", "Ana"], ["3", "Carla", {
+    provider: "AirBNB", platform: "Airbnb", inquiry: true, check_in: "2027-12-26", check_out: "2027-12-30", nights: 4,
+    room_type: "Triple", adults: 2, children: 1, infants: 0,
+  }]]
+  await page.evaluate(() => window.ring("/ota-messages?thread=t3"))
+  await page.getByText("Inquiry, not booked yet · Triple · 26 to 30 Dec · 4 nights · 2 adults, 1 child").waitFor()
+  const inList = page.getByRole("button", { name: /^Carla/ })
+  assert.match(await inList.innerText(), /^Carla[^]*Inquiry, not booked yet/)
+  assert.match(await inList.innerText(), /Triple · 26\sto\s30\sDec/)
+  assert.doesNotMatch(await inList.innerText(), /Arrives/)
+})
+
+/** The panel's own stylesheet, as its build makes it. */
+async function panelCss() {
+  const out = await viteBuild({
+    root: path.dirname(SRC),
+    configFile: false,
+    logLevel: "silent",
+    plugins: [tailwindcss()],
+    build: { write: false, rollupOptions: { input: path.join(SRC, "index.css") } },
+  })
+  return String(out.output.find((f) => f.fileName.endsWith(".css")).source)
+}
+
+// A last message of more than 45 characters widened the page to 843 px on a
+// phone, and the nights and guests of the inquiry were left off the screen (69J).
+test("a long message is cut in its row and never widens the page", async () => {
+  const css = await panelCss()
+  const link = `https://example.com/${"a".repeat(60)}`
+  const name = "María de los Ángeles Etcheverry Rodríguez"
+  const words = "We would like to know if the room has a view and at what time breakfast is served. ".repeat(3)
+  const inquiry = {
+    guest_name: name, provider: "AirBNB", platform: "Airbnb", inquiry: true, check_in: "2027-12-26",
+    check_out: "2027-12-30", nights: 4, room_type: "Triple", adults: 2, children: 1, infants: 0,
+  }
+  await Promise.all([360, 390, 768, 1024, 1280].map(async (width) => {
+    const { page } = await opened("ota-messages", {
+      css, width, more: ` ${link}`,
+      rows: [["1", "Ana", { ...inquiry, preview: words }], ["2", "Bruno", { ...inquiry, preview: link }]],
+    })
+    const seen = await page.evaluate(({ name, words, link }) => {
+      const p = (text, last) => [...document.querySelectorAll("p")].filter((e) => e.textContent.includes(text)).at(last ? -1 : 0)
+      const box = (e) => {
+        const text = document.createRange()
+        text.selectNodeContents(e)
+        return { cut: e.scrollWidth > e.clientWidth, right: Math.ceil(text.getBoundingClientRect().right) }
+      }
+      return {
+        page: document.documentElement.scrollWidth,
+        rows: [words.trim(), link].map((text) => p(text)).map((e) => ({
+          ...box(e), dots: getComputedStyle(e).textOverflow, edge: Math.ceil(e.getBoundingClientRect().right),
+        })),
+        header: [p(name, true), p("2\u00a0adults,\u00a01\u00a0child", true)].map(box),
+        message: box(p("I am Ana")),
+      }
+    }, { name, words, link })
+    assert.equal(seen.page, width, `the page is as wide as the window at ${width}`)
+    assert.ok(seen.rows[0].cut, `the long message does not fit in its row at ${width}`)
+    for (const row of seen.rows) {
+      assert.ok(row.dots === "ellipsis" && row.edge <= width, `the row cuts its message at ${width}`)
+    }
+    for (const line of [...seen.header, seen.message]) {
+      assert.ok(!line.cut && line.right <= width, `the name, the stay and the message are whole at ${width}`)
+    }
+  }))
+})

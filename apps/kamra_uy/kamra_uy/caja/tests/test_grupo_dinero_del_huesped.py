@@ -92,10 +92,8 @@ class TestGrupoDineroDelHuesped(tl.TestTarjetaAntesDeLlegar):
 								self.assertEqual((a["ficha"], a["hoy"]), (b["ficha"], b["hoy"]), tag)
 								self.assertEqual(b["ficha"], b["hoy"], tag)
 								# con la otra por llegar, la principal no es la última: lo de más del grupo (100) se queda en la
-								# cuenta del grupo hasta la salida de la última, y la ficha lo dice ya en la principal (de antes:
-								# en el FIN de 68N-8). Lo del huésped, lo mismo
-								grupo = 100.0 if other_then == "por llegar" else 0.0
-								self.assertEqual(got["salida"], round(b["ficha"] + grupo, 2), tag)
+								# cuenta del grupo hasta la salida de la última, y lo dice la ficha de esa (68N-9), no esta
+								self.assertEqual(got["salida"], b["ficha"], tag)
 								self.assertEqual(got["queda"], 0.0, tag)
 								# «Pago» cuenta lo pagado igual antes y en casa: con «No», también lo del huésped en Caja
 								self.assertEqual(a["pago"], b["pago"], tag)

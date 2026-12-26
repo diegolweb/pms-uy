@@ -752,6 +752,7 @@ export const reservationsConfig: ScreenConfig = {
         "Cancelled",
         "No Show",
       ],
+      initial: "Confirmed",
     },
   ],
   pageSize: 25,

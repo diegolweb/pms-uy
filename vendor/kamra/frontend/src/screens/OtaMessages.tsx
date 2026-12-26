@@ -44,6 +44,26 @@ interface ThreadsReply {
   threads: OtaThread[]
 }
 
+/** "Triple · 26 al 30 dic": what tells one inquiry from another. */
+const roomAndDates = (th: OtaThread) => [
+  th.room_type,
+  th.check_in && th.check_out ? stayRange(th.check_in, th.check_out) : null,
+]
+
+/** "2 adultos, 1 niño", as picked on the platform. */
+const party = (th: OtaThread) =>
+  [
+    th.adults ? tn(th.adults, "{n} adult", "{n} adults") : null,
+    th.children ? tn(th.children, "{n} child", "{n} children") : null,
+    th.infants ? tn(th.infants, "{n} infant", "{n} infants") : null,
+  ]
+    .filter(Boolean)
+    .join(", ")
+
+/** Joined with dots; a line breaks between two parts, never inside one ("4 / noches"). */
+const joined = (parts: (string | null | undefined)[]) =>
+  parts.flatMap((p) => (p ? [p.replaceAll(" ", "\u00a0")] : [])).join(" · ")
+
 export default function OtaMessages() {
   const { t } = useT()
   const property = getCurrentProperty()
@@ -215,8 +235,9 @@ export default function OtaMessages() {
             ))}
           </div>
 
+          {/* min-w-0: a long message is cut in its row instead of widening the page */}
           <div className="grid gap-4 lg:grid-cols-3">
-            <div className="rounded-2xl border border-zinc-200 bg-white">
+            <div className="min-w-0 rounded-2xl border border-zinc-200 bg-white">
               {data && shown.length === 0 ? (
                 <p className="p-6 text-center text-sm text-zinc-500">{t("No unanswered messages.")}</p>
               ) : (
@@ -241,9 +262,13 @@ export default function OtaMessages() {
                         <p className="mt-0.5 text-[11px] text-zinc-500">
                           <PlatformPill provider={th.provider} platform={th.platform} />
                           {th.inquiry && t("Inquiry, not booked yet")}
-                          {th.check_in && t("Arrives {date}", { date: shortDate(th.check_in) })}
-                          {th.check_in && th.nights ? ` · ${tn(th.nights, "{n} night", "{n} nights")}` : ""}
+                          {!th.inquiry && th.check_in && t("Arrives {date}", { date: shortDate(th.check_in) })}
+                          {!th.inquiry && th.check_in && th.nights ? ` · ${tn(th.nights, "{n} night", "{n} nights")}` : ""}
                         </p>
+                        {/* no booking yet, so nobody arrives: what they ask for, on its own line */}
+                        {th.inquiry && joined(roomAndDates(th)) && (
+                          <p className="mt-0.5 text-xs font-medium text-zinc-700">{joined(roomAndDates(th))}</p>
+                        )}
                         {th.preview && (
                           <p className="mt-0.5 truncate text-xs text-zinc-600">
                             {th.last_sender === "property" ? t("You: {text}", { text: th.preview }) : th.preview}
@@ -256,22 +281,21 @@ export default function OtaMessages() {
               )}
             </div>
 
-            <div className="flex max-h-[70vh] min-h-[24rem] flex-col rounded-2xl border border-zinc-200 bg-white lg:col-span-2">
+            <div className="flex max-h-[70vh] min-h-[24rem] min-w-0 flex-col rounded-2xl border border-zinc-200 bg-white lg:col-span-2">
               {activeThread && (
                 <div className="flex items-center gap-3 border-b border-zinc-100 px-4 py-3">
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-zinc-800">{activeThread.guest_name}</p>
+                  <div className="min-w-0 break-words">
+                    <p className="font-semibold text-zinc-800">{activeThread.guest_name}</p>
                     <p className="text-xs text-zinc-500">
                       <PlatformPill provider={activeThread.provider} platform={activeThread.platform} />
-                      {[
+                      {joined([
                         activeThread.inquiry ? t("Inquiry, not booked yet") : null,
-                        activeThread.room_type,
-                        activeThread.check_in && activeThread.check_out
-                          ? stayRange(activeThread.check_in, activeThread.check_out)
+                        ...roomAndDates(activeThread),
+                        activeThread.inquiry && activeThread.nights
+                          ? tn(activeThread.nights, "{n} night", "{n} nights")
                           : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                        activeThread.inquiry ? party(activeThread) : null,
+                      ])}
                     </p>
                   </div>
                   {activeThread.reservation && (
@@ -295,7 +319,7 @@ export default function OtaMessages() {
                       m.sender === "system" && "mx-auto bg-zinc-100 text-center text-xs text-zinc-500",
                     )}
                   >
-                    {m.text && <p className="whitespace-pre-wrap">{m.text}</p>}
+                    {m.text && <p className="break-words whitespace-pre-wrap">{m.text}</p>}
                     {m.attachments.map((a) => (
                       <a
                         key={a.index}

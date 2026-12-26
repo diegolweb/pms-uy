@@ -8287,5 +8287,11 @@
   "As it is the virtual card, it also covers {amount}: what the platform sold, with the guest's tax.": "Por ser o cartão virtual, cobre também {amount}: o que a plataforma vendeu, com o IVA do hóspede.",
   "It also covers {amount}: a Caja Mayor movement settles the whole stay.": "Cobre também {amount}: um movimento da Caixa Geral quita toda a estadia.",
   "The stay was charged VAT ({vat}) and this invoice goes out without VAT.": "A estadia foi cobrada com IVA ({vat}) e esta fatura sai sem IVA.",
-  "The stay was charged no VAT and this invoice goes out with VAT.": "A estadia foi cobrada sem IVA e esta fatura sai com IVA."
+  "The stay was charged no VAT and this invoice goes out with VAT.": "A estadia foi cobrada sem IVA e esta fatura sai com IVA.",
+  "{amount} of this stay is still to be collected: it is not on this invoice.": "Faltam {amount} por cobrar desta estadia: não entram nesta fatura.",
+  "Nothing with status “{status}” in this search.": "Não há nada no estado «{status}» com esta busca.",
+  "Search in all statuses": "Buscar em todos os estados",
+  "{n} infant": "{n} bebê",
+  "{n} infants": "{n} bebês",
+  "MP balance": "Saldo MP"
 }

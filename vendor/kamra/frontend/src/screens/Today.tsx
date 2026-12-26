@@ -887,8 +887,12 @@ export default function Today() {
             {arriving && <LogIn className="size-3.5" aria-hidden />}
             {blocked && !arriving && <Lock className="size-3.5" aria-hidden />}
           </div>
+          {/* its type, as on the full board; a snapshot kept offline from before has none */}
+          {room.room_type_name && (
+            <div className="mt-1 w-full truncate text-xs opacity-80 max-sm:tracking-tight" data-room-type>{room.room_type_name}</div>
+          )}
           {/* room on the end side for the photo button, so it never covers the label */}
-          <div className="mt-0.5 truncate pe-6 text-[9px] font-medium uppercase tracking-wide opacity-80">
+          <div className="mt-1.5 truncate pe-6 text-[9px] font-medium uppercase tracking-wide opacity-80">
             {occupied
               ? t("Occupied")
               : arriving
@@ -1252,7 +1256,8 @@ export default function Today() {
                 <div className="w-16 shrink-0 pt-2 text-xs font-medium text-zinc-500">
                   {ordinalFloor(fl, t, lang)}
                 </div>
-                <div className="grid flex-1 grid-cols-[repeat(auto-fill,minmax(6.25rem,1fr))] gap-2">
+                {/* wide enough for «Doble Superior» whole; a small phone keeps its two columns */}
+                <div className="grid flex-1 grid-cols-[repeat(auto-fill,minmax(clamp(6.25rem,calc(50%-0.25rem),7rem),1fr))] gap-2">
                   {allRooms
                     .filter((r) => floorOf(r) === fl)
                     .map((room) => renderRoom(room))}

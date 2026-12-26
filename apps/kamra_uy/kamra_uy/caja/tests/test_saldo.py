@@ -670,7 +670,7 @@ class TestSaldoGroup(AuditTestCase):
 		a, b = self.rooms()
 		self.pays(a, 400)
 		sheet = api._reference_amounts(a, PROP)
-		self.assertEqual((sheet["total"], sheet["group_owes"]), ("0.00", "440.00"))
+		self.assertEqual((sheet["total"], sheet["group_owes"]), ("0.00", "40.00"))  # los 400 ya están en Caja (69F)
 		self.leaves(a)
 		self.assertEqual(api._reference_amounts(a, PROP)["group_owes"], "40.00")
 		self.assertEqual(self.asked(b), 73)

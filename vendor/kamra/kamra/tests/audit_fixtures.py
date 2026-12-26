@@ -187,6 +187,10 @@ class AuditTestCase(IntegrationTestCase):
 		frappe.local.lang = self._lang
 		for p in self.properties:
 			frappe.clear_document_cache("Property", p)
+		# the only property of a site sets the site's time zone (Property.on_update): the rollback
+		# undoes it in the database, not in the cache
+		frappe.clear_document_cache("System Settings", "System Settings")
+		frappe.client_cache.delete_value(frappe.get_document_cache_key("System Settings", "System Settings"))
 		super().tearDown()
 
 	def at(self, today: str = TODAY, *modules: str):

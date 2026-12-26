@@ -28,6 +28,7 @@ import { useEscapeLayer } from "../lib/escapeLayer"
 import {
   BUYER_DOC_TYPES,
   EMPTY_BUYER,
+  cents,
   cfeLabel,
   creditNote,
   generateInvoice,
@@ -36,6 +37,7 @@ import {
   invoiceParts,
   invoicePreview,
   liveAmount,
+  methodName,
   needsBuyer,
   recordManual,
   type Buyer,
@@ -220,6 +222,8 @@ export default function InvoiceDialog(props: {
     }
   }
 
+  // not just the movement's own amount: part was collected in Kamra, or goes back
+  const apart = !!pre?.payments && (pre.payments.length > 1 || cents(pre.payments[0]?.amount) !== cents(m.amount))
   const missing = [...needs].filter((f) => !(buyer[f] ?? "").trim())
   const setB = (f: BuyerField, v: string) => setBuyer((b) => ({ ...b, [f]: v || null }))
   // a company and a person share only the name: what was typed for one, and its
@@ -337,6 +341,15 @@ export default function InvoiceDialog(props: {
             <>
               <InvoiceVatNote differs={pre.vat_differs}
                 amount={m.amount} currency={m.currency} booking={pre.reference_amounts} />
+              {/* what is collected after this goes on no invoice: it only warns (69C2) */}
+              {pre.still_due && (
+                <p role="status" data-testid="invoice-still-due"
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                  {t("{amount} of this stay is still to be collected: it is not on this invoice.", {
+                    amount: `${pre.still_due.currency} ${fmtAmount(pre.still_due.amount, pre.still_due.currency)}`,
+                  })}
+                </p>
+              )}
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
                 <dt className="text-zinc-500">{t("Document")}</dt>
                 <dd className="font-medium">{cfeLabel(pre.cfe_type)}</dd>
@@ -344,7 +357,18 @@ export default function InvoiceDialog(props: {
                 <dd>{buyer.name || t("Final consumer")}</dd>
                 <dt className="text-zinc-500">{t("Amount")}</dt>
                 <dd className="whitespace-nowrap font-medium">
-                  {m.currency} {fmtAmount(pre.missing ? sumOf(pre.lines) : m.amount, m.currency)}
+                  {m.currency} {fmtAmount(pre.missing ? sumOf(pre.lines) : pre.amount ?? m.amount, m.currency)}
+                  {/* the invoice is of the whole sale: where each part of it was collected */}
+                  {apart && (
+                    <span data-testid="invoice-payments" className="block whitespace-normal font-normal text-zinc-500">
+                      {pre.payments!.map((p, i) => (
+                        <span key={i} className="block">
+                          {t(p.where === "kamra" ? "Collected in Kamra" : "Cash Ledger")} · {t(p.where === "kamra" ? p.mode : methodName(p.mode))}{" · "}
+                          <span className="whitespace-nowrap">{m.currency} {fmtAmount(p.amount, m.currency)}</span>
+                        </span>
+                      ))}
+                    </span>
+                  )}
                 </dd>
                 {!pre.parts && <dt className="text-zinc-500">{t("VAT")}</dt>}
                 {!pre.parts && <dd>

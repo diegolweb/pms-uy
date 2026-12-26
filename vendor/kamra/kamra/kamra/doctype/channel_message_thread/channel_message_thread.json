@@ -7,7 +7,7 @@
  "autoname": "field:thread_id",
  "in_create": 1,
  "track_changes": 0,
- "description": "Guest conversations from the OTAs that Channex brings in (Booking.com, Expedia, Airbnb). An index only: ids, counts and the linked reservation; the messages themselves are read live from Channex.",
+ "description": "Guest conversations from the OTAs that Channex brings in (Booking.com, Expedia, Airbnb). An index only: ids, counts, the guest's name and the linked reservation; the messages themselves are read live from Channex.",
  "field_order": [
   "connection",
   "property",
@@ -15,6 +15,7 @@
   "provider",
   "channex_booking_id",
   "reservation",
+  "guest_name",
   "column_break_a",
   "message_count",
   "last_message_at",
@@ -76,6 +77,13 @@
    "in_list_view": 1,
    "read_only": 1,
    "search_index": 1
+  },
+  {
+   "fieldname": "guest_name",
+   "fieldtype": "Data",
+   "label": "Guest Name",
+   "read_only": 1,
+   "description": "The guest's name as the platform gives it, shown while the conversation has no reservation."
   },
   {
    "fieldname": "column_break_a",
@@ -186,7 +194,7 @@
  "states": [],
  "allow_rename": 0,
  "creation": "2026-11-26 22:00:00.000000",
- "modified": "2026-12-10 03:00:00.000000",
+ "modified": "2026-12-26 03:20:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator"
 }

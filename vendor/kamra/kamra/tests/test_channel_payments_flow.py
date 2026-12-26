@@ -1345,7 +1345,10 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 					frappe.db.set_value("Reservation", r.name, "group_booking", group)
 				bill = open_group_folio(group)
 				api.add_folio_payment(bill, "Cash", 60, reference="UT HR530", kind="Advance")
-				says(self.cancel(frappe.get_doc("Reservation", res.name), ota_name=channel), 60.0, mine(60.0), 60.0, (0.0, 0.0))
+				# told on the one that stays, whose check-out gives it back, not on the cancelled one (told_on, 68N-9)
+				says(self.cancel(frappe.get_doc("Reservation", res.name), ota_name=channel), 0.0, None, 0.0, (0.0, 0.0))
+				self.assertEqual([(r["name"], r["amount"], r["parts"]) for r in cp.to_collect(PROP)["rows"]
+				                  if r["state"] == "refund" and r["name"] in (res.name, other.name)], [(other.name, 60.0, mine(60.0))])
 				frappe.db.rollback(save_point="ut_n27")  # its two rooms are for sale again
 
 	def test_n28_one_not_marked_is_the_cards_after_the_platform_sold_other_nights(self):  # HR-531

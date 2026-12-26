@@ -8,6 +8,7 @@ from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate, no
 
 from kamra import sold_terms
 from kamra.panel_language import kept_language
+from kamra.reads import once
 
 
 class InventoryRefused(frappe.ValidationError):
@@ -807,8 +808,8 @@ class Reservation(Document):
 		"""Occupants at or under the room type's free age. A saved row keeps a
 		blank age as 0, so there 0 is an age nobody entered."""
 		from kamra.pricing import free_child_age
-		free = free_child_age(frappe.db.get_value(
-			"Room Type", self.room_type, ["free_child_age"], as_dict=True))
+		free = free_child_age(once(("free child age", self.room_type), lambda: frappe.db.get_value(
+			"Room Type", self.room_type, ["free_child_age"], as_dict=True)))
 		ages = [o.get("age") for o in self.get("occupants") or []]
 		return sum(1 for a in ages
 		           if a not in (None, "") and (new or cint(a)) and cint(a) <= free)

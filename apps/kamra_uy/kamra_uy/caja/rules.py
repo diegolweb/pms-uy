@@ -82,11 +82,15 @@ def live_invoice(doc) -> bool:
 def mismatch(doc) -> bool:
 	"""D-SC-8: con factura viva, el monto, la moneda o la residencia ya no son los de su CFE. El monto se compara con lo
 	vivo de la factura (su total menos lo que acreditaron sus notas, L39X-4): una nota parcial por la diferencia la deja
-	en el monto del movimiento y quita la marca."""
+	en el monto del movimiento y quita la marca. La factura es por toda la venta: lo que lleva además del monto
+	(`invoice_apart`: lo cobrado en Kamra, menos lo que se devuelve) no es una diferencia, ni la nota por lo que se devolvió
+	en Kamra desde entonces (`saldo.beyond_amount`, 69H)."""
+	from kamra_uy.caja.saldo import beyond_amount
+
 	if not live_invoice(doc):
 		return False
-	live = flt(flt(doc.get("invoice_amount"), 2) - flt(doc.get("invoice_credited"), 2), 2)
-	return (flt(doc.get("amount"), 2) != live
+	diff, _in_kamra, left = beyond_amount(doc)
+	return (bool(diff and left)
 	        or cstr(doc.get("currency")) != cstr(doc.get("invoice_currency"))
 	        or cstr(doc.get("resident")) != cstr(doc.get("invoice_resident")))
 

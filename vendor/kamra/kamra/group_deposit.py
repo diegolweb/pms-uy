@@ -168,7 +168,7 @@ def deposit_state(res) -> dict:
 		owes = _stay_balances([res.name]).get(res.name) or {}
 		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
 	if not res.get("group_booking") or not paid_by_group(res):
-		return _said(_with_outside(res, _with_card(res, state)))
+		return _said(res, _with_outside(res, _with_card(res, state)))
 	state = _of_the_group(res, state)
 	to_come = res.status in (*WAITING, "Confirmed")
 	owes = _stay_balances([res.name]).get(res.name) if to_come or state["due"] > 0 else None
@@ -182,20 +182,47 @@ def deposit_state(res) -> dict:
 		         "own_due": min(due, flt(owes["due"])) if by.get("reservation") else due,
 		         # who pays `covered`, as the page says it (api._stay_balances): «Pago» says it apart (68N-12)
 		         **({"covered_by": by} if covered > 0 and by else {})}
-	return _said(_with_outside(res, _with_card(res, state)))
+	return _said(res, _with_outside(res, _with_card(res, state)))
 
 
-def _said(state: dict) -> dict:
+def _said(res, state: dict) -> dict:
 	"""`deposit_state` with `still_due`, what «Pago» says is still to pay of the stay when that is not `due`: the figure of
 	its page, «Hoy» and the check-out (68N-12). `due` keeps what it was for (what secures the booking, its link, what is
 	asked at the check-in, what holds it): in a group, it counts what the main room still pays of this room (`covered`),
-	which this guest is not asked (`own_due`) and «Pago» says apart; in house, with the platform's virtual card and money of
-	the guest's own in Caja Mayor, it is only the guest's (_theirs_outside sets it), and the card's part is still to pay
-	too. Only when it differs from `due`: elsewhere «Pago» says `due`."""
-	if "still_due" in state or "own_due" not in state:
-		return state
+	which this guest is not asked (`own_due`) and «Pago» says apart; of a stay the platform's virtual card pays, see
+	_card_stay_says. Only when it differs from `due`: elsewhere «Pago» says `due`."""
+	if "own_due" not in state:
+		return _card_stay_says(res, state)
 	still = min(flt(state["due"]), flt(state["own_due"]))
 	return {**state, "still_due": still} if still < flt(state["due"]) else state
+
+
+def _card_stay_says(res, state: dict) -> dict:
+	"""`still_due` of a stay its platform's virtual card pays. In house, all that is left of the stay, as its page: `due`
+	is what is left of its advance (none, with one of 0 %: «Pago» said 0 of a stay that owed 264), with money of the
+	guest's own in Caja Mayor only the guest's (L68c-d4-1), and what was charged to the card beyond what it pays for
+	counted in it as paid, when it goes back to the card and pays nothing of the guest's (over_on_card): of a stay cut
+	short, «Pago» said 0 where its page and the check-out say 40 (review 68u2; 69B). To come, only that last one is not in
+	`due`: what its advance lacks without it, never more than its page says; it is the guest's (`guest_due`)."""
+	from kamra.channel_payments import _CENT, _TO_COME, VIRTUAL_CARD, over_on_card, paid_outside_shown
+	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") not in ("Checked In", *_TO_COME):
+		return state
+	from kamra.api import _stay_balance
+	from kamra.pricing import advance_amount
+	money = _stay_balance(res.name)
+	if money.get("unknown"):
+		return state
+	shown = paid_outside_shown({res.name: money})[res.name]
+	over, owes = over_on_card(res, shown)
+	still = max(0.0, owes if over else flt(shown["due"]))  # the page's figure (api.reservation_detail)
+	if res.get("status") != "Checked In":
+		if not over:
+			return state
+		still = max(0.0, still - max(0.0, flt(money["total"]) - flt(state["expected"])))
+	still = advance_amount(res.property, still)
+	if abs(still - flt(state["due"])) <= _CENT:
+		return state
+	return {**state, "still_due": still, **({} if res.get("status") == "Checked In" else {"guest_due": still})}
 
 
 def _with_outside(res, state: dict) -> dict:
@@ -264,10 +291,6 @@ def _theirs_outside(res, state: dict) -> dict:
 	take = min(theirs, mine)
 	due = advance_amount(res.property, max(0.0, own - take))
 	out = {**state, "paid": advance_amount(res.property, flt(state["paid"]) + take), "due": due, "guest_due": due}
-	if res.get("status") == "Checked In" and card_due(res.name) > _CENT:
-		# in house `due` is only the guest's; «Pago» says still to pay the card's part with it, as the page, «Hoy» and the
-		# check-out, and as it says with no money of theirs in Caja (L68c-d4-1: 44 of a stay that still owed 244, 68N-12)
-		out["still_due"] = advance_amount(res.property, due + card_due(res.name))
 	if res.get("status") != "Checked In":  # to come: the card's part is still asked, as the page says (collection)
 		out.update(due=max(0.0, advance_amount(res.property, flt(state["due"]) - take)),
 		           guest_due=min(due, flt(state.get("guest_due", due))))
@@ -324,18 +347,24 @@ def main_room_has(group_booking: str) -> tuple[str | None, float]:
 	position = Position(group_booking)
 	if not position.payer or main not in position.covered:
 		return main, position.payer_has()
-	# what its own bill already charged of its total (a stay fee, put on when the bill opened) was paid from that
-	# money, and it is asked for with the rest of its total (_asked): it is the group's money too
-	return main, max(0.0, round(position._spare(main, position.kinds) + _billed_of_its_total(main), 2))
+	# what its own bill already charged of its total (a stay fee, put on when the bill opened) and was paid from that
+	# money is asked for with the rest of its total (_asked): it is the group's money too. Only what was paid: with
+	# nothing paid, «Pago» asked for the booking's advance less its own cleaning (68N-12, case 3; 69B)
+	paid = _paid_of_its_total(main, position.payer.name, position.held.get(main, 0.0))
+	return main, max(0.0, round(position._spare(main, position.kinds) + paid, 2))
 
 
-def _billed_of_its_total(reservation: str) -> float:
-	"""What a room's own bills charge, standing, of what its booking's total holds (folio.IN_BOOKING_TOTAL)."""
+def _paid_of_its_total(reservation: str, folio: str, held: float) -> float:
+	"""What a room's own bills charge, standing, of what its booking's total holds (folio.IN_BOOKING_TOTAL), as far as
+	it is paid: on each bill, less what it still owes, the extras paid first (as api._deposit_state counts them). The
+	security deposit `held` on `folio` pays none of it."""
 	from kamra.folio import IN_BOOKING_TOTAL, NOT_VOIDED
-	return flt(frappe.db.sql(
-		"""SELECT COALESCE(SUM(fc.total), 0) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
-		   WHERE f.reservation = %s AND f.folio_type != 'Group' AND """ + NOT_VOIDED + " AND " + IN_BOOKING_TOTAL,
-		reservation)[0][0])
+	rows = frappe.db.sql(
+		"""SELECT f.name, f.balance, SUM(fc.total) FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+		   WHERE f.reservation = %s AND f.folio_type != 'Group' AND """ + NOT_VOIDED + " AND " + IN_BOOKING_TOTAL
+		+ " GROUP BY f.name, f.balance", reservation)
+	return round(sum(max(0.0, flt(billed) - max(0.0, flt(balance) + (held if name == folio else 0.0)))
+	                 for name, balance, billed in rows), 2)
 
 
 def _asked(res, main: str | None, stay: bool = False) -> float:

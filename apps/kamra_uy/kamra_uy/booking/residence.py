@@ -365,33 +365,79 @@ def on_reservation_update(doc, method=None) -> None:
 
 def _tax_with_extras(res) -> Decimal:
 	"""El IVA que paga el huésped con las noches como las lleva la reserva en memoria: el de las noches y los huéspedes de
-	más (`tax_amount`) y el de los extras, elegidos al reservar o ya en la cuenta, que van a la tasa de su noche. Cada uno
-	por la función que lo cobra (45j). La limpieza y las mascotas que aún no están en la cuenta, igual: la tasa de su
-	noche, la que les dará (kamra.folio.stay_fees; HR-504). Ya cargadas, son un extra en la cuenta."""
-	from kamra.folio import waiting_extras
+	más (`tax_amount`), el de los extras, elegidos al reservar o ya en la cuenta, que van a la tasa de su noche, y el de la
+	limpieza y las mascotas, esté dentro de `tax_amount` o aparte (`_fees_tax`). Cada uno por la función que lo cobra
+	(45j)."""
+	from kamra.folio import STAY_FEES, waiting_extras
 
 	on_account = [{"line_id": c.name, "date": str(getdate(c.posting_date)), "amount": c.amount}
-	              for _folio, c in connector.extras_on_account(res)]
+	              for _folio, c in connector.extras_on_account(res)
+	              if not (cint(c.auto_posted) and c.charge_type in STAY_FEES.values())]
 	rates = connector.booked_rates(res, on_account) or {}
 	waiting = waiting_extras(res) - sum(flt(a.amount) for a in res.get("addons") or [] if not a.posted)
 	return sum((Decimal(str(flt(flt(ln["amount"]) * float(rates.get(ln["line_id"], 0)) / 100, 2))) for ln in on_account),
-	           Decimal(str(flt(res.tax_amount))) + Decimal(str(flt(waiting, 2))) + _fees_tax_to_bill(res))
+	           Decimal(str(flt(res.tax_amount))) + Decimal(str(flt(waiting, 2))) + _fees_tax(res))
 
 
-def _fees_tax_to_bill(res) -> Decimal:
-	"""El IVA de la limpieza y las mascotas de la estancia que su cuenta aún no tiene, a la tasa con que la reserva en
-	memoria lleva su primera noche (kamra.folio._stay_fee, por el gancho charge_rate)."""
-	from kamra.folio import STAY_FEES, _cleaning_fee, _pet_charge
+def _fees_tax(res) -> Decimal:
+	"""El IVA de la limpieza y las mascotas que `tax_amount` no lleva: el que cobran, a la tasa de su noche
+	(kamra.folio._stay_fee; HR-504), menos el que ya va dentro. En una directa van en el precio de la reserva, y su IVA,
+	en `tax_amount`: se sumaba dos veces (35 donde se cobraron 31, L68d-p-1). En una de plataforma, o si el documento
+	cambió la tasa, `tax_amount` no lo lleva. Los que la cuenta ya tiene cuentan por su cargo, si no se anuló; y los que no,
+	solo si la cuenta aún los va a cobrar: a quien ya salió no se le cobran."""
+	from kamra.folio import _BILLS_OF_STAYS, _OF_STAYS, NOT_VOIDED, STAY_FEES, _cleaning_fee, _pet_charge
 
 	if not res.get("name"):
 		return Decimal(0)
-	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest"}, pluck="name")
-	billed = set(frappe.get_all("Folio Charge", filters={
-		"parenttype": "Folio", "parent": ("in", folios or [""]), "auto_posted": 1,
-		"charge_type": ("in", list(STAY_FEES.values()))}, pluck="charge_type"))
-	return sum((Decimal(str(flt(amount * rate / 100, 2)))
-	            for kind, (amount, rate) in (("Cleaning Fee", _cleaning_fee(res)), ("Pet Charge", _pet_charge(res)))
-	            if amount > 0 and kind not in billed), Decimal(0))
+	fees = [(kind, amount, rate) for kind, (amount, rate) in (("Cleaning Fee", _cleaning_fee(res)),
+	                                                          ("Pet Charge", _pet_charge(res))) if amount > 0]
+	billed: dict[str, list] = {}
+	for c in frappe.db.sql(
+			f"""SELECT fc.name, fc.charge_type, fc.posting_date, fc.amount, fc.total, f.status, {NOT_VOIDED} AS stands
+			    FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name {_BILLS_OF_STAYS}
+			    WHERE fc.parenttype = 'Folio' AND f.folio_type != 'Account' AND fc.auto_posted = 1
+			      AND IFNULL(fc.reversal_of, '') = '' AND fc.charge_type IN %(fees)s AND {_OF_STAYS}""",
+			{"names": (res.name,), "fees": tuple(STAY_FEES.values())}, as_dict=True):
+		billed.setdefault(c.charge_type, []).append(c)
+	if not fees and not billed:
+		return Decimal(0)
+	tax = 0.0
+	for c in (c for rows in billed.values() for c in rows if c.stands):
+		rate = (connector.booked_rates(res, [{"line_id": c.name, "date": str(getdate(c.posting_date))}]) or {}).get(c.name) \
+			if c.status == "Open" else None  # en la cuenta abierta sigue a su noche; en la cerrada, lo que se cobró
+		tax += flt(c.amount * float(rate) / 100, 2) if rate is not None else flt(c.total) - flt(c.amount)
+	if res.get("status") not in ("Checked Out", "Cancelled", "No Show"):
+		tax += sum(flt(amount * rate / 100, 2) for kind, amount, rate in fees if kind not in billed)
+	return Decimal(str(flt(tax, 2))) - _fees_tax_inside(
+		res, sum(amount for _kind, amount, _rate in fees) or sum(flt(rows[0].amount) for rows in billed.values()))
+
+
+def _fees_tax_inside(res, fees: float) -> Decimal:
+	"""El IVA de esos cargos (`fees`, lo que valen) que ya va en `tax_amount`: lo que lleva de más que el de sus noches."""
+	nights = res.held_night_rows()
+	if not nights:
+		return Decimal(0)
+	left = res._voucher_left(nights, res.discount_amount)
+	inside = flt(res.tax_amount) - sum(res._night_money(row, left=left)[1] for row in nights)
+	if inside <= 0.01 * (len(nights) + 1):  # cada noche se redondea por su cuenta
+		return Decimal(0)
+	most = fees * float(_room_pct(res)[0] or 0) / 100
+	return Decimal(str(flt(most if abs(inside - most) <= 0.01 * (len(nights) + 1) else min(inside, most), 2)))
+
+
+def tax_charged(res) -> Decimal:
+	"""El IVA con que se cobró la estancia, para el aviso de su factura (caja.factura._vat_differs): `_tax_with_extras` y, de
+	las cuentas ya cerradas, el de los extras que se cargaron en ellas."""
+	from kamra.folio import _BILLS_OF_STAYS, _OF_STAYS, NOT_VOIDED, STAY_FEES
+
+	closed = frappe.db.sql(
+		f"""SELECT fc.charge_type, fc.total - fc.amount AS tax
+		    FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name {_BILLS_OF_STAYS}
+		    WHERE fc.parenttype = 'Folio' AND f.folio_type NOT IN ('Account', 'Group') AND f.status != 'Open'
+		      AND NOT (fc.auto_posted = 1 AND fc.charge_type IN %(fees)s) AND {NOT_VOIDED} AND {_OF_STAYS}""",
+		{"names": (res.name,), "fees": tuple(STAY_FEES.values())}, as_dict=True)
+	return _tax_with_extras(res) + sum((Decimal(str(flt(c.tax, 2))) for c in closed if connector._is_extra(c.charge_type)),
+	                                   Decimal(0))
 
 
 def _note_difference(doc, declared: str, before) -> None:

@@ -169,9 +169,10 @@ def _reference_amounts(reservation: str, property: str) -> dict | None:
 	"""«Total de la reserva» y «Cobrado en Kamra»: la cuenta de la ficha de la reserva (kamra.api.stay_account, las
 	mismas reglas que su cajón; una lectura: la proyección del check-out se deshace). De una habitación de un grupo, solo
 	lo suyo, también de la última en salir: lo que falta de la cuenta del grupo está en esa cuenta, y al pagarlo por su
-	enlace se va a ella (HR-501); con ella alojada o ya salida, `group_owes` dice cuánto falta ahí (HR-508). None si no se
-	puede calcular."""
+	enlace se va a ella (HR-501); con ella alojada o ya salida, `group_owes` dice cuánto falta ahí (HR-508),
+	menos lo que ya hay para eso en Caja, como la ficha y la última salida (69F). None si no se puede calcular."""
 	from kamra.api import _stay_balance, stay_account
+	from kamra.channel_payments import paid_outside_shown
 
 	account = stay_account(reservation, with_group=False)
 	if not account:
@@ -179,9 +180,9 @@ def _reference_amounts(reservation: str, property: str) -> dict | None:
 	out = {"total": _money(account["total"]), "paid": _money(account["paid"]),
 	       "currency": frappe.get_cached_value("Property", property, "currency")}
 	if frappe.db.get_value("Reservation", reservation, "group_booking"):
-		money = _stay_balance(reservation)
-		# la última en salir la salda con lo suyo: ahí Kamra lo llama `group_part`
-		owes = flt(money.get("group_owes") or money.get("group_part"), 2)
+		money = paid_outside_shown({reservation: _stay_balance(reservation)})[reservation]
+		# la última en salir la salda con lo suyo: ahí Kamra lo llama `group_part` y, tras lo de Caja, `group_left`
+		owes = flt(money.get("group_owes") or money.get("group_left", money.get("group_part")), 2)
 		if owes > 0:
 			out["group_owes"] = _money(owes)
 	return out

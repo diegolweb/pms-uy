@@ -124,8 +124,10 @@ FX_FALLBACK = "Today's rates are unchanged; type them in on the Currency Desk."
 def _property_rates(property) -> dict:
 	if not property:
 		return {}
-	return frappe.db.get_value("Property", property, ["uy_iva_room_pct", "uy_iva_standard_pct", "rates_include_tax"],
-	                           as_dict=True) or {}
+	from kamra.reads import once  # una vez por lista («Hoy», «Por cobrar»), no por cada noche de cada estancia
+
+	return once(("uy rates", property), lambda: frappe.db.get_value(
+		"Property", property, ["uy_iva_room_pct", "uy_iva_standard_pct", "rates_include_tax"], as_dict=True)) or {}
 
 
 def _number(value: Decimal):

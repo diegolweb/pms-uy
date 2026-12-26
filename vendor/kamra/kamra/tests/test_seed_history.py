@@ -80,6 +80,12 @@ class SimulatedPastTestCase(IntegrationTestCase):
 
 
 class RebuildGuardTestCase(IntegrationTestCase):
+	def setUp(self):
+		super().setUp()
+		# set_default empties the cache. If a test before this one left another time zone in it, the
+		# flag is stamped on that clock and read back on the site's, hours away
+		frappe.clear_cache()
+
 	def tearDown(self):
 		frappe.db.set_default(demo_guard.FLAG, "")
 
