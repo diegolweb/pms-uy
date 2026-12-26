@@ -27,7 +27,20 @@ const METHOD_NAMES: Record<PaymentMethod, string> = {
 }
 export const methodName = (method: string) => METHOD_NAMES[method as PaymentMethod] ?? method
 
-export interface CashInvoice {
+/** What is done with a document not issued yet: "retry", it goes out on its
+ *  own (making it in the portal would issue it twice); "call", the same, but it
+ *  may never do; "portal", it does not: an admin makes it there and records its
+ *  number; "search", nobody knows whether it went out. `recordable`: a number
+ *  can still be recorded for it by hand. `lacks`: the buyer details it stopped
+ *  for. `reason`: why it did not go out, only for an admin. */
+export interface CashWaiting {
+  way?: "retry" | "call" | "portal" | "search" | null
+  recordable?: boolean
+  lacks?: BuyerField[]
+  reason?: string | null
+}
+
+export interface CashInvoice extends CashWaiting {
   state: "pending" | "issued" | "needs_attention"
   uy_cfe: string
   cfe_type: string
@@ -52,10 +65,10 @@ export interface CashInvoicePart extends Omit<CashInvoice, "parts"> {
   rates: string[]
   /** it never went out: "Generate invoice" asks for this one alone */
   missing: boolean
-  error: string | null
 }
 
-export interface CashCreditNote {
+export interface CashCreditNote extends CashWaiting {
+  pdf_url?: string | null
   uy_cfe: string
   state: string
   serie: string | null
@@ -299,11 +312,24 @@ export const generateInvoice = (name: string, buyer?: Buyer) =>
 /** The serie and number of a document made by hand in Factura Express's
  *  portal: the invoice or one of its credit notes (`issued_at` as the desk
  *  types it, Montevideo time, YYYY-MM-DDTHH:MM). */
-export const recordManual = (uy_cfe: string, serie: string, number: string, issued_at: string) =>
-  post<Movement>(`${FACTURA}.record_manual`, { uy_cfe, serie, number, issued_at })
+/** `already_issued`: the provider had already issued it; the movement comes with that one, and nothing was recorded. */
+export const recordManual = (uy_cfe: string, serie: string, number: string, issued_at: string, unverifiedOk = false) =>
+  post<Movement & { already_issued?: boolean }>(`${FACTURA}.record_manual`,
+    { uy_cfe, serie, number, issued_at, ...(unverifiedOk && { unverified_ok: 1 }) })
 
-export const creditNote = (name: string, amount: string, reason: string) =>
-  post<Movement>(`${FACTURA}.credit_note`, { name, amount, reason })
+/** `guestInHand`: how much of it was given back to the guest by hand, only when the server asks (`creditAsk`). */
+export const creditNote = (name: string, amount: string, reason: string, guestInHand?: string) =>
+  post<Movement>(`${FACTURA}.credit_note`, { name, amount, reason, ...(guestInHand !== undefined && { guest_in_hand: guestInHand }) })
+
+/** What credit_note needs answered before it issues: of `amount`, how much was given back to the guest by hand
+ *  (`guess`, what it would read by itself; `top`, the most it can be). Null when that was not why it refused. */
+export function creditAsk(e: unknown): { amount: string; guess: string; top: string } | null {
+  try {
+    return JSON.parse((e as { body?: string }).body ?? "").credit_ask ?? null
+  } catch {
+    return null
+  }
+}
 
 /** Download the filtered movements (every row, not just the page shown). */
 export async function exportMovements(fmt: "xlsx" | "csv", f: CashFilters): Promise<void> {
@@ -339,6 +365,26 @@ export function isVirtualCardAsk(e: unknown): boolean {
 
 /** The 422 generate answers when the law asks for a buyer detail. */
 export const needsBuyer = (e: unknown) => (e as { status?: number }).status === 422
+
+/** The invoicing service does not answer: there is no preview, but the invoice
+ *  can be issued and goes out on its own when it is back. What is already known
+ *  of its buyer, and what the law asks of them and is missing. */
+export function serviceDown(e: unknown): { buyer?: Buyer; needs?: BuyerField[] } | null {
+  const body = errorBody(e)
+  return body.exc_type === "CoreDown" ? body : null
+}
+
+/** The provider could not tell whether it had already issued the invoice whose
+ *  number is being recorded: only a second, explicit yes records it. */
+export const unverified = (e: unknown) => !!errorBody(e).unverified
+
+function errorBody(e: unknown) {
+  try {
+    return JSON.parse((e as { body?: string }).body ?? "") ?? {}
+  } catch {
+    return {}
+  }
+}
 
 /** The movement's receipt to print (HR-489). */
 export const receiptUrl = (name: string) => `/recibo-caja?n=${encodeURIComponent(name)}`

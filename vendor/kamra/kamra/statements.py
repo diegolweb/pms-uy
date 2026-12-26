@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from kamra.authz import assert_property_access, require_perm, require_roles
+from kamra.languages import site_language
 from kamra.panel_language import kept_language
 
 # (stage, days past the due date it starts), latest stage first
@@ -157,7 +158,7 @@ def _send(st: dict, recipients: list[str], subject: str, lines: list[str],
 
 @frappe.whitelist()
 @require_perm("City Ledger Account", "send_statements")
-def company_statement(account: str, format: str = "json", lang: str = "en"):
+def company_statement(account: str, format: str = "json", lang: str | None = None):
 	"""One company's statement at its property: open bills with invoice
 	date, due date, days overdue and amounts, unapplied credit, recent
 	payments, totals and aging by due date. format=html returns the
@@ -166,14 +167,14 @@ def company_statement(account: str, format: str = "json", lang: str = "en"):
 	assert_property_access(st["property"])
 	if (format or "").lower() == "html":
 		return {"format": "html", "filename": _filename(st),
-		        "content": statement_html(st, lang or "en")}
+		        "content": statement_html(st, lang or site_language())}
 	return st
 
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("City Ledger Account", "send_statements")
 def email_company_statement(account: str, recipients: str | None = None,
-                            lang: str = "en"):
+                            lang: str | None = None):
 	"""Email a company its statement (HTML attachment). Without recipients
 	it goes to the company's billing contact email."""
 	from kamra.custom_reports import _tr
@@ -183,7 +184,7 @@ def email_company_statement(account: str, recipients: str | None = None,
 	          if e.strip()]
 	if not emails:
 		frappe.throw(_("{0} has no billing contact email. Add one on the corporate account or type an address.").format(st["company"]))
-	lang = lang or "en"
+	lang = lang or site_language()
 	_send(st, emails, _tr("Statement of account from {0}", lang).format(
 		st["property_name"]), [_tr("Balance due: {0}", lang).format(
 			f"{st['currency_symbol']}{_money_in(st['property'], lang)(st['balance'])}")], lang)
@@ -196,7 +197,7 @@ def email_company_statement(account: str, recipients: str | None = None,
 @frappe.whitelist(methods=["POST"])
 @require_roles("Finance", "Hotel Admin")
 def email_statements_bulk(property: str, accounts, kind: str = "statement",
-                          month: str | None = None, lang: str = "en"):
+                          month: str | None = None, lang: str | None = None):
 	"""Email several companies at once: their statement (kind=statement) or
 	their month-end bill for `month` (kind=monthly). Each goes to the
 	company's billing contact through the single-account functions, so the
@@ -227,7 +228,7 @@ def email_statements_bulk(property: str, accounts, kind: str = "statement",
 		frappe.enqueue("kamra.statements._send_bulk", queue="long",
 		               job_id=f"kamra-bulk-{kind}-{property}-{month or ''}-{abs(hash(tuple(ready)))}",
 		               deduplicate=True, property=property, accounts=ready, kind=kind,
-		               month=month, lang=lang or "en", enqueue_after_commit=True)
+		               month=month, lang=lang or site_language(), enqueue_after_commit=True)
 	return {"queued": len(ready), "skipped": skipped}
 
 
@@ -378,7 +379,7 @@ def monthly_bill_html(mb: dict, lang: str = "en") -> str:
 
 @frappe.whitelist()
 @require_perm("City Ledger Entry", "view_financials")
-def company_monthly_bill(account: str, month: str, format: str = "json", lang: str = "en"):
+def company_monthly_bill(account: str, month: str, format: str = "json", lang: str | None = None):
 	"""A company's month-end bill: every bill of the month with its invoice
 	number, taxable value and tax, the company's payments, and the balance
 	brought and carried forward. format=html returns the printable page."""
@@ -386,14 +387,14 @@ def company_monthly_bill(account: str, month: str, format: str = "json", lang: s
 	assert_property_access(mb["property"])
 	if (format or "").lower() == "html":
 		return {"format": "html", "filename": f"{mb['number']}.html",
-		        "content": monthly_bill_html(mb, lang or "en")}
+		        "content": monthly_bill_html(mb, lang or site_language())}
 	return mb
 
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("City Ledger Account", "send_statements")
 def email_monthly_bill(account: str, month: str, recipients: str | None = None,
-                       lang: str = "en"):
+                       lang: str | None = None):
 	"""Email a company its month-end bill (HTML attachment). Without
 	recipients it goes to the company's billing contact email."""
 	from kamra.custom_reports import _tr
@@ -403,7 +404,7 @@ def email_monthly_bill(account: str, month: str, recipients: str | None = None,
 	          if e.strip()]
 	if not emails:
 		frappe.throw(_("{0} has no billing contact email. Add one on the corporate account or type an address.").format(mb["company"]))
-	lang = lang or "en"
+	lang = lang or site_language()
 	esc = frappe.utils.escape_html
 	sym = mb["currency_symbol"]
 	_money = _money_in(mb["property"], lang)
@@ -471,7 +472,8 @@ def send_property_reminders(property: str) -> dict:
 			continue
 		_send(st, [st["contact_email"]],
 		      _("Payment reminder from {0}").format(st["property_name"]),
-		      [_line(r, a, s, late, property) for r, a, s, late in due])
+		      [_line(r, a, s, late, property) for r, a, s, late in due],
+		      frappe.local.lang)  # the statement attached, in the language of those lines
 		for r, amount, stage, _late in due:
 			log_action(LOG_PREFIX + stage, "Folio", r["folio"], property,
 			           rationale=f"{st['company']}: {stage} reminder to "

@@ -42,6 +42,12 @@ export function langDef(code: string): LangDef {
   return LANGS.find((l) => l.code === code) ?? LANGS[0]
 }
 
+// The site's language, written in the page by the server (kamra/www/kamra.py):
+// what everyone sees until they pick another.
+const siteLang = () => (window as { kamra_site_lang?: Lang }).kamra_site_lang
+
+const browserLang = () => navigator.language?.toLowerCase().split("-")[0]
+
 // A guest page's language before the guest picks one: the hotel's booking
 // engine default, else the browser's. Not stored, so a later default applies.
 let guestDefault: Lang | null = null
@@ -53,7 +59,7 @@ export const getLang = (): Lang => {
   } catch {
     /* private mode */
   }
-  const fallbacks = key() === "kamra-guest-lang" ? [guestDefault] : []
+  const fallbacks = key() === "kamra-guest-lang" ? [guestDefault, browserLang(), siteLang()] : [siteLang()]
   return effectiveLanguage(raw || null, enabledCodes, known, fallbacks)
 }
 
@@ -120,7 +126,7 @@ export function applyLang(l: Lang) {
 }
 
 export function setLang(l: Lang) {
-  const code = effectiveLanguage(l, enabledCodes, known)
+  const code = effectiveLanguage(l, enabledCodes, known, [siteLang()])
   localStorage.setItem(key(), code)
   applyLang(code)
   // Load the dictionary before notifying listeners so the first paint
@@ -133,12 +139,11 @@ export function setLang(l: Lang) {
 }
 
 /** Guest pages: the guest's own pick wins; until then the hotel's booking
- * engine language (`preferred`), else the browser language. A switched-off
- * code is skipped. */
+ * engine language (`preferred`), else the browser language, else the site's.
+ * A switched-off code is skipped. */
 export function adoptGuestLanguage(preferred?: string | null) {
-  const browser = navigator.language?.toLowerCase().split("-")[0]
   const next =
-    [preferred, browser].find(
+    [preferred, browserLang()].find(
       (code) => code && effectiveLanguage(code, enabledCodes, known) === code,
     ) ?? null
   if (next === guestDefault) return
@@ -158,7 +163,7 @@ export function syncLang() {
 }
 
 /** Call once at boot. Prefetch the active dictionary so t() is ready
- *  before React mounts (avoids a flash of English on Arabic desks).
+ *  before React mounts (avoids a flash of English on other desks).
  *  The enabled-language request is best-effort: a dead API must not
  *  hold the sign-in screen, and a late answer still updates the pickers. */
 export async function initLang() {
@@ -171,7 +176,8 @@ export async function initLang() {
   const code = getLang()
   applyLang(code)
   const { ensureDictionary } = await import("./locales")
-  await ensureDictionary(code)
+  // a dictionary that does not load must not leave the page blank
+  await ensureDictionary(code).catch(() => undefined)
   if (!first) {
     void fetched.then((codes) => {
       if (codes) applyEnabledLanguages(codes)

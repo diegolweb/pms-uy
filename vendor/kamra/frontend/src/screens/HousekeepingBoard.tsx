@@ -1,6 +1,7 @@
-/*  Housekeeping Board for the housekeeping supervisor (#99): every room at a
-    glance - status, who is in it, who is on it - inside the Housekeeping
-    module, not just on the front desk's Today. Status changes go through
+/*  Housekeeping Board (#99): every room at a glance - status, who is in it,
+    who is on it - inside the Housekeeping module, not just on the front desk's
+    Today. An attendant marks rooms Clean or Dirty on it; assigning, cases,
+    inspections and Out of Order are the supervisor's. Status changes go through
     set_housekeeping_status, which checks role, property and DocPerm. */
 
 import { useCallback, useEffect, useState } from "react"
@@ -214,9 +215,10 @@ export default function HousekeepingBoard() {
           [
             ["All", rooms.length, "bg-zinc-400"],
             // Ready only exists where inspections are on - no empty chip otherwise
-            ...STATUSES.filter((s) => s !== "Ready" || counts.Ready > 0 || filter === "Ready").map(
-              (s) => [s, counts[s], dot[s]],
-            ),
+            // (nor, for an attendant, for what only a supervisor sets)
+            ...STATUSES.filter(
+              (s) => (s !== "Ready" && choices.includes(s)) || counts[s] > 0 || filter === s,
+            ).map((s) => [s, counts[s], dot[s]]),
             ...(outOfService > 0 || filter === "Out of service"
               ? [["Out of service", outOfService, "bg-rose-500"]]
               : []),
@@ -243,7 +245,7 @@ export default function HousekeepingBoard() {
         ))}
       </div>
 
-      <RoomStatusCases staff={staff} />
+      {canSupervise && <RoomStatusCases staff={staff} />}
       {canSupervise && <InspectionQuality />}
 
       <Card>
@@ -303,7 +305,8 @@ export default function HousekeepingBoard() {
                     <div key={r.name} className="relative">
                       <button
                         type="button"
-                        disabled={busy === r.name}
+                        // putting a room back in service is a supervisor's call
+                        disabled={busy === r.name || (!canSupervise && r.housekeeping_status === "Out of Order")}
                         aria-expanded={open === r.name}
                         onClick={() => setOpen(open === r.name ? null : r.name)}
                         className={cn(
@@ -347,11 +350,15 @@ export default function HousekeepingBoard() {
                           </div>
                         )}
                         {r.task && (
-                          <div className="mt-1.5 flex items-center gap-1 truncate rounded bg-white/70 px-1.5 py-0.5 text-[11px] text-zinc-700">
-                            <User className="size-3 shrink-0" aria-hidden />
-                            <span className="truncate">
-                              {t(r.task.type)} · {r.task.assignee ?? t("Unassigned")}
-                            </span>
+                          <div className="mt-1.5 rounded bg-white/70 px-1 py-0.5 text-[11px] text-zinc-700">
+                            {/* the task whole, and under it who has it: only a very long name is cut */}
+                            <div>{t(r.task.type)}</div>
+                            <div className="flex items-start gap-1">
+                              <User className="mt-0.5 size-3 shrink-0" aria-hidden />
+                              <span className="line-clamp-2 min-w-0 break-words" title={r.task.assignee ?? undefined}>
+                                {r.task.assignee ?? t("Unassigned")}
+                              </span>
+                            </div>
                           </div>
                         )}
                       </button>

@@ -41,6 +41,9 @@ scheduler_events = {
 		# (and company payment reminders, off unless a property turns them on)
 		"0 9 * * *": ["kamra.prearrival.run_prearrival_outreach",
 		              "kamra.statements.run_payment_reminders"],
+		# 07:00 on the site's clock (System Settings > Time Zone) - the occupied
+		# rooms whose guest stays tonight turn Dirty, for housekeeping to go
+		"0 7 * * *": ["kamra.housekeeping.dirty_occupied_rooms"],
 		# Mondays - nights on sale that no season prices
 		"0 9 * * 1": ["kamra.seasons.warn_missing_seasons"],
 		# every 15 min - escalate overdue housekeeping tasks up the ladder;
@@ -148,6 +151,8 @@ kamra_localization = {
 # (front desk, booking engine, housekeeping, self check-in). The `kamra` www
 # page (kamra/www/kamra.py) serves the built shell with the CSRF token
 # injected; every deep link falls through to it so browser refresh works.
+update_website_context = "kamra.panel_language.sign_in_title"
+
 website_route_rules = [
 	{"from_route": "/kamra/<path:app_path>", "to_route": "kamra"},
 ]
@@ -619,6 +624,8 @@ page_renderer = ["kamra.mcp_http.MCPPageRenderer"]
 # Preserve AioSell's Basic-auth header for the channel webhook before Frappe's
 # own api-key auth rejects it (see kamra.channels.aiosell.preserve_webhook_auth).
 before_request = [
+	# a page with no session: the site's language, not the browser's
+	"kamra.panel_language.use_site_language",
 	# the panel's answers come in the language it is shown in, not the account's
 	"kamra.panel_language.use_panel_language",
 	"kamra.channels.aiosell.preserve_webhook_auth",
@@ -626,6 +633,7 @@ before_request = [
 	"kamra.demo_guard.block_while_rebuilding",
 ]
 after_request = [
+	"kamra.panel_language.maintenance_in_site_language",
 	"kamra.mcp_http.after_request",
 	# every service account call goes in the Agent Action Log
 	"kamra.service_accounts.after_request",
@@ -662,6 +670,8 @@ after_request = [
 
 # Authentication and authorization
 # --------------------------------
+
+before_login = ["kamra.panel_language.at_sign_in"]
 
 auth_hooks = [
 	"kamra.mcp_http.authenticate",

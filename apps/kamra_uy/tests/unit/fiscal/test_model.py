@@ -436,6 +436,24 @@ def test_is_pending(row, expected) -> None:
     assert model.is_pending(row) is expected
 
 
+@pytest.mark.parametrize(("row", "way", "recordable"), [
+    ({"status": "Sent", "core_status": "queued", "error": ""}, "retry", True),
+    ({"status": "Sent", "core_status": "contingency", "error": "provider_unavailable: x"}, "retry", True),
+    ({"status": "Sent", "core_status": "contingency", "error": "provider_error: x"}, "call", True),
+    # lo que core no emite solo: hacerlo en el portal no lo duplica
+    ({"status": "Sent", "core_status": "contingency", "error": "provider_not_configured: x"}, "portal", True),
+    ({"status": "Sent", "core_status": "contingency", "error": "rules_pending_accountant: x"}, "portal", True),
+    ({"status": "Sent", "core_status": "contingency", "error": "provider_ambiguous: x"}, "search", True),
+    ({"status": "Pending", "core_cfe_id": None, "error": "core no contesta"}, "retry", False),
+    ({"status": "Needs attention", "core_cfe_id": None}, None, False),
+    ({"status": "Sent", "core_status": "rejected", "error": "gsoft-61: x"}, None, False),
+    ({"status": "Sent", "core_status": "issued"}, None, False),
+])
+def test_what_is_done_with_a_cfe_not_issued_yet(row, way, recordable) -> None:
+    row = {"kind": "Original", "core_cfe_id": "id", **row}
+    assert (model.pending_way(row), model.recordable(row)) == (way, recordable)
+
+
 def test_type_codes_are_the_electronic_and_the_contingency_one() -> None:
     assert model.type_codes("e-ticket") == [101, 201]
     assert model.type_codes("nc-e-factura") == [112, 212]

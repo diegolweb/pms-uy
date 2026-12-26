@@ -8,6 +8,11 @@ from frappe.model.document import Document
 
 class Room(Document):
 	def validate(self):
+		if self.has_value_changed("housekeeping_status") and not self.flags.ignore_permissions:
+			# the form and the REST API follow the board's rule
+			from kamra.api import assert_may_set_room_status
+			before = self.get_doc_before_save()
+			assert_may_set_room_status(before.housekeeping_status if before else None, self.housekeeping_status)
 		# Room.floor stays the floor's name; make sure the Floor master has it
 		from kamra.floors import ensure_floor
 		self.floor = (self.floor or "").strip() or None
@@ -35,6 +40,9 @@ class Room(Document):
 
 	def on_update(self):
 		self.sync_connecting_room()
+		if self.has_value_changed("housekeeping_status"):
+			from kamra.housekeeping import follow_status
+			follow_status(self.name, self.housekeeping_status)
 		# Room.room_type drives the individual Sellable Unit's type (#548).
 		if not self.has_value_changed("room_type"):
 			return

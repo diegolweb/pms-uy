@@ -47,4 +47,36 @@ for (const file of [
 const settings = fs.readFileSync(new URL("../src/screens/settings/LanguagesPage.tsx", import.meta.url), "utf8")
 assert.ok(settings.includes("LANGS"), "the settings toggles list the whole registry, including languages that are off")
 
+// lib/dir.ts in a browser in English: the site's language until someone picks another
+function openPage({ path = "/kamra/login", site = "es", browser = "en-US", saved = {}, dictionary = async () => ({}) } = {}) {
+  const source = fs.readFileSync(new URL("../src/lib/dir.ts", import.meta.url), "utf8")
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText
+  const store = { ...saved }
+  const element = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v } }
+  const dir = {}
+  new Function("exports", "require", "window", "localStorage", "navigator", "document", "fetch", js)(
+    dir,
+    (name) => name.endsWith("languages.json") ? catalog : name.endsWith("enabledLanguages") ? mod
+      : { ensureDictionary: dictionary },
+    { location: { pathname: path }, kamra_site_lang: site, dispatchEvent() {} },
+    { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v } },
+    { language: browser }, { documentElement: element }, () => Promise.reject(new Error("offline")),
+  )
+  return { ...dir, element, store }
+}
+assert.equal(openPage().getLang(), "es", "nothing picked: the site's language, not English nor the browser's")
+assert.equal(openPage({ saved: { "kamra-lang": "en" } }).getLang(), "en", "English picked on this device stays")
+const off = openPage({ saved: { "kamra-lang": "pt" } })
+off.applyEnabledLanguages(["en", "es"])
+assert.equal(off.getLang(), "es", "a picked language that was switched off gives way to the site's")
+assert.equal(openPage({ site: null }).getLang(), "en", "no server behind (vite): English")
+const boot = openPage({ dictionary: () => Promise.reject(new Error("no dictionary")) })
+await boot.initLang()
+assert.equal(boot.element.attrs.lang, "es", "the page starts in it even when the language list and the dictionary fail")
+for (const [browser, own, expected] of [["en-US", null, "en"], ["pt-BR", null, "pt"], ["pt-BR", "en", "en"], ["fr-FR", null, "es"]]) {
+  const page = openPage({ path: "/kamra/book", browser })
+  page.adoptGuestLanguage(own)
+  assert.equal(page.getLang(), expected, `a guest page, browser ${browser}, hotel ${own}`)
+}
+
 console.log("language picker checks passed")

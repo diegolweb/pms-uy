@@ -73,6 +73,7 @@ import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
 import { listDate, momentParts } from "../lib/localDates"
 import { isoDate } from "../lib/stay"
+import { cn } from "../lib/utils"
 import type { OutsideBack, PlatformCollection } from "../lib/api"
 import { shownDate, shownStamp } from "../lib/shownDates"
 
@@ -351,6 +352,9 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
   }
 
   const open = d.status === "Confirmed" || d.status === "Checked In"
+  // the same link, for the same people and stays, as on Today; the server only
+  // sends the token to who may send it
+  const canCopyLink = d.status === "Confirmed" && d.precheckin_status !== "Submitted" && !!d.precheckin_token
 
   return (
     <Card
@@ -367,18 +371,17 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
         ) : undefined
       }
     >
-      <dl className="mb-3 grid grid-cols-2 gap-3">
+      {/* half the card is narrower than the status and its link: with the link, a row each */}
+      <dl className={cn("mb-3 grid gap-3", canCopyLink ? "grid-cols-1" : "grid-cols-2")}>
         <Field
           label={translate("Pre-check-in")}
           value={
-            <>
-              {(d.precheckin_status && translate(d.precheckin_status)) || "-"}
-              {/* the same link, for the same people and stays, as on Today; the
-                  server only sends the token to who may send it */}
-              {d.status === "Confirmed" && d.precheckin_status !== "Submitted" && d.precheckin_token && (
+            <span className="flex flex-wrap gap-x-2">
+              <span>{(d.precheckin_status && translate(d.precheckin_status)) || "-"}</span>
+              {canCopyLink && (
                 <button
                   type="button"
-                  className="ml-2 whitespace-nowrap font-medium text-brand-700 hover:underline"
+                  className="whitespace-nowrap font-medium text-brand-700 hover:underline"
                   onClick={() => {
                     navigator.clipboard
                       .writeText(`${window.location.origin}/checkin/${d.precheckin_token}`)
@@ -404,7 +407,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
                   {copied ? translate("Copied") : translate("copy check-in link")}
                 </button>
               )}
-            </>
+            </span>
           }
         />
         <Field label={translate("ID captured by")} value={translate(d.id_document_source)} />
@@ -607,6 +610,17 @@ export function CashMovementButtons(props: { reservation: string; onChanged?: ()
   )
 }
 
+/** What the server refused, in sight wherever it is said: it scrolls to it if it is not. */
+function Refused({ text }: { text: string }) {
+  const box = useRef<HTMLParagraphElement>(null)
+  useEffect(() => box.current?.scrollIntoView({ block: "nearest" }), [])
+  return (
+    <p ref={box} role="alert" className="my-2 scroll-my-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+      {translate(text)}
+    </p>
+  )
+}
+
 export default function ReservationDetail({
   row,
   reload,
@@ -619,7 +633,9 @@ export default function ReservationDetail({
   const uiLang = useUILanguage()
   const name = String(row.name)
   const [d, setD] = useState<Detail | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // what was refused, and by which button (`at`): said under it, for the page is long and on a phone its top is out of
+  // sight. Without one, the page could not be read: said on top
+  const [error, setError] = useState<{ at?: string; text: string } | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [reinstated, setReinstated] = useState<string[]>([])
@@ -645,7 +661,7 @@ export default function ReservationDetail({
   const refresh = useCallback(() => {
     reservationDetail(name)
       .then(setD)
-      .catch((e) => setError(serverError(e)))
+      .catch((e) => setError({ text: serverError(e) }))
   }, [name])
 
   useEffect(() => refresh(), [refresh])
@@ -706,7 +722,7 @@ export default function ReservationDetail({
     if (!confirm(translate("Check in all {v0} waiting rooms of {v1}? Rooms with no room number get a free room of their type.", {
       v0: String(group.to_check_in), v1: group.group_name,
     }))) return
-    act(async () => {
+    act("actions", async () => {
       const out = await call<GroupCheckInOut>("kamra.api.group_check_in", { group_booking: group.name })
       showGroupCheckIn(group.name, out)
     })
@@ -745,7 +761,7 @@ export default function ReservationDetail({
     }
   }
 
-  async function act(fn: () => Promise<unknown>) {
+  async function act(at: string, fn: () => Promise<unknown>) {
     setBusy(true)
     setError(null)
     try {
@@ -753,7 +769,7 @@ export default function ReservationDetail({
       refresh()
       reload()
     } catch (e) {
-      setError(serverError(e))
+      setError({ at, text: serverError(e) })
     } finally {
       setBusy(false)
     }
@@ -762,10 +778,11 @@ export default function ReservationDetail({
   if (!d)
     return (
       <p className="py-10 text-center text-sm text-zinc-400">
-        {translate(error) ?? translate("Loading…")}
+        {translate(error?.text) ?? translate("Loading…")}
       </p>
     )
 
+  const refused = (at: string) => (error?.at === at ? <Refused key={error.text} text={error.text} /> : null)
   const datesChanged = ci !== d.check_in_date || co !== d.check_out_date
   // the sibling of "Cancel this stay…", in its style: only when the server says it can go
   const deleteButton = d.actions.can_delete ? (
@@ -818,11 +835,7 @@ export default function ReservationDetail({
         {d.guest?.blacklisted === 1 && <Badge tone="rose">{translate("Blacklisted")}</Badge>}
       </div>
 
-      {error && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-          {translate(error)}
-        </div>
-      )}
+      {error && !error.at && <Refused text={error.text} />}
 
       {/* money - the question everyone asks first */}
       <Card
@@ -997,7 +1010,7 @@ export default function ReservationDetail({
               className="mt-3"
               disabled={busy}
               onClick={() =>
-                act(() =>
+                act("dates", () =>
                   amendStayConfirmed(name, ci, co, (p) =>
                     window.confirm(
                       translate("New dates re-price this stay: {v0} → {v1}", { v0: String(inr(p.current_amount)), v1: String(inr(p.new_amount)) }) +
@@ -1011,6 +1024,7 @@ export default function ReservationDetail({
               {busy ? translate("Updating…") : translate("Update dates & re-price")}
             </Button>
           )}
+          {refused("dates")}
           {d.status === "Confirmed" && (
             <label className="mt-3 flex items-start gap-2 text-sm text-zinc-700">
               <input
@@ -1018,12 +1032,13 @@ export default function ReservationDetail({
                 className="mt-0.5"
                 checked={Boolean(d.late_arrival)}
                 disabled={busy}
-                onChange={(e) => act(() => setLateArrival(name, e.target.checked))}
+                onChange={(e) => act("late", () => setLateArrival(name, e.target.checked))}
               />
               <span>{translate("Late arrival")}<span className="block text-xs text-zinc-400">{translate("The night audit holds this arrival as Due In instead of marking a no-show; the next audit decides.")}</span>
               </span>
             </label>
           )}
+          {refused("late")}
           <dl className="mt-3 grid grid-cols-2 gap-3">
             <Field label={translate("Nights")} value={d.nights} />
             <Field
@@ -1194,7 +1209,7 @@ export default function ReservationDetail({
             className="mt-2"
             disabled={busy}
             onClick={() =>
-              act(() =>
+              act("requests", () =>
                 call("kamra.api.save_special_requests", {
                   reservation: name, special_requests: req,
                 }),
@@ -1202,6 +1217,7 @@ export default function ReservationDetail({
             }
           >{translate("Save note")}</Button>
         )}
+        {refused("requests")}
         {Boolean(d.open_requests?.length) && (
           <div className="mt-3 text-sm">
             <p className="text-xs font-semibold text-zinc-500">{translate("Open requests")}</p>
@@ -1266,7 +1282,7 @@ export default function ReservationDetail({
                   variant={d.residence?.declared === declared ? "primary" : "outline"}
                   disabled={busy}
                   onClick={() =>
-                    act(() => call("kamra.api.declare_residence", { reservation: name, tax_resident: value }))
+                    act("residence", () => call("kamra.api.declare_residence", { reservation: name, tax_resident: value }))
                   }
                 >
                   {label}
@@ -1274,6 +1290,7 @@ export default function ReservationDetail({
               ))}
             </div>
           )}
+          {refused("residence")}
         </div>
       )}
 
@@ -1319,10 +1336,11 @@ export default function ReservationDetail({
               : translate("The guest has not been sent a payment link. Their time to pay starts when you send it; until then the booking is not cancelled on its own.")}
           </p>
           <div className="mt-2">
-            <Button disabled={busy} onClick={() => act(() => confirmPendingReservation(name))}>
+            <Button disabled={busy} onClick={() => act("confirm", () => confirmPendingReservation(name))}>
               {translate("Confirm without payment")}
             </Button>
           </div>
+          {refused("confirm")}
         </div>
       )}
 
@@ -1333,7 +1351,7 @@ export default function ReservationDetail({
             ? translate("A request holds no room. Accepting checks availability again and takes a room; declining cancels it only here. Kamra does not tell the guest: cancel it on {channel} too, or the guest will come.", { channel: d.channel || translate("The OTA") })
             : translate("A request holds no room. Accepting checks availability again and takes a room; declining cancels it with no fee and tells the guest.")}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button disabled={busy} onClick={() => act(() => acceptBookingRequest(name))}>{translate("Accept")}</Button>
+            <Button disabled={busy} onClick={() => act("answer", () => acceptBookingRequest(name))}>{translate("Accept")}</Button>
             <input
               value={declineReason}
               onChange={(e) => setDeclineReason(e.target.value)}
@@ -1344,10 +1362,11 @@ export default function ReservationDetail({
               variant="outline"
               disabled={busy || !declineReason.trim()}
               onClick={() =>
-                act(() => declineBookingRequest(name, declineReason.trim()))
+                act("answer", () => declineBookingRequest(name, declineReason.trim()))
               }
             >{translate("Decline")}</Button>
           </div>
+          {refused("answer")}
         </div>
       )}
 
@@ -1357,7 +1376,7 @@ export default function ReservationDetail({
           <Button
             disabled={busy}
             onClick={() =>
-              act(async () => {
+              act("actions", async () => {
                 await promoteWaitlist(name)
               })
             }
@@ -1434,6 +1453,7 @@ export default function ReservationDetail({
         >
           <FileText className="size-4" />{translate(" Registration card")}</Link>
       </div>
+      {refused("actions")}
 
       {/* cancel flow (self-guards to Confirmed); "Delete reservation" sits
           beside it, or in its place once the booking is cancelled */}

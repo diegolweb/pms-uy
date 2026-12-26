@@ -11,7 +11,7 @@ import {
   Star,
   Wifi,
 } from "lucide-react"
-import { amendStayPreview, call, type InvoiceCurrency, type RepricePreview, type TaxResidence } from "../lib/api"
+import { call, earlyArrivalPreview, type EarlyArrivalPreview, type InvoiceCurrency, type TaxResidence } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
@@ -449,7 +449,7 @@ export default function CheckInDialog(props: {
   const [chargesReason, setChargesReason] = useState("")
   const [keyMessage, setKeyMessage] = useState<string | null>(null)
   // an early arrival's new price, from the server's own preview
-  const [early, setEarly] = useState<RepricePreview | null>(null)
+  const [early, setEarly] = useState<EarlyArrivalPreview | null>(null)
   // Escape closes this dialog alone, never the booking under it: not while it
   // saves, nor once the desk has touched a step; once checked in, it is Done
   const { touched, touchProps } = useTouched()
@@ -559,35 +559,38 @@ export default function CheckInDialog(props: {
     : t("Pick the country where the guest lives.")
 
   // booked to arrive after today: check-in moves the arrival and re-prices
-  // the stay, so show the new price before the desk confirms
+  // the stay, so show the new price before the desk confirms, and what is owed at it
   const earlyTo = flow?.early_arrival_to
   const checkOut = flow?.reservation.check_out_date
-  const atConfirm = nav.current === "confirm"
+  const saysPrice = nav.current === "confirm" || nav.current === "guest_ids"
   useEffect(() => {
     setEarly(null)
-    if (!earlyTo || !checkOut || !atConfirm) return
+    if (!earlyTo || !checkOut || !saysPrice) return
     let live = true
-    amendStayPreview(props.reservation, earlyTo, checkOut)
+    earlyArrivalPreview(props.reservation, earlyTo, checkOut)
       .then((p) => live && setEarly(p))
       .catch((e) => live && setError(serverError(e)))
     return () => {
       live = false
     }
-  }, [props.reservation, earlyTo, checkOut, atConfirm])
+    // again with each answer of the server: a photo, another guest or room may change it
+  }, [props.reservation, earlyTo, checkOut, saysPrice, nav.current, flow])
 
   // open on the first visible step still to do (room first when missing)
   const started = useRef(false)
   const { goTo } = nav
   // a foreign document without its photo: what it costs the guest, said at the
   // ID step and again before the last button
-  const photoMissing = flow?.residence?.photo_missing_tax ? (
+  // (of an early arrival, at its new price: nothing until it is known)
+  const photoTax = earlyTo && saysPrice ? early?.owes.photo_missing_tax : flow?.residence?.photo_missing_tax
+  const photoMissing = photoTax ? (
     <p
       className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900"
       role="alert"
       data-testid="id-photo-missing"
     >
       {t("The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.", {
-        amount: fmtMoney(flow.residence.photo_missing_tax),
+        amount: fmtMoney(photoTax),
       })}
     </p>
   ) : null
@@ -817,8 +820,10 @@ export default function CheckInDialog(props: {
     </p>
   )
   // what a company on credit or the group's main room pays is already out of it; the virtual card's part is not the guest's
+  // (an early arrival owes it at its new price: nothing is said until it is known)
   const cardDue = flow?.billing.card_due ?? 0
-  const guestOwes = flow ? Math.max(0, flow.billing.balance_due - cardDue) : 0
+  const owes = earlyTo ? early?.owes : flow?.billing
+  const guestOwes = owes ? Math.max(0, owes.balance_due - (owes.card_due ?? 0)) : 0
   const leftAfter = guestOwes + (flow?.residence?.photo_missing_tax ?? 0)
   if (finished && flow) {
     return (
@@ -1421,6 +1426,10 @@ export default function CheckInDialog(props: {
                           )}
                         >
                           <span className="block text-lg font-semibold">{x.room_number}</span>
+                          {/* these are all of the booked type (_free_rooms) */}
+                          {flow.room.room_type_name && (
+                            <span className="block truncate text-xs text-zinc-600" data-room-type>{flow.room.room_type_name}</span>
+                          )}
                           <span className={cn("mt-1 inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold", hkTone[x.housekeeping_status] ?? "border-zinc-200 text-zinc-600")}>
                             {t(x.housekeeping_status || "Unknown")}
                           </span>
@@ -1725,6 +1734,7 @@ export default function CheckInDialog(props: {
         <RoomChangeDialog
           reservation={flow.reservation.name}
           currentRoomNumber={flow.room.room_number}
+          earlyArrival={!!earlyTo}
           onClose={() => setUpgrade(false)}
           onMoved={async () => {
             setUpgrade(false)

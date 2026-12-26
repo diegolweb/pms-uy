@@ -2057,13 +2057,17 @@ class Reservation(Document):
 
 	def handle_reinstate(self):
 		"""Back in house after a checkout undone the same day: the rooms are
-		occupied again and the checkout clean is dropped. The folios stay as they are (kamra.api.reinstate_checkout
+		occupied again and the checkout clean is one for the guest in it. The folios stay as they are (kamra.api.reinstate_checkout
 		reopened them)."""
 		self.db_set({"actual_check_out": None, "check_out_business_date": None},
 		            update_modified=False)
-		# occupied again; it stays Dirty (the guest used it) for the next service
+		from kamra.housekeeping import set_room_status
 		for room in self._occupied_rooms(checking_in=False):
-			frappe.db.set_value("Room", room, "occupancy_status", "Occupied")
+			if frappe.db.get_value("Room", room, "housekeeping_status") == "Dirty":
+				# it stays Dirty (the guest used it) for the next service
+				set_room_status(room, "Dirty", occupancy="Occupied")
+			else:
+				frappe.db.set_value("Room", room, "occupancy_status", "Occupied")
 		for task in frappe.get_all("Housekeeping Task", pluck="name", filters={
 				"reservation": self.name, "task_type": "Checkout Clean",
 				"status": ("in", ["Pending", "In Progress"])}):
@@ -2080,6 +2084,8 @@ class Reservation(Document):
 		post_remaining_nights(self)
 		# a no-op unless an advance reached the stay some other way
 		transfer_advances_to_guest(self.name)
+		from kamra.housekeeping import set_room_status
+		from kamra.lost_race import LOST
 		for room in self._occupied_rooms(checking_in=False):
 			hk, occ = frappe.db.get_value(
 				"Room", room, ["housekeeping_status", "occupancy_status"]) or (None, None)
@@ -2089,23 +2095,18 @@ class Reservation(Document):
 				if occ == "Occupied":
 					frappe.db.set_value("Room", room, "occupancy_status", "Vacant")
 				continue
-			frappe.db.set_value(
-				"Room",
-				room,
-				{"occupancy_status": "Vacant", "housekeeping_status": "Dirty"},
-			)
-			task = frappe.get_doc(
-				{
-					"doctype": "Housekeeping Task",
-					"property": self.property,
-					"room": room,
-					"task_type": "Checkout Clean",
-					"priority": "High",
-					"status": "Pending",
-					"reservation": self.name,
-				}
-			)
-			task.insert(ignore_permissions=True)
+			frappe.db.savepoint("room_clean")
+			try:
+				set_room_status(room, "Dirty", occupancy="Vacant", job={"reservation": self.name})
+			except LOST:
+				raise  # the whole check-out is made again (kamra.lost_race)
+			except Exception:
+				# the guest leaves whatever happens to the clean
+				frappe.db.rollback(save_point="room_clean")
+				frappe.clear_last_message()
+				from kamra.privacy import guest_traceback
+				frappe.log_error(title=f"Check-out {self.name}: the clean of {room} was not written"[:140], message=guest_traceback(self))
+				frappe.db.set_value("Room", room, {"occupancy_status": "Vacant", "housekeeping_status": "Dirty"})
 		self.log_action("check_out", minutes_saved=12)
 
 	def log_action(self, action_type, minutes_saved=0):

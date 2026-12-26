@@ -57,6 +57,10 @@ class FakeCore:
 		self.forbidden = False
 		# sin Gsoft conectado (HR-304): core guarda cada CFE en contingencia, sin serie ni número
 		self.contingency = False
+		# por qué, como lo dice core; con Gsoft conectado que no contesta, «provider_unavailable» (71G)
+		self.contingency_code = "provider_not_configured"
+		# al apuntar un número a mano, lo que Gsoft dijo de ese CFE (71G): «unverified», no se sabe; «issued», ya lo emitió
+		self.manual = None
 		# la alta temporada (D-HR-40, Decreto 267/001): el consumidor final que no está exento paga el 10 % solo en sus
 		# noches. `season`, las noches de temporada a mano; `seasons`, el calendario de verdad (high_season, HR-235);
 		# sin ninguno de los dos, todas las noches lo son
@@ -112,7 +116,7 @@ class FakeCore:
 		# HR-316: el CFE va en la moneda que pidió Kamra; la nota de crédito, en la de su CFE (como core)
 		if self.contingency:
 			cfe.update(status="contingency", serie=None, number=None, cae=None, security_code=None, qr_url=None,
-			           contingency_since=now)
+			           contingency_since=now, error={"code": self.contingency_code, "message": "UT"})
 		self.cfes[cfe["cfe_id"]] = cfe
 		return cfe
 
@@ -161,6 +165,13 @@ class FakeCore:
 			total = sum(float(ln["amount"]) for ln in body.get("lines") or []) or float(original["total"])
 			out = self._cfe("credit_note", total, type=f"nc-{original['type']}", references_cfe_id=original["cfe_id"],
 			                currency=original["currency"])
+		elif path.endswith("/manual-issue") and self.manual == "unverified" and not body.get("unverified_ok"):
+			return _Resp(409, {"code": "cfe_unverified", "status": 409, "title": "x", "type": "about:blank", "request_id": "r",
+			                   "detail": "Si ya salió, quedará dos veces ante la DGI."})
+		elif path.endswith("/manual-issue") and self.manual == "issued":
+			out = self.cfes[path.split("/")[4]]
+			out.update(status="issued", issued_via="provider", serie="A", number="7", contingency_since=None, error=None,
+			           issued_at="2026-12-20T15:01:00Z")
 		elif path.endswith("/manual-issue"):
 			out = self.cfes[path.split("/")[4]]
 			out.update(status="issued", issued_via=body["via"], serie=body["serie"], number=body["number"],
@@ -883,9 +894,9 @@ class TestClosingAndVoiding(FiscalCase):
 		self.assertEqual(len(self.core.bodies("/v1/fiscal/cfe")), 1)
 		self.assertFalse(api.folio_cfe(connector._guest_folio(res.name))["residence_missing"])
 
-	def test_without_gsoft_the_desk_sees_the_pending_invoice_and_records_the_one_made_in_the_portal(self):
-		# HR-304: lo que queda en contingencia sale en /facturas con lo que hay que copiar en el portal, y recepción
-		# registra la serie y el número del portal: deja de estar pendiente y core ya no lo emitirá
+	def test_without_gsoft_the_desk_sees_the_pending_invoice_and_the_manager_records_the_one_made_in_the_portal(self):
+		# HR-304: lo que queda en contingencia sale en /facturas con lo que hay que copiar en el portal, y quien
+		# administra (71G; recepción, no: ve que tiene que llamar al Gerente) registra la serie y el número del portal: deja de estar pendiente y core ya no lo emitirá
 		self.core.contingency = True
 		res = self.stay()
 		connector.process_reservation(res.name)
@@ -898,8 +909,14 @@ class TestClosingAndVoiding(FiscalCase):
 		self.assertEqual(item["state"], model.STATUS_TEXTS["contingency"])
 		self.assertEqual(api.pending(PROP, "2000-01-01")["items"], [])
 		desk = ensure_user("recepcion-facturas@roosevelt.test", ["Front Desk"])
+		manager = ensure_user("gerente-facturas@roosevelt.test", ["Hotel Admin"])
 		frappe.set_user(desk)  # nosemgrep: frappe-setuser -- test fixture
 		try:
+			[seen] = [i for i in api.pending(PROP)["items"] if i["reservation"] == res.name]
+			self.assertEqual((seen["way_text"], seen["recordable"]), (texts.NOT_ALONE, False))
+			with self.assertRaises(frappe.PermissionError):
+				api.record_manual(item["name"], "portal", 121, "a", "0001234", "2026-12-07T10:30")
+			frappe.set_user(manager)  # nosemgrep: frappe-setuser -- test fixture
 			out = api.record_manual(item["name"], "portal", 121, "a", "0001234", "2026-12-07T10:30")
 		finally:
 			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
@@ -1164,7 +1181,7 @@ class TestTheCfeOnTheFolio(FiscalCase):
 		card = self.card(res)
 		self.assertEqual(card["state"], "contingency")
 		[doc] = card["documents"]
-		self.assertEqual((doc["state"], doc["number"], doc["text"]), ("contingency", None, model.DESK_CONTINGENCY))
+		self.assertEqual((doc["state"], doc["number"], doc["text"]), ("contingency", None, texts.NOT_ALONE))
 		self.assertEqual(card["link"], {"label": model.PENDING_PAGE, "url": self.PAGE})
 
 		[item] = [i for i in api.pending(PROP)["items"] if i["reservation"] == res.name]

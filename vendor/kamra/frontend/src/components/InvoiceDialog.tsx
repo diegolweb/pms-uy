@@ -8,12 +8,15 @@
     - "view": the invoice as it stands (type, serie-number, date, CAE, DGI
       state, the DGI's QR link, the credit notes) and, while it waits for
       Factura Express (no Gsoft yet), "Record the Factura Express number" for
-      the invoice and for each pending credit note.
+      the invoice and for each pending credit note, only for an admin: the desk
+      never goes to the portal, it is told to wait or to call the manager.
       A stay across the VAT change goes out in two invoices (HR-500): the
       confirmation says so with each amount, and the view shows each one with
       its own number, state and credit notes.
     - "credit": the credit note, its amount preset to what the invoice still
-      holds (total less credited), and its reason.
+      holds (total less credited), and its reason. When what was refunded in
+      Kamra does not say whose money the note is, the server asks how much was
+      given back to the guest by hand, and the note is issued with the answer.
     Every action returns the Movement, which the caller takes as the new state. */
 
 import { useEffect, useRef, useState } from "react"
@@ -30,6 +33,7 @@ import {
   EMPTY_BUYER,
   cents,
   cfeLabel,
+  creditAsk,
   creditNote,
   generateInvoice,
   invoiceLive,
@@ -40,11 +44,14 @@ import {
   methodName,
   needsBuyer,
   recordManual,
+  serviceDown,
+  unverified,
   type Buyer,
   type BuyerField,
   type CashCreditNote,
   type CashInvoice,
   type CashInvoicePart,
+  type CashWaiting,
   type InvoicePreview,
   type Movement,
 } from "../lib/caja"
@@ -70,6 +77,29 @@ const STATE_LABELS: Record<string, string> = {
 /** A credit note waiting for its number is not an "invoice pending". */
 const noteState = (n: CashCreditNote) => (n.state === "pending" ? "Pending" : STATE_LABELS[n.state] ?? n.state)
 
+/** What is said of a document not issued yet, by what is done with it. */
+const ADMIN_TEXTS = {
+  retry: "Not issued yet: Kamra keeps trying on its own. Don't make it in the portal, or it would go out twice.",
+  call: "Not issued yet, and it may not sort itself out: check the reason. Kamra keeps trying: don't make it in the portal, or it would go out twice.",
+  portal: "Not issued yet: make it in the Factura Express portal and record its number here.",
+  search: "It is not known whether it was issued: look for it in Factura Express. If it is there, record its number here; if it is not, make it there and record it.",
+  stopped: "Gsoft could not issue it. Check it in Factura Express before recording anything.",
+}
+/** The desk never goes to the portal: it waits, or calls the manager. */
+const DESK_TEXTS = {
+  retry: "Not issued yet: Kamra keeps trying on its own. Don't make it in the portal, or it would go out twice. If it has not gone out in 30 minutes, call the manager.",
+  call: "Not issued yet, and it may not go out on its own. Don't make it in the portal: call the manager.",
+  portal: "Not issued yet, and it may not go out on its own. Don't make it in the portal: call the manager.",
+  search: "It is not known whether it was issued. Don't make another one: call the manager.",
+  stopped: "It could not be issued. Don't make it in the portal: call the manager.",
+}
+
+const FIELD_LABELS: Record<BuyerField, string> = {
+  name: "Name", rut: "RUT (12 digits)", doc_type: "Document type", doc: "Document number",
+  country: "Country of the document", address: "Address", city: "City", state: "Province, department or state",
+  address_country: "Country where they live",
+}
+
 /** What a company's invoice needs; a manual movement has no company on file. */
 const COMPANY_FIELDS: BuyerField[] = ["rut", "name", "address", "city"]
 
@@ -89,24 +119,32 @@ function typedCents(text: string): string | null {
 const sumOf = (lines: { amount: string }[]) => lines.reduce((s, l) => s + Number(l.amount), 0).toFixed(2)
 
 /** Serie, number and date of a document made by hand in the portal. */
-function RecordManual(props: { uyCfe: string; onDone: (m: Movement) => void }) {
+function RecordManual(props: { uyCfe: string; onDone: (m: Movement, alreadyIssued: boolean) => void }) {
   const { t } = useT()
   const [serie, setSerie] = useState("")
   const [number, setNumber] = useState("")
   const [at, setAt] = useState(nowLocal)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // the provider could not tell whether it had already issued it: only a second yes records it
+  const [doubt, setDoubt] = useState(false)
   const sending = useRef(false)
 
-  async function save() {
+  async function save(anyway = false) {
     if (sending.current) return
     sending.current = true
     setBusy(true)
     setError(null)
+    setDoubt(false)
     try {
-      props.onDone(await recordManual(props.uyCfe, serie.trim().toUpperCase(), number.trim(), at))
+      const next = await recordManual(props.uyCfe, serie.trim().toUpperCase(), number.trim(), at, anyway)
+      props.onDone(next, !!next.already_issued)
     } catch (e) {
-      setError((e as Error).message)
+      const unsure = unverified(e)
+      setDoubt(unsure)
+      setError(unsure
+        ? "Gsoft could not be asked whether this invoice already went out. If it did and you record another one, the DGI will have it twice: look for it in Factura Express first."
+        : (e as Error).message)
     } finally {
       sending.current = false
       setBusy(false)
@@ -133,7 +171,10 @@ function RecordManual(props: { uyCfe: string; onDone: (m: Movement) => void }) {
         <input type="datetime-local" className={inputCls} value={at} onChange={(e) => setAt(e.target.value)} />
       </label>
       {error && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{t(error)}</p>}
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        {doubt && (
+          <Button variant="outline" disabled={busy} onClick={() => void save(true)}>{t("Record it anyway")}</Button>
+        )}
         <Button disabled={busy || !serie.trim() || !number.trim() || !at} onClick={() => void save()}>
           {busy ? t("Saving…") : t("Record number")}
         </Button>
@@ -142,12 +183,12 @@ function RecordManual(props: { uyCfe: string; onDone: (m: Movement) => void }) {
   )
 }
 
-function PrintInvoice(props: { url: string }) {
+function PrintInvoice(props: { url: string; label?: string }) {
   const { t } = useT()
   return (
     <a href={props.url} target="_blank" rel="noreferrer"
       className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100">
-      <Printer className="size-4" aria-hidden />{t("Print the invoice")}
+      <Printer className="size-4" aria-hidden />{props.label ?? t("Print the invoice")}
     </a>
   )
 }
@@ -169,6 +210,9 @@ export default function InvoiceDialog(props: {
   const [company, setCompany] = useState(false)
   const [amount, setAmount] = useState(liveAmount(props.movement.invoice).replace(".", ","))
   const [reason, setReason] = useState("")
+  // what the server asked before issuing this note, for the amount typed then; and what was answered
+  const [ask, setAsk] = useState<{ amount: string; guess: string; top: string } | null>(null)
+  const [inHand, setInHand] = useState("")
   const [recording, setRecording] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   // Escape closes this dialog alone (not the movement or the booking under it),
@@ -177,13 +221,13 @@ export default function InvoiceDialog(props: {
     if (!busy) props.onClose()
   })
   const [error, setError] = useState<string | null>(null)
+  // no preview because the invoicing service is down: it can be issued anyway
+  const [down, setDown] = useState<{ needs?: BuyerField[] } | null>(null)
+  const [found, setFound] = useState(false)
   const sending = useRef(false)
   const inv = m.invoice
   const manual = !m.reservation
-  // the invoice's numbers by hand: anyone with Reservations for a reservation's
-  // invoice; a manual movement's and every credit note's, the admin
-  const mayRecord = props.admin || !manual
-  const needs = new Set<BuyerField>(company ? COMPANY_FIELDS : pre?.needs ?? [])
+  const needs = new Set<BuyerField>(company ? COMPANY_FIELDS : pre?.needs ?? down?.needs ?? [])
   const countries = useCountries(
     mode === "generate" && (needs.has("country") || needs.has("doc_type") || needs.has("address_country")))
 
@@ -194,12 +238,16 @@ export default function InvoiceDialog(props: {
 
   async function loadPreview() {
     setError(null)
+    setDown(null)
     try {
       const p = await invoicePreview(m.name)
       setPre(p)
       setBuyer((b) => ({ ...p.buyer, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v)) }))
     } catch (e) {
-      setError((e as Error).message)
+      const known = serviceDown(e)
+      if (!known) return setError((e as Error).message)
+      setDown(known)
+      if (known.buyer) setBuyer((b) => ({ ...known.buyer!, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v)) }))
     }
   }
 
@@ -218,6 +266,12 @@ export default function InvoiceDialog(props: {
       changed(next)
       after?.(next)
     } catch (e) {
+      const asked = mode === "credit" ? creditAsk(e) : null
+      if (asked) {
+        setAsk(asked)
+        setInHand(asked.guess.replace(".", ","))
+        return
+      }
       if (mode === "generate" && needsBuyer(e)) await loadPreview()
       setError((e as Error).message)
     } finally {
@@ -240,14 +294,35 @@ export default function InvoiceDialog(props: {
   const taxAddress = company || pre?.cfe_type === "e-factura" || needs.has("rut")
   const creditCents = typedCents(amount)
   const overLive = creditCents !== null && Number(creditCents) > Number(liveAmount(inv))
+  const handCents = typedCents(inHand)
+  const badHand = !!ask && (handCents === null || Number(handCents) > Number(ask.top))
 
   const parts = invoiceParts(inv)
   // with several invoices, each credit note goes under the one it corrects
   const looseNotes = m.credit_notes.filter((n) => parts.length < 2 || !parts.some((p) => p.uy_cfe === n.references_cfe))
 
+  /** The numbers by hand: only an admin goes to the portal. */
+  const canRecord = (d: CashWaiting) => !!d.recordable && props.admin
+
+  /** Why a document has not gone out, and what is done about it. */
+  const waiting = (d: CashWaiting) => (
+    <>
+      <p className="text-zinc-600">
+        {d.lacks?.length
+          ? t("It did not go out: buyer details the law asks for are missing: {fields}. Complete them here; if you don't have them, call the manager.",
+              { fields: d.lacks.map((f) => t(FIELD_LABELS[f])).join(", ") })
+          : t((props.admin ? ADMIN_TEXTS : DESK_TEXTS)[d.way ?? "stopped"])}
+      </p>
+      {!!d.lacks?.length && m.can_invoice && (
+        <Button variant="outline" onClick={() => { setPre(null); setMode("generate") }}>{t("Complete the details")}</Button>
+      )}
+      {d.reason && <p className="break-words text-xs text-rose-700">{d.reason}</p>}
+    </>
+  )
+
   const recordNumber = (uyCfe: string) =>
     recording === uyCfe ? (
-      <RecordManual uyCfe={uyCfe} onDone={(next) => { setRecording(null); changed(next) }} />
+      <RecordManual uyCfe={uyCfe} onDone={(next, already) => { setRecording(null); setFound(already); changed(next) }} />
     ) : (
       <Button variant="outline" onClick={() => setRecording(uyCfe)}>
         {t("Record the Factura Express number")}
@@ -264,7 +339,9 @@ export default function InvoiceDialog(props: {
       {(n.date || invoiceNumber(n)) && (
         <p className="text-xs text-zinc-500">{n.date ? listDate(n.date, lang) : t(noteState(n))}</p>
       )}
-      {n.state !== "issued" && props.admin && recordNumber(n.uy_cfe)}
+      {n.state !== "issued" && waiting(n)}
+      {n.state !== "issued" && canRecord(n) && recordNumber(n.uy_cfe)}
+      {n.pdf_url && <PrintInvoice url={n.pdf_url} label={t("Print the credit note")} />}
     </div>
   )
 
@@ -308,15 +385,8 @@ export default function InvoiceDialog(props: {
           <ExternalLink className="size-4" aria-hidden />{t("Check it at the DGI")}
         </a>
       )}
-      {i.state !== "issued" && (
-        <p className="text-zinc-600">
-          {i.state === "pending"
-            ? t("Not issued yet: make it in the Factura Express portal and record its number here.")
-            : t("Gsoft could not issue it. Check it in Factura Express before recording anything.")}
-        </p>
-      )}
-      {"error" in i && i.error && <p className="text-xs text-rose-700">{i.error}</p>}
-      {i.state !== "issued" && mayRecord && recordNumber(i.uy_cfe)}
+      {i.state !== "issued" && waiting(i)}
+      {i.state !== "issued" && canRecord(i) && recordNumber(i.uy_cfe)}
       {"rates" in i && i.pdf_url && <PrintInvoice url={i.pdf_url} />}
     </>
   )
@@ -339,7 +409,7 @@ export default function InvoiceDialog(props: {
         </header>
 
         <div className="space-y-3 overflow-y-auto px-5 py-4 text-sm">
-          {mode === "generate" && !pre && !error && <p className="text-zinc-500">{t("Loading…")}</p>}
+          {mode === "generate" && !pre && !error && !down && <p className="text-zinc-500">{t("Loading…")}</p>}
 
           {mode === "generate" && pre && (
             <>
@@ -417,6 +487,16 @@ export default function InvoiceDialog(props: {
                 </div>
               )}
 
+            </>
+          )}
+
+          {mode === "generate" && (pre || down) && (
+            <>
+              {down && (
+                <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                  {t("The invoicing service does not answer: the VAT cannot be worked out now. The invoice can be issued anyway and goes out when it is back; if a buyer detail is missing then, it will say so here.")}
+                </p>
+              )}
               {(manual || needs.size > 0) && (
                 <div className="space-y-2 rounded-lg border border-zinc-200 p-3">
                   {needs.size > 0 && (
@@ -513,12 +593,17 @@ export default function InvoiceDialog(props: {
               <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
                 {t("An issued invoice is never deleted or changed; it can only be cancelled with a credit note.")}
               </p>
-              {pre.export && <p className="text-zinc-700">{t("Keep the copy of the document with the invoice.")}</p>}
+              {pre?.export && <p className="text-zinc-700">{t("Keep the copy of the document with the invoice.")}</p>}
             </>
           )}
 
           {mode === "view" && inv && (
             <>
+              {found && (
+                <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                  {t("Gsoft had already issued it: it is this one. The number you typed was not recorded; if you made another one in the portal, cancel it there with a credit note.")}
+                </p>
+              )}
               {parts.map((p, i) => (
                 <section key={p.uy_cfe} data-testid="invoice-part"
                   className={parts.length > 1 ? "space-y-3 rounded-lg border border-zinc-200 p-3" : "space-y-3"}>
@@ -548,7 +633,8 @@ export default function InvoiceDialog(props: {
               </p>
               <label className="block">
                 <span className="mb-1 block text-zinc-500">{t("Amount to credit ({currency})", { currency: inv.currency })}</span>
-                <input className={inputCls} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                <input className={inputCls} inputMode="decimal" value={amount}
+                  onChange={(e) => { setAmount(e.target.value); setAsk(null) }} />
               </label>
               {parts.length > 1 && (
                 <p className="text-zinc-600">{t("Each invoice gets its own credit note, according to what each night paid.")}</p>
@@ -558,6 +644,27 @@ export default function InvoiceDialog(props: {
                 <span className="mb-1 block text-zinc-500">{t("Reason (goes on the credit note)")}</span>
                 <input className={inputCls} value={reason} onChange={(e) => setReason(e.target.value)} />
               </label>
+              {ask && (
+                <div role="status" data-testid="credit-in-hand"
+                  className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                  <label className="block">
+                    <span className="mb-1 block">
+                      {t("Of these {amount}, how much was given back to the guest by hand?", {
+                        amount: `${inv.currency} ${fmtAmount(ask.amount, inv.currency)}`,
+                      })}
+                    </span>
+                    <input className={inputCls} inputMode="decimal" autoFocus value={inHand} onChange={(e) => setInHand(e.target.value)} />
+                  </label>
+                  <p className="text-xs">
+                    {t("Leave out what was refunded from Kamra (to the card, by the payment platform or in cash). If you are only correcting the invoice, enter 0.")}
+                  </p>
+                  {badHand && (
+                    <p className="text-rose-700">
+                      {t("It must be between 0 and {amount}.", { amount: `${inv.currency} ${fmtAmount(ask.top, inv.currency)}` })}
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           )}
 
@@ -569,7 +676,7 @@ export default function InvoiceDialog(props: {
             <>
               <Button variant="outline" disabled={busy} onClick={props.onClose}>{t("Cancel")}</Button>
               <Button
-                disabled={busy || !pre || missing.length > 0 || (company && !/^\d{12}$/.test(buyer.rut ?? ""))}
+                disabled={busy || !(pre || down) || missing.length > 0 || (company && !/^\d{12}$/.test(buyer.rut ?? ""))}
                 onClick={() =>
                   void run(
                     () => generateInvoice(m.name, needs.size || company ? buyer : undefined),
@@ -597,10 +704,13 @@ export default function InvoiceDialog(props: {
           )}
           {mode === "credit" && (
             <>
-              <Button variant="outline" disabled={busy} onClick={() => setMode("view")}>{t("Back")}</Button>
+              <Button variant="outline" disabled={busy} onClick={() => { setAsk(null); setMode("view") }}>{t("Back")}</Button>
               <Button
-                disabled={busy || !creditCents || Number(creditCents) <= 0 || overLive || !reason.trim()}
-                onClick={() => void run(() => creditNote(m.name, creditCents!, reason.trim()), () => setMode("view"))}
+                disabled={busy || !creditCents || Number(creditCents) <= 0 || overLive || !reason.trim() || badHand}
+                onClick={() => void run(
+                  () => creditNote(m.name, creditCents!, reason.trim(), ask ? handCents! : undefined),
+                  () => { setAsk(null); setMode("view") },
+                )}
               >
                 {busy ? t("Saving…") : t("Issue credit note")}
               </Button>

@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { BedDouble, Camera, LogOut, Plane, RefreshCw, Star, Clock, PackageSearch, X } from "lucide-react"
 import {
   call,
   getCurrentProperty,
   isNetworkError,
   logout,
+  myProperties,
+  setCurrentProperty,
+  setHousekeepingStatus,
   uploadTo,
   whoami,
 } from "../lib/api"
@@ -16,7 +19,9 @@ import { asset } from "../lib/asset"
 import Login from "./Login"
 import HkLaundry from "./HkLaundry"
 import { serverError } from "../lib/resource"
-import { cur, fmtAmount, fmtMoney, loadLocale, moneyDigits, moneyLocale } from "../lib/money"
+import { APPS, withDeskPages } from "../lib/apps"
+import { chargesUsed, pathHidden } from "../lib/deskPanel"
+import { cur, fmtAmount, fmtMoney, loadLocale, moneyDigits, moneyLocale, type Locale } from "../lib/money"
 import { typedAmount } from "../lib/typedAmount"
 import { useT, t as translate } from "../lib/i18n"
 import { hasPerm } from "../lib/can"
@@ -75,6 +80,7 @@ export default function HkApp() {
   const { t, tn } = useT()
   const [auth, setAuth] = useState<"loading" | "anon" | "ok">("loading")
   const [supervisor, setSupervisor] = useState(false)
+  const [roles, setRoles] = useState<string[]>([])
   // a refused action (taken by someone else, not allowed…) - shown, never swallowed
   const [notice, setNotice] = useState<string | null>(null)
   const [logErr, setLogErr] = useState<string | null>(null)
@@ -87,6 +93,9 @@ export default function HkApp() {
   const [reason, setReason] = useState("")
   const [logItem, setLogItem] = useState<{ desc: string; condition: string; room: string } | null>(null)
   const [logMsg, setLogMsg] = useState<string | null>(null)
+  // the room tapped in Rooms, to mark it Clean or Dirty
+  const [picked, setPicked] = useState<HkRoom | null>(null)
+  const landed = useRef(false)
   const [charge, setCharge] = useState<{ room: string; num: string; type: string; desc: string; amount: string } | null>(null)
   const [chargeMsg, setChargeMsg] = useState<string | null>(null)
   // "15.000" is fifteen thousand where the property writes it so
@@ -94,11 +103,21 @@ export default function HkApp() {
 
   const checkAuth = () =>
     whoami()
-      .then((w) => {
+      .then(async (w) => {
+        if (w.user !== "Guest") {
+          // a phone that never opened the panel has no hotel chosen yet, and
+          // would ask for the rooms of one that isn't there
+          const props = await myProperties().catch((e) => {
+            if (isNetworkError(e)) throw e
+            return []
+          })
+          if (props.length && !props.some((p) => p.name === getCurrentProperty())) setCurrentProperty(props[0].name)
+        }
         setSupervisor(
           w.user === "Administrator" ||
             hasPerm(w.can ?? null, w.roles ?? [], "Housekeeping Task", "supervise", SUPERVISOR_ROLES),
         )
+        setRoles(w.roles ?? [])
         setAuth(w.user === "Guest" ? "anon" : "ok")
       })
       .catch((e) => {
@@ -114,7 +133,14 @@ export default function HkApp() {
   const load = useCallback(() => {
     call<{ tasks: HkTask[]; rooms: HkRoom[] }>("kamra.api.hk_queue", {
       property: getCurrentProperty(),
-    }).then(setData)
+    }).then((d) => {
+      setData(d)
+      if (landed.current) return
+      landed.current = true
+      // nothing of hers yet and rooms to take: open on those
+      if (!d.tasks.some((x) => x.mine) && d.tasks.some((x) => x.claimable))
+        setView((v) => (v === "mine" ? "pool" : v))
+    })
   }, [])
 
   useEffect(() => {
@@ -127,10 +153,29 @@ export default function HkApp() {
 
   // this screen sits outside the app shell, so it loads the property's
   // currency and number format itself (a phone that never opened the desk has none)
-  const [, setNumberFormat] = useState("")
+  const [loc, setLoc] = useState<Locale | null>(null)
   useEffect(() => {
-    if (auth === "ok") void loadLocale().then((l) => setNumberFormat(l.locale))
+    if (auth === "ok") void loadLocale().then((l) => setLoc({ ...l }))
   }, [auth])
+  // minibar and laundry, only where the property uses them (its desk panel);
+  // until that is known, neither
+  const known = loc?.desk_panel !== undefined
+  const charges = known ? chargesUsed(["Minibar", "Laundry"], loc?.desk_panel) : []
+  const laundry = known && !pathHidden("/laundry", roles, withDeskPages(APPS, loc?.desk_pages), loc?.desk_panel)
+
+  async function mark(room: HkRoom, status: "Clean" | "Dirty") {
+    setBusy(room.name)
+    setNotice(null)
+    try {
+      await setHousekeepingStatus(room.name, status)
+    } catch (e) {
+      setNotice(serverError(e))
+    } finally {
+      setPicked(null)
+      setBusy(null)
+      load()
+    }
+  }
 
   async function run(task: string, method: string, params: Record<string, unknown> = {}) {
     setBusy(task)
@@ -195,7 +240,7 @@ export default function HkApp() {
             {task.vip ? (
               <Star className="size-4 shrink-0 fill-amber-400 text-amber-400" aria-label={t("VIP")} />
             ) : null}
-            {task.task_type}
+            {t(task.task_type)}
           </p>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
             <Badge tone={task.priority === "Urgent" ? "rose" : task.priority === "High" ? "amber" : "zinc"}>
@@ -428,7 +473,7 @@ export default function HkApp() {
             <RefreshCw className="size-5 text-zinc-400" />
           </button>
           <button
-            onClick={() => logout().then(() => setAuth("anon"))}
+            onClick={() => logout().then(() => { landed.current = false; setView("mine"); setAuth("anon") })}
             aria-label={t("Sign out")}
           >
             <LogOut className="size-5 text-zinc-400" />
@@ -489,15 +534,13 @@ export default function HkApp() {
             {(data?.rooms ?? []).map((r) => (
               <button
                 key={r.name}
-                disabled={r.occupancy_status !== "Occupied"}
-                onClick={() => {
-                  setCharge({ room: r.name, num: r.room_number, type: "Minibar", desc: "", amount: "" })
-                  setChargeMsg(null)
-                }}
+                // putting a room back in service is a supervisor's call
+                disabled={busy === r.name || (!supervisor && r.housekeeping_status === "Out of Order")}
+                onClick={() => setPicked(r)}
                 className={cn(
                   "relative rounded-xl border p-3 text-center",
                   hkTone[r.housekeeping_status],
-                  r.occupancy_status === "Occupied" ? "active:brightness-95" : "cursor-default",
+                  "active:brightness-95 disabled:cursor-default",
                 )}
               >
                 {r.vip ? (
@@ -529,21 +572,22 @@ export default function HkApp() {
         )}
         {view === "rooms" && (
           <p className="mt-3 text-center text-xs text-zinc-400">
-            {t("Tap an occupied room to post minibar or laundry.")}
+            {t("Every room at a glance. Tap a room to set its status.")}
+            {charges.length > 0 && <> {t("Tap an occupied room to post minibar or laundry.")}</>}
           </p>
         )}
 
-        {view === "laundry" && <HkLaundry rooms={data?.rooms ?? []} />}
+        {laundry && view === "laundry" && <HkLaundry rooms={data?.rooms ?? []} />}
       </main>
       <SourceCodeLink className="block px-4 pb-4 text-center text-xs" />
 
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-zinc-200 bg-white">
+      <nav className="fixed inset-x-0 bottom-0 z-40 grid auto-cols-fr grid-flow-col border-t border-zinc-200 bg-white">
         {(
           [
             ["mine", t("My Tasks{n}", { n: mine.length ? ` (${mine.length})` : "" })],
             ["pool", t("Available{n}", { n: pool.length ? ` (${pool.length})` : "" })],
             ["rooms", t("Rooms")],
-            ["laundry", t("Laundry")],
+            ...(laundry ? [["laundry", t("Laundry")] as const] : []),
           ] as const
         ).map(([key, label]) => (
           <button
@@ -661,6 +705,60 @@ export default function HkApp() {
         </div>
       )}
 
+      {picked && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/40"
+          onClick={() => setPicked(null)}
+        >
+          <div
+            role="dialog"
+            aria-label={t("Room {n}", { n: picked.room_number })}
+            className="w-full space-y-3 rounded-t-2xl bg-white p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="text-lg font-semibold">
+              {t("Room {n}", { n: picked.room_number })}
+              <span className="ml-2 text-base font-normal text-zinc-500">{t(picked.housekeeping_status)}</span>
+            </h2>
+            <div className="flex gap-2">
+              {(["Dirty", "Clean"] as const)
+                .filter((s) => s !== picked.housekeeping_status)
+                .map((s) => (
+                  <button
+                    key={s}
+                    disabled={busy === picked.name}
+                    onClick={() => mark(picked, s)}
+                    className={cn(
+                      "flex-1 rounded-xl border py-3 text-base font-semibold active:brightness-95 disabled:opacity-50",
+                      hkTone[s],
+                    )}
+                  >
+                    {t("Mark {status}", { status: t(s) })}
+                  </button>
+                ))}
+            </div>
+            {charges.length > 0 && picked.occupancy_status === "Occupied" && (
+              <button
+                className="w-full rounded-xl border border-zinc-300 py-3 text-base font-semibold text-zinc-700 active:bg-zinc-100"
+                onClick={() => {
+                  setCharge({ room: picked.name, num: picked.room_number, type: charges[0], desc: "", amount: "" })
+                  setChargeMsg(null)
+                  setPicked(null)
+                }}
+              >
+                {t("Post to room {num}", { num: picked.room_number })}
+              </button>
+            )}
+            <button
+              className="w-full rounded-xl border border-zinc-300 py-3 text-base font-semibold text-zinc-600"
+              onClick={() => setPicked(null)}
+            >
+              {t("Cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {charge && (
         <div
           className="fixed inset-0 z-50 flex items-end bg-black/40"
@@ -686,7 +784,7 @@ export default function HkApp() {
             ) : (
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-2">
-                  {["Minibar", "Laundry"].map((type) => (
+                  {charges.map((type) => (
                     <button
                       key={type}
                       onClick={() => setCharge({ ...charge, type: type })}

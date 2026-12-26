@@ -5,7 +5,7 @@
 - `process_now` (POST): emite ya lo pendiente de una reserva (lo mismo que hace la cola).
 - `retry` (POST, Finanzas): vuelve a intentar un CFE que quedó para revisar (el de una reserva o, desde HR-486, el de un
   movimiento de Caja Mayor).
-- `record_manual` (POST, recepción y Finanzas): registra el CFE emitido en papel o en el portal de la DGI
+- `record_manual` (POST, quien administra; corregir un número mal copiado, también recepción y Finanzas): registra el CFE emitido en papel o en el portal de la DGI
   (recordManualCfe), y corrige con su motivo el que se registró mal (HR-460).
 - `invoice_currency` y `set_invoice_currency` (HR-316; kamra.localization, «the currency a stay is invoiced in»): la
   moneda de la factura, que recepción elige en la última pantalla del check-in (dólares o pesos; por defecto, dólares
@@ -19,7 +19,7 @@ import json
 from urllib.parse import quote
 
 import frappe
-from frappe.utils import now_datetime
+from frappe.utils import cint, now_datetime
 
 from kamra.authz import require_roles
 from kamra_uy.core.client import CoreError
@@ -33,6 +33,18 @@ def _documents(reservation: str | None, folio: str | None) -> list:
 	filters = {"reservation": reservation} if reservation else {"folio": folio}
 	return frappe.get_all(connector.DOCTYPE, filters={**filters, "kind": ["!=", "Reconcile"]}, fields=["*"],
 	                      order_by="creation asc, name asc")
+
+
+class Unverified(frappe.ValidationError):
+	"""Gsoft no pudo decir si ya emitió la factura cuyo número se quiere apuntar."""
+
+	http_status_code = 409
+
+
+def _is_admin() -> bool:
+	from kamra_uy.caja.api import is_admin
+
+	return is_admin()
 
 
 def _issuer_rut(property: str) -> str | None:
@@ -201,10 +213,14 @@ def retry(name: str):
 @require_roles(*DESK, scope={"name": "UY CFE"})
 def record_manual(name: str, via: str, type_code: int, serie: str, number: str, issued_at: str,
                   cae_id: str | None = None, security_code: str | None = None, note: str | None = None,
-                  correction_reason: str | None = None):
+                  correction_reason: str | None = None, unverified_ok: int | str = 0):
 	"""El CFE se hizo a mano (portal de Factura Express o papel): core deja de intentarlo y Kamra guarda su serie y
 	número. Lo hace recepción desde /facturas (HR-304), para que al conectar Gsoft no salga dos veces. Uno ya registrado
-	a mano se corrige igual, con su motivo, y el mismo tipo, serie y número no vale para dos: lo rechaza core (HR-460)."""
+	a mano se corrige igual, con su motivo, y el mismo tipo, serie y número no vale para dos: lo rechaza core (HR-460). El
+	número lo apunta solo quien administra (71G): al portal no va recepción, que podría hacerla dos veces.
+
+	Si el CFE pudo llegar a Gsoft, core le pregunta antes: si ya lo emitió, vuelve ESE (`already_issued`) y no se apunta nada;
+	si no lo puede saber, 409 con `unverified` en la respuesta, y solo sigue con `unverified_ok`."""
 	row = _row(name)
 	if row.kind == "Reconcile" or not row.core_cfe_id:
 		frappe.throw(texts.NOT_IN_CORE_YET)
@@ -213,23 +229,33 @@ def record_manual(name: str, via: str, type_code: int, serie: str, number: str, 
 		frappe.throw(texts.NOT_BY_HAND)
 	if correcting and not (correction_reason or "").strip():
 		frappe.throw(texts.CORRECTION_REASON)
+	if not correcting and not _is_admin():
+		frappe.throw(texts.BY_ADMIN, frappe.PermissionError)
 	try:
 		body = model.manual_issue(row.cfe_type, via, type_code, serie, number, issued_at, note,
 		                          correction_reason if correcting else None)
 	except ValueError as e:
 		frappe.throw(str(e))
 	body.update({k: v for k, v in {"cae_id": cae_id, "security_code": security_code}.items() if v})
+	if cint(unverified_ok):
+		body["unverified_ok"] = True
 	_, client = connector.client_for(row.property)
-	# una clave por intento distinto: la misma con otro número, tras un rechazo o al corregir, sería un conflicto
-	attempt = hashlib.sha256(json.dumps([row.core_updated_at, body], sort_keys=True, default=str).encode()).hexdigest()[:16]
+	# una clave por pulsación: la misma con otro número sería un conflicto, y core guarda sus 4xx: «no se pudo comprobar» no
+	# puede quedarse contestado al volver a probar. Apuntarla dos veces no puede: core pide el motivo a la segunda
+	attempt = hashlib.sha256(json.dumps([str(now_datetime()), body], sort_keys=True).encode()).hexdigest()[:16]
 	try:
 		cfe = client.post(f"/v1/fiscal/cfe/{row.core_cfe_id}/manual-issue", body,
 		                  idempotency_key=model.idempotency_key(frappe.local.site, f"{name}:manual:{attempt}"))
 	except CoreError as e:
+		if e.code == "cfe_unverified":
+			frappe.local.response["unverified"] = True
+			frappe.throw(e.detail, Unverified)
 		if e.status != 422 or not e.errors:
 			raise
 		frappe.throw("; ".join(str(x.get("message")) for x in e.errors))
 	connector.store_cfe(name, cfe, status="Sent")
+	if not correcting and cfe.get("issued_via") == "provider":  # Gsoft ya la había emitido: es esa
+		return {**model.cfe_fields(cfe), "already_issued": True}
 	# lo que se registró y cada corrección, con quién la hizo
 	request = json.loads(row.request_json or "{}")
 	history = [*(request.get("manual_history") or []), {**body, "by": frappe.session.user, "at": str(now_datetime())}]
@@ -251,6 +277,7 @@ def pending(property: str, day: str | None = None) -> dict:
 	rows = [r for r in rows if model.is_pending(r) and (not day or str(r.creation)[:10] == day)]
 	guests = dict(frappe.get_all("Reservation", filters={"name": ["in", [r.reservation for r in rows] or [""]]},
 	                             fields=["name", "guest_name"], as_list=True))
+	admin = _is_admin()
 	items = []
 	for r in rows:
 		request = json.loads(r.request_json or "{}")
@@ -267,6 +294,7 @@ def pending(property: str, day: str | None = None) -> dict:
 		source = original or r
 		currency = r.currency or request.get("currency") or ""
 		cfe_type = r.cfe_type or (f"nc-{original['cfe_type']}" if original.get("cfe_type") else None)
+		way = model.pending_way(r, now_datetime())
 		items.append({
 			"name": r.name, "reservation": r.reservation, "guest_name": guests.get(r.reservation) or "",
 			"kind": r.kind, "title": model.TYPE_TITLES.get(cfe_type or "", texts.TYPE_PENDING),
@@ -276,7 +304,10 @@ def pending(property: str, day: str | None = None) -> dict:
 			"corrects": model.corrects(original) if original else "", "reason": (r.reason or "") if original else "",
 			"lines": [{"description": ln.get("description"), "amount": ln.get("unit_amount") or ln.get("amount"),
 			           "rate": ln.get("rate")} for ln in lines or []],
+			"way": way, "way_text": model.way_text(way, admin) if way else "" if admin else model.NEEDS_ATTENTION,
+			"why": (r.error or "") if admin and way in (None, model.CALL) else "",
 			"in_core": bool(r.core_cfe_id), "overdue": bool(r.overdue),
+			"recordable": model.recordable(r) and admin,
 			# la seña sin el documento del comprador (HR-347) dice qué falta, no «todavía no llegó»
 			"state": forfeit.DOC_MISSING if r.error == forfeit.DOC_MISSING else
 			texts.NOT_IN_CORE_YET if not r.core_cfe_id else model.STATUS_TEXTS.get(r.core_status or "", ""),

@@ -1534,24 +1534,27 @@ def hk_queue(property: str):
 		filters={"property": property, "room": ("is", "set"),
 		         "status": ("in", ["Confirmed", "Checked In"]),
 		         "check_in_date": ("<=", today), "check_out_date": (">=", today)},
-		fields=["room", "guest", "guest_name", "status", "special_requests",
+		fields=["property", "channel", "room", "guest", "guest_name", "status", "special_requests",
 		        "eta", "check_in_date", "check_out_date"],
 	) + frappe.get_all(
 		"Reservation",
 		filters={"property": property, "room": ("is", "set"),
 		         "status": "Confirmed", "check_in_date": today},
-		fields=["room", "guest", "guest_name", "status", "special_requests",
+		fields=["property", "channel", "room", "guest", "guest_name", "status", "special_requests",
 		        "eta", "check_in_date", "check_out_date"],
 	)
 	vips = set(frappe.get_all(
 		"Guest", filters={"name": ("in", [s.guest for s in stays if s.guest]), "vip": 1},
 		pluck="name")) if stays else set()
+	from kamra.channel_manager import printable_requests
 	for s in stays:
 		c = ctx.setdefault(s.room, {})
 		if s.guest in vips:
 			c["vip"] = 1
-		if s.special_requests:
-			c["special_requests"] = s.special_requests
+		# what the guest asked for, without Kamra's own lines for the desk
+		requests = printable_requests(s)
+		if requests:
+			c["special_requests"] = requests
 		if str(s.check_in_date) == today:
 			c["arrival_today"] = 1
 			c["eta"] = str(s.eta or "")
@@ -1608,6 +1611,10 @@ def hk_update_task(task: str, status: str, expected: str | None = None):
 	number = frappe.db.get_value("Room", doc.room, "room_number") or doc.room
 	_offline_conflict(f"{_(doc.task_type)} · {_('Room {0}').format(number)}", expected, doc.status, status,
 	                  "task status")
+	if status == "In Progress" and doc.status in ("Done", "Verified"):
+		# closed meanwhile (the room was marked clean by hand): it would be open again with nothing to clean
+		frappe.throw(_("Task {0} is already {1}.").format(
+			doc.name, _(doc.status, context="task status").lower()))
 	if doc.task_type == "Inspection" and status == "Done":
 		status = "Verified"
 	if status == "Verified" and not _is_room_supervisor():
@@ -7428,8 +7435,8 @@ def reverse_check_in(reservation: str, reason: str, pin: str | None = None):
 		if frappe.db.get_value("Room", room, "housekeeping_status") == "Out of Order":
 			frappe.db.set_value("Room", room, "occupancy_status", "Vacant")
 		else:
-			frappe.db.set_value("Room", room, {"occupancy_status": "Vacant",
-			                                   "housekeeping_status": "Dirty"})
+			from kamra.housekeeping import set_room_status
+			set_room_status(room, "Dirty", occupancy="Vacant")
 	key_result = _revoke_stay_keys(doc, rooms)
 	from kamra.savings import log_action
 	log_action("reverse_check_in", "Reservation", doc.name, doc.property,
@@ -7659,6 +7666,20 @@ def _is_room_supervisor() -> bool:
 		bool(_ROOM_SUPERVISORS & set(frappe.get_roles()))
 
 
+def assert_may_set_room_status(before: str | None, status: str | None) -> None:
+	"""An attendant marks a room Clean or Dirty; passing it, taking it out of
+	order or putting it back in service is a supervisor's call."""
+	if _is_room_supervisor():
+		return
+	if status not in _ATTENDANT_STATUSES:
+		frappe.throw(
+			_("Only a housekeeping supervisor can set a room to {0}.").format(
+				_(status or "-", context="room status")),
+			frappe.PermissionError)
+	if before == "Out of Order":
+		frappe.throw(_("Only a housekeeping supervisor can put a room back in service."), frappe.PermissionError)
+
+
 @frappe.whitelist(methods=["POST"])
 @require_perm("Room", "update_rooms")
 @retry_lost_race(turn=property_of("Room", "room"))
@@ -7679,16 +7700,14 @@ def set_housekeeping_status(room: str, status: str, expected: str | None = None)
 	from kamra.crs import assert_property_access
 	assert_property_access(r.property)
 	frappe.has_permission("Room", "write", doc=room, throw=True)
-	if status not in _ATTENDANT_STATUSES and not _is_room_supervisor():
-		frappe.throw(
-			_("Only a housekeeping supervisor can set a room to {0}.").format(
-				_(status, context="room status")),
-			frappe.PermissionError)
+	assert_may_set_room_status(None, status)
 	_offline_conflict(_("Room {0}").format(r.room_number or room), expected, r.housekeeping_status, status,
 	                  "room status")
+	assert_may_set_room_status(r.housekeeping_status, status)
+	from kamra.housekeeping import set_room_status
+	set_room_status(room, status)  # and its clean, also when it already was so
 	if status == r.housekeeping_status:
 		return {"ok": True, "room": room, "status": status}
-	frappe.db.set_value("Room", room, "housekeeping_status", status)
 	from kamra.savings import log_action
 	log_action("room_status", "Room", room, r.property,
 	           rationale=f"{r.housekeeping_status or '-'} → {status}")
@@ -7707,9 +7726,10 @@ def set_housekeeping_status(room: str, status: str, expected: str | None = None)
 @frappe.whitelist()
 @require_perm("Room", "view_board")
 def room_board(property: str):
-	"""Every room at a glance for the housekeeping supervisor: status,
-	occupancy, who is in it, and its open task - the board the desk has,
-	inside the Housekeeping module (#99)."""
+	"""Every room at a glance for housekeeping: status, occupancy, who is in
+	it, and its open task - the board the desk has, inside the Housekeeping
+	module (#99). An attendant marks rooms Clean or Dirty on it; can_supervise
+	tells who does the rest."""
 	from kamra.crs import assert_property_access
 	assert_property_access(property)
 	rooms = frappe.get_all(
@@ -8409,17 +8429,12 @@ def move_reservation(reservation: str, new_room: str,
 			doc.price_kept_for = doc.sold_as_key()  # later changes keep them
 	doc.save(ignore_permissions=True)
 	if doc.status == "Checked In" and old_room and old_room != new_room:
-		left = {"occupancy_status": "Vacant"}
-		if frappe.db.get_value("Room", old_room, "housekeeping_status") != "Out of Order":
-			left["housekeeping_status"] = "Dirty"  # a broken room stays out of service
-		frappe.db.set_value("Room", old_room, left)
-		if "housekeeping_status" in left and not frappe.db.exists("Housekeeping Task", {
-				"room": old_room, "task_type": "Checkout Clean", "status": ("in", ["Pending", "In Progress"])}):
-			# as at check-out; without the stay, so undoing its check-out later
-			# (which drops the stay's own cleans) leaves this one
-			frappe.get_doc({"doctype": "Housekeeping Task", "property": doc.property, "room": old_room,
-			                "task_type": "Checkout Clean", "priority": "High", "status": "Pending",
-			                }).insert(ignore_permissions=True)
+		if frappe.db.get_value("Room", old_room, "housekeeping_status") == "Out of Order":
+			frappe.db.set_value("Room", old_room, "occupancy_status", "Vacant")  # a broken room stays out of service
+		else:
+			# as at check-out, without the stay: it goes on in the other room
+			from kamra.housekeeping import set_room_status
+			set_room_status(old_room, "Dirty", occupancy="Vacant")
 		frappe.db.set_value("Room", new_room, "occupancy_status", "Occupied")
 	from kamra.payments import annul_outdated_links
 	links = annul_outdated_links(doc, old_amount, refuse=True)
@@ -9279,6 +9294,33 @@ def _early_arrival_preview(doc) -> dict:
 	return _reprice_preview(doc, check_in_date=target)
 
 
+def _early_arrival_owes(doc) -> dict:
+	"""What the check-in's summary says of an early arrival at its new price, not at the booked one: what is still to pay
+	(`balance_due`), the platform's virtual card's part of it (`card_due`) and the tax added without the photo of the
+	document (`photo_missing_tax`). `doc` carries the new arrival (_early_arrival_preview); it is priced as its save would,
+	written in a trial that is undone, and read by what the check-in reads."""
+	from frappe.utils import date_diff
+
+	from kamra import localization as loc
+	from kamra.checkin import _billing
+	from kamra.checkout import _NoTrace
+	doc._doc_before_save = frappe.get_doc("Reservation", doc.name)
+	doc.nights = date_diff(doc.check_out_date, doc.check_in_date)
+	doc.keep_hand_set_nights()
+	doc.split_held_nights_again()
+	doc.follow_new_dates()
+	doc.apply_pricing()
+	doc.tax_extra_guests()
+	with _NoTrace("kamra_early_arrival"):
+		doc.set_name_in_children()
+		doc.db_update()
+		doc.update_children()
+		bill = _billing(frappe.get_doc("Reservation", doc.name))
+		residence = loc.guest_residence(loc.pack_for(doc.property), doc.name) or {}
+	return {"balance_due": bill["balance_due"], "card_due": bill["card_due"],
+	        "photo_missing_tax": residence.get("photo_missing_tax")}
+
+
 def _keep_booked_nights(doc, check_in, check_out) -> None:
 	"""New dates on a booking: the nights it already had keep the price they were
 	sold at, and the added ones take today's. What is priced on the whole stay
@@ -9358,13 +9400,16 @@ def room_move_preview(reservation: str, new_room: str,
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
 def movable_rooms(reservation: str, check_in_date: str | None = None,
-                  check_out_date: str | None = None):
+                  check_out_date: str | None = None, early_arrival: int = 0):
 	"""Every room the booking could move into - across ALL room types, so the
 	front desk can upgrade (Standard -> Suite) as well as swap same-type. Each
 	room is flagged free/occupied for the dates and carries its type name; the
-	booking's current type is listed first."""
+	booking's current type is listed first. early_arrival=1, at the check-in of a
+	stay booked to arrive later: free from today, as check_in(early_arrival=1)
+	needs it, not from the date it was booked for."""
 	res = frappe.get_doc("Reservation", reservation)
-	ci = check_in_date or res.check_in_date
+	from kamra.checkin import early_arrival_to
+	ci = check_in_date or (cint(early_arrival) and early_arrival_to(res)) or res.check_in_date
 	co = check_out_date or res.check_out_date
 	from kamra.crs import assert_property_access
 	assert_property_access(res.property)
@@ -9420,12 +9465,14 @@ def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str
 	only the price is given: who arrives early may still be put in another room.
 
 	early_arrival=1 previews check_in(early_arrival=1) instead: the arrival
-	moves to today and the passed dates are not used."""
+	moves to today and the passed dates are not used. `owes` then says what the
+	stay owes at that price (_early_arrival_owes)."""
 	doc = frappe.get_doc("Reservation", reservation)
 	from kamra.crs import assert_property_access
 	assert_property_access(doc.property)
 	if cint(early_arrival):
-		return _early_arrival_preview(doc)
+		out = _early_arrival_preview(doc)
+		return {**out, "owes": _early_arrival_owes(doc)}
 	from kamra.channel_payments import keep_platform_nights
 	keep_platform_nights(doc, check_in_date, check_out_date)
 	_keep_booked_nights(doc, check_in_date, check_out_date)

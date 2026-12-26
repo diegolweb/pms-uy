@@ -37,9 +37,15 @@ def get_context(context):
 	# The socket.io namespace is the site name, which is not the hostname on
 	# a custom domain - without it live updates silently never arrive.
 	site = json.dumps(frappe.local.site).replace("<", "\\u003c")
-	boot = f'<script>window.csrf_token = "{csrf}"; window.kamra_site = {site};</script>'
+	# Shown until the person picks another: the site's, not the browser's nor English
+	# (frontend/src/lib/dir.ts reads it before the first paint).
+	from kamra.languages import site_ui_language
+	lang = site_ui_language()
+	boot = (f'<script>window.csrf_token = "{csrf}"; window.kamra_site = {site}; '
+	        f'window.kamra_site_lang = {json.dumps(lang)};</script>')
 	# Inject before the module script so the token is set before the app boots.
 	html = html.replace("</head>", boot + "</head>", 1)
+	html = _with_lang(html, lang)
 	html = _with_meta(html, frappe.request.path if frappe.request else "/")
 
 	context.spa_html = html
@@ -71,6 +77,10 @@ def _send_the_home_page_to_the_app():
 _GUEST = re.compile(r"^/(?:$|(?:kamra/)?book(?:/|$)|(?:kamra/)?stay/([^/]+))")
 
 
+def _with_lang(html: str, code: str) -> str:
+	return re.sub(r'<html lang="[^"]*"', f'<html lang="{escape(code)}"', html, count=1)
+
+
 def _with_meta(html: str, path: str) -> str:
 	match = _GUEST.match(path or "/")
 	if not match:
@@ -79,7 +89,7 @@ def _with_meta(html: str, path: str) -> str:
 	if not meta:  # several hotels and none picked: the page lists them
 		return html
 	if meta.get("lang"):
-		html = re.sub(r'<html lang="[^"]*"', f'<html lang="{escape(meta["lang"])}"', html, count=1)
+		html = _with_lang(html, meta["lang"])
 	html = re.sub(r"<title>.*?</title>", f"<title>{escape(meta['title'])}</title>", html, count=1, flags=re.S)
 	html = re.sub(r'<meta\s+name="description"[^>]*>', "", html, count=1, flags=re.S)
 	tags = [

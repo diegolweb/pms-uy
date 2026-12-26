@@ -111,8 +111,7 @@
    "fieldname": "lang",
    "fieldtype": "Data",
    "label": "Language",
-   "default": "en",
-   "description": "Language of emailed reports (en, es, ar)."
+   "description": "Language of emailed reports (en, es, ar). Empty: the site's."
   },
   {
    "fieldname": "last_sent_on",

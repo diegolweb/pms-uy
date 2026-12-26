@@ -172,6 +172,13 @@ export function chargeTypes(kamra: readonly string[], panel?: DeskPanel | null):
   return keep.length ? keep : [...kamra]
 }
 
+/** Of these charge types, the ones the property uses: all where its panel lists
+ *  none, and possibly none (the phone app offers nothing then). */
+export function chargesUsed(kamra: readonly string[], panel?: DeskPanel | null): string[] {
+  const list = panel?.charge_types
+  return list?.length ? kamra.filter((c) => list.includes(c)) : [...kamra]
+}
+
 /** This user's fixed Today, or null for Today as ever (with Customize). */
 export function panelHome(roles: string[], all: AppDef[], panel?: DeskPanel | null): TodayLayout | null {
   return panelProfile(roles, all, panel)?.home ?? null

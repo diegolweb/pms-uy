@@ -23,7 +23,9 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils import validate_email_address
 
 from kamra.authz import IT_ADMIN, require_perm, restricted_properties
+from kamra.languages import site_language
 from kamra.localization import pack_for
+from kamra.panel_language import speaking
 
 ROLES = (
 	("Hotel Admin", "Hotel Admin",
@@ -235,9 +237,8 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 		user = frappe.get_doc({
 			"doctype": "User", "email": email, "first_name": full_name,
 			"user_type": "System User", "send_welcome_email": 0, "enabled": 1,
-			# without one the server answers them in the site's language, or in
-			# English: the desk's, where the country pack says which
-			"language": getattr(pack_for(property), "DESK_LANGUAGE", None),
+			# the desk's, where the country pack says which; else the site's
+			"language": getattr(pack_for(property), "DESK_LANGUAGE", None) or site_language(),
 		})
 
 	if not it:
@@ -289,7 +290,9 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 		                "for_value": p, "apply_to_all_doctypes": 1}).insert(ignore_permissions=True)
 
 	if not exists and str(send_welcome).lower() in ("1", "true"):
-		user.send_welcome_mail_to_user()
+		# theirs, not the one of the panel of whoever adds them
+		with speaking(user.language or site_language()):
+			user.send_welcome_mail_to_user()
 
 	after = {"roles": want_roles, "properties": want_props, "enabled": user.enabled}
 	from kamra.savings import log_action

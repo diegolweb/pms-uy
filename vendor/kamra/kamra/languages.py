@@ -15,6 +15,7 @@ from frappe import _
 
 from kamra.authz import require_roles
 from kamra.ui_languages import (
+	BASE,
 	UnknownLanguage,
 	catalog_codes,
 	clean_requested_disabled,
@@ -65,6 +66,21 @@ def language_enabled(code: str | None) -> bool:
 def resolve_saved(saved: str | None, *fallbacks: str | None) -> str:
 	"""A saved UI language that is still on, else a fallback, else English."""
 	return resolve_language(saved, enabled_codes(), *fallbacks)
+
+
+def site_language() -> str:
+	"""The site's own language (System Settings), as the server names it ("es",
+	"zh"): the one in use when nobody has chosen another. English when unset."""
+	return frappe.get_system_settings("language") or BASE
+
+
+def site_ui_language() -> str:
+	"""The site's language as the panel names it ("es-UY" -> "es", "zh" ->
+	"zh-CN"), or English when Kamra does not have it or it is switched off."""
+	code = site_language().replace("_", "-").lower()
+	base = code.split("-")[0]
+	return resolve_language(code, enabled_codes(), base,
+	                        next((c for c in known_codes() if c.lower().split("-")[0] == base), None))
 
 
 def public_booking_language(code: str | None) -> str | None:

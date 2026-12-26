@@ -48,6 +48,8 @@
   "section_detail",
   "document_copy",
   "reason",
+  "given_in_hand",
+  "given_in_kamra",
   "error",
   "lines_json",
   "request_json"
@@ -333,6 +335,20 @@
    "read_only": 1
   },
   {
+   "description": "De una nota de crédito de Caja Mayor, si hubo que preguntarlo (71C). Vacío: no se preguntó.",
+   "fieldname": "given_in_hand",
+   "fieldtype": "Data",
+   "label": "Devuelto al huésped en mano",
+   "read_only": 1
+  },
+  {
+   "description": "El resto de esa nota: lo que volvió a la tarjeta o por la pasarela, desde Kamra, o no se devolvió.",
+   "fieldname": "given_in_kamra",
+   "fieldtype": "Data",
+   "label": "Devuelto en Kamra, o sin devolver",
+   "read_only": 1
+  },
+  {
    "fieldname": "error",
    "fieldtype": "Small Text",
    "label": "Último error",
@@ -353,7 +369,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-14 12:00:00.000000",
+ "modified": "2026-12-26 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Fiscal",
  "name": "UY CFE",

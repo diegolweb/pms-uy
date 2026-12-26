@@ -61,7 +61,7 @@ def _parts(res, doc, apart: list[dict], own: float, margin: float) -> list[dict]
 	if doc.payment_method == rules.FROM_KAMRA:  # documenta lo ya cobrado en Kamra: ese dinero va con su medio, «Saldo MP»
 		_take(apart, min(own, kamra), (GUEST, PLATFORM, CARD))
 	else:
-		given = flt(doc.given_back) / per if _guests_money(res, doc) else 0.0
+		given = _handed(doc) / per if _guests_money(res, doc) else 0.0
 		off = min(own, given + (_inside(res, doc, own, margin, kamra) if apart else 0.0))
 	mine = [{"whose": CAJA, "where": CAJA, "mode": doc.payment_method, "amount": round(own - off, 2)}]
 	parts = mine + apart
@@ -120,6 +120,12 @@ def main_apart(doc) -> float:
 
 def _guests_money(res, doc) -> bool:
 	return res.get("ota_collect") == VIRTUAL_CARD and saldo.pays_the_card(doc) is False
+
+
+def _handed(doc) -> float:
+	"""Lo que se le devolvió al huésped en mano, dicho por alguien: «Ya se le devolvió» o lo contestado al hacer la nota de
+	crédito (71C), lo mayor: las dos dicen la misma devolución."""
+	return max(flt(doc.given_back), saldo.handed(doc))
 
 
 def _in_kamra(room: str, bill: str | None) -> list[dict]:
@@ -226,7 +232,7 @@ def _going_back(res, doc, own: float, margin: float) -> dict[str, float]:
 	elif _guests_money(res, doc) and mine.get("amount") is not None:
 		# la nota de crédito de una factura de antes se lee como dinero devuelto al huésped (`saldo.given_back`): al facturar
 		# otra vez, ese dinero sigue cobrado y lo que pasa de lo suyo sigue por devolver
-		noted = (saldo.given_back(doc) - flt(doc.given_back)) * own / flt(doc.amount)
+		noted = (saldo.given_back(doc) - _handed(doc)) * own / flt(doc.amount)
 		if noted > 0:
 			owes = flt(said.get("guest_owes")) + (flt(said.get("due")) if said.get("state") == "to_collect"
 			                                      and said.get("collector") != VIRTUAL_CARD else 0.0)
@@ -287,5 +293,7 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 	# lo que falta en la cuenta del grupo: repartido entre las que están por llegar, en la última o, si no la pide ninguna
 	# todavía, lo que dicen las alojadas (`group_owes`)
 	bill = max([bill, *(flt(m.get("group_owes")) for m in live.values())])
-	spare = {n: max(0.0, flt(o["amount"]) - own.get(n, 0.0)) for n, o in counted.items()}
+	# sin lo que ya saldó en otra cuenta (`elsewhere`, 70B): ese dinero pagó la del grupo o la de otra habitación, y contado
+	# como sobrante la factura decía «Todo lo cobrado por esta estadía se devuelve» con 150 cobrados (71C)
+	spare = {n: max(0.0, flt(o["amount"]) - flt(o.get("elsewhere")) - own.get(n, 0.0)) for n, o in counted.items()}
 	return spare, others, bill, max(saldo.ROUNDING, sum(flt(o.get("slack")) for o in counted.values()))

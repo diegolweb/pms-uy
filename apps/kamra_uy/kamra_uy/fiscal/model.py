@@ -52,7 +52,7 @@ STATUS_TEXTS = {
 	"pending": "Comprobante fiscal pendiente: el servicio de facturación no respondió y se reintenta solo.",
 	"queued": "Comprobante fiscal en emisión.",
 	"issued": "",
-	"rejected": "El comprobante fiscal fue rechazado: revíselo en Finanzas.",
+	"rejected": "El comprobante fiscal fue rechazado: llame al Gerente.",
 	"contingency": "Comprobante fiscal en contingencia: se emitirá en cuanto sea posible.",
 }
 
@@ -775,7 +775,7 @@ def print_block(fields: dict, issuer_rut: str | None) -> dict:
 DESK_TITLE = "Comprobante fiscal (CFE)"
 PENDING_PAGE = "Facturas pendientes"
 SERIE_NUMBER = "Serie {serie}, número {number}"
-NEEDS_ATTENTION = "El comprobante fiscal quedó para revisar: avise a Finanzas."
+NEEDS_ATTENTION = "El comprobante fiscal quedó para revisar: llame al Gerente."
 # en contingencia, recepción lee lo que se hace (respuesta del fundador, 23-11): esperar al proveedor
 DESK_CONTINGENCY = "Comprobante fiscal pendiente: se emite cuando vuelva el proveedor de facturas."
 
@@ -796,7 +796,8 @@ def _desk_text(row: dict, state: str) -> str:
 	if state == "pending":
 		return STATUS_TEXTS["queued"] if row.get("status") == "Sent" else STATUS_TEXTS["pending"]
 	if state == "contingency":
-		return DESK_CONTINGENCY
+		way = pending_way(row)
+		return DESK_CONTINGENCY if way == RETRY else way_text(way, admin=False)
 	return STATUS_TEXTS.get(state, "")
 
 
@@ -862,6 +863,40 @@ def is_pending(row: dict) -> bool:
 	if row.get("status") in ("Pending", "Needs attention"):
 		return True
 	return row.get("status") == "Sent" and row.get("core_status") in ("queued", "contingency")
+
+
+# lo que recepción hace con un CFE sin emitir (71G)
+RETRY, CALL, PORTAL, SEARCH = "retry", "call", "portal", "search"
+# lo que lleva más de esto sin salir, aunque se siga reintentando, ya no se espera: se llama al Gerente (manual, hoja 18)
+CALL_AFTER = timedelta(minutes=30)
+# por qué espera, según el `error.code` de core (services/core/src/fiscal/cfe/texts.ts), que la fila guarda delante del
+# mensaje (`cfe_fields`): sin proveedor, o con las reglas del contador sin confirmar, core no lo emite; si no supo si salió,
+# solo vuelve a preguntar, y nunca lo emite otra vez; si el proveedor contestó un error que no es de los pasajeros (la
+# cuenta, el CAE agotado, un código que no conocemos), lo sigue intentando, pero puede no arreglarse solo
+WAITS_FOR = {"provider_not_configured": PORTAL, "rules_pending_accountant": PORTAL, "provider_ambiguous": SEARCH,
+             "provider_error": CALL}
+
+
+def pending_way(row: dict, now: datetime | None = None) -> str | None:
+	"""Qué se hace con un CFE sin emitir: «retry», sale solo (core lo reintenta, o Kamra se lo vuelve a mandar), y hacerlo en
+	el portal sería emitirlo dos veces; «call», igual, pero puede no arreglarse solo (lo contestó así el proveedor o, con
+	`now`, se pidió hace más de `CALL_AFTER`): lo mira quien administra; «portal», no sale solo: se hace allí y se apunta su número; «search», no se sabe si
+	salió: se busca en el portal. None si no espera (emitido, rechazado o parado)."""
+	if not is_pending(row) or row.get("status") == "Needs attention":
+		return None
+	why = (row.get("error") or "").partition(":")[0] if row.get("status") == "Sent" else ""
+	way = WAITS_FOR.get(why, RETRY)
+	return CALL if way == RETRY and now and row.get("creation") and now - row["creation"] > CALL_AFTER else way
+
+
+def way_text(way: str | None, admin: bool) -> str:
+	"""Lo que se lee de un CFE sin emitir. Al portal va solo quien administra; recepción llama al Gerente."""
+	return (texts.WAITING_ADMIN if admin else texts.WAITING_DESK).get(way or "", "")
+
+
+def recordable(row: dict) -> bool:
+	"""Si se le puede apuntar un número a mano: sigue sin emitir y core lo tiene (lo rechazado y lo que aún no llegó, no)."""
+	return is_pending(row) and bool(row.get("core_cfe_id"))
 
 
 def by_hand(row: dict) -> bool:

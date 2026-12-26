@@ -25,8 +25,10 @@
       <p>No hay propiedades de Uruguay que pueda ver.</p>
     {% endif %}
   {% else %}
+    {% if admin and items | selectattr("way", "equalto", "portal") | list %}
     <p>Mientras el sistema no esté conectado con Gsoft, estas facturas no salen solas. Hágalas en el portal de Factura
       Express y registre aquí la serie y el número que le da el portal: así, al conectar Gsoft, no salen dos veces.</p>
+    {% endif %}
     <form class="no-print" method="get" action="/facturas">
       <input type="hidden" name="property" value="{{ property }}">
       <label>Solo las de este día<input type="date" name="fecha" value="{{ day }}"></label>
@@ -69,7 +71,9 @@
         {% endif %}
         {% if it.total %}<p><strong>Total: {{ it.currency }} {{ it.total }}</strong></p>{% endif %}
         {% if it.fx %}<p data-testid="fp-fx">{{ it.fx }}</p>{% endif %}
-        {% if it.in_core %}
+        {% if it.way_text %}<p data-testid="fp-way"><strong>{{ it.way_text }}</strong></p>{% endif %}
+        {% if it.why %}<p class="muted">{{ it.why }}</p>{% endif %}
+        {% if it.recordable %}
           <form class="fp-record" data-name="{{ it.name }}">
             <label>Dónde se hizo<select name="via">{% for v, label in vias %}<option value="{{ v }}">{{ label }}</option>{% endfor %}</select></label>
             <label>Tipo<select name="type_code">{% for c in it.codes %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select></label>
@@ -116,6 +120,8 @@
       var button = form.querySelector("button");
       var body = new URLSearchParams(new FormData(form));
       body.set("name", form.dataset.name);
+      if (form.dataset.unverified) body.set("unverified_ok", "1");
+      delete form.dataset.unverified;
       button.disabled = true;
       msg.className = "fp-msg";
       msg.textContent = "Registrando…";
@@ -128,7 +134,8 @@
         if (out.ok) {
           var m = out.data.message || {};
           msg.className = "fp-msg ok";
-          msg.textContent = "Registrada: serie " + (m.serie || "") + ", número " + (m.number || "") + ".";
+          if (m.already_issued) msg.textContent = "Gsoft ya la había emitido: serie " + m.serie + ", número " + m.number + ". No se apuntó el número que escribió: si hizo otra en el portal, anúlela allí con una nota de crédito.";
+          else msg.textContent = "Registrada: serie " + (m.serie || "") + ", número " + (m.number || "") + ".";
           form.querySelectorAll("input, select, button").forEach(function (el) { el.disabled = true; });
         } else {
           var text = "No se pudo registrar.";
@@ -136,6 +143,10 @@
           msg.className = "fp-msg error";
           msg.textContent = text;
           button.disabled = false;
+          if (out.data.unverified && window.confirm(text + "\n\n¿Apuntarla igualmente?")) {
+            form.dataset.unverified = "1";
+            form.requestSubmit();
+          }
         }
       }).catch(function () {
         msg.className = "fp-msg error";

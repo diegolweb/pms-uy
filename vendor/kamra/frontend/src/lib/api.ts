@@ -2296,6 +2296,15 @@ export interface RepricePreview {
   }
 }
 
+/** The price of a check-in before its day (amend_stay_preview, early_arrival=1), and what the stay owes at it:
+ * the figures of checkin_flow are the booked dates'. */
+export type EarlyArrivalPreview = RepricePreview & {
+  owes: { balance_due: number; card_due: number; photo_missing_tax: number | null }
+}
+
+export const earlyArrivalPreview = (reservation: string, check_in_date: string, check_out_date: string) =>
+  call<EarlyArrivalPreview>("kamra.api.amend_stay_preview", { reservation, check_in_date, check_out_date, early_arrival: 1 })
+
 export const amendStayPreview = (
   reservation: string,
   check_in_date: string,

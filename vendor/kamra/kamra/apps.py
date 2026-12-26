@@ -454,7 +454,7 @@ def my_apps() -> list[dict]:
 def property_profile(property: str) -> dict:
 	"""Read-only branding and locale for one property: name, logo, address,
 	tax ID, currency, language, time zone, check-in and check-out times."""
-	from kamra.languages import resolve_saved
+	from kamra.languages import resolve_saved, site_language
 	from kamra.localization import pack_for
 
 	prop = frappe.get_cached_doc("Property", property)
@@ -474,7 +474,8 @@ def property_profile(property: str) -> dict:
 		"locale": loc.get("locale"),
 		"language": resolve_saved(
 			prop.booking_language,
-			(prop.locale or loc.get("locale") or "en").split("-")[0],
+			(prop.locale or loc.get("locale") or "").split("-")[0],
+			site_language(),
 		),
 		"timezone": prop.timezone or frappe.utils.get_system_timezone(),
 		"checkin_time": str(prop.checkin_time) if prop.checkin_time else None,

@@ -51,6 +51,7 @@ def get_context(context):
 	context.property = property
 	context.choices = [] if property else choices
 	context.items, context.residence_missing, context.number_missing, context.recorded = [], [], [], []
+	context.admin = api._is_admin()
 	if property:
 		data = api.pending(property, context.day or None)
 		context.items, context.residence_missing = data["items"], data["residence_missing"]

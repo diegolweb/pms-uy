@@ -64,6 +64,21 @@ POSTED_AT_OTHER_RATE = "El folio tiene {count} cargos con otro IVA que el del CF
 # /facturas (HR-304)
 NOT_IN_CORE_YET = ("Este comprobante todavía no llegó al servicio de facturación: se podrá registrar cuando llegue (se "
                    "reintenta solo).")
+# 71G: lo que sale solo no se hace también en el portal (serían dos ante la DGI); y lo que no se sabe si salió
+RETRIES_ALONE = "Todavía no salió: Kamra la vuelve a intentar sola. No la haga en el portal, porque saldría dos veces."
+NOT_ALONE = "Todavía no salió y puede que no salga sola. No la haga en el portal: llame al Gerente."
+# recepción no va nunca al portal: espera o llama al Gerente (manual, hoja 18)
+WAITING_DESK = {
+	"retry": f"{RETRIES_ALONE} Si en 30 minutos no salió, llame al Gerente.", "call": NOT_ALONE, "portal": NOT_ALONE,
+	"search": "No se sabe si llegó a emitirse. No haga otra: llame al Gerente."}
+WAITING_ADMIN = {
+	"retry": RETRIES_ALONE,
+	"call": ("Todavía no salió y puede que no se arregle sola: mire el motivo. Kamra la sigue intentando: no la haga en el "
+	         "portal, porque saldría dos veces."),
+	"portal": "Aún no se emitió: hágala en el portal de Factura Express y apunte aquí su número.",
+	"search": ("No se sabe si llegó a emitirse: búsquela en Factura Express. Si está, apunte aquí su número; si no está, "
+	           "hágala allí y apúntelo.")}
+BY_ADMIN = "El número de una factura lo apunta solo quien administra: llame al Gerente."
 # HR-460: qué factura corrige cada nota de crédito
 CORRECTS = "Corrige: {title} {number}"
 CORRECTS_OF = "Corrige: {title} {number} del {date}"

@@ -60,6 +60,8 @@ export default function RoomChangeDialog(props: {
   /** Pre-pick this room (a bar dropped on its row on the tape chart). The
    *  price preview and the reason still come before the move. */
   initialRoom?: string | null
+  /** At the check-in of a stay booked to arrive later: the rooms free from today, not from its booked date. */
+  earlyArrival?: boolean
   onClose: () => void
   onMoved: (r: { room: string; room_type: string }) => void
 }) {
@@ -84,7 +86,10 @@ export default function RoomChangeDialog(props: {
   })
 
   useEffect(() => {
-    call<MovableRoom[]>("kamra.api.movable_rooms", { reservation: props.reservation })
+    call<MovableRoom[]>("kamra.api.movable_rooms", {
+      reservation: props.reservation,
+      early_arrival: props.earlyArrival ? 1 : 0,
+    })
       .then((list) => {
         setRooms(list)
         const want = props.initialRoom && list.find((r) => r.name === props.initialRoom)
@@ -95,7 +100,7 @@ export default function RoomChangeDialog(props: {
       })
       .catch((e) => setError(serverError(e)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.reservation, props.initialRoom])
+  }, [props.reservation, props.initialRoom, props.earlyArrival])
 
   useEffect(() => {
     setPreview(null)
@@ -261,6 +266,8 @@ export default function RoomChangeDialog(props: {
                         <span className="font-semibold text-zinc-900">{r.room_number}</span>
                         {!r.free && <BedDouble className="size-3.5 text-zinc-400" aria-hidden />}
                       </div>
+                      {/* its type, as on Today's room tiles */}
+                      <div className="mt-0.5 truncate text-xs text-zinc-600 max-sm:tracking-tight" data-room-type>{r.room_type_name}</div>
                       <span
                         className={cn(
                           "mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium",

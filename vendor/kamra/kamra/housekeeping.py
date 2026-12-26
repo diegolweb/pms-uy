@@ -7,22 +7,44 @@ full SLA late, to the property's Hotel Admins - and notifies over the
 property's connected WhatsApp channel (falling back to the activity log when
 no channel is wired). Completing a checkout clean for a room with an arrival
 today pings the front desk that the room is ready.
+
+And a room's cleaning status with its work: a Dirty room has one open clean,
+and only one; a room marked Clean, Inspected or Ready has none left to do.
+Whoever writes the status goes through set_room_status (or, when the record
+itself was saved, follow_status).
+
+Every morning the rooms whose guest sleeps there tonight too turn Dirty by
+themselves (dirty_occupied_rooms), with the rest of the shift to clean them.
 """
 
+from datetime import datetime, time, timedelta
+
 import frappe
-from frappe.utils import get_datetime, now_datetime, time_diff_in_seconds
+from frappe import _
+from frappe.utils import add_to_date, get_datetime, now_datetime, time_diff_in_seconds
 
 from kamra.authz import assert_property_access, require_roles
 from kamra.kamra.doctype.housekeeping_task.housekeeping_task import sla_minutes
-from kamra.lost_race import asked_property, property_of, retry_lost_race
+from kamra.lost_race import LOST, asked_property, property_of, retry_lost_race
+from kamra.notifications import in_desk_language, room_no
 from kamra.panel_language import kept_lang
 
 HK_SUPERVISOR = "Housekeeping Supervisor"
 
-# escalation_level -> the role we notify at that level, and how the alert
-# names them (the text must say who was actually told)
+# escalation_level -> the role we notify at that level (_escalate's text must
+# say who was actually told)
 _ESCALATION_ROLE = {1: "Front Desk", 2: "Hotel Admin"}
-_ESCALATION_WHO = {1: "the front desk", 2: "the hotel admin"}
+
+# the work that leaves a room clean; an Inspection or a Maintenance is not one
+CLEANS = ("Checkout Clean", "Stayover Clean", "Deep Clean")
+# a Deep Clean is a job of its own: a room marked clean does not say it was done
+ROUTINE_CLEANS = CLEANS[:2]
+OPEN = ("Pending", "In Progress")
+
+# the daily clean of the occupied rooms (hooks.py starts it at 07:00): late, it still counts up to
+# MORNING_ENDS; its tasks are due when the shift ends, not a priority's minutes after 07:00
+MORNING_ENDS = time(14)
+SHIFT_ENDS = time(17)
 
 
 def escalate_overdue_tasks():
@@ -45,28 +67,202 @@ def escalate_overdue_tasks():
 
 
 def _escalate(task, level, overdue_min):
+	if not frappe.db.exists("Housekeeping Task", {"name": task.name, "status": ("in", OPEN), "due_by": task.due_by}):
+		return  # done, or asked for again by a check-out, while the ones before were told
 	frappe.db.set_value(
 		"Housekeeping Task", task.name,
 		{"escalation_level": level, "breached": 1}, update_modified=False)
-	room = (task.room or "").split("-")[-1]
-	who = _ESCALATION_WHO.get(level, "the hotel admin")
-	body = (f"Housekeeping overdue: {task.task_type} in room {room} "
-	        f"({task.priority}) is {int(overdue_min)} min past due - "
-	        f"escalated to {who}.")
+	# a check-out of that room writes on this task: it must not wait for as long as the messages take
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job: each task stands on its own
+
+	def say():
+		text = (_("Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.")
+		        if level == 1 else
+		        _("Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin."))
+		return text.format(_(task.task_type), room_no(task.room), int(overdue_min))
+
+	body = in_desk_language(task.property, say)
 	_notify_role(task.property, _ESCALATION_ROLE.get(level, "Hotel Admin"), body)
 	from kamra.savings import log_action
 	log_action("hk_escalation", "Housekeeping Task", task.name, task.property,
 	           rationale=body)
 
 
-def set_room_cleaning(room: str, status: str) -> bool:
-	"""What a cleaning or inspection task leaves the room as. A room Out of
+def set_room_cleaning(room: str, status: str, task: str) -> bool:
+	"""What a cleaning or inspection task leaves the room as; the room's other
+	routine cleans were for the same dirt and end with it. A room Out of
 	Order stays so, and off sale: only someone putting it back in service
 	(api.set_housekeeping_status) ends that. Returns whether it was set."""
 	if frappe.db.get_value("Room", room, "housekeeping_status") == "Out of Order":
+		_close_repeats(t for t in open_cleans(room, ROUTINE_CLEANS) if t.name != task)
 		return False
-	frappe.db.set_value("Room", room, "housekeeping_status", status)
+	set_room_status(room, status, by_task=task)
 	return True
+
+
+def set_room_status(room: str, status: str, *, occupancy: str | None = None, job: dict | None = None,
+                    by_task: str | None = None, quiet: bool = False) -> str | None:
+	"""Write a room's cleaning status and leave its work as the status says
+	(follow_status). `occupancy`: the guest left or came back with it."""
+	# one at a time per room: two people marking it at once make one clean
+	frappe.db.get_value("Room", room, "name", for_update=True)
+	values = {"housekeeping_status": status}
+	if occupancy:
+		values["occupancy_status"] = occupancy
+	frappe.db.set_value("Room", room, values)
+	return follow_status(room, status, job={} if occupancy and job is None else job, by_task=by_task,
+	                     quiet=quiet)
+
+
+def follow_status(room: str, status: str, *, job: dict | None = None, by_task: str | None = None,
+                  quiet: bool = False) -> str | None:
+	"""A Dirty room has one open clean, and its name is returned: the one it
+	had, or a new one for whoever takes it. With `job` (what the room's turn
+	asks of it: its stay, whose it is) the one it had becomes that one, with a
+	new deadline. Any other status leaves no routine clean open: the one there
+	was ends as if done from the phone, unless `by_task`, the task that made
+	the room so, already told. Out of Order touches nothing. `quiet`: a new
+	clean rings no bell of its own."""
+	if status == "Out of Order":
+		return None
+	if status == "Dirty":
+		return _one_open_clean(room, job, quiet)
+	left = [t for t in open_cleans(room, ROUTINE_CLEANS) if t.name != by_task]
+	if left and not by_task:
+		doc = frappe.get_doc("Housekeeping Task", left.pop(0).name)
+		doc.status = "Done"
+		doc.flags.room_is = status  # what was chosen by hand stays
+		doc.save(ignore_permissions=True)
+	_close_repeats(left)
+	return None
+
+
+def open_cleans(room: str, types=CLEANS) -> list:
+	"""The room's open cleans, the one that stays first."""
+	return in_order(frappe.get_all(
+		"Housekeeping Task", filters={"room": room, "task_type": ("in", types), "status": ("in", OPEN)},
+		fields=["name", "room", "task_type", "status", "assigned_to_user", "creation"], limit_page_length=0))
+
+
+def in_order(cleans: list) -> list:
+	"""Of several cleans of one room: the one being done, then one somebody
+	has, then a Deep Clean (it covers the others), then the newest."""
+	newest = sorted(cleans, key=lambda t: (str(t.creation), t.name), reverse=True)
+	return sorted(newest, key=lambda t: (t.status != "In Progress", not t.assigned_to_user,
+	                                     t.task_type != "Deep Clean"))
+
+
+def _close_repeats(cleans) -> None:
+	"""Close the cleans that were asked for twice, telling nobody. Without
+	completed_on: nobody did them, so they don't count as anyone's
+	(hk_quality)."""
+	names = [t.name for t in cleans]
+	if names:
+		frappe.db.set_value("Housekeeping Task", {"name": ("in", names)}, "status", "Done")
+
+
+def _one_open_clean(room: str, job: dict | None, quiet: bool = False) -> str:
+	cleans = open_cleans(room)
+	_close_repeats(cleans[1:])
+	if cleans and job is None:
+		return cleans[0].name
+	values = {**new_clean(room), **(job or {})}
+	if not cleans:
+		doc = frappe.get_doc(values)
+		doc.flags.no_bell = quiet  # notifications.on_housekeeping_task_insert
+		return doc.insert(ignore_permissions=True).name
+	doc = frappe.get_doc("Housekeeping Task", cleans[0].name)
+	values.pop("status")
+	if doc.task_type == "Deep Clean" and values["task_type"] == "Checkout Clean":
+		values["task_type"] = "Deep Clean"  # a job of its own, still to do; it covers the check-out's
+	doc.update({"reservation": None, **values, "escalation_level": 0, "breached": 0,
+	            "due_by": add_to_date(now_datetime(), minutes=sla_minutes(values["property"], values["priority"]))})
+	doc.save(ignore_permissions=True)
+	return doc.name
+
+
+def new_clean(room: str) -> dict:
+	"""The clean a Dirty room asks for now: for the next guest if it is empty,
+	for the one in it if not."""
+	r = frappe.db.get_value("Room", room, ["property", "occupancy_status"], as_dict=True)
+	kind, priority = (("Stayover Clean", "Medium") if r.occupancy_status == "Occupied"
+	                  else ("Checkout Clean", "High"))
+	return {"doctype": "Housekeeping Task", "property": r.property, "room": room,
+	        "task_type": kind, "priority": priority, "status": "Pending"}
+
+
+def dirty_occupied_rooms():
+	"""Scheduled, 07:00 on the site's clock: the rooms whose guest sleeps there
+	tonight too turn Dirty, each with its clean. One property failing never
+	stops the rest."""
+	for p in frappe.get_all("Property", filters={"disabled": 0}, pluck="name"):
+		try:
+			dirty_occupied_rooms_of(p)
+		except Exception:
+			frappe.db.rollback()
+			_morning_failed(p, p)
+
+
+def dirty_occupied_rooms_of(property: str, now: datetime | None = None) -> list[str]:
+	"""The rooms it turned Dirty. Left as they are: the one whose guest leaves
+	today (its clean comes with the check-out) or came in today, whatever night
+	the stay is of, the one Out of Order, the one already Dirty, and the one
+	cleaned since midnight, so a second run changes nothing."""
+	from kamra.no_show import property_now
+	now = now or property_now(property)
+	if now.time() >= MORNING_ENDS or not _feature_on(property, "hk_daily_clean"):
+		return []
+	# tasks and check-ins are written on the site's clock (two readings of it: to the minute)
+	ahead = timedelta(minutes=round((now_datetime() - now).total_seconds() / 60))
+	midnight, due_by = (datetime.combine(now.date(), t) + ahead for t in (time(), SHIFT_ENDS))
+	staying = {"property": property, "status": "Checked In",
+	           "check_in_date": ("<", str(now.date())), "check_out_date": (">", str(now.date()))}
+	done = []
+	for stay in frappe.get_all("Reservation", filters=staying, fields=["name", "room", "actual_check_in"],
+	                           order_by="room asc", limit_page_length=0):
+		if stay.actual_check_in and get_datetime(stay.actual_check_in) >= midnight:
+			continue
+		# a whole-villa stay holds the rooms of the villa
+		rooms = [stay.room] if stay.room else \
+			frappe.get_doc("Reservation", stay.name)._occupied_rooms(checking_in=False)
+		for room in rooms:
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job: each room stands on its own
+			frappe.db.savepoint("morning_clean")
+			try:
+				if _dirty_this_morning(room, {**staying, "name": stay.name, "room": stay.room or ("is", "not set")},
+				                       midnight, due_by):
+					done.append(room)
+			except Exception as e:
+				# this room only; a lost race already took its savepoint with it
+				frappe.db.rollback(save_point=None if isinstance(e, LOST) else "morning_clean")
+				_morning_failed(property, room)
+	if done:
+		from kamra.notifications import record
+		record(property, "housekeeping", lambda: (
+			_("Today's cleaning: 1 occupied room") if len(done) == 1
+			else _("Today's cleaning: {0} occupied rooms").format(len(done))), route="/housekeeping-board")
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- scheduler job: the next property stands on its own
+	return done
+
+
+def _dirty_this_morning(room: str, stay: dict, midnight: datetime, due_by: datetime) -> bool:
+	# the room's turn first, then what is true now: its guest may be leaving at this moment
+	status = frappe.db.get_value("Room", room, "housekeeping_status", for_update=True)
+	if status in ("Dirty", "Out of Order") or not frappe.db.exists("Reservation", stay):
+		return False
+	if frappe.db.exists("Housekeeping Task", {
+			"room": room, "task_type": ("in", CLEANS), "completed_on": (">=", midnight)}):
+		return False
+	# a Deep Clean somebody asked for stays the one to do
+	job = None if open_cleans(room) else {"task_type": "Stayover Clean", "priority": "Medium", "due_by": due_by}
+	set_room_status(room, "Dirty", job=job, quiet=True)
+	return True
+
+
+def _morning_failed(property: str, what: str) -> None:
+	from kamra.privacy import guest_traceback
+	frappe.log_error(title=f"Daily cleaning not set: {what}"[:140], message=guest_traceback(stays=(property, None)))
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keeps the error after the rollback before it
 
 
 def notify_room_ready(task):
@@ -80,9 +276,8 @@ def notify_room_ready(task):
 		{"room": task.room, "status": "Confirmed", "check_in_date": nowdate()})
 	if not arriving:
 		return
-	room = (task.room or "").split("-")[-1]
-	_notify_role(task.property, "Front Desk",
-	             f"Room {room} is ready for today's arrival.")
+	_notify_role(task.property, "Front Desk", in_desk_language(
+		task.property, lambda: _("Room {0} is ready for today's arrival.").format(room_no(task.room))))
 
 
 def _notify_role(property, role, body):
@@ -121,7 +316,6 @@ def _feature_on(property: str, key: str) -> bool:
 
 
 def _require(property: str, key: str) -> None:
-	from frappe import _
 	if not _feature_on(property, key):
 		frappe.throw(_("This is switched off in Settings, Housekeeping."))
 
@@ -132,7 +326,7 @@ def _wants(r: dict) -> tuple[str, str]:
 
 
 @frappe.whitelist()
-@require_roles("Front Desk", "Housekeeping", HK_SUPERVISOR, "Hotel Admin", "Kamra Agent")
+@require_roles("Front Desk", HK_SUPERVISOR, "Hotel Admin", "Kamra Agent")
 def room_discrepancies(property: str):
 	"""Rooms where the front office and housekeeping disagree now (the night
 	audit's room status check) that have no open case yet, and the open
@@ -156,13 +350,12 @@ def room_discrepancies(property: str):
 
 
 @frappe.whitelist(methods=["POST"])
-@require_roles("Front Desk", "Housekeeping", HK_SUPERVISOR, "Hotel Admin")
+@require_roles("Front Desk", HK_SUPERVISOR, "Hotel Admin")
 @retry_lost_race(turn=asked_property)
 def open_room_discrepancy(property: str, room: str, owner: str | None = None,
                           note: str = ""):
 	"""Open a case for a room the front office and housekeeping disagree on,
 	with an owner (default: whoever opens it). One open case per room."""
-	from frappe import _
 	from frappe.utils import now_datetime
 	assert_property_access(property)
 	_require(property, "hk_discrepancy_cases")
@@ -191,10 +384,9 @@ def open_room_discrepancy(property: str, room: str, owner: str | None = None,
 
 
 @frappe.whitelist(methods=["POST"])
-@require_roles("Front Desk", "Housekeeping", HK_SUPERVISOR, "Hotel Admin")
+@require_roles("Front Desk", HK_SUPERVISOR, "Hotel Admin")
 def close_room_discrepancy(case: str, reason: str):
 	"""Close a room status case with what was found (the reason is required)."""
-	from frappe import _
 	from frappe.utils import now_datetime
 	doc = frappe.get_doc("Room Discrepancy", case)
 	assert_property_access(doc.property)
@@ -220,7 +412,6 @@ def hk_fail_inspection(task: str, reason: str):
 	"""A supervisor fails an inspection: the room goes back to Dirty and a
 	re-clean is handed to the attendant whose clean failed. The reason is
 	kept; it counts against that attendant's pass rate."""
-	from frappe import _
 	doc = frappe.get_doc("Housekeeping Task", task)
 	assert_property_access(doc.property)
 	if doc.task_type != "Inspection" or doc.status in ("Done", "Verified"):
@@ -232,20 +423,18 @@ def hk_fail_inspection(task: str, reason: str):
 	doc.fail_reason = reason[:500]
 	doc.status = "Done"  # closes the inspection; the room stays out of Ready
 	doc.save(ignore_permissions=True)
-	set_room_cleaning(doc.room, "Dirty")
 	attendant = (frappe.db.get_value("Housekeeping Task", doc.clean_task, "assigned_to_user")
 	             if doc.clean_task else None)
-	reclean = frappe.get_doc({
-		"doctype": "Housekeeping Task", "property": doc.property, "room": doc.room,
-		"task_type": "Checkout Clean", "priority": "High", "status": "Pending",
-		"reservation": doc.reservation, "assigned_to_user": attendant,
-		"assignment_status": "Assigned" if attendant else "Unassigned",
-		"notes": _("Re-clean: inspection failed - {0}", lang=kept_lang()).format(reason)[:500],
-	}).insert(ignore_permissions=True)
+	reclean = None
+	if frappe.db.get_value("Room", doc.room, "housekeeping_status") != "Out of Order":
+		reclean = set_room_status(doc.room, "Dirty", job={
+			"task_type": "Checkout Clean", "priority": "High", "reservation": doc.reservation,
+			**({"assigned_to_user": attendant, "assignment_status": "Assigned"} if attendant else {}),
+			"notes": _("Re-clean: inspection failed - {0}", lang=kept_lang()).format(reason)[:500]})
 	from kamra.savings import log_action
 	log_action("hk_inspection_failed", "Housekeeping Task", doc.name, doc.property,
 	           rationale=f"{doc.room}: {reason}")
-	return {"ok": True, "task": doc.name, "reclean": reclean.name}
+	return {"ok": True, "task": doc.name, "reclean": reclean}
 
 
 def _minutes(a, b) -> float:

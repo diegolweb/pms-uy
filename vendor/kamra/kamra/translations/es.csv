@@ -101,6 +101,12 @@ Room {0} is not a {1} room here.,La habitación {0} no es una habitación {1} aq
 Leaving early,Salida anticipada
 Room {0} not found.,No se encontró la habitación {0}.
 Only a housekeeping supervisor can set a room to {0}.,Solo un supervisor de pisos puede marcar una habitación como {0}.
+Only a housekeeping supervisor can put a room back in service.,Solo un supervisor de pisos puede volver a poner en servicio una habitación.
+Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.,Tarea atrasada: {0} en la habitación {1}. Lleva {2} min de atraso. Se avisó a recepción.
+Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin.,Tarea atrasada: {0} en la habitación {1}. Lleva {2} min de atraso. Se avisó a administración.
+Room {0} is ready for today's arrival.,La habitación {0} está lista para la llegada de hoy.
+Today's cleaning: {0} occupied rooms,Limpieza de hoy: {0} habitaciones ocupadas
+Today's cleaning: 1 occupied room,Limpieza de hoy: 1 habitación ocupada
 Room {0} is not in this property.,La habitación {0} no es de esta propiedad.
 Unknown rate option: {0},Opción de tarifa desconocida: {0}
 "This change re-prices the stay from {0} to {1}. Show the guest the new price, then confirm it (confirm_price=1).",Este cambio vuelve a calcular el precio de la estadía de {0} a {1}. Muéstrele al huésped el nuevo precio y luego confírmelo (confirm_price=1).
@@ -323,6 +329,8 @@ Give a reason for the early departure.,Indique un motivo para la salida anticipa
 Your role can settle the bill but not check the guest out. Ask Front Desk or a Hotel Admin to press Check out.,Su rol puede liquidar la cuenta pero no hacer el check-out del huésped. Pida a Recepción o a un administrador del hotel que pulse Check-out.
 "Not on the bill yet. Post it to the room, or the guest pays for it at the outlet.","Todavía no está en la cuenta. Cárguelo a la habitación, o el huésped lo paga en el punto de venta."
 Back from the laundry. Hand it to the guest and post it to the room.,Volvió de la lavandería. Entrégueselo al huésped y cárguelo a la habitación.
+Back to Home,Volver al inicio
+Login,Iniciar sesión
 Your till is closed. Open it here to take or give back money.,Su caja está cerrada. Ábrala aquí para cobrar o devolver dinero.
 The early departure charge must be one of: {0}.,El cargo por salida anticipada debe ser uno de: {0}.
 Only Finance or a Hotel Admin can change the early departure charge from the property's policy ({0}).,Solo Finanzas o un administrador del hotel pueden cambiar el cargo por salida anticipada respecto de la política de la propiedad ({0}).

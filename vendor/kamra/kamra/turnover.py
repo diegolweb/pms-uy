@@ -88,9 +88,9 @@ def on_checkout_clean_done(task) -> None:
 	).insert(ignore_permissions=True)
 
 
-def mark_room_ready(room: str) -> None:
+def mark_room_ready(room: str, task: str) -> None:
 	from kamra.housekeeping import set_room_cleaning
-	set_room_cleaning(room, "Ready")
+	set_room_cleaning(room, "Ready", task)
 
 
 def room_is_ready(room: str) -> bool:

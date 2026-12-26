@@ -20,6 +20,7 @@ from frappe.utils import add_days, date_diff, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
 from kamra.csv_cells import safe_cell
+from kamra.languages import site_language
 from kamra.pos import _full_name, _served_by
 from kamra.crs import assert_property_access
 
@@ -1714,7 +1715,7 @@ def list_report_packs(property: str):
 @require_perm("Kamra Custom Report", "run_reports")
 def run_report_pack(property: str, pack: str, from_date: str | None = None,
                     to_date: str | None = None, format: str | None = "json",
-                    lang: str | None = "en", compare: int | str | None = 1):
+                    lang: str | None = None, compare: int | str | None = 1):
 	"""Run a department pack (id from list_report_packs) for a date range.
 	format=json (sections of rows) or html (one printable page).
 	compare=1 (default) adds this-vs-previous totals on each section."""
@@ -1746,7 +1747,7 @@ def run_report_pack(property: str, pack: str, from_date: str | None = None,
 	if (format or "json").lower() == "html":
 		return {"format": "html", "title": out["title"],
 		        "filename": _filename(out, "html"),
-		        "content": _pack_html(out, lang or "en")}
+		        "content": _pack_html(out, lang or site_language())}
 	return out
 
 
@@ -1825,7 +1826,7 @@ def get_custom_report(name: str, property: str | None = None):
 		"schedule_time": doc.schedule_time or "07:00",
 		"schedule_weekday": doc.schedule_weekday or "Mon",
 		"recipients": doc.recipients or "",
-		"lang": doc.lang or "en",
+		"lang": doc.lang or site_language(),
 		"last_sent_on": str(doc.last_sent_on) if doc.last_sent_on else None,
 		"owner": doc.owner,
 		"can_edit": doc.owner == frappe.session.user or _can_edit(),
@@ -1896,8 +1897,8 @@ def save_custom_report(
 	doc.schedule_time = (schedule_time or "07:00").strip()[:5]
 	doc.schedule_weekday = schedule_weekday or "Mon"
 	doc.recipients = (recipients or "").strip()
-	if lang:
-		doc.lang = lang
+	if lang or not name:
+		doc.lang = lang or site_language()
 	if freq != "Off" and not doc.recipients:
 		frappe.throw(_("Add at least one recipient email for a scheduled report."))
 	if freq != "Off" and not _can_edit():
@@ -1933,7 +1934,7 @@ def run_custom_report(
 	sort: str | list | None = None,
 	name: str | None = None,
 	format: str | None = "json",
-	lang: str | None = "en",
+	lang: str | None = None,
 	compare: int | str | None = 0,
 ):
 	"""Run a saved report or an ad-hoc definition. format=json|csv|html.
@@ -1969,7 +1970,7 @@ def run_custom_report(
 		compare=_truthy(compare))
 	if title:
 		payload["title"] = title
-	payload["lang"] = lang or "en"
+	payload["lang"] = lang = lang or site_language()
 
 	fmt = (format or "json").lower()
 	if fmt == "csv":
@@ -1978,7 +1979,7 @@ def run_custom_report(
 		        ("title", "from_date", "to_date", "row_count", "dataset")}}
 	if fmt == "html":
 		return {"format": "html", "filename": _filename(payload, "html"),
-		        "content": _to_html(payload, lang or "en"),
+		        "content": _to_html(payload, lang),
 		        "title": payload["title"], "row_count": payload["row_count"]}
 	return payload
 
@@ -2004,11 +2005,12 @@ def email_custom_report(
 	filters: str | list | None = None,
 	group_by: str | list | None = None,
 	sort: str | list | None = None,
-	lang: str | None = "en",
+	lang: str | None = None,
 	attach_format: str | None = "csv",
 ):
 	"""Run a report and email it (CSV or HTML attachment)."""
 	assert_property_access(property)
+	lang = lang or site_language()
 	emails = [e.strip() for e in (recipients or "").split(",") if e.strip()]
 	if not emails:
 		frappe.throw(_("Add at least one recipient email."))
@@ -2032,14 +2034,14 @@ def email_custom_report(
 		property=property, dataset=dataset, from_date=from_date,
 		to_date=to_date, columns=columns, filters=filters,
 		group_by=group_by, sort=sort, name=name, format="json",
-		lang=lang or "en",
+		lang=lang,
 	)
 	fmt = (attach_format or "csv").lower()
 	if "sections" in meta:  # a department pack is one HTML page
-		content = _pack_html(meta, lang or "en")
+		content = _pack_html(meta, lang)
 		fname = _filename(meta, "html")
 	elif fmt == "html":
-		content = _to_html(meta, lang or "en")
+		content = _to_html(meta, lang)
 		fname = _filename(meta, "html")
 	else:
 		content = _to_csv(meta)
@@ -2093,7 +2095,7 @@ def send_after_night_audit(property: str, business_date: str):
 				email_custom_report(
 					property=property, recipients=r.recipients, name=r.name,
 					from_date=business_date, to_date=business_date,
-					attach_format="csv", lang=r.lang or "en",
+					attach_format="csv", lang=r.lang,
 				)
 		except Exception:
 			frappe.log_error(title=f"After-audit report failed: {r.name}",
@@ -2159,7 +2161,7 @@ def run_scheduled_custom_reports():
 					from_date=from_date,
 					to_date=to_date,
 					attach_format="csv",
-					lang=r.lang or "en",
+					lang=r.lang,
 				)
 		except Exception:
 			frappe.log_error(

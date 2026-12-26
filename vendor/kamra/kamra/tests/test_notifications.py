@@ -99,6 +99,9 @@ class TestNotificationBell(AuditTestCase):
 		# the booking page opens a stay with ?open=, there is no /reservations/<id> page
 		self.assertEqual(frappe.db.get_value("Kamra Notification", {"property": PROP_A, "module": "front-desk"}, "route"),
 		                 "/reservations?open=RES-UT-1")
+		# and the empty room opens the board housekeeping has, not /room-board
+		self.assertEqual(frappe.db.get_value("Kamra Notification", {"property": PROP_A, "module": "housekeeping"}, "route"),
+		                 "/housekeeping-board")
 
 	def test_a_save_without_a_status_change_is_quiet(self):
 		doc = _Doc(doctype="Reservation", name="RES-UT-1", property=PROP_A,

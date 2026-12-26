@@ -107,6 +107,12 @@ master_pays must be one of: {0},master_pays deve ser um de: {0}
 Unknown rate option: {0},Opção de tarifa desconhecida: {0}
 Room {0} is not in this property.,O quarto {0} não é desta propriedade.
 Only a housekeeping supervisor can set a room to {0}.,Só um supervisor de governança pode marcar um quarto como {0}.
+Only a housekeeping supervisor can put a room back in service.,Só um supervisor de governança pode recolocar um quarto em serviço.
+Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the front desk.,Tarefa atrasada: {0} no quarto {1}. Está com {2} min de atraso. A recepção foi avisada.
+Housekeeping overdue: {0} in room {1} is {2} min past due - escalated to the hotel admin.,Tarefa atrasada: {0} no quarto {1}. Está com {2} min de atraso. A administração foi avisada.
+Room {0} is ready for today's arrival.,O quarto {0} está pronto para a chegada de hoje.
+Today's cleaning: {0} occupied rooms,Limpeza de hoje: {0} quartos ocupados
+Today's cleaning: 1 occupied room,Limpeza de hoje: 1 quarto ocupado
 Room {0} not found.,Quarto {0} não encontrado.
 Leaving early,Saída antecipada
 "The room has been given to {0} since the checkout, so it can't be undone. Move that stay first, or make a new booking.","O quarto foi dado a {0} depois do check-out, então não dá para desfazer. Mova antes essa estadia ou faça uma nova reserva."

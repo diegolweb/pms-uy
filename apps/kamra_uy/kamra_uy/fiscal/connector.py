@@ -279,7 +279,8 @@ ETICKET_THRESHOLD_TTL = 3600
 def eticket_threshold(property: str) -> Decimal | None:
 	"""HR-545: el tope neto sin IVA, en pesos, del e-Ticket sin identificar al receptor (Tabla E), el MISMO con que decide
 	core: lo lee de él (`getEticketThreshold`, de services/core/config/cfe.uy.yaml), y la UI se pone al día allí y solo
-	allí. Una hora en caché. None si core no contesta: entonces se identifica, como sin cotización."""
+	allí. Una hora en caché. Si core no contesta, el último que dio (71G); sin ninguno, None: se identifica, como sin
+	cotización."""
 	key = f"kamra_uy:eticket_threshold:{property}"
 	hit = frappe.cache.get_value(key, expires=True, use_local_cache=False)
 	if hit:
@@ -288,9 +289,11 @@ def eticket_threshold(property: str) -> Decimal | None:
 		_, client = client_for(property, timeout=INLINE_TIMEOUT, only_asks=True)
 		value = Decimal(str(client.get(ETICKET_THRESHOLD_PATH)["threshold_uyu"]))
 	except (CoreError, KeyError, TypeError, ArithmeticError) as e:
-		frappe.logger("kamra_uy").warning(f"tope del e-Ticket: core no lo dio ({e}); se identifica al receptor")
-		return None
+		last = frappe.cache.get_value(f"{key}:last")
+		frappe.logger("kamra_uy").warning(f"tope del e-Ticket: core no lo dio ({e}); " + (f"vale el último, {last}" if last else "se identifica al receptor"))
+		return Decimal(last) if last else None
 	frappe.cache.set_value(key, str(value), expires_in_sec=ETICKET_THRESHOLD_TTL)
+	frappe.cache.set_value(f"{key}:last", str(value))
 	return value
 
 

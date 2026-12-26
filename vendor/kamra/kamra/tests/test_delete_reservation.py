@@ -173,10 +173,11 @@ class DeleteReservationTestCase(AuditTestCase):
 		chat = frappe.get_doc({"doctype": "Assistant Conversation", "property": PROP_A, "channel": "whatsapp",
 		                       "conversation": "59899000491", "reservation": name}).insert(
 			ignore_permissions=True).name
-		open_task = frappe.get_doc({"doctype": "Housekeeping Task", "property": PROP_A, "room": self.room,
-		                            "reservation": name, "status": "Pending"}).insert(ignore_permissions=True).name
+		# the done one first: finishing a clean closes the open ones of its room (71A)
 		done_task = frappe.get_doc({"doctype": "Housekeeping Task", "property": PROP_A, "room": self.room,
 		                            "reservation": name, "status": "Done"}).insert(ignore_permissions=True).name
+		open_task = frappe.get_doc({"doctype": "Housekeeping Task", "property": PROP_A, "room": self.room,
+		                            "reservation": name, "status": "Pending"}).insert(ignore_permissions=True).name
 		log_action("cancel_reservation", "Reservation", name, PROP_A, rationale="UT cancelled")
 		self.assertTrue(self.can_delete(name))
 

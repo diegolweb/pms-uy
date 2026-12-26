@@ -169,7 +169,7 @@ def deposit_state(res) -> dict:
 		owes = _stay_balances([res.name]).get(res.name) or {}
 		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
 	if not res.get("group_booking") or not paid_by_group(res):
-		return _said(res, _with_outside(res, _with_card(res, state)))
+		return _adds_up(_said(res, _with_outside(res, _with_card(res, state))))
 	state = _of_the_group(res, state)
 	asked = state.pop("asked", None)
 	to_come, in_house = res.status in (*WAITING, "Confirmed"), res.status == "Checked In"
@@ -193,7 +193,7 @@ def deposit_state(res) -> dict:
 	if asked:
 		state = _expected_of_main(state, *asked)
 	state = _with_outside(res, _with_card(res, state))
-	return _said(res, state) if page is None else _in_house_says(res, state, page)
+	return _adds_up(_said(res, state) if page is None else _in_house_says(res, state, page))
 
 
 def _expected_of_main(state: dict, asked: float, money: float, agreed: bool) -> dict:
@@ -262,6 +262,22 @@ def _card_stay_says(res, state: dict) -> dict:
 	if abs(still - flt(state["due"])) <= _CENT:
 		return state
 	return {**state, "still_due": still, **({} if res.get("status") == "Checked In" else {"guest_due": still})}
+
+
+def _adds_up(state: dict) -> dict:
+	"""`deposit_state` whose `expected`, less what was received, is what «Pago» says is still to pay: the advance does not
+	hold the extras, and with 35 received and 215 to pay «Pago» expected 200 (71D). What its main room or a company pays
+	(`covered`) is said apart, and stays in it. With nothing left to pay it is the advance, as ever; the percentage is the
+	advance's, and goes when `expected` is not it. It only says it, as _expected_of_main: what confirms a booking, and what
+	the web asks, is read from api._deposit_state."""
+	from kamra.channel_payments import _CENT
+	still, paid = flt(state.get("still_due", state["due"])), flt(state["paid"])
+	if still <= _CENT:
+		return state
+	if flt(state.get("covered")) > _CENT:
+		still = max(still, flt(state["due"]))
+	expected = round(paid + still, 2)
+	return state if abs(expected - flt(state["expected"])) <= _CENT else {**state, "expected": expected, "pct": 0.0}
 
 
 def _with_outside(res, state: dict) -> dict:

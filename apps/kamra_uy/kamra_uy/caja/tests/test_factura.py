@@ -62,10 +62,17 @@ class TestFactura(FiscalCase):
 		self._stack.enter_context(patch.object(model, "AUTO_CFE", False))
 		self.core = KeyedCore()
 		self._stack.enter_context(patch.object(connector, "_session", return_value=self.core))
+		self.forget_threshold()
+		self.addCleanup(self.forget_threshold)
 		ensure_user(ADMIN_USER, ["Hotel Admin"])
 		ensure_user(DESK_USER, ["Front Desk"])
 
 	# --- ayudas -----------------------------------------------------------------------------------------------------
+
+	@staticmethod
+	def forget_threshold() -> None:
+		for key in ("", ":last"):
+			frappe.cache.delete_value(f"kamra_uy:eticket_threshold:{PROP}{key}")
 
 	def as_user(self, user: str, fn, *args, **kwargs):
 		frappe.set_user(user)
@@ -505,9 +512,11 @@ class TestFactura(FiscalCase):
 		frappe.cache.delete_value(key)
 		self.core.eticket_threshold_uyu = "16000.00"
 		self.assertIn("doc", self.as_user(ADMIN_USER, factura.preview, mov["name"])["needs"])
-		# core no contesta: no se sabe el tope, se identifica
+		# core no contesta: el último que dio; sin ninguno, no se sabe el tope, se identifica
 		frappe.cache.delete_value(key)
 		self.core.down = True
+		self.assertEqual(connector.eticket_threshold(PROP), Decimal("16000.00"))
+		self.forget_threshold()
 		self.assertIsNone(connector.eticket_threshold(PROP))
 		self.core.down = False
 
@@ -645,12 +654,92 @@ class TestFactura(FiscalCase):
 		mov = self.movement(self.booking())
 		out = self.generate(mov["name"])
 		self.assertEqual(out["invoice"]["state"], "pending")
-		out = self.as_user(DESK_USER, factura.record_manual, out["invoice"]["uy_cfe"], "A", "123", "2026-12-13")
+		out = self.as_user(ADMIN_USER, factura.record_manual, out["invoice"]["uy_cfe"], "A", "123", "2026-12-13")
 		inv = out["invoice"]
 		self.assertEqual((inv["state"], inv["by_hand"], inv["serie"], inv["number"], inv["invoice_date"]),
 		                 ("issued", True, "A", "123", "2026-12-13"))
 		[manual] = [b for m, p, b, _h in self.core.calls if p.endswith("/manual-issue")]
 		self.assertEqual((manual["via"], manual["type_code"]), ("portal", 101))
+
+	# --- (9b) con Gsoft: lo que se reintenta solo no se hace en el portal, y la hoja para imprimir (71G) -----------------
+
+	def test_with_the_provider_what_retries_alone_is_not_recorded_by_the_desk_and_the_print_link_comes_later(self):
+		self.core.contingency, self.core.contingency_code = True, "provider_unavailable"
+		mov = self.movement(self.booking())
+		inv = self.generate(mov["name"])["invoice"]
+		self.assertEqual((inv["state"], inv["way"], inv["recordable"]), ("pending", "retry", True))
+		by_hand = (factura.record_manual, inv["uy_cfe"], "A", "123", "2026-12-13")
+		with self.assertRaisesRegex(frappe.PermissionError, "solo quien administra"):
+			self.as_user(DESK_USER, *by_hand)
+		self.assertFalse([p for _m, p, _b, _h in self.core.calls if p.endswith("/manual-issue")])
+		# Gsoft no confirmó si salió: core ya no la emite, y se busca en el portal
+		frappe.db.set_value("UY CFE", inv["uy_cfe"], "error", "provider_ambiguous: UT")
+		self.assertEqual(self.seen(mov["name"])["invoice"]["way"], "search")
+		# sale: primero sin la hoja, que llega en otro aviso; la de su nota de crédito, en la nota
+		[row] = self.rows(mov["name"])
+		cfe = self.core.cfes[row.core_cfe_id]
+		cfe.update(status="issued", serie="A", number="7", issued_via="provider", error=None,
+		           issued_at="2026-12-20T15:01:00Z", updated_at="2026-12-20T15:01:00Z")
+		connector.refresh(row.name)
+		inv = self.seen(mov["name"])["invoice"]
+		self.assertEqual((inv["state"], inv["way"], inv["recordable"], inv["pdf_url"]), ("issued", None, False, None))
+		cfe.update(pdf_url="https://gsoft.test/hoja?xNumero=7", updated_at="2026-12-20T15:01:01Z")
+		connector.refresh(row.name)
+		inv = self.seen(mov["name"])["invoice"]
+		self.assertEqual(inv["pdf_url"], "https://gsoft.test/hoja?xNumero=7")
+		self.core.contingency = False
+		[note] = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada")["credit_notes"]
+		frappe.db.set_value("UY CFE", note["uy_cfe"], "pdf_url", "https://gsoft.test/hoja?xNumero=8")
+		[note] = self.seen(mov["name"])["credit_notes"]
+		self.assertEqual((note["state"], note["pdf_url"]), ("issued", "https://gsoft.test/hoja?xNumero=8"))
+
+	def test_with_core_down_what_the_law_asks_is_asked_at_once_and_what_stopped_says_what_it_lacks(self):
+		name = self.foreigner()
+		self.core.down = True
+		with self.assertRaises(factura.CoreDown):
+			self.as_user(DESK_USER, factura.preview, name)
+		self.assertTrue({"address", "city", "state"} <= set(frappe.local.response["needs"]))
+		with self.assertRaises(factura.NeedsBuyer):
+			self.generate(name)
+		self.assertFalse(self.rows(name))
+		out = self.generate(name, buyer=HOME)
+		self.assertEqual((out["invoice"]["state"], out["invoice"]["way"]), ("pending", "retry"))
+		# lo que se pidió sin ellos (de antes de esto) se para al volver, y dice cuáles faltan
+		[row] = self.rows(name)
+		asked = json.loads(row.request_json)
+		frappe.db.set_value("UY CFE", row.name, "request_json", json.dumps({"caja": {**asked["caja"], "buyer": {}}}))
+		self.core.down = False
+		sync.sweep()
+		inv = self.seen(name, DESK_USER)["invoice"]
+		self.assertEqual((inv["state"], inv["reason"]), ("needs_attention", None))
+		self.assertTrue({"address", "city", "state"} <= set(inv["lacks"]))
+		out = self.generate(name, buyer=HOME)
+		self.assertEqual((out["invoice"]["state"], out["invoice"]["lacks"]), ("issued", []))
+
+	def test_what_does_not_sort_itself_out_says_so_at_once_and_what_takes_long_after_half_an_hour(self):
+		self.core.contingency, self.core.contingency_code = True, "provider_error"
+		inv = self.generate((mov := self.movement(self.booking()))["name"])["invoice"]
+		self.assertEqual((inv["way"], inv["reason"]), ("call", None))  # a recepción, sin el motivo
+		self.assertEqual(self.seen(mov["name"])["invoice"]["reason"], "provider_error: UT")
+		frappe.db.set_value("UY CFE", inv["uy_cfe"], "error", "provider_unavailable: UT")
+		self.assertEqual(self.seen(mov["name"])["invoice"]["way"], "retry")
+		frappe.db.set_value("UY CFE", inv["uy_cfe"], "creation", frappe.utils.add_to_date(None, minutes=-31))
+		self.assertEqual(self.seen(mov["name"])["invoice"]["way"], "call")
+
+	def test_a_number_by_hand_asks_the_provider_first_and_what_it_had_issued_is_shown(self):
+		self.core.contingency, self.core.contingency_code = True, "provider_ambiguous"
+		inv = self.generate((mov := self.movement(self.booking()))["name"])["invoice"]
+		by_hand = (ADMIN_USER, factura.record_manual, inv["uy_cfe"], "A", "900", "2026-12-13")
+		self.core.manual = "unverified"
+		with self.assertRaisesRegex(frappe.ValidationError, "dos veces"):
+			self.as_user(*by_hand)
+		self.assertTrue(frappe.local.response.pop("unverified"))
+		self.assertEqual(self.seen(mov["name"])["invoice"]["state"], "pending")
+		self.core.manual = "issued"
+		out = self.as_user(*by_hand)
+		self.assertTrue(out["already_issued"])
+		self.assertEqual((out["invoice"]["number"], out["invoice"]["by_hand"]), ("7", False))
+		self.assertNotIn("manual", json.loads(self.rows(mov["name"])[0].request_json))
 
 	# --- (10) sin proveedor: la nota de crédito, también a mano --------------------------------------------------------
 
@@ -658,7 +747,7 @@ class TestFactura(FiscalCase):
 		self.core.contingency = True
 		mov = self.movement(self.booking())
 		invoice = self.generate(mov["name"])["invoice"]
-		self.as_user(DESK_USER, factura.record_manual, invoice["uy_cfe"], "A", "123", "2026-12-13")
+		self.as_user(ADMIN_USER, factura.record_manual, invoice["uy_cfe"], "A", "123", "2026-12-13")
 		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada")
 		[note] = out["credit_notes"]
 		self.assertEqual(note["state"], "pending")
@@ -1043,10 +1132,10 @@ class TestFactura(FiscalCase):
 		self.core.contingency = True
 		name = self.crossing()
 		first, second = self.generate(name)["invoice"]["parts"]
-		out = self.as_user(DESK_USER, factura.record_manual, first["uy_cfe"], "A", "501", "2027-11-17")
+		out = self.as_user(ADMIN_USER, factura.record_manual, first["uy_cfe"], "A", "501", "2027-11-17")
 		self.assertEqual((out["invoice"]["state"], [p["state"] for p in out["invoice"]["parts"]], out["can_invoice"]),
 		                 ("pending", ["issued", "pending"], False))
-		out = self.as_user(DESK_USER, factura.record_manual, second["uy_cfe"], "A", "502", "2027-11-17")
+		out = self.as_user(ADMIN_USER, factura.record_manual, second["uy_cfe"], "A", "502", "2027-11-17")
 		self.assertEqual((out["invoice"]["state"], [p["number"] for p in out["invoice"]["parts"]]),
 		                 ("issued", ["501", "502"]))
 		out = self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT anulada")

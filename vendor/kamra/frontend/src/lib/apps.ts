@@ -191,15 +191,15 @@ export const APPS: AppDef[] = [
       "System Manager", "Administrator",
     ],
     items: [
-      // the board is oversight - supervisors and the desk; attendants work
-      // from their task list and the phone app
+      // the first thing an attendant sees: every room and its status, to mark
+      // Clean or Dirty; the rest of the board is the supervisors' (can_supervise)
       { to: "/housekeeping-board", label: "Housekeeping Board", icon: LayoutGrid,
         perm: ["Room", "view_board"],
         keywords: ["Room status", "Dirty rooms", "Assign rooms", "HK board"],
-        roles: ["Housekeeping Supervisor", "Front Desk", "Hotel Admin",
+        roles: ["Housekeeping", "Housekeeping Supervisor", "Front Desk", "Hotel Admin",
                 "System Manager", "Administrator"] },
       { to: "/room-board", label: "Room Board", icon: DoorOpen,
-        perm: ["Room", "view_board"],
+        perm: ["Room", "view_rooms"],
         roles: ["Housekeeping Supervisor", "Front Desk", "Hotel Admin",
                 "System Manager", "Administrator"],
         keywords: ["Rooms", "Room history", "Who cleaned", "Room insights"] },

@@ -325,6 +325,8 @@ MODULES: tuple[Module, ...] = (
 				S("hk_sla_high", "High", "number", 45, min=1, max=1440, unit="min"),
 				S("hk_sla_medium", "Medium", "number", 90, min=1, max=1440, unit="min"),
 				S("hk_sla_low", "Low", "number", 180, min=1, max=2880, unit="min"),
+				S("hk_daily_clean", "Every morning, occupied rooms turn Dirty", "check", 1,
+				  hint="At 07:00. Rooms leaving that day are cleaned after check-out."),
 			)),
 			# Only knobs that code acts on live here. Clean duration, the
 			# sellable buffer and same-day turns are fields on the Turnover

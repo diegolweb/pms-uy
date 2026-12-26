@@ -25,11 +25,16 @@ def guest_language(res) -> str:
 	                 or kept_lang() or getattr(frappe.local, "lang", None))
 
 
+def _site_language() -> str:
+	from kamra.languages import site_language
+	return site_language()
+
+
 def guest_date(value, lang: str | None) -> str:
 	"""01-01-2027 (es, pt), 1 Jan 2027 (en); ISO in a language without its own form."""
 	if not value:
 		return ""
-	day, code = getdate(value), (lang or "en")[:2].lower()
+	day, code = getdate(value), (lang or _site_language())[:2].lower()
 	if code in ("es", "pt"):
 		return f"{day.day:02d}-{day.month:02d}-{day.year}"
 	return f"{day.day} {EN_MONTHS[day.month - 1]} {day.year}" if code == "en" else day.isoformat()
@@ -42,7 +47,7 @@ def guest_money(amount, currency: str | None, lang: str | None) -> str:
 
 	value, digits = float(amount or 0), advance_digits(currency)
 	whole = round(value, digits) == round(value)
-	text = _with_separators(group_digits(abs(value), currency == "INR", 0 if whole else digits), lang or "en")
+	text = _with_separators(group_digits(abs(value), currency == "INR", 0 if whole else digits), lang or _site_language())
 	sign = SIGNS.get(currency or "", currency or "")
 	return f"{sign} {'-' if value < 0 else ''}{text}".strip()
 

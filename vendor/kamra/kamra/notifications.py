@@ -211,10 +211,13 @@ def on_reservation_update(doc, method=None):
 		if doc.get("room"):
 			record(doc.property, "housekeeping",
 			       lambda: _("Room {0} is empty - needs cleaning").format(room_no(doc.room)),
-			       doctype="Room", name=doc.room, route="/room-board")
+			       # the board housekeeping opens; /room-board is not theirs (apps.ts)
+			       doctype="Room", name=doc.room, route="/housekeeping-board")
 
 
 def on_housekeeping_task_insert(doc, method=None):
+	if doc.flags.no_bell:
+		return  # one line tells them all (kamra.housekeeping.dirty_occupied_rooms)
 	record(doc.property, "housekeeping", lambda: _("New task: {0}").format(_(doc.task_type)) + _at(doc),
 	       doctype=doc.doctype, name=doc.name, route="/housekeeping")
 
@@ -430,7 +433,7 @@ def on_rate_plan_update(doc, method=None):
 
 def room_out_of_order(property: str, room: str) -> None:
 	record(property, "housekeeping", lambda: _("Room {0} marked out of order").format(room_no(room)),
-	       doctype="Room", name=room, route="/room-board")
+	       doctype="Room", name=room, route="/housekeeping-board")
 
 
 def no_show(res) -> None:

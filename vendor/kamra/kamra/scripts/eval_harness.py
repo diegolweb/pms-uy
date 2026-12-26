@@ -8243,8 +8243,7 @@ def t313():
 @check("HK escalation alert names who was actually notified")
 def t314():
 	from kamra import housekeeping
-	task = frappe._dict(name=_hk_task(), property=P, room=ROOM,
-	                    task_type="Checkout Clean", priority="High")
+	task = frappe.get_doc("Housekeeping Task", _hk_task())
 	from unittest.mock import patch
 	told = []
 	with patch("kamra.housekeeping._notify_role",
