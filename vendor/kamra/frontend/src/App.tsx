@@ -211,8 +211,8 @@ export default function App() {
         <Route path="hk" element={<HkApp />} />
         {/* dedicated login route so signing out changes the URL */}
         <Route path="login" element={<LoginPage />} />
-        {/* password reset email lands on /update-password?key=… (redirected
-            into /kamra); signed-in change-password uses the same screen */}
+        {/* the Administrator's own password; a link from an old reset email
+            (/update-password?key=…, redirected into /kamra) only reads whom to ask */}
         <Route path="update-password" element={<UpdatePassword />} />
         <Route element={<RequireAuth />}>
           <Route element={<AppShell />}>

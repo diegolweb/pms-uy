@@ -40,11 +40,15 @@ def ensure_user_fields():
 	"""A job title on the staff member's User (Frappe has none), set by a
 	Hotel Admin in Staff & access and printed on allowance vouchers. Level 1
 	(System Manager only in the desk) so nobody retitles themselves from
-	their own profile."""
+	their own profile. And when an account was deleted there: the row stays,
+	for the name on what the person did (kamra.staff.delete_staff)."""
 	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 	create_custom_fields({"User": [{
 		"fieldname": "kamra_job_title", "label": "Job Title", "fieldtype": "Data",
 		"insert_after": "last_name", "permlevel": 1,
+	}, {
+		"fieldname": "kamra_deleted_on", "label": "Account Deleted On", "fieldtype": "Datetime",
+		"insert_after": "kamra_job_title", "permlevel": 1, "hidden": 1, "read_only": 1, "no_copy": 1,
 	}]}, update=True)
 
 

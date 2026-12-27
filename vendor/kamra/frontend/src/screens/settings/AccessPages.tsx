@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { KeyRound, Search, UserPlus } from "lucide-react"
+import { KeyRound, Search, Trash2, UserPlus } from "lucide-react"
 
 import { Badge } from "../../components/ui/badge"
 import { Button } from "../../components/ui/button"
@@ -7,14 +7,18 @@ import { Card } from "../../components/ui/card"
 import { Sheet } from "../../components/ui/sheet"
 import { myProperties, type PropertyRow } from "../../lib/api"
 import { APPS } from "../../lib/apps"
+import { useAuth } from "../../lib/auth"
 import { useT, t as translate, uiDateLocale } from "../../lib/i18n"
 import { serverError } from "../../lib/resource"
 import { cn } from "../../lib/utils"
 import {
+  changeStaffEmail,
+  deleteStaff,
   listStaff,
   resetCashierPin,
   saveStaff,
   setModuleEnabled,
+  setStaffPassword,
   staffRoles,
   type RoleInfo,
   type SettingsModule,
@@ -51,6 +55,7 @@ function lastSeen(d: string | null): { key: string; n?: number; date?: string } 
 
 export function StaffPage() {
   const { t } = useT()
+  const { isAdministrator } = useAuth()
   const [rows, setRows] = useState<StaffRow[] | null>(null)
   const [roles, setRoles] = useState<RoleInfo[]>([])
   const [props, setProps] = useState<PropertyRow[]>([])
@@ -113,11 +118,16 @@ export function StaffPage() {
             <option key={r.role} value={r.role}>{t(r.label)}</option>
           ))}
         </select>
-        <Button onClick={() => setEditing("new")}>
-          <UserPlus className="size-4" aria-hidden />
-          {t("Add staff")}
-        </Button>
+        {isAdministrator && (
+          <Button onClick={() => { setNotice(null); setEditing("new") }}>
+            <UserPlus className="size-4" aria-hidden />
+            {t("Add staff")}
+          </Button>
+        )}
       </div>
+      {!isAdministrator && (
+        <p className="text-xs text-zinc-500">{t("Only the administrator can manage accounts.")}</p>
+      )}
 
       {notice && (
         <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</p>
@@ -199,14 +209,11 @@ export function StaffPage() {
                         <KeyRound className="size-4" aria-hidden />
                       </button>
                     )}
-                    <Button
-                      variant="outline"
-                      disabled={!r.editable && !r.is_self}
-                      onClick={() => setEditing(r)}
-                      title={r.editable || r.is_self ? undefined : t("Only IT can change this person")}
-                    >
-                      {t("Manage")}
-                    </Button>
+                    {r.editable && (
+                      <Button variant="outline" onClick={() => { setNotice(null); setEditing(r) }}>
+                        {t("Manage")}
+                      </Button>
+                    )}
                   </div>
                 </li>
               )
@@ -235,20 +242,82 @@ export function StaffPage() {
             setNotice(t("Saved access for {name}.", { name }))
             load()
           }}
+          onDeleted={() => {
+            setEditing(null)
+            load()
+          }}
         />
       )}
     </div>
   )
 }
 
+const MIN_PASSWORD = 10
+
+/** The password the administrator types and then tells the person: in sight, so it can be read out. */
+function PasswordField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { t } = useT()
+  return (
+    <label className="block">
+      <span className="mb-1 block text-sm font-medium text-zinc-700">{t("New password")}</span>
+      <input
+        className={inputCls}
+        type="text"
+        autoComplete="new-password"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <span className="mt-1 block text-xs text-zinc-500">
+        {t("Use at least 10 characters, without the person's or the hotel's name. Three words in a row will do.")}
+      </span>
+    </label>
+  )
+}
+
+/** A question asked in place, before something that can't be taken back. */
+function Ask({ question, yes, busy, danger, onYes, onNo }: {
+  question: string
+  yes: string
+  busy: boolean
+  danger?: boolean
+  onYes: () => void
+  onNo: () => void
+}) {
+  const { t } = useT()
+  return (
+    <div
+      role="alertdialog"
+      aria-label={question}
+      className={cn("w-full rounded-lg border px-3 py-3",
+        danger ? "border-rose-200 bg-rose-50" : "border-zinc-200 bg-zinc-50")}
+    >
+      <p className="text-sm break-words text-zinc-800">{question}</p>
+      <div className="mt-3 flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" autoFocus onClick={onNo}>{t("Cancel")}</Button>
+        <Button
+          className={danger ? "bg-rose-600 hover:bg-rose-700 focus-visible:outline-rose-600" : undefined}
+          disabled={busy}
+          onClick={onYes}
+        >
+          {yes}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function StaffSheet({
-  row, roles, properties, onClose, onSaved,
+  row, roles, properties, onClose, onSaved, onDeleted,
 }: {
   row: StaffRow | null
   roles: RoleInfo[]
   properties: PropertyRow[]
   onClose: () => void
   onSaved: (name: string) => void
+  onDeleted: () => void
 }) {
   const { t } = useT()
   const [f, setF] = useState<StaffInput>({
@@ -258,8 +327,10 @@ function StaffSheet({
     roles: row?.roles ?? [],
     properties: row ? row.properties : null,
     enabled: row ? Boolean(Number(row.enabled)) : true,
-    send_welcome: false,
   })
+  const [pwd, setPwd] = useState("")
+  const [pwdSet, setPwdSet] = useState(false)
+  const [ask, setAsk] = useState<"email" | "delete" | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const all = f.properties === null
@@ -272,22 +343,39 @@ function StaffSheet({
       return { ...s, properties: cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p] }
     })
 
+  const name = row ? row.full_name || row.email : f.full_name
+  const email = f.email.trim().toLowerCase()
+  // typed and not set yet: Save sets it too, or the person would be told one that doesn't work
+  const newPwd = Boolean(row && pwd && !pwdSet)
+  const newEmail = row && email !== row.email.toLowerCase() ? email : null
+
   const invalid =
-    !f.email.trim() || !f.full_name.trim() || f.roles.length === 0 ||
+    !email || ((!row || newPwd) && pwd.length < MIN_PASSWORD) || !f.full_name.trim() || f.roles.length === 0 ||
     (f.properties !== null && f.properties.length === 0)
 
-  async function submit() {
+  async function run(work: () => Promise<void>) {
     setBusy(true)
     setErr(null)
     try {
-      await saveStaff(f)
-      onSaved(f.full_name || f.email)
+      await work()
     } catch (e) {
       setErr(serverError(e))
     } finally {
       setBusy(false)
+      setAsk(null)
     }
   }
+  // the email last: the rest goes under the one the server knows them by
+  const save = () =>
+    run(async () => {
+      if (row && newPwd) {
+        await setStaffPassword(row.user, pwd)
+        setPwdSet(true)
+      }
+      await saveStaff(row ? { ...f, email: row.user } : { ...f, new_password: pwd })
+      if (row && newEmail) await changeStaffEmail(row.user, newEmail)
+      onSaved(f.full_name || f.email)
+    })
 
   return (
     <Sheet
@@ -296,11 +384,23 @@ function StaffSheet({
       onClose={onClose}
       footer={
         <div className="flex w-full items-center gap-2">
-          {err && <p className="flex-1 text-sm text-rose-600">{translate(err)}</p>}
-          <Button variant="ghost" className="ms-auto" onClick={onClose}>{t("Cancel")}</Button>
-          <Button disabled={busy || invalid} onClick={submit}>
-            {busy ? t("Saving…") : row ? t("Save") : t("Add staff")}
-          </Button>
+          {ask === "email" && newEmail ? (
+            <Ask
+              question={t("Change {name}'s email to {email}? They will sign in with the new one.", { name, email: newEmail })}
+              yes={busy ? t("Saving…") : t("Save")}
+              busy={busy}
+              onYes={save}
+              onNo={() => setAsk(null)}
+            />
+          ) : (
+            <>
+              {err && <p role="alert" className="min-w-0 flex-1 text-sm break-words text-rose-600">{translate(err)}</p>}
+              <Button variant="ghost" className="ms-auto" onClick={onClose}>{t("Cancel")}</Button>
+              <Button disabled={busy || invalid} onClick={() => (newEmail ? setAsk("email") : save())}>
+                {busy ? t("Saving…") : row ? t("Save") : t("Add staff")}
+              </Button>
+            </>
+          )}
         </div>
       }
     >
@@ -316,7 +416,6 @@ function StaffSheet({
               className={inputCls}
               list="kamra-job-titles"
               value={f.job_title}
-              disabled={row?.is_self}
               placeholder={t("e.g. Duty Manager")}
               onChange={(e) => setF({ ...f, job_title: e.target.value })}
             />
@@ -330,19 +429,37 @@ function StaffSheet({
             <input
               className={inputCls}
               type="email"
+              autoComplete="off"
               value={f.email}
-              disabled={!!row}
-              onChange={(e) => setF({ ...f, email: e.target.value })}
+              onChange={(e) => { setAsk(null); setF({ ...f, email: e.target.value }) }}
             />
           </label>
+          {!row && <PasswordField value={pwd} onChange={setPwd} />}
         </div>
 
-        {row?.is_self && (
-          <p className="rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
-            {t("You can change your name. Ask another admin to change your job title or access.")}
-          </p>
+        {row && (
+          <div className="rounded-lg border border-zinc-200 px-3 py-3">
+            <PasswordField value={pwd} onChange={(v) => { setPwd(v); setPwdSet(false) }} />
+            <Button
+              variant="outline"
+              className="mt-3"
+              disabled={busy || pwd.length < MIN_PASSWORD || pwdSet}
+              onClick={() => run(async () => {
+                await setStaffPassword(row.user, pwd)
+                setPwdSet(true)
+              })}
+            >
+              <KeyRound className="size-4" aria-hidden />
+              {t("Set password")}
+            </Button>
+            {pwdSet && (
+              <p role="status" className="mt-2 text-sm text-emerald-700">
+                {t("Password changed. {name} has been signed out everywhere.", { name })}
+              </p>
+            )}
+          </div>
         )}
-        <fieldset disabled={row?.is_self} className="space-y-6 disabled:opacity-60">
+
         <fieldset>
           <legend className="mb-2 text-sm font-semibold text-zinc-900">{t("Roles")}</legend>
           <div className="space-y-2">
@@ -421,7 +538,7 @@ function StaffSheet({
           </div>
         </fieldset>
 
-        {row ? (
+        {row && (
           <label className="flex items-start gap-3 rounded-lg border border-zinc-200 px-3 py-2.5">
             <input
               type="checkbox"
@@ -434,21 +551,26 @@ function StaffSheet({
               <span className="block text-xs text-zinc-500">{t("Deactivated staff can't sign in. Their history stays.")}</span>
             </span>
           </label>
-        ) : (
-          <label className="flex items-start gap-3 rounded-lg border border-zinc-200 px-3 py-2.5">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-4 accent-brand-600"
-              checked={f.send_welcome}
-              onChange={(e) => setF({ ...f, send_welcome: e.target.checked })}
-            />
-            <span>
-              <span className="block text-sm font-medium text-zinc-800">{t("Email them a link to set a password")}</span>
-              <span className="block text-xs text-zinc-500">{t("Leave off to share access yourself.")}</span>
-            </span>
-          </label>
         )}
-        </fieldset>
+
+        {row && (ask === "delete" ? (
+          <Ask
+            danger
+            question={t("Delete {name}? They won't be able to sign in again. Their name stays on what they did.", { name })}
+            yes={t("Delete staff member")}
+            busy={busy}
+            onYes={() => run(async () => {
+              await deleteStaff(row.user)
+              onDeleted()
+            })}
+            onNo={() => setAsk(null)}
+          />
+        ) : (
+          <Button variant="ghost" className="text-rose-600 hover:bg-rose-50" disabled={busy} onClick={() => setAsk("delete")}>
+            <Trash2 className="size-4" aria-hidden />
+            {t("Delete staff member")}
+          </Button>
+        ))}
       </div>
     </Sheet>
   )

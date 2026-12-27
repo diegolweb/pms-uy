@@ -106,6 +106,9 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       ? t("Its bill could not be read. Reload the page.")
       : r.state === "ask"
       ? t("card payment: was it the virtual card?")
+      : r.state === "refund" && r.outside?.card
+      ? t("{amount} of what the virtual card paid in {by} is more than its part of this stay: it goes back to the virtual card of {channel}, not to the guest. It is not given back automatically.",
+          { amount: money(r.amount ?? 0), by: r.outside.by ?? "", channel: r.channel ?? t("The OTA") })
       : r.state === "refund" && r.outside?.left // as the booking's page says it
       ? t("{amount} more than this stay costs was paid in {by}. It is not given back automatically.", { amount: money(r.amount ?? 0), by: r.outside.by ?? "" })
       : r.state === "refund" && r.outside

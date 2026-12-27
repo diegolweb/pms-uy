@@ -57,7 +57,8 @@ class TestLaNotaPregunta(toda.TestFacturaTodaLaVenta):
 			return None
 		except factura.Unprocessable:
 			self.assertEqual(frappe.db.count("UY CFE", {"movement": mov, "kind": "Credit note"}), notes)
-			return frappe.local.response.pop("credit_ask")
+			ask = frappe.local.response.pop("credit_ask")
+			return {k: v for k, v in ask.items() if k not in ("spare", "price", "price_currency")}  # el aviso (74D), en test_dinero_74a
 		finally:
 			frappe.db.rollback(save_point="ut_71c_pregunta")
 			frappe.local.document_cache = {}
@@ -137,14 +138,14 @@ class TestLaNotaPregunta(toda.TestFacturaTodaLaVenta):
 			wrong.append(f"la nueva es por {out['invoice']['total']}; dice {self.told(x)} y antes {noted}")
 		return wrong
 
-	def redone_after_a_note_that_did_not_ask(self, over: float, back: float, hand: float, again: float) -> list[str]:
-		"""`hand` en mano con su nota, que no pregunta; anulado el resto y rehecha: por lo que sigue cobrado, y lo devuelto
+	def redone_after_another_note(self, over: float, back: float, hand: float, again: float) -> list[str]:
+		"""`hand` en mano con su nota; anulado el resto y rehecha: por lo que sigue cobrado, y lo devuelto
 		sigue devuelto."""
 		x, mov = self.sold(over)
 		if back:
 			self.to_the_card(x, back)
-			self.note(mov, back)
-		self.note(mov, hand)
+			self.note(mov, back, 0)
+		self.note(mov, hand, hand)
 		noted = self.told(x)
 		self.note(mov, 220 - back - hand, 0)
 		wrong = [] if self.told(x) == noted else [f"anulada dice {self.told(x)} y antes {noted}"]
@@ -172,37 +173,40 @@ class TestLaNotaPregunta(toda.TestFacturaTodaLaVenta):
 		self.to_the_card(x, 30)
 		self.answered(mov, 50, 20)
 		self.to_the_card(x, 25)
-		wrong = [] if self.asked_of(mov, 25) is None else ["pregunta por la segunda, que es justo lo devuelto"]
+		ask = self.asked_of(mov, 25)
+		wrong = [] if ask == {"amount": "25.00", "guess": "0.00", "top": "25.00", "recorded": "20.00"} else [f"por la segunda pregunta {ask}"]
 		self.note(mov, 25)
 		if (kept := saldo.given_back(frappe.get_doc(rules.DOCTYPE, mov))) != 20.0:
 			wrong.append(f"devuelto {kept}")
 		return wrong
 
 	def after_it_was_recorded(self) -> list[str]:
-		"""«Ya se le devolvió» ya dijo los 44: ni la nota por eso ni la que suma lo de la tarjeta preguntan."""
+		"""«Ya se le devolvió» ya dijo los 44: la nota por eso, o la que suma lo de la tarjeta, pregunta si hubo más y propone nada."""
 		x, mov = self.sold(44)
 		with patch.object(frappe.db, "commit"):
 			self.as_user(tf.DESK_USER, toda.caja.given_back, mov)
 		self.to_the_card(x, 30)
-		return [f"pregunta por {n}" for n in (44, 74, 30) if self.asked_of(mov, n) is not None]
+		return [f"por {n} pregunta {ask}" for n in (44, 74, 30) if (ask := self.asked_of(mov, n)) != {
+			"amount": f"{n:.2f}", "guess": "0.00", "top": "20.00", "recorded": "44.00"}]
 
-	def test_the_credit_note_asks_what_was_given_back_by_hand_only_when_it_cannot_be_known(self):
+	def test_the_credit_note_asks_what_was_given_back_by_hand_and_the_answer_is_what_counts(self):
 		cases = [
 			# (a) 30 a la tarjeta y 44 al huésped, sin apuntarlo: la salida cobra 74 con el minibar, no 44
 			("a", (44, "", 30, 44, (14, 44), 44, {"huésped": 0, "con minibar": 74.0})),
 			("a en pesos", (44, "", 30, 44, (14, 44), 44, {"huésped": 0, "con minibar": 74.0}, True)),
 			("a, las dos en una", (44, "", 30, 74, (44, 64), 44, {"huésped": 0, "con minibar": 74.0})),
 			("a, nada en mano", (44, "", 30, 44, (14, 44), 0, {"con minibar": 30.0})),
-			# (b) una nota un poco corta por 50 devueltos a la tarjeta: al huésped se le siguen debiendo los 44
-			("b", (44, "", 50, 49.98, (49.98, 49.98), 0, {"con minibar": 50.0})),
-			("b, justa", (44, "", 50, 50, None, 0, {"con minibar": 50.0})),
-			("b, cancelada", (0, "después", 133.33, 133, (20, 20), 0, {"huésped": 13.33})),
+			# (b) una nota por 50 devueltos a la tarjeta, justa o un poco corta: al huésped se le siguen debiendo los 44, y no se le
+			# proponen (D-HR-199)
+			("b", (44, "", 50, 49.98, (0, 49.98), 0, {"con minibar": 50.0})),
+			("b, justa", (44, "", 50, 50, (0, 50), 0, {"con minibar": 50.0})),
+			("b, cancelada", (0, "después", 133.33, 133, (0, 20), 0, {"huésped": 13.33})),
 			# (c) facturada tras cancelar y anulada entera: se le siguen debiendo los 13,33
 			("c", (0, "antes", 133.33, 73.34, (0, 20), 0, {"huésped": 13.33})),
 			("c, sin devolver aún", (0, "antes", 0, 73.34, (0, 20), 0, {"huésped": 13.33})),
 			("c, y devueltos", (0, "antes", 133.33, 73.34, (0, 20), 13.33, {"huésped": 0})),
-			# sin nada devuelto en Kamra, una parcial es del huésped y no pregunta
-			("solo del huésped", (44, "", 0, 44, None, 44, {"con minibar": 44.0}))]
+			# sin nada devuelto en Kamra, se propone lo que sobra
+			("solo del huésped", (44, "", 0, 44, (44, 44), 44, {"con minibar": 44.0}))]
 		wrong = []
 		with patch.object(fx, "fiscal_rate", side_effect=lambda p, c, on=None, within=None: self._fiscal_rate(p, c, on)), \
 				patch.object(fx, "stored_rate", side_effect=lambda p, c, on=None: toda.Decimal(1 if c == "UYU" else 40)):
@@ -211,7 +215,7 @@ class TestLaNotaPregunta(toda.TestFacturaTodaLaVenta):
 			for hand, again in ((0, 220.0), (44, 220.0), (64, 200.0)):
 				wrong += self.each_alone(f"rehecha con {hand} en mano", lambda h=hand, a=again: self.redone(h, a))
 			for case in ((0, 0, 20, 200.0), (44, 50, 44, 170.0), (44, 0, 44, 220.0)):
-				wrong += self.each_alone(f"rehecha tras una nota sin pregunta {case}", lambda c=case: self.redone_after_a_note_that_did_not_ask(*c))
+				wrong += self.each_alone(f"rehecha tras otra nota {case}", lambda c=case: self.redone_after_another_note(*c))
 			for run in (self.two_notes_and_two_invoices, self.one_after_the_other, self.after_it_was_recorded):
 				wrong += self.each_alone(run.__name__, run)
 		self.assertEqual(wrong, [], f"{len(wrong)} fallos")

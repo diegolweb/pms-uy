@@ -468,7 +468,7 @@ def _priceable_types(docs: list, property: str) -> list[dict]:
 
 def _ensure_login(email: str, owner_name: str) -> str:
 	"""A new address becomes an owner login. No welcome mail: the admin
-	sets the password from Staff & Access."""
+	sets the password from Staff & access."""
 	email = (email or "").strip().lower()
 	if not validate_email_address(email):
 		frappe.throw(_("{0} is not an email address.").format(email))
@@ -476,6 +476,8 @@ def _ensure_login(email: str, owner_name: str) -> str:
 		kind = frappe.db.get_value("User", email, "user_type")
 		if kind and kind != "System User":
 			frappe.throw(_("{0} is a guest account, not a login.").format(email))
+		if frappe.db.get_value("User", email, "kamra_deleted_on"):  # kamra.staff.delete_staff
+			frappe.throw(_("There is already an account with that email."))
 		return email
 	first = (owner_name or email.split("@")[0]).split(" ")[0][:140]
 	frappe.get_doc({

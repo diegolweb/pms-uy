@@ -1363,34 +1363,48 @@ def _by_invoice(invoice: list, notes: list, amount: Decimal) -> list[tuple]:
 	return [(rows[i], model.dec(piece)) for i, piece in connector.spread(amount, due)]
 
 
-def _in_hand(doc, amount: Decimal, answer) -> tuple[Decimal | None, bool]:
-	"""Lo contestado a «¿cuánto se le devolvió al huésped en mano?» en una nota por `amount` (de una que puede ser parte de lo ya
-	apuntado, cuánto además de eso), y si lo demás es seguro de lo apuntado; None si no hay que preguntarlo."""
+def _in_hand(doc, amount: Decimal, answer) -> Decimal | None:
+	"""Lo contestado a «¿cuánto se le devolvió al huésped en mano?» en una nota por `amount`, además de lo que ya hubiera
+	apuntado; None si no hay que preguntarlo (`saldo.note_question`)."""
 	ask = saldo.note_question(doc, flt(amount))
 	text = cstr(answer).strip().replace(",", ".")
 	if ask and not text:
 		recorded = {"recorded": _money(ask["recorded"])} if ask.get("recorded") else {}
 		frappe.local.response["credit_ask"] = {"amount": _money(amount), "guess": _money(ask["guess"]), "top": _money(ask["top"]),
-		                                       **recorded}
+		                                       **recorded, **saldo.asked_again(doc)}
 		frappe.throw((NOTE_ASKS_BESIDES if recorded else NOTE_ASKS).format(amount=_money(amount), currency=doc.currency, **recorded),
 		             Unprocessable)
 	top = model.dec(_money(ask["top"])) if ask else amount
 	if text and (not re.fullmatch(r"\d+(\.\d{1,2})?", text) or model.dec(text) > top):
 		frappe.throw(BAD_IN_HAND.format(top=_money(top), currency=doc.currency), Unprocessable)
-	return (model.dec(text), bool(ask.get("part"))) if ask else (None, False)
+	return model.dec(text) if ask else None
 
 
-def _with_in_hand(pieces: list[tuple], in_hand: Decimal | None, part: bool = False) -> list[tuple]:
-	"""Cada nota con lo suyo de lo contestado (`_in_hand`), a cada una según su importe: los campos que lo guardan. En
-	la nota por una parte de lo apuntado (`part`), lo de Kamra queda vacío: lo demás es de eso (`saldo._parts_noted`)."""
+def _with_in_hand(pieces: list[tuple], in_hand: Decimal | None) -> list[tuple]:
+	"""Cada nota con lo suyo de lo contestado (`_in_hand`), a cada una según su importe: los campos que lo guardan."""
 	if in_hand is None:
 		return [(piece, {}) for piece in pieces]
 	parts = dict(connector.spread(in_hand, {str(i): amount for i, (_row, amount) in enumerate(pieces)})) if in_hand else {}
 	out = []
 	for i, piece in enumerate(pieces):
 		hand = min(piece[1], model.dec(parts.get(str(i)) or 0))
-		out.append((piece, {"given_in_hand": _money(hand), "given_in_kamra": None if part else _money(piece[1] - hand)}))
+		out.append((piece, {"given_in_hand": _money(hand), "given_in_kamra": _money(piece[1] - hand)}))
 	return out
+
+
+def _note_given(doc, in_hand: float) -> None:
+	"""Apunta en «Ya se le devolvió» lo contestado en una nota, además de lo que ya hubiera; sin lo que el monto ya bajó. Si su
+	habitación ya salió o se canceló y ese dinero había pagado la cuenta del grupo, se quita de ahí, y lo paga lo que le sobre a
+	otra que ya salió: hecha la nota tras la última salida, la cuenta cerrada quedaba debiendo (revisión 74, 74D)."""
+	back = round(in_hand - saldo.lowered(doc), 2)
+	if back <= saldo.CENT:
+		return
+	frappe.db.set_value(DOCTYPE, doc.name, {"given_back": round(saldo.given_back(doc) + back, 2), "given_back_by": frappe.session.user,
+	                                        "given_back_on": now_datetime()}, update_modified=False)
+	res = frappe.db.get_value("Reservation", doc.reservation, ["name", "status", "group_booking"], as_dict=True)
+	if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):
+		saldo.give_back(res, noted=res.status == saldo.GONE)
+		saldo.pay_late(res)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1400,10 +1414,11 @@ def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	(`invoice.total − invoice.credited`, nunca el monto del movimiento). La total devuelve «Generar factura». De una
 	venta en dos facturas, una nota por factura (HR-500).
 
-	`guest_in_hand`: cuánto de ella se le devolvió al huésped en mano; el resto ya volvió en Kamra (la tarjeta, la pasarela,
-	el mostrador) o no se devolvió. Solo hace falta si no se puede saber (`saldo.note_question`): sin él, 422 con `credit_ask`
-	(lo que se propone, `guess`, y lo más que puede ser, `top`). Queda guardado en la nota, y es lo que leen la ficha y la
-	salida (71C)."""
+	`guest_in_hand`: cuánto de ella se le devolvió al huésped en mano, además de lo ya apuntado; el resto ya volvió en Kamra (la
+	tarjeta, la pasarela, el mostrador) o no se devolvió. Se pregunta siempre que haya dinero suyo en Caja
+	(`saldo.note_question`): sin él, 422 con `credit_ask` (lo que se propone, `guess`, y lo más que puede ser, `top`; de
+	una por llegar o alojada, desde cuánto la salida lo volvería a pedir, `spare`, y lo que cuesta, `price`). Queda
+	guardado en la nota y en «Ya se le devolvió», que es lo que leen la ficha, la salida y la factura siguiente (D-HR-199)."""
 	_locked(name)
 	refresh_movement(name)
 	doc = frappe.get_doc(DOCTYPE, name)
@@ -1427,13 +1442,10 @@ def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	if want <= 0 or want > live + FULL_TOLERANCE:
 		frappe.throw(BAD_NOTE_AMOUNT.format(live=_money(live), currency=doc.invoice_currency or ""), Unprocessable)
 	want = min(want, live)
-	in_hand, part = _in_hand(doc, want, guest_in_hand)
-	if want >= live and (given := saldo.given_at_the_end(doc, flt(in_hand))) > flt(doc.given_back) + saldo.CENT:
-		# anulada la factura, lo devuelto en mano que dicen sus notas sigue devuelto con la siguiente (71C)
-		frappe.db.set_value(DOCTYPE, name, {"given_back": given, "given_back_by": frappe.session.user,
-		                                    "given_back_on": now_datetime()}, update_modified=False)
+	in_hand = _in_hand(doc, want, guest_in_hand)
+	_note_given(doc, flt(in_hand))
 	pieces = [(original, _note_lines(original, piece), said)
-	          for (original, piece), said in _with_in_hand(_by_invoice(issuable, notes, want), in_hand, part)]
+	          for (original, piece), said in _with_in_hand(_by_invoice(issuable, notes, want), in_hand)]
 	if len(invoice) > 1:  # la nota de una de las dos facturas que core no aceptó: la sustituye esta
 		for note in notes:
 			if note.status == "Needs attention" and not note.core_cfe_id:

@@ -53,12 +53,12 @@ class RestrictedAdminTest(AuditTestCase):
 		b = make_reservation(PROP_B, self.rt_b, TODAY, d(2), guest=g)
 		return g, a.name, b.name
 
-	def test_empty_property_list_does_not_make_staff_unrestricted(self):
-		self.as_admin()
+	def test_a_restricted_admin_adds_no_staff(self):
+		self.as_admin()  # only the Administrator account does (kamra.staff)
 		with self.assertRaises(frappe.PermissionError):
 			staff.save_staff(property=PROP_A, email="ut.sec.new@example.com",
 			                 full_name="New Person", roles=json.dumps(["Hotel Admin"]),
-			                 properties="[]")
+			                 properties="[]", new_password="mesa verde lluvia")
 		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- read back the result
 		self.assertFalse(frappe.db.exists("User", "ut.sec.new@example.com"))
 

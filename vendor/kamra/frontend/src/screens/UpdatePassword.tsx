@@ -1,5 +1,6 @@
-/* Set a new password from a reset-email key (?key=), or change the current
-   user's password when already signed in. Uses Frappe's update_password. */
+/* The Administrator's own password. Everyone else's is set in Settings, Staff
+   & access: a link from an old email, or another account, only reads whom to
+   ask. */
 
 import { useMemo, useState, type ReactNode } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
@@ -9,17 +10,13 @@ import { useAuth } from "../lib/auth"
 import { useT, t as translate } from "../lib/i18n"
 import { Button } from "../components/ui/button"
 
-/** The two refusals of Frappe's update_password a person can act on: the
- *  link's key expired or was used (410, a plain {message}, no
- *  _server_messages), and a password the policy finds too easy to guess
- *  (417 from handle_password_test_fail: its message is a warning <div> and a
- *  <ul> of suggestions, in HTML; the message's sanitizer drops their class and
- *  style). Anything else keeps the generic text. */
-function refusal(e: unknown): "link" | "weak" | null {
+/** A password the policy finds too easy to guess: 417 from Frappe's
+ *  handle_password_test_fail, whose message is a warning <div> and a <ul> of
+ *  suggestions, in HTML; the message's sanitizer drops their class and style.
+ *  Anything else keeps the generic text. */
+function tooEasy(e: unknown): boolean {
   const { status, body } = e as { status?: number; body?: string }
-  if (status === 410) return "link"
-  if (status === 417 && /<(div|ul)[\s>]/.test(body ?? "")) return "weak"
-  return null
+  return status === 417 && /<(div|ul)[\s>]/.test(body ?? "")
 }
 
 const inputCls =
@@ -29,19 +26,16 @@ const inputCls =
 
 export default function UpdatePassword() {
   const { t } = useT()
-  const { status, refresh } = useAuth()
+  const { status, isAdministrator, refresh } = useAuth()
   const navigate = useNavigate()
   const [params] = useSearchParams()
-  const key = (params.get("key") || "").trim()
-  const expired = params.get("password_expired") === "true"
-  const byKey = Boolean(key)
+  const byKey = params.has("key")
 
   const [oldPwd, setOldPwd] = useState("")
   const [pwd, setPwd] = useState("")
   const [confirm, setConfirm] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [linkDead, setLinkDead] = useState(false)
   const [done, setDone] = useState(false)
 
   const mismatch = useMemo(
@@ -49,47 +43,31 @@ export default function UpdatePassword() {
     [pwd, confirm],
   )
 
-  // signed-out with no key: send them to forgot-password on login
-  if (!byKey && status === "anon") {
-    return (
-      <Shell>
-        <p className="text-sm text-[#3f4941]">
-          {t("To reset your password, ask for a link from the sign-in screen.")}
-        </p>
-        <Link
-          to="/login"
-          className="mt-4 inline-block text-sm font-medium text-[#1E7B4F] hover:underline"
-        >
-          {t("Back to sign in")}
-        </Link>
-      </Shell>
-    )
-  }
-
-  // the email's link no longer works: say so, and where to get a new one
-  if (linkDead) {
-    return (
-      <Shell>
-        <h1 className="mb-1 text-lg font-semibold text-[#1C3F38]">
-          {t("This link no longer works")}
-        </h1>
-        <p className="mb-4 text-sm text-[#3f4941]" role="alert">
-          {t("It has expired or has already been used. Ask for a new one from the sign-in screen and we will send it to your email.")}
-        </p>
-        <Link
-          to="/login?forgot=1"
-          className="block w-full rounded bg-[#1E7B4F] py-2 text-center text-sm font-medium text-white hover:bg-[#00613a]"
-        >
-          {t("Ask for a new link")}
-        </Link>
-      </Shell>
-    )
-  }
-
   if (status === "loading" && !byKey) {
     return (
       <Shell>
         <p className="text-sm text-[#6f7a71]">{t("Loading…")}</p>
+      </Shell>
+    )
+  }
+
+  if (byKey || !isAdministrator) {
+    const signedIn = status === "authed"
+    return (
+      <Shell>
+        <p className="text-sm text-[#3f4941]">
+          {byKey
+            ? t("This link no longer works. Ask the administrator for your password.")
+            : signedIn
+              ? t("Only the administrator can manage accounts.")
+              : t("Forgot your password? Ask the administrator.")}
+        </p>
+        <Link
+          to={signedIn ? "/" : "/login"}
+          className="mt-4 inline-block text-sm font-medium text-[#1E7B4F] hover:underline"
+        >
+          {signedIn ? t("Back") : t("Back to sign in")}
+        </Link>
       </Shell>
     )
   }
@@ -101,8 +79,7 @@ export default function UpdatePassword() {
     try {
       await updatePassword({
         new_password: pwd,
-        key: byKey ? key : undefined,
-        old_password: byKey ? undefined : oldPwd,
+        old_password: oldPwd,
       })
       setDone(true)
       await refresh()
@@ -112,9 +89,7 @@ export default function UpdatePassword() {
         navigate("/", { replace: true })
       }
     } catch (e) {
-      const why = refusal(e)
-      if (why === "link") setLinkDead(true)
-      else if (why === "weak")
+      if (tooEasy(e))
         setError(t("That password is too easy to guess. Use 3 or 4 unrelated words, or 12 characters or more, with no names or dates."))
       else setError(serverError(e))
     } finally {
@@ -125,16 +100,10 @@ export default function UpdatePassword() {
   return (
     <Shell>
       <h1 className="mb-1 text-lg font-semibold text-[#1C3F38]">
-        {expired
-          ? t("Your password has expired")
-          : byKey
-            ? t("Choose a new password")
-            : t("Change password")}
+        {t("Change password")}
       </h1>
       <p className="mb-4 text-sm text-[#6f7a71]">
-        {byKey
-          ? t("Enter the new password twice.")
-          : t("Enter your current password, then the new one twice.")}
+        {t("Enter your current password, then the new one twice.")}
       </p>
 
       <form
@@ -144,21 +113,19 @@ export default function UpdatePassword() {
           submit()
         }}
       >
-        {!byKey && (
-          <label className="block">
-            <span className="mb-1 block text-xs font-medium text-[#3f4941]">
-              {t("Current password")}
-            </span>
-            <input
-              className={inputCls}
-              type="password"
-              autoComplete="current-password"
-              value={oldPwd}
-              onChange={(e) => setOldPwd(e.target.value)}
-              required
-            />
-          </label>
-        )}
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-[#3f4941]">
+            {t("Current password")}
+          </span>
+          <input
+            className={inputCls}
+            type="password"
+            autoComplete="current-password"
+            value={oldPwd}
+            onChange={(e) => setOldPwd(e.target.value)}
+            required
+          />
+        </label>
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-[#3f4941]">
             {t("New password")}
@@ -209,7 +176,7 @@ export default function UpdatePassword() {
             mismatch ||
             !pwd ||
             !confirm ||
-            (!byKey && !oldPwd)
+            !oldPwd
           }
           type="submit"
         >
@@ -217,14 +184,12 @@ export default function UpdatePassword() {
         </Button>
       </form>
 
-      {!byKey && (
-        <Link
-          to="/"
-          className="mt-4 inline-block text-sm text-[#6f7a71] hover:text-[#1E7B4F]"
-        >
-          {t("Cancel")}
-        </Link>
-      )}
+      <Link
+        to="/"
+        className="mt-4 inline-block text-sm text-[#6f7a71] hover:text-[#1E7B4F]"
+      >
+        {t("Cancel")}
+      </Link>
     </Shell>
   )
 }

@@ -38,7 +38,9 @@ class TestTarjetaAntesDeLlegar(ta.TestTarjetaAcortada):
 		ficha = round(flt(c.get("due")), 2) if c.get("state") == "to_collect" else -round(flt(c.get("guest_refund")), 2)
 		# «Hoy» puede dar dos líneas de la reserva: lo de su cuenta y lo del huésped que vuelve de Caja Mayor (`outside_back`)
 		hoy = round(sum((-1 if r["state"] == "refund" else 1) * flt(r["amount"])
-		                for r in channel_payments.to_collect(PROP)["rows"] if r["name"] == x), 2)
+		                for r in channel_payments.to_collect(PROP)["rows"]
+		                # lo que sobra al grupo en Caja no lo devuelve la salida: lo dice (`settled_left`, 74A)
+		                if r["name"] == x and not (r["outside"] or {}).get("left")), 2)
 		dep = deposit_state(frappe.get_doc("Reservation", x))
 		money = detail["money"]
 		return {"ficha": ficha, "hoy": hoy, "pago": (round(flt(dep.get("due")), 2), round(flt(dep.get("paid")), 2)),

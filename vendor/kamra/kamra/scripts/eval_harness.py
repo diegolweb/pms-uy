@@ -4760,7 +4760,9 @@ def t91():
 	from kamra import settings as st, staff
 
 	u = "eval.revenue.settings@kamra.local"
-	staff.save_staff(P, u, "Eval Revenue", json.dumps(["Revenue Manager"]), json.dumps([P]))
+	# a new person needs a password; one of an earlier run already has theirs
+	pwd = lambda who: {} if frappe.db.exists("User", who) else {"new_password": "mesa verde lluvia"}  # noqa: E731
+	staff.save_staff(P, u, "Eval Revenue", json.dumps(["Revenue Manager"]), json.dumps([P]), **pwd(u))
 	row = next(r for r in staff.list_staff(P) if r["user"] == u)
 	assert row["roles"] == ["Revenue Manager"] and row["properties"] == [P], row
 	frappe.set_user(u)  # nosemgrep: frappe-setuser -- controlled user context switch for an RBAC check
@@ -4779,13 +4781,13 @@ def t91():
 			raise AssertionError(f"{fn.__name__} let a revenue manager through")
 	finally:
 		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- controlled user context switch for an RBAC check
-	# a Hotel Admin can't hand out IT's role
+	# a Hotel Admin manages no one: only the Administrator does
 	gm = "eval.gm.settings@kamra.local"
-	staff.save_staff(P, gm, "Eval GM", json.dumps(["Hotel Admin"]), "all")
+	staff.save_staff(P, gm, "Eval GM", json.dumps(["Hotel Admin"]), "all", **pwd(gm))
 	frappe.set_user(gm)  # nosemgrep: frappe-setuser -- controlled user context switch for an RBAC check
 	try:
-		staff.save_staff(P, u, "Eval Revenue", json.dumps(["System Manager"]), json.dumps([P]))
-		raise AssertionError("a Hotel Admin granted System Manager")
+		staff.save_staff(P, u, "Eval Revenue", json.dumps(["Finance"]), json.dumps([P]))
+		raise AssertionError("a Hotel Admin changed someone's access")
 	except frappe.PermissionError:
 		pass
 	finally:

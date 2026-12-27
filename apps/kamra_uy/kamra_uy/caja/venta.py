@@ -61,8 +61,7 @@ def _parts(res, doc, apart: list[dict], own: float, margin: float) -> list[dict]
 	if doc.payment_method == rules.FROM_KAMRA:  # documenta lo ya cobrado en Kamra: ese dinero va con su medio, «Saldo MP»
 		_take(apart, min(own, kamra), (GUEST, PLATFORM, CARD))
 	else:
-		given = _handed(doc) / per if _guests_money(res, doc) else 0.0
-		off = min(own, given + (_inside(res, doc, own, margin, kamra) if apart else 0.0))
+		off = min(own, saldo.given_back(doc) / per + (_inside(res, doc, own, margin, kamra) if apart else 0.0))
 	mine = [{"whose": CAJA, "where": CAJA, "mode": doc.payment_method, "amount": round(own - off, 2)}]
 	parts = mine + apart
 	_take(parts, back[CARD], (CARD, GUEST, PLATFORM, CAJA))
@@ -116,16 +115,6 @@ def main_apart(doc) -> float:
 	if not main or main == doc.reservation or frappe.db.exists(rules.DOCTYPE, {"reservation": main, "amount": (">", 0)}):
 		return 0.0
 	return round(sum(p["amount"] for p in _in_kamra(main, bill)), 2)
-
-
-def _guests_money(res, doc) -> bool:
-	return res.get("ota_collect") == VIRTUAL_CARD and saldo.pays_the_card(doc) is False
-
-
-def _handed(doc) -> float:
-	"""Lo que se le devolvió al huésped en mano, dicho por alguien: «Ya se le devolvió» o lo contestado al hacer la nota de
-	crédito (71C); las dos, si no dicen la misma devolución (`saldo._together`, 72A)."""
-	return saldo._together(doc, saldo.handed(doc))
 
 
 def _in_kamra(room: str, bill: str | None) -> list[dict]:
@@ -229,16 +218,26 @@ def _going_back(res, doc, own: float, margin: float) -> dict[str, float]:
 		back[CAJA] += _left_of_group(res, doc, money, rooms, got)
 	elif mine.get("upto") is not None and res.status not in saldo.ENDED:
 		back[CAJA] += _loose_left_in_caja(money, mine)
-	elif _guests_money(res, doc) and mine.get("amount") is not None:
-		# la nota de crédito de una factura de antes se lee como dinero devuelto al huésped (`saldo.given_back`): al facturar
-		# otra vez, ese dinero sigue cobrado y lo que pasa de lo suyo sigue por devolver
-		noted = (saldo.given_back(doc) - _handed(doc)) * own / flt(doc.amount)
-		if noted > 0:
-			owes = flt(said.get("guest_owes")) + (flt(said.get("due")) if said.get("state") == "to_collect"
-			                                      and said.get("collector") != VIRTUAL_CARD else 0.0)
-			more = max(0.0, flt(mine["amount"]) + noted) - max(0.0, flt(mine["amount"]))
-			back[CAJA] += max(0.0, more - max(0.0, owes))
 	return {whose: max(0.0, round(x, 2)) for whose, x in back.items()}
+
+
+def left_now(res, doc, own: float, margin: float) -> float:
+	"""Lo que sobra en Caja y todavía se tiene que devolver, en la moneda del hotel: de una suelta, de su movimiento
+	(`_going_back`); de un grupo, de todo él, sea cual sea el movimiento que lo tiene."""
+	from kamra.api import _stay_balance
+	from kamra.reservation_state import paid_outside_bills_of
+
+	if not res.get("group_booking") or res.get("ota_collect") == VIRTUAL_CARD:
+		back = _going_back(res, doc, own, margin)  # con tarjeta virtual, lo del huésped es lo suyo de Caja, cobrada ya la tarjeta o no
+		return back[CAJA] + (back[GUEST] if res.get("ota_collect") == VIRTUAL_CARD else 0.0)
+	money, rooms = _stay_balance(res.name), _rooms_with(res)
+	return 0.0 if money.get("unknown") else _over_in_group(*_group_in_caja(res, money, rooms, paid_outside_bills_of(list(rooms))))
+
+
+def _over_in_group(spare: dict, others: float, bill: float, slack: float) -> float:
+	"""Lo que sobra en Caja a un grupo (`_group_in_caja`); 0 si cabe en el redondeo o en el cambio."""
+	left = round(sum(spare.values()) - others - bill, 2)
+	return left if left > slack else 0.0
 
 
 def _rooms_with(res) -> dict:
@@ -255,9 +254,7 @@ def _left_of_group(res, doc, money: dict, rooms: dict, got: dict) -> float:
 	spare, others, bill, slack = _group_in_caja(res, money, rooms, got)
 	if res.name not in spare:
 		return 0.0
-	left = round(sum(spare.values()) - others - bill, 2)
-	if left <= slack:
-		return 0.0
+	left = _over_in_group(spare, others, bill, slack)
 	for m in reversed(saldo._movements(res)):
 		part = min(left, spare.get(m.reservation, 0.0))
 		if m.name == doc.name:

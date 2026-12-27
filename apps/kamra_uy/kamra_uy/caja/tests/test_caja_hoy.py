@@ -725,27 +725,20 @@ class TestCajaHoy(AuditTestCase):
 				self.given(res)
 		self.assertEqual(flt(frappe.db.get_value(saldo.DOCTYPE, name, "given_back")), back)
 
-	def test_the_movements_credit_note_counts_as_given_back(self):
-		"""9 (dinero): la nota de crédito del movimiento no apagaba «se le devuelven»: devuelto por esa vía por el
-		administrador, se podía devolver otra vez. Cuenta como devuelto, sin sumarse a «Ya se le devolvió» (la misma
-		devolución) y sin contar lo que el monto ya bajó."""
+	def test_only_what_somebody_said_was_given_back_counts(self):
+		"""D-HR-199: la nota de crédito no se lee como dinero devuelto por su importe; cuenta lo que se contestó al hacerla
+		(`given_back`), y «Ya se le devolvió» apunta el resto encima."""
 		res, back = self.given_back_card()
 		name = frappe.db.get_value(saldo.DOCTYPE, {"reservation": res.name})
-		invoiced = {"invoice_amount": 1000, "invoice_currency": "USD"}
-		frappe.db.set_value(saldo.DOCTYPE, name, {**invoiced, "invoice_credited": 300})
+		frappe.db.set_value(saldo.DOCTYPE, name, {"invoice_amount": 1000, "invoice_currency": "USD", "invoice_credited": 300})
+		self.assertEqual(self.back(res), (back, back, ("refund", back)))
+		frappe.db.set_value(saldo.DOCTYPE, name, "given_back", 300)
 		self.assertEqual(self.back(res), (round(back - 300, 2), round(back - 300, 2), ("refund", round(back - 300, 2))))
-		frappe.db.set_value(saldo.DOCTYPE, name, "invoice_credited", back)  # devuelto entero con la nota
-		self.assertEqual(self.back(res), (None, 0.0, None))
-		with self.assertRaises(frappe.ValidationError):
-			self.given(res)
-		# la nota que deja el monto en lo vivo de la factura: lo que bajó ya no está en él, no se descuenta dos veces
-		frappe.db.set_value(saldo.DOCTYPE, name, {"amount": 900, "invoice_credited": 100})
-		self.assertEqual(self.back(res)[:2], (round(back - 100, 2), round(back - 100, 2)))
-		# y con «Ya se le devolvió» encima de una nota parcial: lo mayor, no la suma
-		frappe.db.set_value(saldo.DOCTYPE, name, {"amount": 1000, "invoice_credited": 300})
 		self.given(res)
 		self.assertEqual(flt(frappe.db.get_value(saldo.DOCTYPE, name, "given_back")), back)
 		self.assertEqual(self.back(res), (None, 0.0, None))
+		with self.assertRaises(frappe.ValidationError):
+			self.given(res)
 
 	# --- (8) HR-553c (medida del 65, L65D-1): también «Facturación», «Pago de la reserva» y «Llegadas» ---------------
 

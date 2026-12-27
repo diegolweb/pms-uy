@@ -74,6 +74,9 @@ class TestGrupoSaleLaPrincipal(AuditTestCase):
 		card = parts["card"] if parts else back if c.get("collector") == "Virtual card" else 0.0
 		page = (flt(detail["money"]["due"]), card, back - card)
 		rows = [r for r in channel_payments.to_collect(PROP)["rows"] if r["name"] == x]
+		# lo que sobra al grupo en Caja no lo devuelve la salida: lo dice (74A)
+		left = sum(flt(r["amount"]) for r in rows if (r["outside"] or {}).get("left"))
+		rows = [r for r in rows if not (r["outside"] or {}).get("left")]
 		take = sum(flt(r["amount"]) for r in rows if r["state"] != "refund")
 		to_card = to_guest = 0.0
 		for r in rows:
@@ -84,6 +87,8 @@ class TestGrupoSaleLaPrincipal(AuditTestCase):
 		snap = api.front_desk_snapshot(property=PROP)
 		today = next((flt(r.get("balance_due")) for g in ("arrivals", "in_house", "departures") for r in snap.get(g) or ()
 		              if isinstance(r, dict) and r.get("name") == x), None)
+		if left and flt(today) < 0:
+			today = round(today + left, 2)
 		cents = lambda t: tuple(round(v, 2) for v in t)  # noqa: E731
 		return {"ficha": cents(page), "por cobrar": cents((take, to_card, to_guest)), "hoy": today}
 

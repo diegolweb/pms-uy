@@ -413,31 +413,18 @@ class RbacTestCase(IntegrationTestCase):
 
 	def test_save_staff_removes_roles(self):
 		target = _user("rbac.target@test.local", "Finance", "Front Desk")
-		self.as_user(_user("rbac.gm@test.local", "Hotel Admin"))
 		self._save_staff(target, ["Front Desk"])
-		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- read back the result
 		self.assertNotIn("Finance", frappe.get_roles(target))
 		self.assertIn("Front Desk", frappe.get_roles(target))
 
-	def test_only_a_hotel_admin_sets_job_titles(self):
-		from kamra.staff import save_staff
-		target = _user("rbac.target@test.local", "Front Desk")
+	def test_property_configure_does_not_manage_staff(self):
+		"""Only the Administrator does (kamra.staff): the box opens the settings, not the accounts."""
+		target = _user("rbac.target@test.local", ROLE)
 		_grant("Property", "configure")
-		self.as_user(CUSTOM_USER)
-		with self.assertRaises(frappe.PermissionError):
-			save_staff(property=_property(HOME), email=target, full_name="Rbac Person",
-			           roles=json.dumps(["Front Desk"]), job_title="Duty Manager")
-		self.as_user(_user("rbac.gm@test.local", "Hotel Admin"))
-		save_staff(property=HOME, email=target, full_name="Rbac Person",
-		           roles=json.dumps(["Front Desk"]), job_title="Duty Manager")
-		self.assertEqual(frappe.db.get_value("User", target, "kamra_job_title"), "Duty Manager")
-
-	def test_property_configure_does_not_mint_hotel_admins(self):
-		_grant("Property", "configure")
-		self.as_user(CUSTOM_USER)
-		with self.assertRaises(frappe.PermissionError):
-			self._save_staff("rbac.sock@test.local", ["Hotel Admin"])
-		self._save_staff("rbac.sock@test.local", [ROLE])  # its own role is fine
+		for who in (CUSTOM_USER, _user("rbac.gm@test.local", "Hotel Admin")):
+			self.as_user(who)
+			with self.subTest(who), self.assertRaises(frappe.PermissionError):
+				self._save_staff(target, [ROLE])
 
 	def test_a_role_with_rights_outside_kamra_is_not_hotel_assignable(self):
 		from kamra.staff import role_names

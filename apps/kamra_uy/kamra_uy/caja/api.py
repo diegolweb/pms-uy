@@ -545,6 +545,10 @@ def save_movement(data, confirm_mismatch=False):
 	due_now = bool(doc.reservation) and was != (doc.reservation, doc.currency, flt(doc.amount, 2))
 	if due_now or not doc.reservation:
 		doc.stay_due, doc.stay_due_set = 0, 0
+	if was and flt(doc.given_back) and was != (doc.reservation, doc.currency, flt(doc.amount, 2)):
+		from kamra_uy.caja import saldo
+
+		saldo.lowered_by_hand(doc, *was)
 	if not doc.is_new() and rules.live_invoice(doc) and not confirm:
 		changed = any(cstr(before[f]) != cstr(doc.get(f)) if f != "amount" else
 		              flt(before[f], 2) != flt(doc.get(f), 2) for f in FISCAL)
@@ -636,7 +640,8 @@ def given_back(movement: str, undo=0):
 	"""HR-553b (D-HR-170): recepción apunta en la ficha que ya le devolvió al huésped su dinero de Caja Mayor que la reserva
 	decía «se le devuelven», con la tarjeta virtual ya cobrada: guarda cuánto (en la moneda del movimiento), quién y cuándo,
 	y desde entonces ni la ficha, ni «Hoy», ni la salida lo piden. `undo` lo deshace. Nada se devuelve solo: esto solo
-	apunta lo que hizo recepción. No es un dato fiscal (la nota de crédito, si hay factura, la hace el administrador)."""
+	apunta lo que hizo recepción. No es un dato fiscal (la nota de crédito, si hay factura, la hace el administrador). Vale
+	también, sin tarjeta virtual, para lo que queda de una reserva cancelada o no presentada, todo o parte (74A)."""
 	from frappe.utils import now_datetime
 	from kamra.api import _stay_balance
 	from kamra.channel_payments import collection
@@ -653,7 +658,15 @@ def given_back(movement: str, undo=0):
 		told = (collection(res, _stay_balance(res.name)) or {}).get("outside_back") if res else None
 		got = paid_outside_bills_of([res.name]).get(res.name) or {} if res else {}
 		if not told or told.get("movement") != doc.name:
-			frappe.throw(rules.NOTHING_TO_GIVE_BACK, rules.CajaConflict)
+			if not (left := saldo.to_return(doc)):
+				frappe.throw(rules.NOTHING_TO_GIVE_BACK, rules.CajaConflict)
+			for name, amount in left:
+				row = doc if name == doc.name else frappe.get_doc(DOCTYPE, name, for_update=True)
+				row.given_back = min(flt(row.amount), round(saldo.given_back(row) + amount, 2))
+				row.given_back_by, row.given_back_on = frappe.session.user, now_datetime()
+				row.save(ignore_permissions=True)
+			frappe.db.commit()
+			return _read_saved(doc)
 		# lo devuelto tras esto, con lo que leyó la ficha (`given`, lo de antes que ella vio), nunca sobre lo que otra
 		# pulsación apuntó entre medias: dos a la vez, lo apunta una (`doc`, leído con el cerrojo); nunca más que el monto
 		given = min(flt(doc.amount), round(flt(got.get("given")) + flt(told["amount"]) * (flt(got.get("per")) or 1.0), 2))

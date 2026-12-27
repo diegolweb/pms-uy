@@ -269,7 +269,7 @@ export default function InvoiceDialog(props: {
       const asked = mode === "credit" ? creditAsk(e) : null
       if (asked) {
         setAsk(asked)
-        setInHand(asked.guess.replace(".", ","))
+        setInHand("") // never filled in: accepted unread, a guess gave the money back twice or never
         return
       }
       if (mode === "generate" && needsBuyer(e)) await loadPreview()
@@ -296,6 +296,8 @@ export default function InvoiceDialog(props: {
   const overLive = creditCents !== null && Number(creditCents) > Number(liveAmount(inv))
   const handCents = typedCents(inHand)
   const badHand = !!ask && (handCents === null || Number(handCents) > Number(ask.top))
+  // more than is over: with the booking's price as it is, the check-out asks for it again
+  const askedAgain = !!ask?.price && !badHand && Number(handCents) > Number(ask.spare)
 
   const parts = invoiceParts(inv)
   // with several invoices, each credit note goes under the one it corrects
@@ -663,9 +665,16 @@ export default function InvoiceDialog(props: {
                   <p className="text-xs">
                     {t("Leave out what was refunded from Kamra (to the card, by the payment platform or in cash). If you are only correcting the invoice, enter 0.")}
                   </p>
-                  {badHand && (
+                  {badHand && inHand.trim() !== "" && (
                     <p className="text-rose-700">
                       {t("It must be between 0 and {amount}.", { amount: `${inv.currency} ${fmtAmount(ask.top, inv.currency)}` })}
+                    </p>
+                  )}
+                  {askedAgain && (
+                    <p data-testid="credit-asked-again" className="font-medium">
+                      {t("The booking still costs {amount}. Unless you lower its price too, the check-out will ask again for what you give back beyond that.", {
+                        amount: `${ask.price_currency} ${fmtAmount(ask.price!, ask.price_currency!)}`,
+                      })}
                     </p>
                   )}
                 </div>

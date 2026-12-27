@@ -364,22 +364,17 @@ class BillingApprovalsSplitTestCase(AuditTestCase):
 	def test_staff_job_title_set_in_staff_and_access(self):
 		from kamra import staff
 		ensure_user("ut.bill.duty@test.local", ["Front Desk"])
-		frappe.set_user(GM)  # nosemgrep: frappe-setuser -- test fixture
 		staff.save_staff(PROP_A, "ut.bill.duty@test.local", "Duty Person", ["Front Desk"],
 		                 job_title=" Duty Manager ")
 		row = next(r for r in staff.list_staff(PROP_A) if r["user"] == "ut.bill.duty@test.local")
 		self.assertEqual(row["job_title"], "Duty Manager")
-		# your own name, never your own title or access
-		me = next(r for r in staff.list_staff(PROP_A) if r["is_self"])
-		staff.save_staff(PROP_A, GM, "UT General", me["roles"], me["properties"] or "all",
-		                 job_title=me["job_title"])
-		with self.assertRaises(frappe.PermissionError):
-			staff.save_staff(PROP_A, GM, "UT General", me["roles"], me["properties"] or "all",
-			                 job_title="General Manager")
-		with self.assertRaises(frappe.PermissionError):
-			staff.save_staff(PROP_A, GM, "UT General", ["Front Desk"], "all")
-		self.assertEqual(frappe.db.get_value("User", GM, "kamra_job_title") or "", "")
+		# only the Administrator does it: a Hotel Admin titles no one, themselves included
+		frappe.set_user(GM)  # nosemgrep: frappe-setuser -- test fixture
+		for who, title in ((GM, "General Manager"), ("ut.bill.duty@test.local", "Night Auditor")):
+			with self.assertRaises(frappe.PermissionError):
+				staff.save_staff(PROP_A, who, "UT General", ["Front Desk"], job_title=title)
 		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		self.assertEqual(frappe.db.get_value("User", GM, "kamra_job_title") or "", "")
 
 	def test_staff_cannot_retitle_themselves_from_their_profile(self):
 		from frappe.client import set_value

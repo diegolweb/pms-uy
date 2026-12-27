@@ -1730,6 +1730,7 @@ Change room or upgrade,Change room or upgrade,تغيير الغرفة أو ال�
 Change the company,Change the company,تغيير الشركة,Cambiar la empresa,Trocar a empresa,更换公司,components/ChangeCompany.tsx,,translated
 "Change the dates of the stay of {q}. Ask me the new dates, then show the new price.","Change the dates of the stay of {q}. Ask me the new dates, then show the new price.",غيّر تواريخ إقامة {q}. اسألني عن التواريخ الجديدة، ثم اعرض السعر الجديد.,Cambia las fechas de la estadía de {q}. Pregúntame las nuevas fechas y después muéstrame el nuevo precio.,Altere as datas da estadia de {q}. Pergunte-me as novas datas e depois mostre o novo preço.,修改 {q} 的住宿日期。询问新日期后显示新价格。,components/AgentGuide.tsx,q,translated
 Change the stay of {q}: {what},Change the stay of {q}: {what},عدّل إقامة {q}: {what},Cambia la estadía de {q}: {what},Alterar a estadia de {q}: {what},修改 {q} 的住宿：{what},components/AgentGuide.tsx,q what,translated
+Change {name}'s email to {email}? They will sign in with the new one.,Change {name}'s email to {email}? They will sign in with the new one.,,¿Cambiar el correo de {name} a {email}? Desde ahora entrará con el nuevo.,Alterar o e-mail de {name} para {email}? O acesso será com o novo.,,screens/settings/AccessPages.tsx,name email,needs_translation
 Changed by,Changed by,غيّره,Cambiado por,Alterado por,修改人,screens/settings/LanguagesPage.tsx; screens/settings/SettingsHub.tsx,,translated
 CHANGEOVER CONFLICT,CHANGEOVER CONFLICT,تعارض تبديل الغرفة,CONFLICTO ENTRE SALIDA Y ENTRADA,CONFLITO DE MUDANÇA,客房衔接冲突,screens/TapeChart.tsx,,translated
 changes data,changes data,يغيّر البيانات,modifica datos,altera dados,变更数据,screens/settings/McpAccessPage.tsx,,translated
@@ -2401,12 +2402,14 @@ Default plan,Default plan,الخطة الافتراضية,Plan predeterminado,Pl
 Default tax %,Default tax %,الضريبة الافتراضية %,Impuesto predeterminado (%),Imposto padrão %,默认税率 %,,,translated
 Delete,Delete,حذف,Eliminar,Excluir,删除,components/ResourceScreen.tsx; screens/Laundry.tsx; screens/settings/WebhooksPage.tsx; screens/settings/cards.tsx,,translated
 Delete {name}?,Delete {name}?,حذف {name}؟,¿Eliminar {name}?,Excluir {name}?,删除 {name}？,screens/ModifierManager.tsx,name,translated
+Delete {name}? They won't be able to sign in again. Their name stays on what they did.,Delete {name}? They won't be able to sign in again. Their name stays on what they did.,,¿Seguro que quiere borrar a {name}? No podrá volver a entrar. Su nombre se conserva en lo que hizo.,Tem certeza de que deseja excluir {name}? Não poderá mais entrar. O nome permanece no que fez.,,screens/settings/AccessPages.tsx,name,needs_translation
 Delete {name}? {n} dish(es) will stop asking for it. Bills already written keep what was sold.,Delete {name}? {n} dish(es) will stop asking for it. Bills already written keep what was sold.,حذف {name}؟ سيتوقف {n} طبق عن طلبه. الفواتير المحررة سابقًا تحتفظ بما بيع.,¿Eliminar {name}? {n} plato(s) dejarán de pedirlo. Las cuentas ya emitidas conservan lo vendido.,Excluir {name}? {n} prato(s) deixarão de pedir isso. Faturas já emitidas mantêm o que foi vendido.,删除 {name}？将有 {n} 道菜不再询问此项。已开出的账单保留原销售内容。,screens/ModifierManager.tsx,name n,translated
 Delete {v0},Delete {v0},حذف {v0},Eliminar {v0},Excluir {v0},删除 {v0},screens/BanquetCatalogue.tsx,v0,translated
 Delete conversation,Delete conversation,حذف المحادثة,Eliminar conversación,Excluir conversa,删除对话,screens/Assistant.tsx,,translated
 Delete empty {label} folio,Delete empty {label} folio,حذف فاتورة {label} الفارغة,Eliminar folio vacío {label},Excluir extrato {label} vazio,删除空的{label}客账,screens/FolioView.tsx,label,translated
 Delete FAQ,Delete FAQ,حذف السؤال الشائع,Eliminar pregunta frecuente,Excluir perguntas frequentes,删除常见问题,screens/BookingEngine.tsx,,translated
 Delete group,Delete group,حذف المجموعة,Eliminar grupo,Excluir grupo,删除分组,screens/ModifierManager.tsx,,translated
+Delete staff member,Delete staff member,,Borrar empleado,Excluir funcionário,,screens/settings/AccessPages.tsx,,needs_translation
 Delete this empty folio,Delete this empty folio,حذف هذه الفاتورة الفارغة,Eliminar este folio vacío,Exclua este extrato vazio,删除此空客账,screens/FolioView.tsx,,translated
 Delete this saved report?,Delete this saved report?,حذف هذا التقرير المحفوظ؟,¿Eliminar este informe guardado?,Excluir este relatório salvo?,删除此已保存报表？,screens/Reports.tsx,,translated
 Delete this webhook and its delivery log?,Delete this webhook and its delivery log?,حذف هذا الـ Webhook وسجل التسليم الخاص به؟,¿Eliminar este webhook y su registro de entrega?,Excluir este webhook e seu log de entrega?,删除此 Webhook 及其投递记录？,screens/settings/WebhooksPage.tsx,,translated
@@ -3030,6 +3033,7 @@ Foreign cash,Foreign cash,نقد أجنبي,Efectivo extranjero,Dinheiro estrang
 "Foreign Cash","Foreign Cash",,"Efectivo extranjero","Dinheiro estrangeiro",,screens/FolioView.tsx,,translated
 Foreign currencies taken,Foreign currencies taken,العملات الأجنبية المقبولة,Monedas extranjeras aceptadas,Moedas estrangeiras aceitas,收取的外币,,,translated
 Forgot password?,Forgot password?,نسيت كلمة المرور؟,¿Olvidaste la contraseña?,Esqueceu a senha?,忘记密码？,screens/Login.tsx,,translated
+Forgot your password? Ask the administrator.,Forgot your password? Ask the administrator.,,¿Olvidó su contraseña? Pídasela al administrador.,Esqueceu a senha? Peça ao administrador.,,screens/Login.tsx; screens/UpdatePassword.tsx,,needs_translation
 Format,Format,الصيغة,Formato,Formato,格式,screens/AccountingExport.tsx,,translated
 Found,Found,موجود,Encontrado,Encontrado,已找到,,,translated
 Found by,Found by,عثر عليه,Encontrado por,Encontrado por,拾获人,,,translated
@@ -3097,6 +3101,7 @@ Full screen till,Full screen till,صندوق بملء الشاشة,Caja en panta
 Full Stay,Full Stay,الإقامة كاملة,Toda la estancia,Estadia Completa,全程住宿,,,translated
 Full sync,Full sync,مزامنة كاملة,Sincronización completa,Sincronização completa,全量同步,components/ChannelConnectionActions.tsx,,translated
 Full sync queued. It goes out within a minute.,Full sync queued. It goes out within a minute.,المزامنة الكاملة في قائمة الانتظار. تُرسل خلال دقيقة.,Sincronización completa en cola. Sale en menos de un minuto.,Sincronização completa na fila. Sai em menos de um minuto.,全量同步已排队，一分钟内发出。,components/ChannelConnectionActions.tsx,,translated
+Only the administrator can manage accounts.,Only the administrator can manage accounts.,,Solo el administrador puede gestionar las cuentas.,Só o administrador pode gerenciar as contas.,,screens/UpdatePassword.tsx; screens/settings/AccessPages.tsx,,needs_translation
 Only the hotel's manager can waive the cancellation fee.,Only the hotel's manager can waive the cancellation fee.,,Solo el gerente del hotel puede exonerar el cargo de cancelación.,,,components/CancelPanel.tsx,,translated
 It is not paid yet - cancelling is free.,It is not paid yet - cancelling is free.,,Todavía no está pagada: la cancelación no tiene cargo.,,,components/CancelPanel.tsx,,translated
 Confirm without payment,Confirm without payment,,Confirmar sin pago,,,screens/ReservationDetail.tsx,,translated
@@ -5099,6 +5104,7 @@ Pass rate,Pass rate,نسبة النجاح,Tasa de aprobación,Taxa de aprovaçã
 Passed,Passed,ناجح,Aprobado,Aprovado,通过,,,translated
 Passport,Passport,جواز سفر,Pasaporte,Passaporte,护照,,,translated
 Password,Password,كلمة المرور,Contraseña,Senha,密码,screens/Login.tsx,,translated
+Password changed. {name} has been signed out everywhere.,Password changed. {name} has been signed out everywhere.,,Contraseña cambiada. Se cerraron las sesiones de {name}.,Senha alterada. As sessões de {name} foram encerradas.,,screens/settings/AccessPages.tsx,name,needs_translation
 Password updated. Signing you in…,Password updated. Signing you in…,تم تحديث كلمة المرور. جارٍ تسجيل الدخول…,Contraseña actualizada. Iniciando sesión…,Senha atualizada. Iniciando sessão…,密码已更新，正在登录…,screens/UpdatePassword.tsx,,translated
 Paste an sk-… key,Paste an sk-… key,الصق مفتاح sk-…,Pegue una clave sk-…,Cole uma chave sk-…,粘贴 sk-… 密钥,,,translated
 Paste from Excel,Paste from Excel,لصق من Excel,Pegar desde Excel,Colar do Excel,从 Excel 粘贴,components/GroupBookingDialog.tsx; components/GroupControl.tsx,,translated
@@ -6245,6 +6251,7 @@ Set from the country you chose.,Set from the country you chose.,مضبوطة ح�
 Set my cashier PIN,Set my cashier PIN,تعيين PIN أمين الصندوق الخاص بي,Configurar mi PIN de caja,Definir meu PIN de caixa,设置我的收银 PIN,AppShell.tsx; components/CashierPinDialog.tsx; screens/pos/RefundDialog.tsx,,translated
 Set nightly prices,Set nightly prices,تحديد أسعار الليالي,Fijar precios por noche,Definir preços por noite,设置每晚房价,components/BookingDialog.tsx,,translated
 Set on,Set on,تاريخ التحديد,Fijado el,Definida em,设置于,screens/CurrencyDesk.tsx,,translated
+Set password,Set password,,Poner contraseña,Definir senha,,screens/settings/AccessPages.tsx,,needs_translation
 Set PIN,Set PIN,تعيين الرمز,Establecer PIN,Definir PIN,设置 PIN,components/PinPad.tsx; screens/FolioView.tsx,,translated
 Set rate,Set rate,تحديد سعر الصرف,Establecer tipo de cambio,Definir taxa,设置房价,screens/CurrencyDesk.tsx; screens/UnitOwners.tsx,,translated
 Set targets,Set targets,تحديد الأهداف,Definir metas,Definir metas,设置目标,screens/RevenueReports.tsx,,translated
@@ -6932,6 +6939,7 @@ This is a computer-generated tax invoice under the GST Act.,This is a computer-g
 This kitchen has no dishes on its menu yet.,This kitchen has no dishes on its menu yet.,لا توجد أطباق في قائمة هذا المطبخ بعد.,Esta cocina todavía no tiene platos en su menú.,Esta cozinha ainda não tem pratos no cardápio.,此厨房菜单暂无菜品。,components/AgentGuide.tsx,,translated
 This language switches the interface to right-to-left.,This language switches the interface to right-to-left.,هذه اللغة تحوّل الواجهة لتُقرأ من اليمين إلى اليسار.,Este idioma cambia la interfaz para que se lea de derecha a izquierda.,Este idioma muda a interface para se ler da direita para a esquerda.,此语言会将界面切换为从右到左。,screens/settings/cards.tsx,,translated
 This link no longer works,This link no longer works,هذا الرابط لم يعد صالحاً,Este enlace ya no sirve,Este link já não funciona,此链接已失效,screens/UpdatePassword.tsx,,translated
+This link no longer works. Ask the administrator for your password.,This link no longer works. Ask the administrator for your password.,,Este enlace ya no vale. Pida su contraseña al administrador.,Este link não vale mais. Peça a senha ao administrador.,,screens/UpdatePassword.tsx,,needs_translation
 "This module is off, so its apps are hidden for everyone. Settings are kept for when you switch it back on.","This module is off, so its apps are hidden for everyone. Settings are kept for when you switch it back on.",هذه الوحدة متوقفة، لذا تطبيقاتها مخفية عن الجميع. تُحفظ الإعدادات لحين إعادة تفعيلها.,Este módulo está desactivado y sus aplicaciones están ocultas para todos. La configuración se conserva para cuando vuelva a activarlo.,"Este módulo está desativado, portanto seus aplicativos ficam ocultos para todos. As configurações são mantidas para quando você ligá-lo novamente.",此模块已关闭，相关应用对所有人隐藏。设置会保留，重新开启后恢复。,screens/settings/SettingsHub.tsx,,translated
 This month,This month,هذا الشهر,Este mes,Este mês,本月,screens/BanquetMonth.tsx; screens/ManagementBooks.tsx; screens/StockSummary.tsx; screens/pos/OrderHistory.tsx,,translated
 This outlet has never held this ingredient. Writing it off will take the balance below zero.,This outlet has never held this ingredient. Writing it off will take the balance below zero.,هذا المنفذ لم يحتفظ بهذا المكوّن من قبل. شطبه يأخذ الرصيد إلى أقل من صفر.,Este punto de venta nunca ha tenido este ingrediente. Darlo de baja dejará el saldo por debajo de cero.,Este ponto de venda nunca teve este ingrediente. Baixá-lo deixa o saldo abaixo de zero.,本营业点从未有过这种食材。报损后结存会低于零。,screens/Inventory.tsx,,translated
@@ -7201,6 +7209,7 @@ Uploading,Uploading,جارٍ الرفع,Subiendo,Carregando,上传中,components
 Uploading…,Uploading…,جارٍ الرفع…,Subiendo…,Carregando…,上传中…,components/ImageField.tsx,,translated
 Urgent,Urgent,عاجلة,Urgente,Urgente,紧急,,,translated
 Use an existing one,Use an existing one,استخدام صنف موجود,Usar uno existente,Usar um existente,使用现有库存项,components/TrackStock.tsx,,translated
+"Use at least 10 characters, without the person's or the hotel's name. Three words in a row will do.","Use at least 10 characters, without the person's or the hotel's name. Three words in a row will do.",,"Use al menos 10 caracteres, sin el nombre de la persona ni el del hotel. Por ejemplo, tres palabras seguidas.","Use pelo menos 10 caracteres, sem o nome da pessoa nem o do hotel. Por exemplo, três palavras seguidas.",,screens/settings/AccessPages.tsx,,needs_translation
 Use camera,Use camera,استخدام الكاميرا,Usar cámara,Usar câmera,使用摄像头,components/IdScan.tsx,,translated
 Use F&B setting,Use F&B setting,استخدام إعداد الأطعمة والمشروبات,Usar configuración de Alimentos y bebidas,Usar configuração de F&B,使用餐饮设置,,,translated
 Use property default ({n} days),Use property default ({n} days),استخدام الإعداد الافتراضي للعقار ({n} أيام),Usar el plazo predeterminado del alojamiento ({n} días),Usar propriedade padrão ({n} dias),使用酒店默认（{n} 天）,components/CreditTermsEditor.tsx,n,translated

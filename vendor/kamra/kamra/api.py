@@ -9185,10 +9185,11 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 			m = _stay_balance(res.name)
 			outside = _with_outside_money(res.name, m)
 			held = _with_held({res.name: m})[res.name] if res.get("group_booking") and not outside else {}
+			more = _group_over_outside(res, m) if not outside else 0.0
 		over = min(0.0, flt(m["total"]) - flt(m["paid"]) - flt(m.get("covered")))
 		if "over" in held:  # its group's bill, or main room, pays it: what goes back, as its page says it (73C)
 			over = min(over, -sum(flt(x) for _f, x in held["over"]))
-		return outside or (round(paid, 2), round(flt(m["due"]) or over, 2))
+		return outside or (round(paid + more, 2), round((flt(m["due"]) or over) - more, 2))
 	if preview["reprices"]:  # put the nights the save would lock on the doc
 		q = res.requote()
 		rows = res.quote_night_rows(q)
@@ -9202,8 +9203,11 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 		after = _checkout_projection([res.name], docs={res.name: res}).get(res.name)
 	if before and after:
 		m, more = _stay_balance(res.name), flt(after.due) - flt(before.due)
-		if outside := _with_outside_money(res.name, {**m, "total": flt(m["total"]) + more, "due": flt(m["due"]) + more}):
+		m = {**m, "total": flt(m["total"]) + more, "due": flt(m["due"]) + more}
+		if outside := _with_outside_money(res.name, m):
 			return outside
+		if over := _group_over_outside(res, m):
+			return round(paid + over, 2), round(flt(after.due) - over, 2)
 	return round(paid, 2), round(float(after.due), 2) if after else None
 
 
@@ -9246,11 +9250,25 @@ def _with_outside_money(reservation: str, m: dict) -> tuple[float, float] | None
 	(Caja Mayor), counted as the booking's page counts it (paid_outside_shown); None for one
 	with none. Without it the box said nothing was paid and the whole new total was left."""
 	from kamra.channel_payments import paid_outside_shown
-	shown = paid_outside_shown({reservation: m})[reservation]
+	shown = paid_outside_shown({reservation: m}, here=True)[reservation]
 	if not (outside := shown.get("outside")):
 		return None
 	over = flt((outside.get("over") or {}).get("amount"))
+	if over and frappe.db.get_value("Reservation", reservation, "group_booking"):
+		if flt(outside.get("amount")) <= 0.005:
+			return None  # none of it pays this room: _group_over_outside
+		over = over if flt(shown["due"]) <= 0.005 else 0.0  # what this room still owes, apart from what its group has over
 	return round(flt(shown["paid"]) + over, 2), round(flt(shown["due"]) - over, 2)
+
+
+def _group_over_outside(res, m: dict) -> float:
+	"""What the rooms of a stay's group leave over outside Kamra's bills (Caja Mayor) at this stay's `m` (an
+	_stay_balances row at its new price), when none of that money pays the stay itself and it owes nothing (74A)."""
+	if not res.get("group_booking") or flt(m.get("due")) > 0.005:
+		return 0.0
+	from kamra.channel_payments import paid_outside_shown
+	outside = paid_outside_shown({res.name: m}, here=True)[res.name].get("outside") or {}
+	return flt((outside.get("over") or {}).get("amount")) if flt(outside.get("amount")) <= 0.005 else 0.0
 
 
 def _move_price(res, new_type: str | None, rate_mode: str,
@@ -9548,6 +9566,8 @@ def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str
 		# the stay as it is saved, for blocked_by: the nights it already has are its own, also under a block. Set after the price
 		doc._doc_before_save = frappe.get_doc("Reservation", reservation)
 		doc.validate_no_overlap(lock=False)
+	# what was paid and what the new dates leave to pay, as the boxes of a new price say it (74A)
+	out["paid"], out["new_balance"] = _stay_balance_after(doc, out)
 	return out
 
 

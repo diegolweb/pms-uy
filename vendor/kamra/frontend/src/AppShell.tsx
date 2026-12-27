@@ -136,9 +136,11 @@ function SearchShortcut() {
 /** Account menu: theme, profile, settings, sign out — keeps the top bar quiet. */
 function AccountMenu({
   user,
+  isAdministrator,
   onSignOut,
 }: {
   user: string
+  isAdministrator: boolean
   onSignOut: () => void
 }) {
   const { t } = useT()
@@ -240,15 +242,17 @@ function AccountMenu({
             <SettingsIcon className="size-4 shrink-0 text-zinc-500" aria-hidden />
             {t("Settings")}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={itemCls}
-            onClick={() => go("/update-password")}
-          >
-            <KeyRound className="size-4 shrink-0 text-zinc-500" aria-hidden />
-            {t("Change password")}
-          </button>
+          {isAdministrator && (
+            <button
+              type="button"
+              role="menuitem"
+              className={itemCls}
+              onClick={() => go("/update-password")}
+            >
+              <KeyRound className="size-4 shrink-0 text-zinc-500" aria-hidden />
+              {t("Change password")}
+            </button>
+          )}
           {pinStatus?.approves && (
             <button
               type="button"
@@ -421,7 +425,7 @@ function AppSwitcher({ apps, current }: { apps: AppDef[]; current: AppDef }) {
 }
 
 export default function AppShell() {
-  const { user, roles, can, allowed, signOut } = useAuth()
+  const { user, isAdministrator, roles, can, allowed, signOut } = useAuth()
   const { t } = useT()
   const location = useLocation()
   const navigate = useNavigate()
@@ -848,7 +852,7 @@ export default function AppShell() {
           <div className="flex shrink-0 items-center gap-1 @md:gap-2 @3xl:gap-3">
             <NotificationBell property={property} />
             <LanguageToggle className="max-sm:hidden" />
-            {user ? <AccountMenu user={user} onSignOut={signOut} /> : null}
+            {user ? <AccountMenu user={user} isAdministrator={isAdministrator} onSignOut={signOut} /> : null}
             {allowed("Reservation", "view_stays", BOOKING_ROLES) && <CurrencyConverter property={property} />}
             {canLink && (
               <Button variant="outline" onClick={() => setLinking(true)} aria-label={t("Booking link")}>

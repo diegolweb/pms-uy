@@ -38,18 +38,13 @@ class TestLaNotaPorUnaParte(base.TestLoDevueltoYSuNota):
 		self.recorded(mov)
 		if card:
 			self.to_the_card(x, card)
-		wrong, left = [], 44.0
+		wrong, given = [], 44.0
 		for amount, besides in notes:
 			ask = self.asked_of(mov, amount)
-			if ask != (None if amount >= left else {"amount": f"{amount:.2f}", "guess": "0.00", "top": f"{min(amount, 20):.2f}",
-			                                       "recorded": f"{left:.2f}"}):
+			if ask != {"amount": f"{amount:.2f}", "guess": "0.00", "top": f"{min(amount, 64 - given):.2f}", "recorded": f"{given:.2f}"}:
 				wrong.append(f"pregunta {ask}")
-			if ask:
-				self.answered(mov, amount, besides)
-			else:  # justo lo que queda sin su nota, u otra devolución entera
-				self.note(mov, amount)
-			left -= amount - besides
-		given = 44.0 + sum(besides for _amount, besides in notes)
+			self.answered(mov, amount, besides)
+			given += besides
 		return wrong + self.ends(x, mov, given, given + card)
 
 	def test_a_note_for_part_of_what_was_recorded_is_not_another_refund(self):

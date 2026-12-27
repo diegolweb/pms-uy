@@ -70,7 +70,9 @@ class Puerta(IntegrationTestCase):
 		for cmd in puerta.PAGE_COMMANDS:
 			self.enter("POST", "/", data={"cmd": cmd})
 		with self.assertRaises(Forbidden):
-			self.enter("GET", "/", query_string={"cmd": "frappe.core.doctype.user.user.reset_password"})
+			self.enter("GET", "/", query_string={"cmd": "frappe.www.login.send_login_link"})
+		with self.assertRaises(Forbidden):  # D-HR-200: «olvidé mi contraseña», cerrado
+			self.enter("POST", "/", data={"cmd": "frappe.core.doctype.user.user.reset_password", "user": "x@example.com"})
 
 	def test_la_contrasena_solo_se_prueba_en_la_entrada(self):
 		"""Con el LoginManager de Frappe: por otra dirección se corta antes de mirar la contraseña."""

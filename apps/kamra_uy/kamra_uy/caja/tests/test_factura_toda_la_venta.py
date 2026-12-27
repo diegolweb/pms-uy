@@ -241,8 +241,7 @@ class TestFacturaTodaLaVenta(tf.TestFactura):
 			return self.check(x, mov, 13200, [("caja", "Efectivo", 9200.0), ("kamra", "Payment Link", 4000.0)], 0, "residente")
 
 	def note(self, mov: str, amount: float, hand: float | None = None) -> dict:
-		"""La nota de crédito. Si pregunta cuánto se le devolvió al huésped en mano (71C), `hand` o, sin decirlo, lo que propone:
-		lo que se deduciría sin preguntar."""
+		"""La nota de crédito. Si pregunta cuánto se le devolvió al huésped en mano (71C), `hand` o, sin decirlo, lo que propone."""
 		ask = saldo.note_question(frappe.get_doc(rules.DOCTYPE, mov), amount)
 		said = [f"{ask['guess'] if hand is None else hand:.2f}"] if ask else []
 		return self.as_user(tf.ADMIN_USER, factura.credit_note, mov, f"{amount:.2f}", "UT", *said)
@@ -422,7 +421,8 @@ class TestFacturaTodaLaVenta(tf.TestFactura):
 					with patch.object(frappe.db, "commit"):
 						self.as_user(DESK_USER, caja.given_back, mov)
 				else:
-					self.note(mov, (back - (10 if step == 'n' else 0)) * per, None if step == "n" else 0)
+					amount = back - (10 if step == "n" else 0)
+					self.note(mov, amount * per, min(amount, own) * per if step == "n" else 0)
 			return self.told(x)
 
 		frappe.db.savepoint("ut_69h")
@@ -450,7 +450,7 @@ class TestFacturaTodaLaVenta(tf.TestFactura):
 
 	def note_for_the_guest(self, how: str, backs: tuple, note: float, owed: float, pesos: bool = False, old: bool = False) -> list[str]:
 		"""64 en Caja (44 de más), la tarjeta en Kamra; facturada; se devuelven `backs` a la tarjeta y la nota es por `note`: lo
-		que en ella no son devoluciones enteras es dinero que se le dio al huésped, sin apuntarlo. Se le deben `owed`, y en casa,
+		que se le dio al huésped se contesta en ella. Se le deben `owed`, y en casa,
 		con un minibar de 40 (44 con IVA) después, la salida cobra lo devuelto a la tarjeta y lo que ya no cubre su dinero.
 		`old`: una factura solo por lo de Caja (`invoice_apart` 0)."""
 		frappe.db.set_value("Property", PROP, "cancellation_fee", "First Night")
@@ -471,7 +471,8 @@ class TestFacturaTodaLaVenta(tf.TestFactura):
 		folio = frappe.db.get_value("Folio", {"reservation": x, "folio_type": "Guest"})
 		for amount in backs:
 			api.refund_folio_payment(folio, amount, "Card", "UT")
-		self.note(mov, note * per)
+		hand = 0 if owed else min(note, 44 if how == "en casa" else note)
+		self.note(mov, note * per, hand * per)
 		shown, wrong = self.told(x), []
 		if shown["ficha"].get("huésped", 0) != owed:
 			wrong.append(f"se le deben {owed} y dice {shown}")
@@ -482,7 +483,7 @@ class TestFacturaTodaLaVenta(tf.TestFactura):
 			if shown["con minibar"] != round(sum(backs) + 44 - owed, 2):
 				wrong.append(f"con el minibar la salida cobra {shown['con minibar']} y son {sum(backs) + 44 - owed}")
 		mark = bool(frappe.db.get_value(rules.DOCTYPE, mov, "invoice_mismatch"))
-		if mark != (note != sum(backs)):
+		if mark != (note != sum(backs) + hand):
 			wrong.append(f"«La factura no coincide»: {mark}")
 		print("69H huésped", how, backs, note, "UYU" if pesos else "USD", "antes" if old else "", shown, "OK" if not wrong else wrong)
 		return wrong

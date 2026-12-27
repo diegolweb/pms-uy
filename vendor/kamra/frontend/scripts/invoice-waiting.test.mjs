@@ -166,6 +166,43 @@ test("an issued invoice and its credit note open their printed copies", async ()
   assert.equal(await page.getByRole("link", { name: "Print the credit note" }).getAttribute("href"), "https://gsoft.test/8")
 })
 
+test("a credit note goes out once how much was given back is typed, and says when the check-out will ask for it again", async () => {
+  const again = /The booking still costs USD 300\.00\. Unless you lower its price too/
+  const asked = async (ask) => {
+    const sent = []
+    const page = await opened({
+      admin: true, mode: "credit",
+      movement: movement({ amount: "300.00", invoice: invoice({ state: "issued", way: null, recordable: false, total: "300.00" }) }),
+      server: (what, given) => {
+        if (what !== "credit_note") return null
+        sent.push(given.guest_in_hand)
+        return given.guest_in_hand === undefined ? { status: 422, body: { credit_ask: ask } } : movement({})
+      },
+    })
+    await page.getByLabel("Reason (goes on the credit note)").fill("UT")
+    await page.getByRole("button", { name: "Issue credit note", exact: true }).click()
+    const box = page.getByTestId("credit-in-hand")
+    await box.waitFor()
+    return { page, sent, field: box.locator("input"), issue: page.getByRole("button", { name: "Issue credit note", exact: true }) }
+  }
+  const ask = { amount: "300.00", guess: "20.00", top: "300.00", spare: "20.00", price: "300.00", price_currency: "USD" }
+  const { page, sent, field, issue } = await asked(ask)
+  assert.deepEqual([await field.inputValue(), await issue.isDisabled(), await page.getByText(again).count()], ["", true, 0])
+  for (const [typed, warned, off] of [["0", 0, false], ["20", 0, false], ["20,01", 1, false], ["300", 1, false], ["301", 0, true]]) {
+    await field.fill(typed)
+    assert.deepEqual([typed, await page.getByText(again).count(), await issue.isDisabled()], [typed, warned, off])
+  }
+  await field.fill("50")
+  await issue.click() // the warning does not stop it
+  await page.getByTestId("credit-in-hand").waitFor({ state: "detached" })
+  assert.deepEqual(sent, [undefined, "50.00"])
+
+  const { spare, price, price_currency, ...left } = ask // the booking has left, or was cancelled
+  const gone = await asked(left)
+  await gone.field.fill("300")
+  assert.deepEqual([await gone.page.getByText(again).count(), await gone.issue.isDisabled()], [0, false])
+})
+
 test("with the invoicing service down, it can be issued as the message says, once what is missing is typed", async () => {
   const server = (needs) => (what) =>
     what === "preview" ? { status: 503, body: { exc_type: "CoreDown", buyer: { name: "Ana" }, needs } }

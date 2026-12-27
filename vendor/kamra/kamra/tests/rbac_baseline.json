@@ -4021,6 +4021,16 @@
 "Hotel Admin",
 "System Manager"
 ],
+"staff.change_staff_email": [
+"Administrator",
+"Hotel Admin",
+"System Manager"
+],
+"staff.delete_staff": [
+"Administrator",
+"Hotel Admin",
+"System Manager"
+],
 "staff.list_staff": [
 "Administrator",
 "Hotel Admin",
@@ -4032,6 +4042,11 @@
 "System Manager"
 ],
 "staff.save_staff": [
+"Administrator",
+"Hotel Admin",
+"System Manager"
+],
+"staff.set_staff_password": [
 "Administrator",
 "Hotel Admin",
 "System Manager"

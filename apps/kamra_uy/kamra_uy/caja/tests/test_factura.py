@@ -468,7 +468,7 @@ class TestFactura(FiscalCase):
 		res = self.stay("2027-11-15", (110, 110))
 		name = self.movement(res.name, amount="115.50")["name"]
 		self.assertEqual(self.by_rate(name), {"0": "55.00", "10": "60.50"})
-		self.as_user(ADMIN_USER, factura.credit_note, name, amount="23.10", reason="UT")
+		self.as_user(ADMIN_USER, factura.credit_note, name, amount="23.10", reason="UT", guest_in_hand="0")
 		[note] = [r for r in self.rows(name) if r.kind == "Credit note"]
 		self.assertEqual(sorted(ln["amount"] for ln in json.loads(note.lines_json)), ["11.00", "12.10"])
 
@@ -602,7 +602,7 @@ class TestFactura(FiscalCase):
 	def test_a_partial_credit_note_is_counted_and_a_total_one_lets_invoice_again_as_f2(self):
 		mov = self.movement(self.booking())
 		self.generate(mov["name"])
-		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "100.00", "UT ajuste del precio")
+		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "100.00", "UT ajuste del precio", "0")
 		self.assertEqual(out["invoice"]["credited"], "100.00")
 		self.assertEqual([n["amount"] for n in out["credit_notes"]], ["100.00"])
 		self.assertFalse(out["can_invoice"])
@@ -610,7 +610,7 @@ class TestFactura(FiscalCase):
 		self.assertEqual((note["reason"], sum(float(ln["amount"]) for ln in note["lines"])),
 		                 ("UT ajuste del precio", 100))
 		# lo que queda vivo, entero: vuelve «Generar factura» y la corregida es la -F2
-		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "250.00", "UT anulada")
+		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "250.00", "UT anulada", "0")
 		self.assertTrue(out["can_invoice"])
 		self.generate(mov["name"])
 		(body, headers) = self.sent()[-1]
@@ -623,9 +623,9 @@ class TestFactura(FiscalCase):
 		self.generate(mov["name"])
 		self.as_user(ADMIN_USER, api.save_movement, json.dumps({"name": mov["name"], "amount": "300.00"}), True)
 		self.assertEqual(frappe.db.get_value(rules.DOCTYPE, mov["name"], "invoice_mismatch"), 1)
-		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "20.00", "UT otra cantidad")
+		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "20.00", "UT otra cantidad", "0")
 		self.assertTrue(out["invoice_mismatch"])
-		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "30.00", "UT la diferencia")
+		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "30.00", "UT la diferencia", "0")
 		self.assertEqual(out["invoice"]["credited"], "50.00")
 		self.assertFalse(out["invoice_mismatch"])
 		self.assertEqual(frappe.db.get_value(rules.DOCTYPE, mov["name"], "invoice_mismatch"), 0)
@@ -685,7 +685,7 @@ class TestFactura(FiscalCase):
 		self.assertEqual((inv["state"], inv["way"], inv["recordable"], inv["pdf_url"]),
 		                 ("issued", None, False, f"/factura?n={row.name}"))
 		self.core.contingency = False
-		[note] = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada")["credit_notes"]
+		[note] = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada", "0")["credit_notes"]
 		frappe.db.set_value("UY CFE", note["uy_cfe"], "issued_via", "provider")
 		[note] = self.seen(mov["name"])["credit_notes"]
 		self.assertEqual((note["state"], note["pdf_url"]), ("issued", f"/factura?n={note['uy_cfe']}"))
@@ -745,7 +745,7 @@ class TestFactura(FiscalCase):
 		mov = self.movement(self.booking())
 		invoice = self.generate(mov["name"])["invoice"]
 		self.as_user(ADMIN_USER, factura.record_manual, invoice["uy_cfe"], "A", "123", "2026-12-13")
-		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada")
+		out = self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "350.00", "UT anulada", "0")
 		[note] = out["credit_notes"]
 		self.assertEqual(note["state"], "pending")
 		out = self.as_user(ADMIN_USER, factura.record_manual, note["uy_cfe"], "A", "124", "2026-12-13T10:30")
@@ -794,7 +794,7 @@ class TestFactura(FiscalCase):
 		self.assertEqual(out["invoice"]["state"], "needs_attention")
 		self.assertTrue(out["can_invoice"])
 		with self.assertRaises(factura.Unprocessable):  # no se emitió: no lleva nota de crédito
-			self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "100.00", "UT anulada")
+			self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "100.00", "UT anulada", "0")
 		out = self.generate(mov["name"], user=ADMIN_USER, buyer=BUYER)
 		self.assertEqual((out["invoice"]["state"], out["can_invoice"]), ("issued", False))
 		self.assertEqual([(r.reference_number, r.status) for r in self.rows(mov["name"])],
@@ -861,10 +861,10 @@ class TestFactura(FiscalCase):
 		self.assertEqual((len(self.core.cfes), self.seen(name)["invoice"]["state"]), (1, "issued"))
 		# la nota de crédito, igual: pedir otra cantidad tras el corte no acredita de más
 		with self.cut_after_core_accepts("/credit-note"):
-			self.as_user(ADMIN_USER, factura.credit_note, name, "242.00", "UT")
+			self.as_user(ADMIN_USER, factura.credit_note, name, "242.00", "UT", "0")
 		self.assertEqual(self.seen(name)["invoice"]["credited"], "242.00")
 		with self.assertRaises(rules.CajaConflict):
-			self.as_user(ADMIN_USER, factura.credit_note, name, "24.20", "UT otra")
+			self.as_user(ADMIN_USER, factura.credit_note, name, "24.20", "UT otra", "0")
 		self.assertEqual(factura.process_movement(name)["sent"], 1)
 		self.assertEqual((len(self.core.cfes), self.seen(name)["can_invoice"]), (2, True))
 
@@ -1102,14 +1102,14 @@ class TestFactura(FiscalCase):
 				self.assertEqual((self.originals(name), len(self.core.cfes)), ([("F1", "Pending")], before))
 				said = None
 				try:
-					self.as_user(ADMIN_USER, factura.credit_note, name, amount, "UT devolución")
+					self.as_user(ADMIN_USER, factura.credit_note, name, amount, "UT devolución", "0")
 				except rules.CajaConflict as e:
 					said = str(e)
 				factura.process_movement(name)
 				self.assertEqual(self.originals(name), [("F1", "Not needed"), ("F2", "Sent"), ("F3", "Sent")])
 				self.assertEqual((said, len(self.core.cfes)), (factura.NOTE_NOT_YET, before + 2))
 				# ya salieron: la misma nota se acepta, y sale
-				out = self.as_user(ADMIN_USER, factura.credit_note, name, amount, "UT devolución")
+				out = self.as_user(ADMIN_USER, factura.credit_note, name, amount, "UT devolución", "0")
 				self.assertEqual(({n["state"] for n in out["credit_notes"]}, self.seen(name)["invoice"]["credited"]),
 				                 ({"issued"}, amount))
 				frappe.db.set_value("Reservation", frappe.db.get_value(rules.DOCTYPE, name, "reservation"), "status",
@@ -1135,7 +1135,7 @@ class TestFactura(FiscalCase):
 		out = self.as_user(ADMIN_USER, factura.record_manual, second["uy_cfe"], "A", "502", "2027-11-17")
 		self.assertEqual((out["invoice"]["state"], [p["number"] for p in out["invoice"]["parts"]]),
 		                 ("issued", ["501", "502"]))
-		out = self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT anulada")
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT anulada", "0")
 		self.assertEqual([n["state"] for n in out["credit_notes"]], ["pending", "pending"])
 		for i, note in enumerate(out["credit_notes"]):
 			out = self.as_user(ADMIN_USER, factura.record_manual, note["uy_cfe"], "A", str(601 + i), "2027-11-18")
@@ -1145,12 +1145,12 @@ class TestFactura(FiscalCase):
 	def test_a_refund_is_shared_by_what_each_night_paid_and_the_rest_cancels_both(self):
 		name = self.crossing()
 		self.generate(name)
-		out = self.as_user(ADMIN_USER, factura.credit_note, name, "23.10", "UT parcial")
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "23.10", "UT parcial", "0")
 		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["11.00", "12.10"])
 		self.assertEqual((out["invoice"]["credited"], out["can_invoice"]), ("23.10", False))
 		with self.assertRaises(factura.Unprocessable):
-			self.as_user(ADMIN_USER, factura.credit_note, name, "208.00", "UT de más")
-		out = self.as_user(ADMIN_USER, factura.credit_note, name, "207.90", "UT el resto")
+			self.as_user(ADMIN_USER, factura.credit_note, name, "208.00", "UT de más", "0")
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "207.90", "UT el resto", "0")
 		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["110.00", "121.00"])
 		self.assertTrue(out["can_invoice"])
 		out = self.generate(name)  # y se puede facturar de nuevo: otras dos
@@ -1161,10 +1161,10 @@ class TestFactura(FiscalCase):
 		name = self.crossing()
 		self.generate(name)
 		with self.refusing(f"caja:{name}:NC2"):
-			out = self.as_user(ADMIN_USER, factura.credit_note, name, "23.10", "UT parcial")
+			out = self.as_user(ADMIN_USER, factura.credit_note, name, "23.10", "UT parcial", "0")
 		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["11.00", "0.00"])
 		self.assertEqual([n["state"] for n in out["credit_notes"]], ["issued", "needs_attention"])
-		out = self.as_user(ADMIN_USER, factura.credit_note, name, "12.10", "UT lo que faltó")
+		out = self.as_user(ADMIN_USER, factura.credit_note, name, "12.10", "UT lo que faltó", "0")
 		self.assertEqual([p["credited"] for p in out["invoice"]["parts"]], ["11.00", "12.10"])
 		self.assertEqual([n["state"] for n in out["credit_notes"]], ["issued", "issued"])
 
@@ -1173,8 +1173,8 @@ class TestFactura(FiscalCase):
 		with self.refusing(f"caja:{name}:F3"):
 			self.generate(name)
 		with self.assertRaises(factura.Unprocessable):  # solo se acredita lo que salió
-			self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT")
-		self.as_user(ADMIN_USER, factura.credit_note, name, "110.00", "UT")
+			self.as_user(ADMIN_USER, factura.credit_note, name, "231.00", "UT", "0")
+		self.as_user(ADMIN_USER, factura.credit_note, name, "110.00", "UT", "0")
 		out = self.generate(name)
 		self.assertEqual(([p["total"] for p in out["invoice"]["parts"]], out["invoice"]["credited"]),
 		                 (["110.00", "121.00"], "0.00"))
@@ -1195,7 +1195,7 @@ class TestFactura(FiscalCase):
 			self.assertEqual(str(caught.exception), f"{rules.INVOICE_MISMATCH}. {factura.ALREADY_INVOICED}")
 		self.assertEqual(len(self.core.cfes), 1)
 		# lo que dice el aviso: la nota de crédito de la que salió, y la venta entera con el monto de ahora
-		self.as_user(ADMIN_USER, factura.credit_note, name, "110.00", "UT")
+		self.as_user(ADMIN_USER, factura.credit_note, name, "110.00", "UT", "0")
 		self.assertEqual(self.generate(name)["invoice"]["total"], "110.00")
 
 	def test_a_sale_with_a_partial_note_a_cent_short_is_cancelled_whole(self):
@@ -1218,9 +1218,9 @@ class TestFactura(FiscalCase):
 			return _Resp(resp.status_code, {**json.loads(resp.content), "total": str(asked - short)})
 
 		with patch.object(self.core, "request", request):
-			out = self.as_user(ADMIN_USER, factura.credit_note, name, "60.55", "UT")
+			out = self.as_user(ADMIN_USER, factura.credit_note, name, "60.55", "UT", "0")
 			self.assertEqual((out["credit_notes"][0]["amount"], out["invoice"]["credited"]), ("60.54", "60.55"))
-			out = self.as_user(ADMIN_USER, factura.credit_note, name, "60.45", "UT")
+			out = self.as_user(ADMIN_USER, factura.credit_note, name, "60.45", "UT", "0")
 		self.assertEqual((left[0], out["can_invoice"]), (Decimal("0.00"), True))
 
 	def test_a_cent_no_invoice_with_the_iva_inside_can_carry_goes_to_the_exempt_one(self):

@@ -94,12 +94,15 @@ function nightRateLabel(rates: number[], inr: (n: number) => string): string {
 
 /* HR-553b (D-HR-170): the virtual card was charged and the guest's own money paid outside Kamra's bills (Caja Mayor)
    goes back to them. Nothing gives it back by itself: it is said here until the desk records it was given back. */
-export function OutsideBackNotice({ back, onChanged }: { back: OutsideBack; onChanged: () => void }) {
+export function OutsideBackNotice({ back, left, card, onChanged }: {
+  back: OutsideBack; left?: boolean; /** the channel whose virtual card it goes back to */ card?: string; onChanged: () => void }) {
   const { roles } = useAuth()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const mark = async () => {
-    if (!back.movement || !window.confirm(translate("Mark that {amount} was given back to the guest?", { amount: back.text })))
+    if (!back.movement || !window.confirm(card
+      ? translate("Mark that {amount} was given back to the virtual card?", { amount: back.text })
+      : translate("Mark that {amount} was given back to the guest?", { amount: back.text })))
       return
     setBusy(true)
     setError(null)
@@ -117,10 +120,19 @@ export function OutsideBackNotice({ back, onChanged }: { back: OutsideBack; onCh
       data-testid="outside-back">
       <RotateCcw className="mt-0.5 size-4 shrink-0" aria-hidden />
       <div>
-        <p className="text-sm font-semibold">{translate("To give back to the guest: {amount}", { amount: back.text })}</p>
+        <p className="text-sm font-semibold">{card
+          ? translate("To give back to the virtual card: {amount}", { amount: back.text })
+          : translate("To give back to the guest: {amount}", { amount: back.text })}</p>
         <p className="mt-0.5 text-xs text-sky-800">
-          {translate("Paid in {by}. The virtual card is charged already: it is not given back automatically.",
-            { by: back.by ?? "" })}
+          {card
+            ? translate(
+                "{amount} of what the virtual card paid in {by} is more than its part of this stay: it goes back to the virtual card of {channel}, not to the guest. It is not given back automatically.",
+                { amount: back.text, by: back.by ?? "", channel: card })
+            : left // of a stay cancelled, or that did not come: what is left there beyond what the hotel keeps
+            ? translate("{amount} more than this stay costs was paid in {by}. It is not given back automatically.",
+                { amount: back.text, by: back.by ?? "" })
+            : translate("Paid in {by}. The virtual card is charged already: it is not given back automatically.",
+                { by: back.by ?? "" })}
         </p>
         {back.movement && isCashDesk(roles) && (
           <Button variant="outline" className="mt-2 min-h-11" disabled={busy} onClick={() => void mark()}>
@@ -890,6 +902,15 @@ export default function ReservationDetail({
               reservation={d.name} ended={d.status === "Cancelled" || d.status === "No Show" || d.status === "Checked In"}
               gone={d.status === "Checked Out"} canBill={canBill}
               onChanged={refresh} />}
+        {money.outside?.card_movement && (
+          <OutsideBackNotice card={d.collection?.channel || d.channel || translate("The OTA")} onChanged={refresh} back={{
+            amount: cardBack, text: cardText || inr(cardBack), by: money.outside.by, movement: money.outside.card_movement }} />
+        )}
+        {money.outside?.over?.movement && (
+          <OutsideBackNotice left onChanged={refresh} back={{
+            amount: money.outside.over.amount, text: money.outside.over.text || inr(money.outside.over.amount),
+            by: money.outside.over.by ?? money.outside.by, movement: money.outside.over.movement }} />
+        )}
         {Number(money.refund_due ?? 0) > 0 && (
           <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">{translate("Refund due: ")}<span className="font-semibold">{inr(money.refund_due ?? 0)}</span>{" "}{translate("- the advance taken at booking, with no folio or fee against it.")}</div>
         )}
@@ -911,11 +932,11 @@ export default function ReservationDetail({
                   ? translate("As it is the virtual card, it also covers {amount}: what the platform sold, with the guest's tax.", { amount: inr(money.outside.beyond?.amount ?? 0) })
                   : translate("It also covers {amount}: a Caja Mayor movement settles the whole stay.", { amount: inr(money.outside.beyond?.amount ?? 0) })),
                 // what is left there beyond what the stay owes, as the check-out says it (68J-K)
-                money.outside.over && translate(
+                money.outside.over && !money.outside.over.movement && translate(
                   "{amount} more than this stay costs was paid in {by}. It is not given back automatically.",
-                  { amount: inr(money.outside.over.amount), by: money.outside.by ?? "" }),
+                  { amount: inr(money.outside.over.amount), by: money.outside.over.by ?? money.outside.by ?? "" }),
                 // what the virtual card brought there beyond its part goes back to it, as the check-out says (68-K1)
-                cardBack > 0 && translate(
+                cardBack > 0 && !money.outside.card_movement && translate(
                   "{amount} of what the virtual card paid in {by} is more than its part of this stay: it goes back to the virtual card of {channel}, not to the guest. It is not given back automatically.",
                   { amount: cardText || inr(cardBack), by: money.outside.by ?? "", channel: d.collection?.channel || translate("The OTA") }),
               ].filter(Boolean).join(" ")

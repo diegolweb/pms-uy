@@ -963,6 +963,19 @@ export default function TapeChart() {
                         })}
                   </p>
                 )}
+                {datesChanged && datesValid && datePreview && datePreview.difference !== 0 && datePreview.new_balance != null && (
+                  <p className="text-sm text-zinc-600" data-testid="dates-balance">
+                    {datePreview.new_balance < 0 // as the box of a new total says it
+                      ? t("Paid so far {paid}. The guest is {credit} in credit after this change.", {
+                          paid: money(datePreview.paid ?? 0),
+                          credit: money(-datePreview.new_balance),
+                        })
+                      : t("Paid so far {paid}. Still to pay after this change: {balance}.", {
+                          paid: money(datePreview.paid ?? 0),
+                          balance: money(datePreview.new_balance),
+                        })}
+                  </p>
+                )}
                 {datesChanged && datesValid && datePreview?.charged_nights && (
                   <p className="text-xs text-zinc-500">
                     {datePreview.charged_nights.credit_total < 0

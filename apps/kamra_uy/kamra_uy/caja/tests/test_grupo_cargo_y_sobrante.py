@@ -55,6 +55,10 @@ class TestGrupoCargoYSobrante(tl.TestTarjetaAntesDeLlegar):
 		hoy = next((flt(r.get("balance_due")) for g in ("arrivals", "in_house", "departures") for r in snap.get(g) or ()
 		            if isinstance(r, dict) and r.get("name") == x), None)
 		rows = [r for r in channel_payments.to_collect(PROP)["rows"] if r["name"] == x]
+		# lo que sobra al grupo en Caja no lo devuelve la salida: lo dice (`settled_left`, 74A)
+		if (sobra := sum(flt(r["amount"]) for r in rows if (r["outside"] or {}).get("left"))) and flt(hoy) < 0:
+			hoy = flt(hoy) + sobra
+		rows = [r for r in rows if not (r["outside"] or {}).get("left")]
 		folio = frappe.db.get_value("Folio", {"reservation": x, "folio_type": "Guest", "status": "Open"}, "name")
 		link = None
 		if folio:
@@ -247,8 +251,9 @@ class TestGrupoCargoYSobrante(tl.TestTarjetaAntesDeLlegar):
 	# --- (68N-10c) «Por cobrar» devuelve lo que devuelve la salida, también lo del huésped que paga en Caja Mayor ---------
 
 	def collect_list(self, x: str) -> tuple[float, float]:
-		"""«Por cobrar», con signo (lo que cobra menos lo que devuelve): lo de la cuenta de la habitación y lo de la del grupo."""
-		rows = [r for r in channel_payments.to_collect(PROP)["rows"] if r["name"] == x]
+		"""«Por cobrar», con signo (lo que cobra menos lo que devuelve): lo de la cuenta de la habitación y lo de la del
+		grupo. Sin lo que le sobra al grupo en Caja, que la salida dice y no devuelve (74A)."""
+		rows = [r for r in channel_payments.to_collect(PROP)["rows"] if r["name"] == x and not (r["outside"] or {}).get("left")]
 		kind = {r.get("folio"): frappe.db.get_value("Folio", r.get("folio"), "folio_type") if r.get("folio") else None
 		        for r in rows}
 		signed = [((-1 if r["state"] == "refund" else 1) * flt(r["amount"]), kind[r.get("folio")] == "Group") for r in rows]

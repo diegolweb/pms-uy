@@ -43,7 +43,7 @@ export interface DepositState {
   can_take: boolean
   /** what of `paid` the desk took outside the bills (Caja Mayor, D-HR-172), and where; with nothing left to pay, `can_take` is off */
   /** `written`, the amount the desk wrote on it, in its currency (68N: the line says that, not what it settles now); `beyond`, what it settles beyond that amount (`card`: the virtual card charged there, the platform's sale and the guest's tax on it; else what the stay owed) */
-  outside?: { amount: number; by: string | null; over?: { amount: number }; written?: string; beyond?: { amount: number; card?: boolean } }
+  outside?: { amount: number; by: string | null; over?: { amount: number; by?: string | null }; written?: string; beyond?: { amount: number; card?: boolean } }
 }
 
 const fmt = (n: number) =>
@@ -307,7 +307,7 @@ export default function DepositPanel(props: {
               : t("It also covers {amount}: a Caja Mayor movement settles the whole stay.", { amount: shown(deposit.outside.beyond?.amount ?? 0) })),
             // what is left in Caja beyond what the stay owes, as the check-out says it (68J-K)
             deposit.outside.over && t("{amount} more than this stay costs was paid in {by}. It is not given back automatically.",
-              { amount: shown(deposit.outside.over.amount), by: deposit.outside.by ?? "" }),
+              { amount: shown(deposit.outside.over.amount), by: deposit.outside.over.by ?? deposit.outside.by ?? "" }),
             ].filter(Boolean).join(" ")
           : t("Carried to the guest folio - at check-in it counts against the bill.")}
       </p>

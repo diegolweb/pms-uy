@@ -20,3 +20,4 @@ kamra_uy.patches.v1_0.triple_precio_completo_con_doble_libre
 kamra_uy.patches.v1_0.despegar_comision_en_el_hotel
 kamra_uy.patches.v1_0.caja_lo_que_debia_al_cobrar
 kamra_uy.patches.v1_0.caja_lo_que_debia_al_cobrar_en_grupo
+kamra_uy.patches.v1_0.caja_lo_que_falto_en_una_habitacion

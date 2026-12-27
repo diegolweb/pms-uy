@@ -28,8 +28,9 @@ import frappe
 from werkzeug.exceptions import Forbidden, MethodNotAllowed, NotFound, RequestEntityTooLarge
 
 LOGIN_PATHS = frozenset({"/", "/login", "/api/method/login", "/api/v2/method/login"})
-# templates/includes/login/login.js de Frappe: entrar, «olvidé mi contraseña» y «entrar con un enlace por correo»
-PAGE_COMMANDS = frozenset({"login", "frappe.core.doctype.user.user.reset_password", "frappe.www.login.send_login_link"})
+# templates/includes/login/login.js de Frappe: entrar y «entrar con un enlace por correo» (apagado). «Olvidé mi contraseña»
+# ya no: la pone el administrador (D-HR-200, kamra_uy/cuentas.py)
+PAGE_COMMANDS = frozenset({"login", "frappe.www.login.send_login_link"})
 
 # Lo que el panel pide por GET con la sesión abierta: el token CSRF, los audios y fotos de las conversaciones y la
 # plantilla de la lista de huéspedes; las dos lecturas de la factura y las tres de «Enlaces de reserva» (HR-474, HR-529,

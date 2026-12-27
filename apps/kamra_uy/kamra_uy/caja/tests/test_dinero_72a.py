@@ -46,12 +46,12 @@ class TestLoDevueltoYSuNota(gsoft.TestLaNotaPregunta):
 		x, mov = self.sold(44)
 		self.answered(mov, 220, 44)
 		self.generate(mov)
-		self.note(mov, 13.37)
+		self.note(mov, 13.37, 13.37)
 		return self.ends(x, mov, 57.37, 57.37)
 
 	def note_first(self, note: float, card: float, given: float, asked: float) -> list[str]:
 		x, mov = self.sold(44)
-		self.note(mov, note)
+		self.note(mov, note, given)
 		self.to_the_card(x, card)
 		return self.ends(x, mov, given, asked)
 

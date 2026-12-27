@@ -130,6 +130,13 @@ scheduler_events = {
 # El vale de la reserva web (HR-377): si la reserva caduca sin pagar, devuelve el uso del vale (on_update), y el código
 # del vale se guarda en mayúsculas (kamra_uy/booking/voucher.py).
 doc_events = {
+	# D-HR-200: solo `Administrator` toca las cuentas; nadie se cambia la contraseña (kamra_uy/cuentas.py)
+	"User": {"before_validate": "kamra_uy.cuentas.guard_user", "before_rename": "kamra_uy.cuentas.guard_user",
+	         "on_trash": "kamra_uy.cuentas.guard_user"},
+	# y nadie saca del OAuth de Frappe un permiso que siga valiendo tras cambiar la contraseña
+	"OAuth Client": {"before_validate": "kamra_uy.cuentas.no_oauth"},
+	"OAuth Authorization Code": {"before_validate": "kamra_uy.cuentas.no_oauth"},
+	"OAuth Bearer Token": {"before_validate": "kamra_uy.cuentas.no_oauth"},
 	"Reservation": {
 		"before_insert": [
 			"kamra_uy.notifications.confirmation.remember_language",
@@ -248,6 +255,9 @@ after_migrate = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.
 # las de Kamra (la fecha de apertura de HR-263 se quitó con HR-275, D-HR-49: las fechas las decide el fundador); la búsqueda
 # solo añade el presupuesto por coste de HR-337 (kamra_uy/booking/stay_search.py).
 override_whitelisted_methods = {
+	# D-HR-200: sin enlaces para poner la contraseña; la propia, solo la cambia `Administrator` (kamra_uy/cuentas.py)
+	"frappe.core.doctype.user.user.reset_password": "kamra_uy.cuentas.reset_password",
+	"frappe.core.doctype.user.user.update_password": "kamra_uy.cuentas.update_password",
 	"kamra.public_api.book": "kamra_uy.booking.residence.book",
 	"kamra.public_api.booking_status": "kamra_uy.booking.residence.booking_status",
 	# HR-337: la cotización pública con presupuesto por IP y ráfaga, medidos por noches (sin tope comercial: D-HR-49; el técnico, en Kamra)

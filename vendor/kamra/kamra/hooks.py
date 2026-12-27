@@ -591,7 +591,11 @@ override_whitelisted_methods = {
 # since is asked), and "keeps" with "keeps_slack", what its money still covers (the least of that and its amount,
 # less what it settled): what is left of it once the bill is settled is said beyond "keeps_slack"
 # (channel_payments._loose_left_in_caja); of a group's room that pays its own nights, "upto" too, of its own bill
-# (channel_payments._own_reach); of one with a live invoice, "invoiced": {"amount": what it is for, less its
+# (channel_payments._own_reach); of one that ended, cancelled or a no-show, "keeps" is all that came in less what the
+# hotel kept and what was given back, with "movement", "per", "currency" and "symbol" for the desk to mark the rest; of a
+# group, "left_there" (what is left of its amount, below 0 if it settled more) and "margin" (what the exchange may put
+# on it), which say what the group's last check-out will leave (channel_payments._tell_groups_over), and, once nobody of
+# the group is to come or in, "ended": {"on": the room that tells it, "amount", "text", "by", "movement"}; of one with a live invoice, "invoiced": {"amount": what it is for, less its
 # credit notes, in the property's currency; "slack": what the exchange may put on it; "text": as the invoice has it},
 # which the price box says when a lower price leaves the stay under it (api._invoiced_beyond); without "upto" it settles all the bill owes; "by", where it was recorded ("Cash book CB-00012"), which the booking's page and
 # the Today board say (channel_payments.paid_outside_shown)}} for those with such money.

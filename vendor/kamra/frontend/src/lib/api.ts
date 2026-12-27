@@ -100,7 +100,6 @@ async function doFetch(path: string, init?: RequestInit, retried = false): Promi
     if (
       (res.status === 401 || res.status === 403) &&
       !path.includes("/api/method/login") &&
-      !path.includes("user.reset_password") &&
       !path.includes("user.update_password")
     ) {
       window.dispatchEvent(new Event("kamra:auth-error"))
@@ -226,28 +225,18 @@ export async function logout() {
   announceSessionChange()
 }
 
-/** Ask Frappe to email a reset link. Same reply whether the account exists. */
-export async function requestPasswordReset(user: string) {
-  await doFetch("/api/method/frappe.core.doctype.user.user.reset_password", {
-    method: "POST",
-    body: JSON.stringify({ user }),
-  })
-}
-
-/** Set a new password from a reset email key, or change it while signed in
- *  (pass the current password). Frappe signs the user in on success. */
+/** The Administrator's own password, with the current one. Everyone else's is
+ *  set in Settings, Staff & access: the server refuses the rest. */
 export async function updatePassword(opts: {
   new_password: string
-  key?: string
-  old_password?: string
+  old_password: string
   logout_all_sessions?: boolean
 }) {
   await doFetch("/api/method/frappe.core.doctype.user.user.update_password", {
     method: "POST",
     body: JSON.stringify({
       new_password: opts.new_password,
-      key: opts.key || undefined,
-      old_password: opts.old_password || undefined,
+      old_password: opts.old_password,
       logout_all_sessions: opts.logout_all_sessions ? 1 : 0,
     }),
   })
@@ -2171,7 +2160,7 @@ export interface ReservationDetail {
     /** What of `paid` the desk took outside the bills before the stay leaves (Caja Mayor, D-HR-172), and where; `over`, what is left there beyond what the stay owes (68J). */
     /** `written`, the amount the desk wrote on it, in its currency (68N: the line says that, not what it settles now); `beyond`, what it settles beyond that amount (`card`: the virtual card charged there, the platform's sale and the guest's tax on it; else what the stay owed) */
     /** `card_back`, what of it goes back to the virtual card charged there, and `card_text`, that written in the currency it was charged in when not the property's, as the check-out says it (review 68d) */
-    outside?: { amount: number; by: string | null; over?: { amount: number }; written?: string; beyond?: { amount: number; card?: boolean }; card_back?: number; card_text?: string }
+    outside?: { amount: number; by: string | null; over?: { amount: number; by?: string | null; text?: string | null; movement?: string }; written?: string; beyond?: { amount: number; card?: boolean }; card_back?: number; card_text?: string; card_movement?: string | null }
     /** What its group's main room, or a company on credit (its group's or its own), still pays for it (paid is money that came in). */
     covered?: number
     covered_by?: { reservation?: string; company?: string }
@@ -2298,6 +2287,9 @@ export interface RepricePreview {
     kept_difference: number
     credit_total: number
   }
+  /** new dates: what was paid so far and what is left to pay after them (below 0, in the guest's favour) */
+  paid?: number
+  new_balance?: number | null
 }
 
 /** The price of a check-in before its day (amend_stay_preview, early_arrival=1), and what the stay owes at it:
@@ -2476,7 +2468,7 @@ export interface PlatformCollectionRow {
   parts?: RefundParts | null
   /** a refund of the guest's own money outside Kamra's bills, the virtual card charged (HR-553b): its text and where */
   /** `left`: what is left there of a stay that costs less now (73C); then no text, `amount` says it */
-  outside?: { text: string | null; by: string | null; left?: boolean } | null
+  outside?: { text: string | null; by: string | null; left?: boolean; card?: boolean } | null
   folio: string | null
   state: PlatformCollectionState
 }

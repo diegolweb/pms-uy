@@ -845,7 +845,12 @@ Charges to the room are allowed unless you block them.,Se permiten cargos a la h
 Wish farewell and return the remaining deposit of {0}.,"Despídase y devuelva el resto del depósito, {0}."
 Booking notes: {0},Notas de la reserva: {0}
 Enter a valid email address.,Ingrese un correo electrónico válido.
-Your {0} panel account,Su cuenta del panel del {0}
+Only the administrator can manage accounts.,Solo el administrador puede gestionar las cuentas.
+This link no longer works. Ask the administrator for your password.,Este enlace ya no vale. Pida su contraseña al administrador.
+Forgot your password? Ask the administrator.,¿Olvidó su contraseña? Pídasela al administrador.
+"Use at least 10 characters, without the person's or the hotel's name. Three words in a row will do.","Use al menos 10 caracteres, sin el nombre de la persona ni el del hotel. Por ejemplo, tres palabras seguidas."
+There is already an account with that email.,Ya hay una cuenta con ese correo.
+{name} has an open cashier session. Close it before deleting the account.,{name} tiene la caja abierta. Ciérrela antes de borrar la cuenta.
 "Hi {0}, an account has been created for you at {1}. Before you can log in, you'll need to set your password.","Hola, {0}. Se ha creado una cuenta para usted en {1}. Antes de iniciar sesión, debe definir su contraseña."
 Your login ID is:,Su usuario es:
 Or copy and paste:,O copie y pegue este enlace:

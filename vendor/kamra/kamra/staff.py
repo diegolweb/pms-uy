@@ -3,12 +3,14 @@
 Replaces sending a GM to Frappe Desk's User list. The rules a hotel needs
 and Desk doesn't know about:
 
-- A Hotel Admin manages business roles only. System Manager (IT) is
-  granted, removed and edited by IT alone.
-- A Hotel Admin limited to some properties can only hand out access to
-  those, and can't make anyone unrestricted.
-- Nobody can lock themselves out: no self-deactivation, no dropping your
-  own admin role.
+- Only the Administrator account adds, edits, sets a password for or deletes
+  a person (_administrator_only). A Hotel Admin and IT only read the
+  list. Upstream let a Hotel Admin do it, inside their own properties and
+  roles: those checks went with it.
+- Staff never set their own password: no link by email, no reset. The
+  Administrator types it here and tells them.
+- Deleting closes the account for good and keeps the row: what the person
+  charged and did still shows their name. Their email is free again.
 - Only Kamra's roles are touched; anything else on the user stays.
 
 Property access is Frappe User Permissions on Property - the same thing
@@ -16,16 +18,27 @@ Property access is Frappe User Permissions on Property - the same thing
 """
 
 import json
+import re
+import unicodedata
 
 import frappe
 from frappe import _
+from frappe.auth import MAX_PASSWORD_SIZE
+from frappe.model.rename_doc import rename_doc
 from frappe.rate_limiter import rate_limit
-from frappe.utils import get_url, validate_email_address
+from frappe.utils import cint, now_datetime, today, validate_email_address
+from frappe.utils.password import (
+	delete_all_passwords_for,
+	delete_login_failed_cache,
+	update_password,
+)
+from frappe.utils.password_strength import test_password_strength
 
-from kamra.authz import IT_ADMIN, require_perm, restricted_properties
+from kamra.authz import IT_ADMIN, require_perm
+from kamra.install import AGENT_EMAIL
 from kamra.languages import site_language
 from kamra.localization import pack_for
-from kamra.panel_language import speaking
+from kamra.lost_race import retry_lost_race
 
 ROLES = (
 	("Hotel Admin", "Hotel Admin",
@@ -56,19 +69,6 @@ _NOT_CUSTOM = (*ROLE_NAMES, "Administrator", "Guest", "All", "Desk User", "Kamra
                "MCP Read", "MCP Manage")
 
 
-def _send_welcome(user, property: str) -> None:
-	"""The first email of a new account, in the name of the hotel that gives it: Frappe's says
-	"Welcome to Frappe" on a site with no name of its own. A template the site chose stays."""
-	if frappe.get_system_settings("welcome_email_template"):
-		user.send_welcome_mail_to_user()
-		return
-	hotel = frappe.db.get_value("Property", property, "property_name") or property
-	user.send_login_mail(
-		_("Your {0} panel account").format(hotel), "new_user",
-		{"link": user._reset_password(), "site_url": get_url(), "app_name": hotel},
-		wrapper="templates/emails/staff_account.html")
-
-
 def custom_roles() -> list[str]:
 	"""The hotel's own roles: any Role created in Desk that Role Permission
 	Manager has given a permission on a Kamra doctype."""
@@ -89,6 +89,110 @@ def role_names() -> tuple:
 	return ROLE_NAMES + tuple(custom_roles())
 IT_ONLY = ("System Manager",)
 NEVER_LISTED = ("Administrator", "Guest")
+
+
+MIN_PASSWORD_LENGTH = 10
+MIN_PASSWORD_SCORE = 2  # zxcvbn, 0 to 4
+# the word itself, which zxcvbn's English lists don't have
+WEAK_WORDS = ("contraseña", "contrasena", "senha", "clave", "recepcion", "hotel", "kamra")
+DELETED_DOMAIN = "@cuenta-borrada.invalid"  # .invalid never receives mail (RFC 2606)
+
+
+def _administrator_only() -> None:
+	"""The one account that manages the others. Not a role: a Hotel Admin or a
+	System Manager is refused too."""
+	if frappe.session.user != "Administrator":
+		frappe.throw(_("Only the administrator can manage accounts."), frappe.PermissionError)
+
+
+def _service_users() -> set:
+	return set(frappe.get_all("Kamra Service Account", pluck="user"))
+
+
+def _managed(user: str):
+	"""The User behind a person on the staff list, or a refusal: never a
+	built-in account, the caller's own, an integration's or a deleted one."""
+	name = frappe.db.exists("User", user) if user else None  # its real name: the lookup ignores case
+	doc = None
+	if name and name not in (*NEVER_LISTED, AGENT_EMAIL, frappe.session.user) and name not in _service_users():
+		doc = frappe.get_doc("User", name)
+	if not doc or doc.kamra_deleted_on or doc.user_type != "System User" \
+			or not {r.role for r in doc.roles} & set(role_names()):
+		frappe.throw(_("That account can't be managed here."), frappe.PermissionError)
+	return doc
+
+
+def _valid_email(email: str) -> str:
+	from kamra.service_accounts import DOMAIN
+
+	email = (email or "").strip().lower()
+	one = email and "," not in email and validate_email_address(email) == email  # bare: not a list, no name before
+	if len(email) > 140 or email.endswith((DOMAIN, DELETED_DOMAIN)) or not one:
+		frappe.throw(_("Enter a valid email address."))
+	return email
+
+
+def _plain(text) -> str:
+	"""Lower case, no accents."""
+	text = unicodedata.normalize("NFKD", str(text or "").lower())
+	return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def _check_password(new_password: str, property: str, *about) -> None:
+	"""Long enough, not a common one, and without the person's name (`about`:
+	name and email) or the hotel's. The site's own policy, stricter, is still
+	the Administrator's."""
+	hotel = frappe.db.get_value("Property", property, "property_name") or property
+	person = " ".join(str(a or "").partition("@")[0] for a in about)
+	names = set(re.findall(r"[^\W\d_]+", _plain(f"{person} {hotel} {property}"))) - {"hotel"}
+	pwd_plain = _plain(new_password)  # «pwd» in the name: an error report hides those
+	pwd_words = set(re.findall(r"[^\W\d_]+", pwd_plain))
+	# a short name (Ana) only as a word of its own: it is inside many others
+	named = any(n in pwd_plain if len(n) > 3 else len(n) == 3 and n in pwd_words for n in names)
+	if not MIN_PASSWORD_LENGTH <= len(new_password or "") <= MAX_PASSWORD_SIZE or named or \
+			test_password_strength(new_password, user_inputs=[*about, hotel, *WEAK_WORDS])["score"] < MIN_PASSWORD_SCORE:
+		frappe.throw(_("Use at least 10 characters, without the person's or the hotel's name. "
+		               "Three words in a row will do."))
+
+
+def _close_sessions(user: str) -> None:
+	"""Sign the person out everywhere, in this transaction. Frappe's
+	delete_session commits: a failure after it would leave half a change."""
+	table = frappe.qb.DocType("Sessions")
+	sids = frappe.qb.from_(table).select(table.sid).where(table.user == user).run(pluck=True)
+	if sids:
+		frappe.db.delete("Sessions", {"user": user})
+		frappe.db.after_commit.add(lambda: frappe.cache.hdel("session", sids))
+
+
+def _rename_account(old: str, new: str) -> None:
+	"""Move an account to another email, all or nothing. rename_doc carries
+	every link, owner, role, permission and the password; not the till PIN
+	(named after the user) nor the user's own defaults and second step."""
+	_close_sessions(old)  # first: with none left, the rename below doesn't commit half way
+	if frappe.db.exists("Cashier PIN", old):
+		if frappe.db.exists("Cashier PIN", new):  # a leftover of an account that is gone
+			frappe.delete_doc("Cashier PIN", new, force=True, ignore_permissions=True, delete_permanently=True)
+		rename_doc("Cashier PIN", old, new, force=True, ignore_permissions=True, show_alert=False, rebuild_search=False)
+	rename_doc("User", old, new, force=True, ignore_permissions=True, show_alert=False, rebuild_search=False)
+	frappe.db.set_value("DefaultValue", {"parent": old}, "parent", new, update_modified=False)
+	for key in ("otpsecret", "otplogin"):
+		frappe.db.set_value("DefaultValue", {"parent": "__2fa", "defkey": f"{old}_{key}"}, "defkey", f"{new}_{key}",
+		                    update_modified=False)
+	frappe.clear_cache(user=old)
+	frappe.clear_cache(user=new)
+
+
+def _claim_email(email: str) -> None:
+	"""Make `email` free for an account, or refuse. A deleted account gives it
+	up and keeps its history under a name of its own: whoever comes next
+	starts clean."""
+	name = frappe.db.exists("User", email)
+	if not name:
+		return
+	if not frappe.db.get_value("User", name, "kamra_deleted_on"):
+		frappe.throw(_("There is already an account with that email."), frappe.DuplicateEntryError)
+	_rename_account(name, f"baja-{today()}-{frappe.generate_hash(length=8)}{DELETED_DOMAIN}")
 
 
 def _caller_is_it() -> bool:
@@ -122,21 +226,22 @@ def staff_roles() -> list:
 @require_perm("Property", "configure")
 def list_staff(property: str) -> list:
 	"""Everyone with a Kamra role who can reach this property."""
-	it = _caller_is_it()
 	me = frappe.session.user
 	names = role_names()
+	hidden = {*NEVER_LISTED, AGENT_EMAIL, *_service_users()}
 	holders = frappe.get_all("Has Role",
 	                         filters={"role": ("in", names), "parenttype": "User"},
 	                         fields=["parent", "role"])
 	by_user: dict[str, list] = {}
 	for h in holders:
-		if h.parent not in NEVER_LISTED:
+		if h.parent not in hidden:
 			by_user.setdefault(h.parent, []).append(h.role)
 	if not by_user:
 		return []
 	users = frappe.get_all(
 		"User",
-		filters={"name": ("in", list(by_user)), "user_type": "System User"},
+		filters={"name": ("in", list(by_user)), "user_type": "System User",
+		         "kamra_deleted_on": ("is", "not set")},
 		fields=["name", "full_name", "email", "enabled", "last_login",
 		        "last_active", "user_image", "kamra_job_title"],
 		order_by="enabled desc, full_name asc")
@@ -154,7 +259,6 @@ def list_staff(property: str) -> list:
 		if not _visible_to(set(props) if props is not None else None, property):
 			continue
 		roles = [r for r in names if r in by_user[u.name]]
-		is_it_user = any(r in IT_ONLY for r in roles)
 		out.append({
 			"user": u.name, "full_name": u.full_name or "", "email": u.email or u.name,
 			"job_title": u.kamra_job_title or "",
@@ -164,7 +268,7 @@ def list_staff(property: str) -> list:
 			"user_image": u.user_image,
 			"pin": ("reset" if pins[u.name] else "set") if u.name in pins else "none",
 			"is_self": u.name == me,
-			"editable": u.name != me and (it or not is_it_user),
+			"editable": me == "Administrator" and u.name != me,
 		})
 	return out
 
@@ -180,20 +284,16 @@ def _parse_list(val) -> list | None:
 @frappe.whitelist(methods=["POST"])
 @require_perm("Property", "configure")
 @rate_limit(limit=120, seconds=3600)
+@retry_lost_race
 def save_staff(property: str, email: str, full_name: str, roles, properties=None,
-               enabled=1, send_welcome=0, job_title=None) -> dict:
-	"""Add a person, or change an existing person's roles, property access,
-	job title and whether they can sign in. Your own record: name only."""
-	it = _caller_is_it()
-	me = frappe.session.user
-	email = (email or "").strip().lower()
+               enabled=1, job_title=None, new_password: str | None = None) -> dict:
+	"""Add a person, with `new_password`, or change an existing person's name,
+	job title, roles, property access and whether they can sign in."""
+	_administrator_only()
+	email = _valid_email(email)
 	full_name = (full_name or "").strip()
-	if not validate_email_address(email):
-		frappe.throw(_("Enter a valid email address."))
 	if not full_name:
 		frappe.throw(_("Enter their name."))
-	if email in [n.lower() for n in NEVER_LISTED]:
-		frappe.throw(_("That account can't be managed here."), frappe.PermissionError)
 
 	want_roles = _parse_list(roles) or []
 	kamra_roles = role_names()
@@ -205,71 +305,29 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 	want_props = _parse_list(properties)
 	on = str(enabled).lower() in ("1", "true")
 
-	# --- what the caller may grant ------------------------------------------
-	mine = restricted_properties()
-	if mine is not None:
-		# None and an empty list both mean unrestricted: name at least one
-		if not want_props:
-			frappe.throw(_("You can only give access to your own properties."),
-			             frappe.PermissionError)
-		outside = [p for p in want_props if p not in mine]
-		if outside:
-			frappe.throw(_("You don't have access to {0}.").format(", ".join(outside)),
-			             frappe.PermissionError)
 	for p in want_props or []:
 		if not frappe.db.exists("Property", p):
 			frappe.throw(_("Unknown property: {0}").format(p))
 
-	exists = frappe.db.exists("User", email)
-	before = {"roles": [], "properties": None, "enabled": None}
+	exists = not new_password and frappe.db.exists("User", email)
+	before = {}
 	if exists:
-		user = frappe.get_doc("User", email)
-		if user.user_type != "System User":
-			frappe.throw(_("{0} is a guest account, not staff.").format(email))
-		held = [r.role for r in user.roles]
-		if not it and any(r in IT_ONLY for r in held):
-			frappe.throw(_("Only IT can change an IT administrator."), frappe.PermissionError)
-		cur_props = _user_properties(email)
-		if mine is not None and (cur_props is None or any(p not in mine for p in cur_props)):
-			frappe.throw(_("This person has access beyond your properties - ask IT."),
-			             frappe.PermissionError)
-		before = {"roles": [r for r in kamra_roles if r in held],
-		          "properties": cur_props, "enabled": user.enabled}
-		if email == me.lower() and (
-				set(want_roles) != set(before["roles"])
-				or (sorted(want_props) if want_props is not None else None) != cur_props
-				or on != bool(user.enabled)):
-			frappe.throw(_("You can't change your own access - ask another admin."),
-			             frappe.PermissionError)
-		if email == me.lower() and job_title is not None \
-				and str(job_title).strip()[:140] != (user.kamra_job_title or ""):
-			frappe.throw(_("You can't change your own job title - ask another admin."),
-			             frappe.PermissionError)
+		user = _managed(email)
+		held = {r.role for r in user.roles}
+		before = {"full_name": user.full_name, "job_title": user.kamra_job_title or "",
+		          "roles": [r for r in kamra_roles if r in held],
+		          "properties": _user_properties(email), "enabled": user.enabled}
 	else:
-		held = []
+		new_password = (new_password or "").strip()  # a phone keyboard leaves a space behind
+		_check_password(new_password, property, full_name, email)
+		_claim_email(email)
 		user = frappe.get_doc({
 			"doctype": "User", "email": email, "first_name": full_name,
 			"user_type": "System User", "send_welcome_email": 0, "enabled": 1,
+			"last_password_reset_date": today(),
 			# the desk's, where the country pack says which; else the site's
 			"language": getattr(pack_for(property), "DESK_LANGUAGE", None) or site_language(),
 		})
-
-	if not it:
-		gained = set(want_roles) - set(held)
-		lost = (set(held) & set(kamra_roles)) - set(want_roles)
-		if (gained | lost) & set(IT_ONLY):
-			frappe.throw(_("Only IT can grant or remove the IT administrator role."),
-			             frappe.PermissionError)
-		# a role given Property: Configure without being a Hotel Admin
-		# manages staff, but can't hand out (or take away) more than it holds
-		mine_roles = set(frappe.get_roles())
-		if "Hotel Admin" not in mine_roles and (gained | lost) - mine_roles:
-			frappe.throw(_("Only a Hotel Admin can grant or remove {0}.").format(
-				", ".join(sorted((gained | lost) - mine_roles))), frappe.PermissionError)
-		# job titles print on vouchers: a Hotel Admin's call (owner decision)
-		if "Hotel Admin" not in mine_roles and job_title is not None \
-				and str(job_title).strip()[:140] != (user.get("kamra_job_title") or ""):
-			frappe.throw(_("Only a Hotel Admin can set a job title."), frappe.PermissionError)
 
 	# --- write ----------------------------------------------------------------
 	names = full_name.split(" ", 1)
@@ -289,6 +347,7 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 		user.save()
 	else:
 		user.insert()
+		update_password(user.name, new_password)  # hashed, in this same transaction
 
 	existing = frappe.get_all("User Permission",
 	                          filters={"user": email, "allow": "Property"},
@@ -302,18 +361,103 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 		frappe.get_doc({"doctype": "User Permission", "user": email, "allow": "Property",
 		                "for_value": p, "apply_to_all_doctypes": 1}).insert(ignore_permissions=True)
 
-	if not exists and str(send_welcome).lower() in ("1", "true"):
-		# theirs, not the one of the panel of whoever adds them
-		with speaking(user.language or site_language()):
-			_send_welcome(user, property)
-
-	after = {"roles": want_roles, "properties": want_props, "enabled": user.enabled}
+	after = {"full_name": user.full_name, "job_title": user.kamra_job_title or "",
+	         "roles": want_roles, "properties": want_props, "enabled": user.enabled}
 	from kamra.savings import log_action
 	log_action("staff_added" if not exists else "staff_changed", "User", email,
 	           property=property,
 	           rationale=f"{'Added' if not exists else 'Changed access for'} {full_name} <{email}>",
 	           before_snapshot=before if exists else None, after_snapshot=after)
 	return {"ok": True, "user": email, "created": not exists}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Property", "configure")
+@rate_limit(limit=60, seconds=3600)
+@retry_lost_race
+def set_staff_password(property: str, user: str, new_password: str) -> dict:
+	"""Give a person a new password and sign them out everywhere. It is stored
+	hashed and never written to the log, an error or the reply."""
+	_administrator_only()
+	doc = _managed(user)
+	new_password = (new_password or "").strip()  # a phone keyboard leaves a space behind
+	_check_password(new_password, property, doc.full_name, doc.name)
+	# what signs in without the password: it would outlive the change
+	frappe.db.delete("OAuth Bearer Token", {"user": doc.name})
+	frappe.db.set_value("MCP OAuth Grant", {"user": doc.name, "revoked": 0}, "revoked", 1)
+	frappe.db.set_value("User", doc.name, {"reset_password_key": "", "last_password_reset_date": today()})
+	from kamra.savings import log_action
+	log_action("staff_password_set", "User", doc.name, property=property,
+	           rationale=f"Set a new password for {doc.full_name} <{doc.name}>")
+	delete_login_failed_cache(doc.name)
+	# last: closing the sessions commits what is written so far
+	update_password(doc.name, new_password, logout_all_sessions=True)
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Property", "configure")
+@rate_limit(limit=60, seconds=3600)
+@retry_lost_race
+def change_staff_email(property: str, user: str, new_email: str) -> dict:
+	"""Move a person to another email, the one they sign in with. Password,
+	till PIN, roles, tasks and history go with them."""
+	_administrator_only()
+	doc = _managed(user)
+	old, new = doc.name, _valid_email(new_email)
+	if new == old:
+		return {"ok": True, "user": old}
+	_claim_email(new)
+	_rename_account(old, new)
+	from kamra.savings import log_action
+	log_action("staff_email_changed", "User", new, property=property,
+	           rationale=f"Changed the email of {doc.full_name}: {old} to {new}",
+	           before_snapshot={"email": old}, after_snapshot={"email": new})
+	return {"ok": True, "user": new}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Property", "configure")
+@rate_limit(limit=60, seconds=3600)
+@retry_lost_race
+def delete_staff(property: str, user: str) -> dict:
+	"""Close a person's account for good. The row stays, off the list, so what
+	they charged and did keeps their name; work not started is unassigned."""
+	_administrator_only()
+	doc = _managed(user)
+	name, full_name = doc.name, doc.full_name
+	if frappe.db.exists("Cashier Session", {"user": name, "status": "Open"}):
+		frappe.throw(_("{name} has an open cashier session. Close it before deleting the account.").format(
+			name=full_name))
+	frappe.db.set_value("User", name, {
+		"enabled": 0, "kamra_deleted_on": now_datetime(), "api_key": None, "reset_password_key": ""})
+	delete_all_passwords_for("User", name)  # the password and the API secret
+	if frappe.db.exists("Cashier PIN", name):
+		frappe.delete_doc("Cashier PIN", name, force=True, ignore_permissions=True, delete_permanently=True)
+	frappe.db.delete("OAuth Bearer Token", {"user": name})
+	frappe.db.set_value("MCP OAuth Grant", {"user": name, "revoked": 0}, "revoked", 1)
+
+	unassigned = 0
+	for doctype, statuses, clear in (
+		("Housekeeping Task", ("Pending", "In Progress"),
+		 {"assigned_to_user": None, "assignment_status": "Unassigned"}),
+		("Service Ticket", ("Open", "In Progress"), {"assigned_to_user": None}),
+	):
+		mine = {"assigned_to_user": name, "status": ("in", statuses)}
+		unassigned += frappe.db.count(doctype, mine)
+		frappe.db.set_value(doctype, mine, clear)
+
+	from frappe.desk.doctype.notification_settings.notification_settings import toggle_notifications
+	toggle_notifications(name, enable=False, ignore_permissions=True)
+	from kamra.savings import log_action
+	log_action("staff_deleted", "User", name, property=property,
+	           rationale=f"Deleted the account of {full_name} <{name}>",
+	           before_snapshot={"enabled": cint(doc.enabled), "roles": [r.role for r in doc.roles]},
+	           after_snapshot={"unassigned": unassigned})
+	_close_sessions(name)
+	frappe.clear_cache(user=name)
+	frappe.cache.delete_value(["enabled_users", "users_for_mentions"])
+	return {"ok": True, "unassigned": unassigned}
 
 
 @frappe.whitelist()

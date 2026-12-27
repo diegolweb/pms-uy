@@ -105,7 +105,8 @@ export interface StaffInput {
   roles: string[]
   properties: string[] | null
   enabled: boolean
-  send_welcome: boolean
+  /** only when adding someone */
+  new_password?: string
 }
 
 export const staffRoles = () => call<RoleInfo[]>("kamra.staff.staff_roles")
@@ -122,8 +123,17 @@ export const saveStaff = (s: StaffInput) =>
     roles: s.roles,
     properties: s.properties ?? "all",
     enabled: s.enabled ? 1 : 0,
-    send_welcome: s.send_welcome ? 1 : 0,
+    new_password: s.new_password || undefined,
   })
+
+export const setStaffPassword = (user: string, new_password: string) =>
+  call("kamra.staff.set_staff_password", { property: getCurrentProperty(), user, new_password })
+
+export const changeStaffEmail = (user: string, new_email: string) =>
+  call("kamra.staff.change_staff_email", { property: getCurrentProperty(), user, new_email })
+
+export const deleteStaff = (user: string) =>
+  call("kamra.staff.delete_staff", { property: getCurrentProperty(), user })
 
 export const resetCashierPin = (user: string) =>
   call("kamra.api.reset_cashier_pin", { user })

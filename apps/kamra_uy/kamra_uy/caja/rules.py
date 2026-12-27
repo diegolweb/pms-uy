@@ -84,12 +84,12 @@ def mismatch(doc) -> bool:
 	vivo de la factura (su total menos lo que acreditaron sus notas, L39X-4): una nota parcial por la diferencia la deja
 	en el monto del movimiento y quita la marca. La factura es por toda la venta: lo que lleva además del monto
 	(`invoice_apart`: lo cobrado en Kamra, menos lo que se devuelve) no es una diferencia, ni la nota por lo que se devolvió
-	en Kamra desde entonces (`saldo.beyond_amount`, 69H)."""
+	desde entonces, en Kamra (69H) o en mano según lo contestado en ella (`saldo.beyond_amount`, 74C)."""
 	from kamra_uy.caja.saldo import beyond_amount
 
 	if not live_invoice(doc):
 		return False
-	diff, _in_kamra, left = beyond_amount(doc)
+	diff, left = beyond_amount(doc)
 	return (bool(diff and left)
 	        or cstr(doc.get("currency")) != cstr(doc.get("invoice_currency"))
 	        or cstr(doc.get("resident")) != cstr(doc.get("invoice_resident")))
