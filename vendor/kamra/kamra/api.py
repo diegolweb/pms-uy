@@ -5720,13 +5720,14 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 
 	# payment state per stay - the same rules as the reservation drawer
 	all_rows = arrivals + departures + in_house
-	from kamra.channel_payments import Load, guests_owe, one_load, paid_outside_shown
+	from kamra.channel_payments import Load, guests_owe, one_load, paid_outside_shown, with_what_goes_back
 	# what the desk took outside the bills (Caja Mayor) is paid, as «Por cobrar» counts it (D-HR-172)
 	# what each stay's helpers read of it is read once for all of them (one_load, HR-541)
 	load, names = Load(), [r.name for r in all_rows]
 	load.add(names)
 	with one_load(load):
-		money = guests_owe(paid_outside_shown(_stay_balances(names)))
+		balances = _stay_balances(names)
+		money = with_what_goes_back(guests_owe(paid_outside_shown(balances)), balances)
 	rooms = frappe.get_all(
 		"Room",
 		filters=room_filters,
@@ -5739,6 +5740,8 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 	types = {t.name: t.room_type_name for t in frappe.get_all(
 		"Room Type", filters={"name": ("in", list({r.room_type for r in all_rows + rooms}) or [""])},
 		fields=["name", "room_type_name"])}
+	from kamra.channel_payments import with_left_in_caja
+	money = with_left_in_caja(money)
 	link = _sends_precheckin_link()
 	for r in all_rows:
 		if not link:
@@ -5755,6 +5758,10 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 	block_filters = {"block_status": "Active", "from_date": ("<=", date), "to_date": (">", date)}
 	if scope:
 		block_filters["property"] = scope
+	from kamra.channel_payments import goes_back
+	back = goes_back(money, balances)  # what goes back to the guest: not just "Paid"
+	for r in all_rows:
+		r["to_give_back"] = back.get(r.name, 0.0)
 	blocks = {}
 	for b in frappe.get_all("Room Block", filters=block_filters,
 	                        fields=["room", "reason", "to_date"], order_by="from_date asc"):
@@ -8469,6 +8476,21 @@ def _can_set_rate() -> bool:
 	return _is_admin() or "Revenue Manager" in frappe.get_roles()
 
 
+def _can_price_booking() -> bool:
+	"""Who may type the price of a booking: the people who set room rates, and
+	the front desk. On a new booking (night_prices), on a saved one (its nights
+	or its total) and when it moves to another room. The rate card and a group's
+	block rate stay with _can_set_rate. An agent working for the front desk may
+	not."""
+	return _can_set_rate() or ("Front Desk" in frappe.get_roles() and not agent_channel())
+
+
+def _require_booking_price_right() -> None:
+	if not _can_price_booking():
+		frappe.throw(_("Only the front desk, a Revenue Manager or a Hotel Admin can set the price of a booking."),
+		             frappe.PermissionError)
+
+
 def _agreed_for_the_web(night_prices) -> bool:
 	"""The nights of a web booking at a price a site app agreed for it
 	(public_api._agreed_nights): the very list it handed over, while
@@ -8486,16 +8508,15 @@ def _check_night_prices(property: str, room_type: str, check_in_date: str,
                         group_booking: str | None = None) -> dict:
 	"""Gate for nights a desk priced by hand ({"YYYY-MM-DD": Decimal}, empty
 	when none were typed). Refuses - with the reason, never silently - a payload
-	that is malformed, a caller without the right to set rates, or a booking
+	that is malformed, a caller who may not price a booking, or a booking
 	whose price something else already decides: a voucher, a rate plan (its
 	own or the company's negotiated one), an OTA total or a group block rate."""
 	from kamra.pricing import negotiated_rate_plan, normalize_night_prices, refuse_with_night_prices
 	typed = normalize_night_prices(night_prices, check_in_date, check_out_date)
 	if not typed:
 		return {}
-	if not _can_set_rate() and not _agreed_for_the_web(night_prices):
-		frappe.throw(_("Only a Revenue Manager or Hotel Admin can set nightly prices."),
-		             frappe.PermissionError)
+	if not _agreed_for_the_web(night_prices):
+		_require_booking_price_right()
 	if voucher_code:
 		refuse_with_night_prices(_("a voucher"))
 	if rate_plan:
@@ -8543,13 +8564,6 @@ def _record_night_prices(doc, typed: dict, before: dict | None = None) -> None:
 		"nights": [{"date": d, "price": float(p)} for d, p in sorted(typed.items())],
 		"amount_after_tax": round(float(doc.amount_after_tax or 0), 2),
 		"reason": None})
-
-
-def _require_night_prices_right() -> None:
-	"""Typing a night's price is for the people who set room rates."""
-	if not _can_set_rate():
-		frappe.throw(_("Only a Revenue Manager or Hotel Admin can set nightly prices."),
-		             frappe.PermissionError)
 
 
 def _stay_prices_blocker(res) -> str | None:
@@ -8603,14 +8617,14 @@ def stay_rates(reservation: str) -> dict:
 	(`posted`: its price is closed) and whether the desk typed it (`hand_set`).
 	`editable` is false, with `why_not`, when something else sets the
 	booking's price; `total` says the same of its whole total
-	(set_stay_total), with the total it has now; `can_set` says whether the caller may change it (a
-	Revenue Manager or Hotel Admin, as on a new booking). Not an agent tool."""
+	(set_stay_total), with the total it has now; `can_set` says whether the caller may change it
+	(_can_price_booking). Not an agent tool."""
 	from kamra.crs import assert_property_access
 	from kamra.folio import charged_nights
 	from kamra.pricing import rates_include_levy, rates_include_tax, room_rate_digits
 	res = frappe.get_doc("Reservation", reservation)
 	assert_property_access(res.property)
-	if not _can_set_rate():
+	if not _can_price_booking():
 		# the page shows the box to people who may set prices only: for anyone else
 		# skip the rate-card quote below, which would run on every page load
 		return {"reservation": res.name, "status": res.status, "can_set": False,
@@ -8637,7 +8651,7 @@ def stay_rates(reservation: str) -> dict:
 		               "posted": d in charged, "hand_set": flt(r.get("hand_price")) > 0})
 	why, total_why = _stay_prices_blocker(res), _stay_total_blocker(res)
 	return {"reservation": res.name, "status": res.status,
-	        "can_set": _can_set_rate(), "editable": not why, "why_not": why,
+	        "can_set": _can_price_booking(), "editable": not why, "why_not": why,
 	        "tax_inclusive": rates_include_tax(res.property),
 	        "levy_inclusive": rates_include_levy(res.property), "nights": nights,
 	        "total": {"editable": not total_why, "why_not": total_why,
@@ -8694,14 +8708,15 @@ def stay_prices_preview(reservation: str, night_prices=None) -> dict:
 	the change (`new_balance`, below zero when they are in credit; for an
 	in-house guest it is the guest folio's balance at check-out, extras
 	included, and null when that cannot be worked out). Nights not listed keep
-	their rate. set_stay_prices wants the new total back as expected_total. A
-	Revenue Manager or Hotel Admin only. Not an agent tool."""
+	their rate. set_stay_prices wants the new total back as expected_total. Who
+	may: _can_price_booking. Not an agent tool."""
 	from kamra.crs import assert_property_access
-	_require_night_prices_right()
+	_require_booking_price_right()
 	res = frappe.get_doc("Reservation", reservation)
 	assert_property_access(res.property)
 	typed, _before = _price_stay_nights(res, night_prices)
 	out = _reprice_preview(res) if typed else _unchanged_price(res)
+	out["invoiced"] = _invoiced_beyond(res, out["new_amount"])
 	out["paid"], out["new_balance"] = _stay_balance_after(res, out)
 	return out
 
@@ -8718,10 +8733,9 @@ def set_stay_prices(reservation: str, night_prices=None, expected_total=None) ->
 	stay_prices_preview first, show the new total, and pass it as
 	expected_total: the save is refused when the new total is not the one that
 	was shown (someone else changed the booking in between), and a change in
-	the total without it is refused too. A Revenue Manager or Hotel Admin
-	only. Not an agent tool."""
+	the total without it is refused too. Who may: _can_price_booking. Not an agent tool."""
 	from kamra.crs import assert_property_access
-	_require_night_prices_right()
+	_require_booking_price_right()
 	res = frappe.get_doc("Reservation", reservation)
 	assert_property_access(res.property)
 	typed, before = _price_stay_nights(res, night_prices)
@@ -8739,13 +8753,6 @@ def set_stay_prices(reservation: str, night_prices=None, expected_total=None) ->
 
 
 # --- the whole total of a booking, before check-in (HR-438) -------------------
-
-
-def _require_total_right() -> None:
-	"""Setting a booking's total is for the people who set room rates."""
-	if not _can_set_rate():
-		frappe.throw(_("Only a Revenue Manager or Hotel Admin can change a booking's total."),
-		             frappe.PermissionError)
 
 
 def _stay_total_blocker(res) -> str | None:
@@ -8991,10 +8998,10 @@ def stay_total_preview(reservation: str, total=None) -> dict:
 	and, when nothing was declared, the total it would become for a guest from
 	here (`total_if_home`, null when it would not change). Nothing is written
 	and no gateway is asked. set_stay_total wants `current_amount` back as
-	seen_total. A Revenue Manager or Hotel Admin only. Not an agent tool."""
+	seen_total. Who may: _can_price_booking. Not an agent tool."""
 	from kamra import localization as loc
 	from kamra.crs import assert_property_access
-	_require_total_right()
+	_require_booking_price_right()
 	res = frappe.get_doc("Reservation", reservation)
 	assert_property_access(res.property)
 	value = _check_stay_total(res, total)
@@ -9003,7 +9010,9 @@ def stay_total_preview(reservation: str, total=None) -> dict:
 	if changes:
 		_put_stay_total(res, value)
 	new = flt(res.amount_after_tax)
-	paid = _paid_before_arrival(res)
+	invoiced = _invoiced_beyond(res, new)
+	paid, balance = _stay_balance_after(res, {"new_amount": new})
+	paid = max(paid, _paid_before_arrival(res))
 	nights = [{"date": str(r.stay_date), "rate": flt(r.rate), "gst_rate": flt(r.gst_rate)}
 	          for r in sorted(res.stay_night_rows(), key=lambda r: str(r.stay_date))]
 	said = loc.guest_residence(loc.pack_for(res.property), res.name)
@@ -9017,7 +9026,7 @@ def stay_total_preview(reservation: str, total=None) -> dict:
 	return {
 		"current_amount": current, "new_amount": new, "difference": round(new - current, 2),
 		"needs_confirmation": changes, "paid": paid,
-		"new_balance": _stay_balance_after(res, {"new_amount": new})[1],
+		"new_balance": balance, "invoiced": invoiced,
 		"amount_before_tax": round(before_tax, 2), "tax_amount": round(flt(res.tax_amount), 2),
 		"nights": [{"date": n["date"], "rate": n["rate"], "tax_rate": n["gst_rate"]} for n in nights],
 		"links": _open_stay_links(res.name),
@@ -9038,13 +9047,13 @@ def set_stay_total(reservation: str, total=None, seen_total=None, reason: str | 
 	nothing, and the platform's own price does not change. Call
 	stay_total_preview first and pass its current_amount as `seen_total`: the
 	save is refused when the booking's total is another by then. The change is
-	logged and commented on the booking, with the reason. A Revenue Manager or
-	Hotel Admin only. Not an agent tool."""
+	logged and commented on the booking, with the reason. Who may:
+	_can_price_booking. Not an agent tool."""
 	from kamra.crs import assert_property_access
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	from kamra.localization import money_text
 	from kamra.payments import LinkAlreadyPaid, annul_link
-	_require_total_right()
+	_require_booking_price_right()
 	property = frappe.db.get_value("Reservation", reservation, "property")
 	assert_property_access(property)
 	# the property before the booking, as a platform's change takes them
@@ -9168,13 +9177,18 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 	changed in memory only."""
 	folio = _guest_folio_sums([res.name]).get(res.name)
 	paid = _paid_on_stay(res, folio)
+	from kamra.checkout import _NoTrace
 	if not (folio and res.status == "Checked In"):
-		from kamra.checkout import _NoTrace
+		from kamra.channel_payments import _with_held
 		with _NoTrace("kamra_new_total"):
 			frappe.db.set_value("Reservation", res.name, "amount_after_tax", preview["new_amount"], update_modified=False)
 			m = _stay_balance(res.name)
+			outside = _with_outside_money(res.name, m)
+			held = _with_held({res.name: m})[res.name] if res.get("group_booking") and not outside else {}
 		over = min(0.0, flt(m["total"]) - flt(m["paid"]) - flt(m.get("covered")))
-		return round(paid, 2), round(flt(m["due"]) or over, 2)
+		if "over" in held:  # its group's bill, or main room, pays it: what goes back, as its page says it (73C)
+			over = min(over, -sum(flt(x) for _f, x in held["over"]))
+		return outside or (round(paid, 2), round(flt(m["due"]) or over, 2))
 	if preview["reprices"]:  # put the nights the save would lock on the doc
 		q = res.requote()
 		rows = res.quote_night_rows(q)
@@ -9182,8 +9196,61 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 		res.flags.rate_change_lines = hold["lines"]
 		res.discount_amount = hold["discount"]
 		res.set("night_rates", rows)
-	after = _checkout_projection([res.name], docs={res.name: res}).get(res.name)
+	before = _checkout_projection([res.name]).get(res.name)
+	with _NoTrace("kamra_new_total"):  # a bill is worth its booking's total to the cent (folio._recalculate): the new one
+		frappe.db.set_value("Reservation", res.name, "amount_after_tax", preview["new_amount"], update_modified=False)
+		after = _checkout_projection([res.name], docs={res.name: res}).get(res.name)
+	if before and after:
+		m, more = _stay_balance(res.name), flt(after.due) - flt(before.due)
+		if outside := _with_outside_money(res.name, {**m, "total": flt(m["total"]) + more, "due": flt(m["due"]) + more}):
+			return outside
 	return round(paid, 2), round(float(after.due), 2) if after else None
+
+
+def _invoiced_beyond(res, new: float) -> str | None:
+	"""The invoice an app issued of the money it took for a stay outside Kamra's bills (`invoiced`, hook
+	kamra_paid_outside_bills_of), as a text, when a lower price (`new`, the stay's total, not saved yet) leaves
+	the stay under it: the price box says so before it is saved, and refuses nothing (73C). In a group, also when
+	its rooms' invoices are together for more than they all cost then. None otherwise."""
+	from kamra.reservation_state import paid_outside_bills_of
+
+	less = flt(frappe.db.get_value("Reservation", res.name, "amount_after_tax")) - flt(new)
+	if less <= 0.005:
+		return None
+	rooms = frappe.get_all("Reservation", filters={"group_booking": res.group_booking}, pluck="name") \
+		if res.get("group_booking") else []
+	got = {n: o["invoiced"] for n, o in paid_outside_bills_of([res.name, *rooms]).items() if o.get("invoiced")}
+	if not got:
+		return None
+	from kamra.folio import extras_on_bills
+	from kamra.group_money import position_in_the_end
+	# in house, the nights its group's bill pays are not on the room's own bill: what it was sold at
+	covered = [n for n, r in position_in_the_end(res.group_booking).covered.items()
+	           if r.status in ("Checked In", "Checked Out")] if rooms else []
+	sold = {r.name: flt(r.amount_after_tax) for r in frappe.get_all(
+		"Reservation", filters={"name": ("in", covered)}, fields=["name", "amount_after_tax"])} if covered else {}
+	extras = extras_on_bills(covered)
+	for names in ([res.name], rooms):
+		if not (mine := [got[n] for n in names if n in got]):
+			continue
+		# their extras in, as the invoice has them
+		costs = sum(sold[n] + extras.get(n, 0.0) if n in sold else flt(m.get("total"))
+		            for n, m in _stay_balances(names, exact=True).items()) - less
+		if costs < sum(flt(x["amount"]) - flt(x.get("slack")) for x in mine) - 0.005:
+			return mine[0]["text"]
+	return None
+
+
+def _with_outside_money(reservation: str, m: dict) -> tuple[float, float] | None:
+	"""_stay_balance_after's two figures for a stay with money taken outside Kamra's bills
+	(Caja Mayor), counted as the booking's page counts it (paid_outside_shown); None for one
+	with none. Without it the box said nothing was paid and the whole new total was left."""
+	from kamra.channel_payments import paid_outside_shown
+	shown = paid_outside_shown({reservation: m})[reservation]
+	if not (outside := shown.get("outside")):
+		return None
+	over = flt((outside.get("over") or {}).get("amount"))
+	return round(flt(shown["paid"]) + over, 2), round(flt(shown["due"]) - over, 2)
 
 
 def _move_price(res, new_type: str | None, rate_mode: str,
@@ -9202,9 +9269,7 @@ def _move_price(res, new_type: str | None, rate_mode: str,
 		          needs_confirmation=False, reprices=False)
 		return pv
 	if rate_mode == "custom":
-		if not _can_set_rate():
-			frappe.throw(_("Only a Revenue Manager or Hotel Admin can enter a new rate."),
-			             frappe.PermissionError)
+		_require_booking_price_right()
 		if float(agreed_rate or 0) <= 0:
 			frappe.throw(_("Enter the new nightly rate."))
 		if not res.get("auto_price"):
@@ -9394,7 +9459,7 @@ def room_move_preview(reservation: str, new_room: str,
 		"nights": pv["nights"],
 		"auto_price": pv["auto_price"],
 		"in_house": res.status == "Checked In",
-		"can_set_rate": _can_set_rate(),
+		"can_set_rate": _can_price_booking(),
 	}
 
 
@@ -9704,6 +9769,7 @@ def booking_options(property: str):
 	from kamra.business_date import hotel_today
 	from kamra.channel_manager import channel_commission_pcts
 	from kamra.channel_payments import PLATFORM_ALWAYS
+	from kamra.pricing import active_vouchers
 	return {
 		"today": hotel_today(property, nowdate()),  # the first night on sale
 		"room_types": frappe.get_all(
@@ -9743,8 +9809,9 @@ def booking_options(property: str):
 		# the sites that take the guest's money themselves: at the desk only the rest is owed
 		"platform_collects": list(PLATFORM_ALWAYS),
 		"ota_commission": channel_commission_pcts(),
+		"vouchers": active_vouchers(property),
 		# who may type a night's price on the booking screen (night_prices)
-		"can_set_rate": _can_set_rate(),
+		"can_set_rate": _can_price_booking(),
 	}
 
 
@@ -9843,7 +9910,7 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 	negotiated plan applies - the same plan create_booking stores.
 	check_in_time / check_out_time price an hourly or block day-use plan.
 
-	night_prices ([{date, price}], a Revenue Manager / Hotel Admin only)
+	night_prices ([{date, price}], see _can_price_booking)
 	prices those nights at the typed figure - tax included when the
 	property's rates include tax - and the rest at the rate card. A voucher,
 	rate plan, long-stay discount or holiday package with typed nights is
@@ -10422,8 +10489,8 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 	night_prices ([{date, price}]) books those nights at the figure the desk
 	agreed (tax included when the property's rates include tax) and the rest
 	at the rate card; the booking is then priced by hand (auto_price off),
-	each typed night is locked in night_rates and logged. Only a Revenue
-	Manager or Hotel Admin may; a voucher, rate plan, company plan, OTA
+	each typed night is locked in night_rates and logged. The front desk, a
+	Revenue Manager or a Hotel Admin may; a voucher, rate plan, company plan, OTA
 	total or group block rate with typed nights is refused.
 
 	voucher_share: with a voucher of a fixed amount, the part of it this room

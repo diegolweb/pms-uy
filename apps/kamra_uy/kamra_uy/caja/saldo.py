@@ -34,6 +34,8 @@ folio y libro cuadran.
   (`_loose_over`, saliendo antes o no): lo menor entre esa cifra y su importe, menos lo saldado. Lo que salda nunca mira
   el monto (D-HR-153); lo que sobra nunca pasa del dinero que entró (HR-511). Un movimiento de antes, sin esa cifra, salda
   todo lo pendiente.
+- En un grupo, la habitación que paga sus noches, igual: lo suyo de cuando se puso el monto o, si es más, lo que quede de su
+  importe; lo que suba después se pide (`_own_left`, 73D).
 - Con tarjeta virtual de una plataforma por cobrar (HR-507b): esa parte (`kamra.channel_payments.card_due`) va en su
   línea, con la marca de la tarjeta delante (`virtual-card:caja:…`), y el resto, lo del huésped, en la de siempre. Sin
   la marca, el check-out volvía a pedir la tarjeta. Solo si el movimiento puede ser la tarjeta (`pays_the_card`): el
@@ -83,7 +85,7 @@ from frappe.utils import flt, get_datetime, getdate, now_datetime
 from kamra.authz import assert_property_access, require_perm
 from kamra.channel_payments import VIRTUAL_CARD, VIRTUAL_CARD_KEY, card_due, follow_card
 from kamra.lost_race import LOST, retry_lost_race, stay_property
-from kamra_uy.caja.rules import DOCTYPE, FROM_KAMRA, GUESTS_OWN, NO, YES, mismatch
+from kamra_uy.caja.rules import DOCTYPE, FROM_KAMRA, GUESTS_OWN, NO, YES, live_invoice, mismatch
 
 KEY = "caja:"
 CARD_KEY = f"{VIRTUAL_CARD_KEY}{KEY}"  # lo que el movimiento cobró a la tarjeta virtual de la plataforma
@@ -136,7 +138,9 @@ def settle(reservation, keep: dict | None = None) -> list[str]:
 	if own:
 		_lock_group(res.group_booking)
 		if not _waits_answer(res, own):  # sin contestar si fue la tarjeta virtual, nada (HR-553h)
-			lines += _settle_own(res, own, keep)
+			lines += _settle_own(res, own, keep, worth)
+			if _own_left(res, own, worth) is not None:  # lo que subió después y no cubre, con lo que les sobra a los de las demás
+				lines += _settle_with_another(res, [m for m in movements if m is not own], own)
 			lines += _settle_rest(res, own, gone, worth, nights_in=keep is not None)
 	else:
 		lines += _settle_with_another(res, movements)
@@ -152,13 +156,14 @@ def _movements(res) -> list:
 	                            as_list=True)) if group else {res.name: res.status}
 	rows = frappe.get_all(DOCTYPE, filters={"reservation": ("in", list(rooms))}, order_by="creation asc, name asc", fields=[
 		"name", "property", "reservation", "amount", "currency", "payment_method", "virtual_card", "movement_date",
-		"collection_date", "includes_paid", "paid_before", "recheck_group", "stay_due", "stay_due_set"])
+		"collection_date", "includes_paid", "paid_before", "recheck_group", "stay_due", "stay_due_set",
+		"given_back", "invoice_amount", "invoice_credited", "invoice_currency", "invoice_apart", "invoice_cfe"])
 	for row in rows:
 		row.status = rooms[row.reservation]
 	return rows
 
 
-def _settle_own(res, movement, keep: dict | None = None) -> list[str]:
+def _settle_own(res, movement, keep: dict | None = None, worth: dict | None = None) -> list[str]:
 	"""Con el movimiento de la propia reserva: todo lo que su salida pediría de sus cuentas, sin mirar el importe
 	(D-HR-153). Lo demás que pide la última de un grupo, en `_settle_rest`. Con tarjeta virtual y dinero del huésped («No»),
 	la tarjeta entera y lo suyo POR SU IMPORTE (`_guests_left`, HR-553l). Si el movimiento ES la tarjeta virtual de la
@@ -268,7 +273,7 @@ def _settle_own(res, movement, keep: dict | None = None) -> list[str]:
 				if line:
 					lines.append(line)
 				continue
-		line = _settle_folio(folio["name"], movement, part, upto=_loose_left(res, movement))
+		line = _settle_folio(folio["name"], movement, part, upto=_own_left(res, movement, worth))
 		if line:
 			lines.append(line)
 	return lines
@@ -285,24 +290,62 @@ def _loose_left(res, movement) -> float | None:
 	return max(0.0, round(flt(movement.stay_due) - _posted(movement), 2))
 
 
+def _own_left(res, movement, worth: dict | None = None) -> float | None:
+	"""Lo que el movimiento puede saldar todavía de las cuentas de su propia habitación. Suelta, `_loose_left`. En un grupo, si
+	la habitación paga sus noches: lo que debía de lo suyo al ponerle el monto (`stay_due`), sin mirar el importe, o lo que le
+	quede de su importe, si es más (D-HR-165). Lo que la cuenta suba después por encima de eso se pide (73D: 330 en Caja, el
+	precio a 422,21 y salía debiendo 92,21). `worth`, el de `_worth`; sin la cotización, solo lo primero. None, todo."""
+	if not res.get("group_booking"):
+		return _loose_left(res, movement)
+	if res.get("ota_collect") == VIRTUAL_CARD or not movement.get("stay_due_set"):
+		return None
+	left = flt(movement.stay_due) - _posted(movement, res.name)
+	if movement.payment_method != FROM_KAMRA and movement.name in (worth or {}):
+		amount, margin = worth[movement.name]
+		left = max(left, amount - _posted(movement) - _included(movement, res.group_booking, amount, margin))
+	return max(0.0, round(left, 2))
+
+
+def _own_due(res) -> float | None:
+	"""Lo que una reserva debe ahora de sus propias cuentas, fuera de Caja Mayor: la cifra de su ficha. En un grupo, sin su
+	parte de la cuenta del grupo ni lo que ya le paga lo que sobra a los movimientos de las demás (contado también aquí, ese
+	dinero pagaba dos veces); None si esa cuenta paga sus noches (ahí manda el importe) o si no se puede calcular."""
+	from kamra.api import _stay_balance, stay_account
+	from kamra.channel_payments import _OUTSIDE_COUNTS, _outside_in_groups, _own_part
+
+	if not res.group_booking:
+		return (stay_account(res.name, with_group=False) or {}).get("due")
+	position, _bill = _group_bill(res.group_booking)
+	money = _stay_balance(res.name)
+	if res.name in position.covered or money.get("unknown"):
+		return None
+	money = _own_part(money)
+	rooms = {r.name: r for r in frappe.get_all("Reservation", filters={"group_booking": res.group_booking}, fields=[
+		"name", "status", "ota_collect", "group_booking", "booked_check_out_date"])}
+	others = paid_outside_of([n for n in rooms if n != res.name])
+	shared = max(0.0, flt(money.get("group_share"))) + max(0.0, flt(money.get("group_part")))
+	theirs = _outside_in_groups({res.name: money}, rooms, others, _OUTSIDE_COUNTS).get(res.name) or 0.0
+	return max(0.0, round(flt(money.get("due")) - shared - max(0.0, theirs - shared), 2))
+
+
 def note_stay_due(movement) -> None:
-	"""Al ponerle el monto (o la moneda, o la reserva) a un movimiento, ya confirmado: lo que su reserva suelta debía
-	entonces fuera de Caja Mayor, la cifra de su ficha (`kamra.api.stay_account`), más lo que este movimiento ya había
+	"""Al ponerle el monto (o la moneda, o la reserva) a un movimiento, ya confirmado: lo que su reserva debía de lo suyo
+	entonces fuera de Caja Mayor (`_own_due`), más lo que este movimiento ya le había
 	saldado. Se mira después de confirmar el guardado, porque la cuenta de una alojada prueba la salida y la deshace (como
 	`api._read_saved`); si no se puede, queda sin ella y el movimiento salda todo lo pendiente, como antes. De una de un
-	grupo, con tarjeta virtual, ya salida, cancelada o no presentada, nada: su importe y sus reglas mandan."""
-	from kamra.api import stay_account
+	grupo que paga sus noches, con tarjeta virtual, ya salida, cancelada o no presentada, nada: su importe y sus reglas
+	mandan."""
 
 	res = frappe.db.get_value("Reservation", movement.reservation, [
 		"name", "status", "group_booking", "ota_collect"], as_dict=True)
-	if not res or res.group_booking or res.ota_collect == VIRTUAL_CARD or res.status in (GONE, *ENDED):
+	if not res or res.ota_collect == VIRTUAL_CARD or res.status in (GONE, *ENDED):
 		return
 	try:
-		account = stay_account(res.name, with_group=False)
-		if not account or account.get("due") is None:
+		due = _own_due(res)
+		if due is None:
 			return
 		frappe.db.set_value(DOCTYPE, movement.name, {
-			"stay_due": round(flt(account["due"]) + _posted(movement), 2), "stay_due_set": 1}, update_modified=False)
+			"stay_due": round(flt(due) + _posted(movement, res.name if res.group_booking else None), 2), "stay_due_set": 1}, update_modified=False)
 		frappe.db.commit()
 	except LOST:
 		frappe.db.rollback()  # otra salida o un guardado a la vez: sin la cifra, como antes
@@ -381,7 +424,7 @@ def _settle_rest(res, movement, gone: list, worth: dict, nights_in: bool = False
 	def left(m) -> tuple[float, float]:
 		"""Lo que le queda a un movimiento, sin el margen del cambio y con él."""
 		amount, margin = worth[m.name]
-		spent = _posted(m) + _included(m, res.group_booking, amount, margin)
+		spent = _posted(m) + _included(m, res.group_booking, amount, margin) + _given(m, amount)
 		return max(0.0, round(amount - spent, 2)), max(0.0, round(amount * margin - spent, 2))
 
 	has, reach = left(movement)
@@ -433,12 +476,23 @@ def pay_group(group: str, movements: list) -> list[str]:
 
 
 def _left(movement, group: str, amount: float, margin: float) -> float:
-	"""Lo que le queda a un movimiento para el grupo: sin lo que ya saldó, lo pagado aparte que ya incluye y, si su habitación
-	sigue alojada, lo que ella debe."""
+	"""Lo que le queda a un movimiento para el grupo: sin lo que ya saldó, lo pagado aparte que ya incluye, lo que ya se le
+	devolvió al huésped y, si su habitación sigue alojada, lo que ella debe."""
 	from kamra.api import stay_account
 
 	account = stay_account(movement.reservation, with_group=False) if movement.status == STAY else None
-	return amount - _posted(movement) - _included(movement, group, amount, margin) - _owes_of_its_money(movement, account)
+	return amount - _posted(movement) - _included(movement, group, amount, margin) - _given(movement, amount) \
+		- _owes_of_its_money(movement, account)
+
+
+def _given(movement, amount: float) -> float:
+	"""De un movimiento con dinero del huésped («No») de una con tarjeta virtual, lo que ya se le devolvió (`given_back`), en la
+	moneda de la Property (`amount`, su importe en ella): ya no paga nada del grupo, como lo cuentan las pantallas
+	(`paid_outside_of`). Sin quitarlo, la salida pagaba la cuenta del grupo con dinero que ya no estaba (73D)."""
+	if not flt(movement.amount) or pays_the_card(movement) is not False \
+			or frappe.db.get_value("Reservation", movement.reservation, "ota_collect") != VIRTUAL_CARD:
+		return 0.0
+	return round(given_back(movement) * amount / flt(movement.amount), 2)
 
 
 def _owes_of_its_money(movement, account: dict | None) -> float:
@@ -481,20 +535,26 @@ def give_back(res) -> None:
 		_settle_folio(bill, movement, amount=-min(paid, over), back=True)
 
 
-def _settle_with_another(res, movements: list) -> list[str]:
+def _settle_with_another(res, movements: list, own=None) -> list[str]:
 	"""Una habitación sin movimiento, con el de otra del grupo que está alojada o ya salió: hasta donde le alcance a ese, sin lo
 	que debe su habitación, lo que falta de la cuenta del grupo y lo pagado aparte que ya incluye. Lo demás se le pide (HR-515b).
 	Aquí sin el margen del cambio: un extra pequeño cabría en él y quedaría perdonado sin que nadie lo pagara. El que ES la
-	tarjeta virtual de otra («Sí», `_card_money`), nunca: es dinero de la plataforma."""
+	tarjeta virtual de otra («Sí», `_card_money`), nunca: es dinero de la plataforma. Y con `own`, el suyo, lo que subió
+	después y él no cubre (`_own_left`). Lo que así les falta a otras con el suyo va antes, como en las pantallas (73D)."""
 	from kamra.api import stay_account
 	from kamra.checkout import settlement_position
 
 	if res.get("ota_collect") == VIRTUAL_CARD and card_due(res.name) > CENT:
 		return []  # esa parte es de la tarjeta de la plataforma
+	waiting = [m for m in movements if m.stay_due_set and m.status not in (GONE, *ENDED) and (not own or m.reservation < res.name)]
 	movements = [m for m in movements if m.status in (STAY, GONE) and not _card_money(m)]
 	worth = _worth(movements) if _owes(res, settlement_position(res.name)) else {}
 	if not worth:
 		return []
+	short = 0.0
+	for m, got in ((m, _worth([m])) for m in waiting):
+		reach = _own_left(frappe._dict(name=m.reservation, group_booking=res.group_booking), m, got)
+		short += max(0.0, flt((stay_account(m.reservation, with_group=False) or {}).get("due")) - reach)
 	_lock_group(res.group_booking)
 	owes = _owes(res, settlement_position(res.name))
 	_bill, lacks = _group_lacks(res.group_booking)
@@ -505,7 +565,9 @@ def _settle_with_another(res, movements: list) -> list[str]:
 			continue
 		amount, margin = worth[movement.name]
 		left = amount - _posted(movement) - _owes_of_its_money(movement, account) - lacks \
-			- _included(movement, res.group_booking, amount, margin)
+			- _included(movement, res.group_booking, amount, margin) - _given(movement, amount)
+		kept = min(short, max(0.0, left))
+		short, left = short - kept, left - kept
 		for folio, owed in owes.items():
 			pays = max(0.0, round(min(owed, left), 2))
 			lines.append(_settle_folio(folio, movement, amount=pays))
@@ -642,9 +704,11 @@ def _worth(movements: list, ask: bool = True, later: bool = True) -> dict:
 	return out
 
 
-def _posted(movement) -> float:
-	"""Lo que este movimiento ya saldó, en cualquier cuenta."""
-	return sum(map(flt, frappe.get_all("Folio Payment", filters={"parenttype": "Folio"}, or_filters=[
+def _posted(movement, room: str | None = None) -> float:
+	"""Lo que este movimiento ya saldó, en cualquier cuenta o, con `room`, en las propias de esa habitación."""
+	where = {"parent": ("in", frappe.get_all("Folio", filters={"reservation": room, "folio_type": ("!=", "Group")},
+	                                          pluck="name") or [""])} if room else {}
+	return sum(map(flt, frappe.get_all("Folio Payment", filters={"parenttype": "Folio", **where}, or_filters=[
 		["idempotency_key", "like", f"{KEY}{movement.name}:%"],
 		["idempotency_key", "like", f"{CARD_KEY}{movement.name}:%"]], pluck="amount")))
 
@@ -954,6 +1018,7 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 	CM-00177»), lo dicen la ficha y «Hoy» (HR-553c). De un «Sí» cobrado en otra moneda que la del hotel, esa y cuánto de
 	ella es uno de la Property (`card_currency`, `card_symbol`, `card_per`: la ficha dice lo que vuelve a la tarjeta en ella,
 	como la salida, `_card_paid_in`; revisión 68d)."""
+	from kamra_uy.caja.rules import fully_credited
 	from kamra_uy.notifications.formato import PREFIJO
 
 	rows = frappe.get_all(DOCTYPE, filters={"reservation": ("in", list(names) or [""]), "amount": (">", 0)}, fields=[
@@ -969,6 +1034,11 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 	# suelta sin tarjeta, con lo que debía al poner el monto: salda eso y no más (`upto`, 68J; `_loose_left`)
 	loose = [m for m in rows if m.stay_due_set and not stays[m.reservation].group_booking
 	         and stays[m.reservation].ota_collect != VIRTUAL_CARD]
+	# de una suelta que se canceló o no vino, lo que sobra se dice si antes ya sobraba: el precio bajó después de pagarla (73D);
+	# con la factura anulada entera por su nota, ese dinero ya se devolvió
+	over = _paid_over(ended) if (ended := [
+		m.reservation for m in loose if stays[m.reservation].status in ENDED and not fully_credited(m)]) else set()
+	quiet = {m.reservation for m in loose if stays[m.reservation].status in ENDED} - over
 	# con la tarjeta cobrada en Caja («Sí»)
 	yes = [m for m in rows if stays[m.reservation].ota_collect == VIRTUAL_CARD and pays_the_card(m) is True]
 	# «Hoy» y la ficha: solo lo guardado
@@ -982,18 +1052,21 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 	carded: dict = {}
 	# de uno de un grupo, lo que saldó en cuentas de otras habitaciones y en la del grupo, que cuelga de la principal
 	elsewhere: dict = {}
+	at_home: dict = {}  # y lo que saldó en las propias de su habitación (`upto`, `_own_left`)
 	lines: dict = {}
 	if need or loose or yes:
 		own = {m.reservation for m in need + loose + yes}
 		groups = {stays[n].group_booking for n in own if stays[n].group_booking}
-		for line, key, amount, account in frappe.db.sql(
-				"""SELECT p.name, p.idempotency_key, p.amount, f.reservation FROM `tabFolio Payment` p
+		for line, key, amount, account, kind in frappe.db.sql(
+				"""SELECT p.name, p.idempotency_key, p.amount, f.reservation, f.folio_type FROM `tabFolio Payment` p
 				   JOIN `tabFolio` f ON f.name = p.parent
 				   WHERE p.parenttype = 'Folio' AND (f.reservation IN %s OR f.reservation IN (
 				         SELECT r.name FROM `tabReservation` r WHERE r.group_booking IN %s))
 				     AND (p.idempotency_key LIKE %s OR p.idempotency_key LIKE %s)""",
 				(tuple(own), tuple(groups) or ("",), f"{KEY}%", f"{CARD_KEY}%")):
 			name = key.removeprefix(CARD_KEY).removeprefix(KEY).split(":")[0]
+			if kind != "Group":
+				at_home[name, account] = at_home.get((name, account), 0.0) + flt(amount)
 			if account not in own:
 				elsewhere[name] = elsewhere.get(name, 0.0) + flt(amount)
 				continue
@@ -1028,12 +1101,16 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 			got["card_unspent"] = round(money - carded.get(m.name, 0.0), 2)
 			got["card_slack"] = round(ROUNDING + money * (margin - 1), 2)
 			got.update(_card_paid_in(m.property, [m], money))  # y en la moneda en que se cobró, como la salida (revisión 68d)
+		if live_invoice(m) and (billed := _invoiced(m, shown.get(m.name))):
+			got["invoiced"] = billed
 		if m in loose:
 			got["upto"] = max(0.0, round(flt(m.stay_due) - posted.get(m.name, 0.0), 2))
-			if m.payment_method != FROM_KAMRA and m.name in worth:  # sin la cotización guardada, la ficha no lo dice
+			if m.payment_method != FROM_KAMRA and m.name in worth and m.reservation not in quiet:  # sin la cotización guardada, la ficha no lo dice
 				money, margin = worth[m.name]
 				got["keeps"] = _keeps(m, money, posted.get(m.name, 0.0))
 				got["keeps_slack"] = round(ROUNDING + money * (margin - 1), 2)
+		elif m.stay_due_set and stay.group_booking and stay.ota_collect != VIRTUAL_CARD:  # y en un grupo, de lo suyo (`_own_left`)
+			got["upto"] = max(0.0, round(flt(m.stay_due) - at_home.get((m.name, m.reservation), 0.0), 2))
 		if m in need:
 			amount, margin = (0.0, 1.0) if m.payment_method == FROM_KAMRA else worth.get(m.name, (None, 1.0))
 			if got["card"] is None and stay.ota_collect == VIRTUAL_CARD:
@@ -1071,6 +1148,36 @@ def paid_outside_of(names: list, ask: bool = False) -> dict:
 				           if stay.group_booking else 0.0)
 		out[m.reservation] = got  # uno por reserva: `reservation` es único en el movimiento
 	return out
+
+
+def _paid_over(names: list) -> set:
+	"""De estas reservas sueltas con movimiento, canceladas o no presentadas, las que ya habían pagado de más: lo que debían al
+	ponerle el monto (`stay_due`) pasa de lo que cuestan ahora menos lo cobrado en Kamra. Al cancelarse, lo que el hotel no se
+	queda se sigue debiendo devolver, y nadie lo decía (73D)."""
+	return set(frappe.db.sql_list(
+		"""SELECT m.reservation FROM `tabUY Cash Movement` m JOIN `tabReservation` r ON r.name = m.reservation
+		   LEFT JOIN `tabFolio` f ON f.reservation = r.name AND f.folio_type = 'Guest'
+		   LEFT JOIN `tabFolio Payment` p ON p.parent = f.name AND p.parenttype = 'Folio' AND p.amount > 0
+		     AND p.payment_kind != 'Security Deposit' AND IFNULL(p.idempotency_key, '') NOT LIKE %(caja)s
+		   WHERE m.reservation IN %(names)s
+		   GROUP BY m.reservation, m.stay_due, r.amount_after_tax, r.advance_paid
+		   HAVING m.stay_due > IFNULL(r.amount_after_tax, 0) - IF(COUNT(f.name), IFNULL(SUM(p.amount), 0),
+		     IFNULL(r.advance_paid, 0)) + %(cent)s""",
+		{"names": tuple(names) or ("",), "caja": f"{KEY}%", "cent": CENT}))
+
+
+def _invoiced(m, worth: tuple | None) -> dict | None:
+	"""De un movimiento con factura viva, por cuánto es, menos sus notas de crédito: en la moneda de la Property (`amount`, con
+	`slack`, lo que pone el cambio) y como la dice la factura (`text`). El recuadro del precio avisa con ella si el precio baja
+	de ahí (`kamra.api._invoiced_beyond`, 73C). None sin la cotización guardada."""
+	live, currency = flt(m.invoice_amount) - flt(m.invoice_credited), m.invoice_currency or m.currency
+	out = {"amount": round(live, 2), "slack": 0.0, "text": _money(m.property, live, currency)}
+	if currency != frappe.get_cached_value("Property", m.property, "currency"):
+		if not worth or currency != m.currency or not flt(m.amount):
+			return None
+		out["amount"] = round(live * worth[0] / flt(m.amount), 2)
+		out["slack"] = round(ROUNDING + out["amount"] * (worth[1] - 1), 2)
+	return out if live > CENT else None
 
 
 def _card_paid_in(property: str, movements: list, total: float) -> dict:
@@ -1113,10 +1220,22 @@ def _together(movement, noted: float) -> float:
 		return recorded + noted
 	before = min(noted, recorded, sum(n.hand if n.asked else n.amount for n in _live_notes(movement)
 	                                  if get_datetime(n.creation) <= get_datetime(on)))
-	new = noted - before
-	# una nota un poco corta (el cambio, el redondeo) es la de lo apuntado, o la de la última vez que se apuntó, no otra devolución
-	its_note = new >= (recorded - before) * 0.98 or any(abs(new - (recorded - was)) <= new * 0.02 for was in _recorded_before(movement))
-	return max(recorded, noted) if new <= CENT or its_note else recorded + new
+	new, left = noted - before, recorded - before - _parts_noted(movement)
+	if new <= CENT:
+		return max(recorded, noted)
+	return recorded + (max(0.0, new - left) if _its_note(movement, new, left, recorded) else new)
+
+
+def _parts_noted(movement) -> float:
+	"""De lo apuntado con «Ya se le devolvió», lo que ya tiene su nota por partes (`note_question`, `recorded`): sin contarlo,
+	otra devolución por el importe de lo apuntado se leía como su nota (73A)."""
+	return round(sum(n.part for n in _live_notes(movement)), 2)
+
+
+def _its_note(movement, noted: float, left: float, recorded: float) -> bool:
+	"""Si una nota por `noted` es la de lo apuntado (`left`, lo que aún no la tiene; `recorded`, todo) o la de la última vez que
+	se apuntó, aunque quede un poco corta (el cambio, el redondeo), y no otra devolución."""
+	return noted >= left * 0.98 > 0 or any(abs(noted - (recorded - was)) <= noted * 0.02 for was in _recorded_before(movement))
 
 
 def _recorded_before(movement) -> list[float]:
@@ -1178,10 +1297,11 @@ def beyond_amount(movement) -> tuple[float, float, float]:
 	left = round(diff - sum(refunds), 2)
 	noted = min(credited, diff)
 	hand, kamra = _said_on_notes(movement)
+	part = _parts_noted(movement)
 	# lo que contestó quien hizo la nota (71C) manda; de las notas sin pregunta se deduce, como siempre
-	free = max(0.0, min(credited - hand - kamra, noted - kamra))
+	free = max(0.0, min(credited - hand - kamra - part, noted - kamra - part))
 	in_kamra = _of_kamra(movement, refunds, kamra, free, slack)
-	in_kamra = kamra + (free if abs(free - in_kamra) <= slack else in_kamra)
+	in_kamra = kamra + part + (free if abs(free - in_kamra) <= slack else in_kamra)
 	return diff, round(min(noted, in_kamra), 2), 0.0 if abs(left) <= slack else left
 
 
@@ -1197,7 +1317,7 @@ def _said_on_notes(movement) -> tuple[float, float]:
 
 def _live_notes(movement, invoice: str | None = None) -> list:
 	"""Las notas de crédito vivas de la factura de ahora, de la más antigua a la más nueva: cuándo se hizo, su importe, si
-	preguntó (`note_question`) y lo que se contestó."""
+	preguntó (`note_question`), lo que se contestó y lo que es una parte de lo ya apuntado."""
 	from kamra_uy.caja.factura import _row_total
 
 	invoice = invoice or movement.get("invoice_cfe") or frappe.db.get_value(DOCTYPE, movement.name, "invoice_cfe")
@@ -1208,7 +1328,10 @@ def _live_notes(movement, invoice: str | None = None) -> list:
 		     AND (o.name = %(o)s OR o.task = %(o)s) ORDER BY n.creation, n.name""", {"m": movement.name, "o": invoice},
 		as_dict=True) if invoice else []
 	return [frappe._dict(creation=n.creation, amount=flt(_row_total(n)), asked=bool(n.given_in_hand),
-	                     hand=flt(n.given_in_hand), kamra=flt(n.given_in_kamra)) for n in rows]
+	                     hand=flt(n.given_in_hand), kamra=flt(n.given_in_kamra),
+	                     # sin lo de Kamra: una nota por parte de lo apuntado (`factura._with_in_hand`)
+	                     part=max(0.0, round(flt(_row_total(n)) - flt(n.given_in_hand), 2)) if n.given_in_hand and not n.given_in_kamra else 0.0)
+	        for n in rows]
 
 
 def _of_kamra(movement, refunds: list[float], said: float, free: float, slack: float) -> float:
@@ -1293,7 +1416,9 @@ def note_question(movement, amount: float) -> dict | None:
 	al día. Solo con tarjeta virtual y dinero del huésped en Caja: es donde lo devuelto cambia lo que se le pide o se le
 	debe. Hay duda si algo se devolvió en Kamra desde que se facturó y la nota no es justo una o varias de esas devoluciones,
 	ni justo lo apuntado con «Ya se le devolvió», ni las dos cosas; y si la nota anula la factura, que puede ser solo para
-	rehacerla. Se propone lo que se deduciría sin preguntar; al anularla, solo lo apuntado."""
+	rehacerla. Se propone lo que se deduciría sin preguntar; al anularla, solo lo apuntado. También la hay si la nota es por
+	menos de lo apuntado (`recorded`): puede ser una parte de eso o dinero devuelto además. Se pregunta cuánto se le devolvió
+	además, y se propone nada; se sumaba siempre, y con 44 apuntados la nota de 22 hacía cobrar 22 de más a la salida (73A)."""
 	res = movement.get("reservation")
 	if not res or pays_the_card(movement) is not False \
 			or frappe.db.get_value("Reservation", res, "ota_collect") != VIRTUAL_CARD \
@@ -1307,6 +1432,7 @@ def note_question(movement, amount: float) -> dict | None:
 	top = round(min(amount, flt(movement.amount) - guest + lowered), 2)
 	# lo apuntado que aún no tiene su nota: nada, si la factura ya se hizo sin ello (72A)
 	recorded = 0.0 if _invoiced_after(movement, movement.get("given_back_on")) else max(0.0, flt(movement.get("given_back")) - guest)
+	recorded = recorded and max(0.0, recorded - _parts_noted(movement))
 	if x <= CENT or flt(movement.amount) - given_back(movement) <= CENT:
 		return None  # la nota solo ajusta el monto, o ya se le devolvió todo
 	refunds, slack = _back_in_kamra(movement)
@@ -1316,13 +1442,18 @@ def note_question(movement, amount: float) -> dict | None:
 	if (waits := _card_waits(movement)) > CENT:
 		refunds.append(waits)
 	whole = amount >= flt(movement.get("invoice_amount")) - credited - CENT / 2
-	if not refunds and not whole:
+	part = not whole and recorded > CENT and not _its_note(movement, x, recorded, flt(movement.get("given_back")))
+	if not refunds and not whole and not part:
 		return None
 	sure = [_whole_within(refunds, x + slack)] if refunds else []
 	if recorded > CENT:
 		sure += [recorded, recorded + sum(refunds)]
 	if any(abs(x - y) <= slack + CENT / 2 for y in (sure if waits <= CENT else [recorded] if recorded > CENT else [])):
 		return None
+	if part:
+		return {"guess": 0.0, "top": round(min(top, flt(movement.amount) - given_back(movement)), 2), "recorded": round(recorded, 2),
+		        # si en la nota cabe algo devuelto en Kamra, lo que no se devolvió además puede ser de eso
+		        "part": _whole_within(refunds, x + slack) <= CENT}
 	after = frappe._dict(movement.as_dict())
 	after.invoice_credited = round(credited + amount, 2)
 	guess = recorded if whole else amount - (_whole_within(refunds, x + slack) if waits > CENT else beyond_amount(after)[1] - in_kamra)
@@ -1400,7 +1531,8 @@ def _mark_again(name: str) -> None:
 def to_give_back(property: str) -> set:
 	"""Gancho `kamra_paid_outside_to_give_back` (HR-553b): las reservas de la Property con tarjeta virtual cuyo movimiento
 	es dinero del huésped (efectivo, transferencia, Saldo MP o «Tarjeta»/«Otro» con «No») y le queda algo por devolver,
-	para que «Hoy» lo diga aunque la cuenta de Kamra esté en cero. Una consulta y `paid_outside_of` de esas solas, que «Hoy»
+	para que «Hoy» lo diga aunque la cuenta de Kamra esté en cero; y las sueltas a las que les puede sobrar dinero allí
+	(`_loose_left_over`, 73C). Una consulta y `paid_outside_of` de esas solas, que «Hoy»
 	no vuelve a pedir al trabajarlas (`kamra.reservation_state.paid_outside_bills_of`): lo devuelto entero o ya saldado no
 	sale."""
 	names = frappe.db.sql_list(
@@ -1410,11 +1542,35 @@ def to_give_back(property: str) -> set:
 		     AND (m.payment_method IN %(own)s OR m.virtual_card = %(no)s)""",
 		{"p": property, "cent": CENT, "card": VIRTUAL_CARD, "status": ("Confirmed", STAY, *ENDED),
 		 "own": tuple(GUESTS_OWN), "no": NO})
+	left = _loose_left_over(property)
 	if not names:
-		return set()
+		return left
 	from kamra.reservation_state import paid_outside_bills_of  # por Kamra: «Hoy» lo guarda y no lo vuelve a leer
 
-	return {n for n, got in paid_outside_bills_of(names).items() if flt(got.get("amount")) > CENT}
+	return left | {n for n, got in paid_outside_bills_of(names).items() if flt(got.get("amount")) > CENT}
+
+
+def _loose_left_over(property: str) -> set:
+	"""Las reservas sueltas por venir o en casa, sin tarjeta virtual, cuyo movimiento puede dejar dinero en Caja: lo que
+	debían al ponerle el monto (`stay_due`) pasa de lo que cuestan ahora menos lo cobrado en sus cuentas, o tienen una línea
+	en contra. Solo las que hay que mirar, en una consulta: «Por cobrar» trabaja esas y dice las que sobran de verdad, como
+	la ficha y la salida (`_loose_over`, 73C). Y las canceladas o no presentadas que ya habían pagado de más (`_paid_over`)."""
+	ended = frappe.db.sql_list(
+		"""SELECT m.reservation FROM `tabUY Cash Movement` m JOIN `tabReservation` r ON r.name = m.reservation
+		   WHERE m.property = %(p)s AND m.amount > 0 AND m.stay_due_set = 1 AND m.payment_method != %(kamra)s
+		     AND r.status IN %(ended)s AND IFNULL(r.group_booking, '') = '' AND IFNULL(r.ota_collect, '') NOT IN %(not)s""",
+		{"p": property, "kamra": FROM_KAMRA, "ended": ENDED, "not": (VIRTUAL_CARD, "OTA")})
+	return (_paid_over(ended) if ended else set()) | set(frappe.db.sql_list(
+		"""SELECT m.reservation FROM `tabUY Cash Movement` m JOIN `tabReservation` r ON r.name = m.reservation
+		   LEFT JOIN `tabFolio` f ON f.reservation = r.name AND f.folio_type = 'Guest'
+		   WHERE m.property = %(p)s AND m.amount > 0 AND m.stay_due_set = 1 AND m.payment_method != %(kamra)s
+		     AND r.status IN %(status)s AND IFNULL(r.group_booking, '') = '' AND IFNULL(r.ota_collect, '') NOT IN %(not)s
+		   GROUP BY m.reservation, m.stay_due, r.amount_after_tax, r.advance_paid
+		   HAVING m.stay_due > IFNULL(r.amount_after_tax, 0) - IFNULL(SUM(f.payments_total), IFNULL(r.advance_paid, 0)) + %(cent)s
+		      OR EXISTS (SELECT 1 FROM `tabFolio` b JOIN `tabFolio Charge` c ON c.parent = b.name
+		                 WHERE b.reservation = m.reservation AND c.total < 0)""",
+		{"p": property, "kamra": FROM_KAMRA, "cent": CENT, "not": (VIRTUAL_CARD, "OTA"),
+		 "status": ("Confirmed", "Requested", "Pending Payment", STAY)}))
 
 
 def pay_late(res) -> list[str]:
@@ -1616,7 +1772,7 @@ def _left_over(res, movements: list, ended: bool = False) -> list[dict]:
 		if _card_money(m):  # la tarjeta («Sí»): lo que no saldó vuelve a ella y lo dice `_card_left`, no sobra aquí
 			paid += min(amount, _card_spent(m))
 			continue
-		new = amount - _included(m, group, amount, margin)
+		new = amount - _included(m, group, amount, margin) - (_given(m, amount) if group else 0.0)
 		paid += max(0.0, new) if group else new
 	folios = frappe.get_all("Folio", filters={"reservation": ("in", rooms), "folio_type": "Guest"},
 	                        fields=["name", "grand_total", "balance", "reservation"])
@@ -1804,11 +1960,33 @@ def first_booked(rows: list) -> dict:
 	return first
 
 
-def _booked_then(room: str, at) -> tuple[float, float]:
+def _priced_then(room: str, at) -> float | None:
+	"""De una habitación de un grupo, lo que costaba en ese momento si después recepción le puso otro precio (por noches, por el
+	total o al cambiar de habitación) antes que otras fechas; None si no. Con el precio de ahora, un importe sin respuesta que
+	era justo lo que faltaba dejaba de parecerlo, y se pedía otra vez el anticipo (73D)."""
+	from kamra_uy.caja.api import _plain
+
+	for log in frappe.get_all("Agent Action Log", filters={"reference_name": room, "creation": (">", at), "action_type": (
+			"in", ("amend_stay", "set_night_prices", "set_stay_total", "room_move"))}, order_by="creation asc",
+			fields=["action_type", "creation", "rationale"]):
+		if log.action_type == "amend_stay":
+			return None  # lo dice su nota (`_booked_then`)
+		if log.action_type == "room_move" and " · re-priced " not in (log.rationale or ""):
+			continue
+		for data in frappe.get_all("Version", filters=[
+				["ref_doctype", "=", "Reservation"], ["docname", "=", room], ["creation", ">", at],
+				["creation", "<=", log.creation]], order_by="creation desc", pluck="data"):
+			was = {field: old for field, old, _new in json.loads(data or "{}").get("changed") or []}
+			if "amount_after_tax" in was:
+				return flt(_plain("amount", was["amount_after_tax"]))
+	return None
+
+
+def _booked_then(room: str, at, priced: bool = False) -> tuple[float, float]:
 	"""(lo que costaba la estancia en ese momento, antes de los cambios de fechas que guarda el registro de Kamra; los
 	extras que ya tenía cargados en su cuenta). De una que no vino, solo su cargo. Lo que cuesta es su total y lo que la
 	cuenta cobra aparte de él (kamra.folio.beyond_total: el huésped de más de una venta de plataforma, la limpieza y las
-	mascotas, y su IVA), como en la ficha (HR-504)."""
+	mascotas, y su IVA), como en la ficha (HR-504). Con `priced`, también antes de que recepción le pusiera otro precio."""
 	from kamra.folio import _charged_apart, beyond_total
 
 	changes = frappe.get_all("Agent Action Log", filters={
@@ -1820,6 +1998,8 @@ def _booked_then(room: str, at) -> tuple[float, float]:
 		"name", "status", "property", "amount_after_tax", "over_capacity_charge", "pets", "quote_snapshot"], as_dict=True)
 	if booking.status in ENDED:
 		return 0.0, extras
+	if priced and at and (was := _priced_then(room, at)) is not None:
+		return was + beyond_total(booking), extras
 	if not total:
 		return flt(booking.amount_after_tax) + beyond_total(booking), extras
 	then = flt(total[1].replace(",", ""))
@@ -1864,7 +2044,7 @@ def seems_included(room: str, amount: float, margin: float, position, bill: str 
 	movimiento puede ser solo para facturar."""
 	rooms = list(position.rooms) if position else [room]
 	apart = {n: _paid_apart(n, bill if position and n == position.main_name else None, at) for n in rooms}
-	then = {n: _booked_then(n, at) for n in rooms}
+	then = {n: _booked_then(n, at, priced=bool(position)) for n in rooms}
 	on_bill = set(position.covered) if position else set()
 	if position and position.on_credit:  # las noches que debe una empresa a crédito no las paga el huésped
 		then.update({n: (0.0, then[n][1]) for n in on_bill})

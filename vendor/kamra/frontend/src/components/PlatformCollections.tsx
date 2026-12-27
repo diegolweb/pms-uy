@@ -106,6 +106,8 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       ? t("Its bill could not be read. Reload the page.")
       : r.state === "ask"
       ? t("card payment: was it the virtual card?")
+      : r.state === "refund" && r.outside?.left // as the booking's page says it
+      ? t("{amount} more than this stay costs was paid in {by}. It is not given back automatically.", { amount: money(r.amount ?? 0), by: r.outside.by ?? "" })
       : r.state === "refund" && r.outside
       ? t("paid in {by}: the virtual card is charged already", { by: r.outside.by ?? "" })
       : r.state === "refund"
@@ -157,7 +159,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                     )}
                   </div>
                   {r.amount != null && (
-                    <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-900">{r.outside ? r.outside.text : money(r.amount)}</span>
+                    <span className="shrink-0 text-sm font-semibold tabular-nums text-zinc-900">{r.outside?.text ?? money(r.amount)}</span>
                   )}
                 </div>
                 <div className="mt-0.5 flex items-center justify-between gap-3">

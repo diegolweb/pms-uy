@@ -61,7 +61,6 @@ Pick an Adjust reason code for an allowance.,Elija un código de motivo de ajust
 This folio is settled now. Reject this request and pass the allowance on the guest's open folio.,Este folio ya está liquidado. Rechace esta solicitud y aplique la bonificación en el folio abierto del huésped.
 Say why the allowance is rejected - it goes on the record.,Indique por qué se rechaza la bonificación: queda registrado.
 Settle before check-out,Liquidar antes del check-out
-Only a Revenue Manager or Hotel Admin can enter a new rate.,Solo un gerente de ingresos o un administrador del hotel puede ingresar una tarifa nueva.
 Enter the new nightly rate.,Ingrese la nueva tarifa por noche.
 This booking is priced by hand; change its amount instead.,Esta reserva tiene precio manual; cambie su importe.
 Confirm the new price,Confirmar el nuevo precio
@@ -1465,7 +1464,7 @@ The channel manager sells in {0}; this property is in {1}.,El gestor de canales 
 The channel manager's property time zone is {0}; this property's is {1}.,La zona horaria de la propiedad en el gestor de canales es {0}; la de esta propiedad es {1}.
 {0} does not take ARI changes.,{0} no admite el envío de disponibilidad y tarifas por cambios.
 "The guest is still in house, so their bill stays open for tonight's charges. To invoice what is paid so far, use Settle & continue stay.","El huésped sigue alojado, así que su cuenta queda abierta para los cargos de esta noche. Para facturar lo pagado hasta ahora, use «Liquidar y continuar estadía»."
-Only a Revenue Manager or Hotel Admin can set nightly prices.,Solo un gerente de ingresos o un administrador del hotel puede fijar precios por noche.
+"Only the front desk, a Revenue Manager or a Hotel Admin can set the price of a booking.","Solo recepción, un gerente de ingresos o un administrador del hotel puede poner el precio de una reserva."
 a voucher,un cupón
 a rate plan,un plan tarifario
 the company's negotiated rate plan,el plan tarifario negociado de la empresa
@@ -1983,7 +1982,6 @@ This booking has the group's block rate: change the price on the group.,Esta res
 "This booking has a voucher and charges besides the room, so its total cannot be set as a whole.","Esta reserva tiene un cupón y cargos aparte de la habitación, así que su total no se puede poner a mano."
 "Some nights of this booking are already on the bill, so its total cannot be changed here.","Algunas noches de esta reserva ya están en la cuenta, así que su total no se puede cambiar aquí."
 The new total does not cover what this booking charges besides the room ({0}).,El nuevo total no cubre lo que esta reserva cobra aparte de la habitación ({0}).
-Only a Revenue Manager or Hotel Admin can change a booking's total.,Solo un gerente de ingresos o un administrador del hotel puede cambiar el total de una reserva.
 "Enter the new total, above zero.","Escriba el nuevo total, mayor que cero."
 The guest has already paid {0}: the new total cannot be lower. Give the difference back first.,El huésped ya pagó {0}: el nuevo total no puede ser menor. Devuelva antes la diferencia.
 "This booking's total is {0} now, not the {1} you were shown. Look at it again and save.","El total de esta reserva es ahora {0}, no los {1} que se le mostraron. Vuelva a mirarlo y guarde."

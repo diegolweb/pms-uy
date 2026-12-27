@@ -270,7 +270,7 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 	"""({habitación con movimiento: lo que su dinero tiene más allá de lo suyo}, lo que deben de lo suyo las que no lo tienen,
 	lo que falta en la cuenta del grupo, la diferencia que no se dice)."""
 	from kamra.api import _stay_balances
-	from kamra.channel_payments import _OUTSIDE_COUNTS, _outside_in_groups, _own_part
+	from kamra.channel_payments import _OUTSIDE_COUNTS, _outside_in_groups, _own_part, _own_reach
 
 	counted = {n: o for n, o in got.items() if o.get("amount") is not None
 	           and not (rooms[n].ota_collect == VIRTUAL_CARD and o.get("card") is True)}
@@ -287,7 +287,9 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 		mine = max(0.0, flt(m["due"]) - shared)
 		bill += shared
 		if n in counted:
-			own[n] = mine
+			reach = _own_reach(counted[n])  # lo que subió después y no cubre lo paga antes lo que sobra a las demás (73D)
+			own[n] = mine if reach is None else min(mine, reach)
+			others += mine - own[n]
 		else:
 			others += mine
 	# lo que falta en la cuenta del grupo: repartido entre las que están por llegar, en la última o, si no la pide ninguna

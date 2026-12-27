@@ -39,7 +39,7 @@ interface Preview {
 }
 
 /** What the guest pays after the move: the new room's rate, what they pay
- *  now, or a nightly rate typed in (Revenue Manager / admins). */
+ *  now, or a nightly rate typed in (whoever may price a booking). */
 type RateMode = "destination" | "source" | "custom"
 
 const REASONS = ["Guest request", "Upgrade", "Maintenance", "Noise / complaint", "Other"]

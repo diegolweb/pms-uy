@@ -79,6 +79,7 @@ after(async () => {
 
 // --- the stubbed server -------------------------------------------------------
 
+const VOUCHERS = [{ code: "OFFER10", discount_type: "Percent", value: 10, min_nights: 1 }]
 const OPTIONS = {
   room_types: [{ name: "RT-1", room_type_name: "Doble", base_price: 160, adults_capacity: 2, children_capacity: 0 }],
   meal_plans: [], rate_plans: [], companies: [], travel_agents: [], ota_channels: ["Airbnb", "Booking.com"], ota_commission: {},
@@ -410,7 +411,7 @@ describe("The guest's document goes from the quote to the booking", () => {
       asks: false,
       experiences: [{ name: "EXP-1", experience_name: "Sunset walk", category: null, price: 10, gst_rate: 0,
         duration: null, description: null, image_url: null }],
-      options: { can_set_rate: true, property: { ...OPTIONS.property, has_levy: 1, room_levy_label: "City tax" } },
+      options: { can_set_rate: true, vouchers: VOUCHERS, property: { ...OPTIONS.property, has_levy: 1, room_levy_label: "City tax" } },
     })
     // 1,120 a room; 10% less with the voucher and 50 less without the levy
     page.server.priced = (asked) => {
@@ -419,9 +420,9 @@ describe("The guest's document goes from the quote to the booking", () => {
     }
     const total = (text) => page.waitForFunction((want) =>
       document.querySelector("aside .text-3xl")?.textContent.includes(want), text)
-    const voucher = page.getByPlaceholder("Optional code")
+    const voucher = page.getByLabel("Voucher")
     const exempt = page.getByLabel("Exempt this stay from the City tax")
-    await voucher.fill("offer10")
+    await voucher.selectOption("OFFER10")
     await exempt.check()
     await page.getByRole("button", { name: "Company, add-ons & arrival details" }).click()
     await page.getByRole("button", { name: /Sunset walk/ }).click()
@@ -450,9 +451,9 @@ describe("The guest's document goes from the quote to the booking", () => {
       asks: false,
       experiences: [{ name: "EXP-1", experience_name: "Sunset walk", category: null, price: 10, gst_rate: 0,
         duration: null, description: null, image_url: null }],
-      options: { property: { ...OPTIONS.property, has_levy: 1, room_levy_label: "City tax" } },
+      options: { vouchers: VOUCHERS, property: { ...OPTIONS.property, has_levy: 1, room_levy_label: "City tax" } },
     })
-    await page.getByPlaceholder("Optional code").fill("offer10")
+    await page.getByLabel("Voucher").selectOption("OFFER10")
     await page.getByLabel("Exempt this stay from the City tax").check()
     await page.getByRole("button", { name: "Company, add-ons & arrival details" }).click()
     await page.getByRole("button", { name: /Sunset walk/ }).click()

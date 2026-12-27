@@ -305,7 +305,9 @@ def pending(property: str, day: str | None = None) -> dict:
 			"corrects": model.corrects(original) if original else "", "reason": (r.reason or "") if original else "",
 			"lines": [{"description": ln.get("description"), "amount": ln.get("unit_amount") or ln.get("amount"),
 			           "rate": ln.get("rate")} for ln in lines or []],
-			"way": way, "way_text": "" if lacks_doc else model.way_text(way, admin) if way else model.stopped_text(r),
+			"way": way,
+			# a quien administra le basta el motivo (`why`): «llame al Gerente» es él
+			"way_text": "" if lacks_doc or (not way and admin and r.error) else model.way_text(way, admin) if way else model.stopped_text(r),
 			"why": (r.error or "") if admin and way in (None, model.CALL) and not lacks_doc else "",
 			"in_core": bool(r.core_cfe_id), "overdue": bool(r.overdue),
 			"recordable": model.recordable(r) and admin,

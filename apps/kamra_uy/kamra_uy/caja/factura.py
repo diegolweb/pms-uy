@@ -90,6 +90,8 @@ NO_LIVE_INVOICE = "El movimiento no tiene una factura viva que acreditar."
 NOTE_NOT_YET = "La factura todavía no salió: la nota de crédito se pide cuando salga."
 BAD_NOTE_AMOUNT = "El importe de la nota de crédito tiene que ser mayor que 0 y como mucho {live} {currency}."
 NOTE_ASKS = "De estos {amount} {currency}, ¿cuánto se le devolvió al huésped en mano?"
+NOTE_ASKS_BESIDES = ("Ya hay {recorded} {currency} apuntados como devueltos al huésped. De estos {amount} {currency}, ¿cuánto se le "
+                     "devolvió además de eso?")
 BAD_IN_HAND = "Lo devuelto al huésped en mano tiene que ser entre 0 y {top} {currency}."
 NEEDS_REASON = "Escriba el motivo de la nota de crédito."
 NOT_A_MOVEMENT_CFE = "Ese comprobante no es de un movimiento de Caja Mayor."
@@ -190,8 +192,8 @@ def _invoice(originals: list) -> list:
 
 
 def _credited(row, notes: list) -> Decimal:
-	"""Lo acreditado de una factura. Con el IVA dentro, hay importes a los que no llega ningún neto y core emite la nota un
-	céntimo corta; pero de las líneas de la factura descuenta lo pedido. Cuenta lo pedido: si no, quedaba por acreditar un
+	"""Lo acreditado de una factura. Con el IVA dentro, hay importes a los que no llega ningún neto y core emitía la nota un
+	céntimo corta (hasta 73A); pero de las líneas de la factura descuenta lo pedido. Cuenta lo pedido: si no, quedaba por acreditar un
 	céntimo que core ya no admite y la venta no se terminaba de anular (L45-24)."""
 	def asked(note) -> Decimal:
 		return sum((model.dec(ln["amount"]) for ln in _lines(note) or []), Decimal(0))
@@ -609,8 +611,9 @@ def _payable(amount: str, rate: str) -> bool:
 
 
 def _to_the_cent(pieces: list[tuple[str, str]], determined: list[dict]) -> list[tuple[str, str]]:
-	"""Con el IVA dentro hay importes a los que no llega ningún neto (al 10 %, uno de cada once) y core emite un céntimo
-	menos. Si la venta va en dos facturas, ese céntimo pasa a la exenta: las dos suman lo cobrado (HR-500)."""
+	"""Con el IVA dentro hay importes a los que no llega ningún neto (al 10 %, uno de cada once) y core pone el céntimo que
+	falta en una línea de redondeo (73A). Si la venta va en dos facturas, ese céntimo pasa a la exenta: las dos suman lo
+	cobrado sin esa línea (HR-500)."""
 	exempt = next((ln["rate"] for ln in determined if ln.get("tax_category") == EXEMPT_CATEGORY), None)
 	out = {rate: model.dec(piece) for rate, piece in pieces}
 	if exempt not in out:
@@ -1360,28 +1363,33 @@ def _by_invoice(invoice: list, notes: list, amount: Decimal) -> list[tuple]:
 	return [(rows[i], model.dec(piece)) for i, piece in connector.spread(amount, due)]
 
 
-def _in_hand(doc, amount: Decimal, answer) -> Decimal | None:
-	"""Lo contestado a «¿cuánto se le devolvió al huésped en mano?» en una nota por `amount`; None si no hay que preguntarlo."""
+def _in_hand(doc, amount: Decimal, answer) -> tuple[Decimal | None, bool]:
+	"""Lo contestado a «¿cuánto se le devolvió al huésped en mano?» en una nota por `amount` (de una que puede ser parte de lo ya
+	apuntado, cuánto además de eso), y si lo demás es seguro de lo apuntado; None si no hay que preguntarlo."""
 	ask = saldo.note_question(doc, flt(amount))
 	text = cstr(answer).strip().replace(",", ".")
 	if ask and not text:
-		frappe.local.response["credit_ask"] = {"amount": _money(amount), "guess": _money(ask["guess"]), "top": _money(ask["top"])}
-		frappe.throw(NOTE_ASKS.format(amount=_money(amount), currency=doc.currency), Unprocessable)
+		recorded = {"recorded": _money(ask["recorded"])} if ask.get("recorded") else {}
+		frappe.local.response["credit_ask"] = {"amount": _money(amount), "guess": _money(ask["guess"]), "top": _money(ask["top"]),
+		                                       **recorded}
+		frappe.throw((NOTE_ASKS_BESIDES if recorded else NOTE_ASKS).format(amount=_money(amount), currency=doc.currency, **recorded),
+		             Unprocessable)
 	top = model.dec(_money(ask["top"])) if ask else amount
 	if text and (not re.fullmatch(r"\d+(\.\d{1,2})?", text) or model.dec(text) > top):
 		frappe.throw(BAD_IN_HAND.format(top=_money(top), currency=doc.currency), Unprocessable)
-	return model.dec(text) if ask else None
+	return (model.dec(text), bool(ask.get("part"))) if ask else (None, False)
 
 
-def _with_in_hand(pieces: list[tuple], in_hand: Decimal | None) -> list[tuple]:
-	"""Cada nota con lo suyo de lo contestado (`_in_hand`), a cada una según su importe: los campos que lo guardan."""
+def _with_in_hand(pieces: list[tuple], in_hand: Decimal | None, part: bool = False) -> list[tuple]:
+	"""Cada nota con lo suyo de lo contestado (`_in_hand`), a cada una según su importe: los campos que lo guardan. En
+	la nota por una parte de lo apuntado (`part`), lo de Kamra queda vacío: lo demás es de eso (`saldo._parts_noted`)."""
 	if in_hand is None:
 		return [(piece, {}) for piece in pieces]
 	parts = dict(connector.spread(in_hand, {str(i): amount for i, (_row, amount) in enumerate(pieces)})) if in_hand else {}
 	out = []
 	for i, piece in enumerate(pieces):
 		hand = min(piece[1], model.dec(parts.get(str(i)) or 0))
-		out.append((piece, {"given_in_hand": _money(hand), "given_in_kamra": _money(piece[1] - hand)}))
+		out.append((piece, {"given_in_hand": _money(hand), "given_in_kamra": None if part else _money(piece[1] - hand)}))
 	return out
 
 
@@ -1419,13 +1427,13 @@ def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	if want <= 0 or want > live + FULL_TOLERANCE:
 		frappe.throw(BAD_NOTE_AMOUNT.format(live=_money(live), currency=doc.invoice_currency or ""), Unprocessable)
 	want = min(want, live)
-	in_hand = _in_hand(doc, want, guest_in_hand)
+	in_hand, part = _in_hand(doc, want, guest_in_hand)
 	if want >= live and (given := saldo.given_at_the_end(doc, flt(in_hand))) > flt(doc.given_back) + saldo.CENT:
 		# anulada la factura, lo devuelto en mano que dicen sus notas sigue devuelto con la siguiente (71C)
 		frappe.db.set_value(DOCTYPE, name, {"given_back": given, "given_back_by": frappe.session.user,
 		                                    "given_back_on": now_datetime()}, update_modified=False)
 	pieces = [(original, _note_lines(original, piece), said)
-	          for (original, piece), said in _with_in_hand(_by_invoice(issuable, notes, want), in_hand)]
+	          for (original, piece), said in _with_in_hand(_by_invoice(issuable, notes, want), in_hand, part)]
 	if len(invoice) > 1:  # la nota de una de las dos facturas que core no aceptó: la sustituye esta
 		for note in notes:
 			if note.status == "Needs attention" and not note.core_cfe_id:

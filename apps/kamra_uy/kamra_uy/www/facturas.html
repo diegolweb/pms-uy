@@ -14,6 +14,7 @@
   .fp .ok { color: #067647; font-weight: 600; }
   .fp .muted { color: #667085; }
   @media print { .fp form, .fp .no-print { display: none; } }
+  .importe { white-space: nowrap; }
 </style>
 <div class="fp">
   <h1>Facturas pendientes{% if property %}: {{ property }}{% endif %}</h1>
@@ -66,7 +67,7 @@
         {% if it.lines %}
           <table>
             <thead><tr><th>Concepto</th><th>Importe</th><th>IVA</th></tr></thead>
-            <tbody>{% for ln in it.lines %}<tr><td>{{ ln.description }}</td><td>{{ ln.amount }}</td><td>{% if ln.rate is not none %}{{ ln.rate }} %{% endif %}</td></tr>{% endfor %}</tbody>
+            <tbody>{% for ln in it.lines %}<tr><td>{{ ln.description }}</td><td class="importe">{{ ln.amount }}</td><td>{% if ln.rate is not none %}{{ ln.rate }} %{% endif %}</td></tr>{% endfor %}</tbody>
           </table>
         {% endif %}
         {% if it.total %}<p><strong>Total: {{ it.total }}</strong></p>{% endif %}

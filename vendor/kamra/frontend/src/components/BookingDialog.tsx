@@ -483,7 +483,7 @@ export function BookingDialog(props: {
       : shiftDate(form.check_in_date, Math.max(1, form.nights))
 
   // Nights the desk priced by hand (date -> price, in the basis the rates
-  // screen shows). Only a Revenue Manager / Hotel Admin may; an OTA total
+  // screen shows). The server says who may; an OTA total
   // already sets the price, and a day-use stay is priced by its slot.
   const [nightPrices, setNightPrices] = useState<Record<string, number>>({})
   const canSetPrice = !!options?.can_set_rate && otaTotal <= 0 && !dayUse
@@ -507,6 +507,7 @@ export function BookingDialog(props: {
         : rs,
     )
   }, [stayKey])
+  const vouchers = options?.vouchers ?? []
   const nightPricesParam = nightPricesArg.length ? { night_prices: nightPricesArg } : {}
   // some added room has nights priced by hand
   const addedTyped = moreRooms.some((r) => r.night_prices?.length)
@@ -2071,14 +2072,25 @@ export function BookingDialog(props: {
                     </p>
                   ) : (
                     <Field label={t("Voucher")}>
-                      <input
+                      <select
                         className={inputCls}
                         value={form.voucher_code}
-                        onChange={(e) =>
-                          set("voucher_code", e.target.value.toUpperCase())
-                        }
-                        placeholder={t("Optional code")}
-                      />
+                        disabled={!vouchers.length}
+                        onChange={(e) => set("voucher_code", e.target.value)}
+                      >
+                        <option value="">
+                          {options && !vouchers.length ? t("No vouchers in force.") : t("No voucher")}
+                        </option>
+                        {vouchers.map((v) => {
+                          const short = Math.max(1, stayNights.length) < v.min_nights
+                          return (
+                            <option key={v.code} value={v.code} disabled={short}>
+                              {`${v.code} - ${v.discount_type === "Percent" ? `${v.value}%` : withCur(inr(v.value))}`}
+                              {short ? ` (${t("minimum {n} nights", { n: v.min_nights })})` : ""}
+                            </option>
+                          )
+                        })}
+                      </select>
                     </Field>
                   )}
                 </div>

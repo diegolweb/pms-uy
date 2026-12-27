@@ -590,7 +590,10 @@ override_whitelisted_methods = {
 # when its amount was set, "upto", what it may still settle (that less what it settled: what the bill went up by
 # since is asked), and "keeps" with "keeps_slack", what its money still covers (the least of that and its amount,
 # less what it settled): what is left of it once the bill is settled is said beyond "keeps_slack"
-# (channel_payments._loose_left_in_caja); without "upto" it settles all the bill owes; "by", where it was recorded ("Cash book CB-00012"), which the booking's page and
+# (channel_payments._loose_left_in_caja); of a group's room that pays its own nights, "upto" too, of its own bill
+# (channel_payments._own_reach); of one with a live invoice, "invoiced": {"amount": what it is for, less its
+# credit notes, in the property's currency; "slack": what the exchange may put on it; "text": as the invoice has it},
+# which the price box says when a lower price leaves the stay under it (api._invoiced_beyond); without "upto" it settles all the bill owes; "by", where it was recorded ("Cash book CB-00012"), which the booking's page and
 # the Today board say (channel_payments.paid_outside_shown)}} for those with such money.
 # With it, a stay paid that way is not asked for it again before it leaves, and, once the virtual
 # card is charged, what of it goes back to the guest is said until the app records it was given
@@ -599,8 +602,9 @@ override_whitelisted_methods = {
 # hand (an exchange rate kept for a while), as the check-out does, rather than None.
 # kamra_paid_outside_bills_of = ["acme_kamra.cash.paid_outside_of"]
 # The stays of a property (called with its name) whose guest may still be owed some of that
-# money, card False, once the virtual card is charged: the Today board works them out besides
-# its candidates, as their bills may be at zero (reservation_state.paid_outside_to_give_back).
+# money, card False, once the virtual card is charged, or whose loose movement ("upto") may have more than the stay
+# costs now: the Today board works them out besides its candidates, as their bills may be at zero
+# (reservation_state.paid_outside_to_give_back), and says only those with something left.
 # kamra_paid_outside_to_give_back = ["acme_kamra.cash.to_give_back"]
 # An app that knows where the rates Kamra fetched come from (kamra.ledger.rate_origin):
 # each is called with the property and {"currency", "rate", "rate_date"} of today's

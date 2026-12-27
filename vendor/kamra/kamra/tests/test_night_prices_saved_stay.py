@@ -22,6 +22,7 @@ from kamra.api import (
 )
 
 FRONT_DESK = "night.prices.desk@test.local"
+FINANCE = "night.prices.finance@test.local"
 DESK_AND_RATES = "night.prices.deskrates@test.local"
 RATES_ONLY = "night.prices.rates@test.local"
 SCOPED = "night.prices.scoped@test.local"
@@ -118,17 +119,12 @@ class SavedStayPricesTestCase(IntegrationTestCase):
 
 	# -- who may do it ----------------------------------------------------
 
-	def test_the_front_desk_alone_can_not_re_price_a_night(self):
-		typed = [{"date": self.ci, "price": 1200}]
+	def test_the_front_desk_alone_re_prices_a_night(self):
 		frappe.set_user(self.desk)  # nosemgrep: frappe-setuser -- the role under test
-		with self.assertRaises(frappe.PermissionError):
-			stay_prices_preview(self.name, typed)
-		with self.assertRaises(frappe.PermissionError):
-			set_stay_prices(self.name, typed, expected_total=3200)
-		# the reservation page still reads, and says this user may not edit
-		self.assertFalse(stay_rates(self.name)["can_set"])
+		self.assertTrue(stay_rates(self.name)["can_set"])
+		self.save([{"date": self.ci, "price": 1200}])
 		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- read back the result
-		self.assertEqual(self.hand(), [0, 0, 0])
+		self.assertEqual(self.hand(), [1200, 0, 0])
 
 	def test_a_front_desk_user_who_also_holds_the_revenue_manager_role_can(self):
 		frappe.set_user(self.desk_and_rates)  # nosemgrep: frappe-setuser -- the roles under test
@@ -359,7 +355,7 @@ class SavedStayPricesTestCase(IntegrationTestCase):
 	def test_the_rate_card_is_quoted_only_for_someone_who_can_set_prices(self):
 		import kamra.rates
 		with mock.patch.object(kamra.rates, "rate_options", wraps=kamra.rates.rate_options) as quote:
-			frappe.set_user(self.desk)  # nosemgrep: frappe-setuser -- the role under test
+			frappe.set_user(self._staff(FINANCE, "Finance"))  # nosemgrep: frappe-setuser -- the role under test
 			out = stay_rates(self.name)
 			self.assertEqual((out["can_set"], out["nights"]), (False, []))
 			quote.assert_not_called()

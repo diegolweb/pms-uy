@@ -959,6 +959,40 @@ def advance_amount(property: str | None, total, pct: float | None = None) -> flo
 	return advance_round(value, currency)
 
 
+def voucher_refusal(v, today=None) -> str | None:
+	"""Why this voucher cannot be used on a new booking today (None when it
+	can): switched off, outside its dates, or used up. The one rule both the
+	check of a code (validate_voucher) and the booking form's list of vouchers
+	(active_vouchers) read. `v`: the voucher's doc or row."""
+	today = getdate(today or nowdate())
+	if v.disabled:
+		return _("Voucher {0} is no longer active.").format(v.voucher_code)
+	if v.valid_from and getdate(v.valid_from) > today:
+		return _("Voucher {0} starts on {1}.").format(v.voucher_code, v.valid_from)
+	if v.valid_to and getdate(v.valid_to) < today:
+		return _("Voucher {0} expired on {1}.").format(v.voucher_code, v.valid_to)
+	used = v.times_used or 0
+	held = frappe.flags.kamra_held_voucher
+	if held and v.name == held:
+		used -= 1  # the use of the guest's own unpaid booking (public_api.search_stay, held_token)
+	if v.max_uses and used >= v.max_uses:
+		return _("Voucher {0} has been fully redeemed.").format(v.voucher_code)
+	return None
+
+
+def active_vouchers(property: str) -> list[dict]:
+	"""The property's vouchers a new booking can use today, by code. Each says
+	its minimum nights: that depends on the stay, so the form checks it."""
+	rows = frappe.get_all(
+		"Discount Voucher", filters={"property": property},
+		fields=["name", "voucher_code", "discount_type", "value", "valid_from", "valid_to",
+		        "min_nights", "max_uses", "times_used", "disabled"],
+		order_by="voucher_code asc")
+	return [{"code": v.voucher_code, "discount_type": v.discount_type,
+	         "value": float(v.value or 0), "min_nights": int(v.min_nights or 1)}
+	        for v in rows if not voucher_refusal(v)]
+
+
 def validate_voucher(property: str, voucher_code: str, nights: int,
                      check_limits: bool = True, check_nights: bool = True):
 	"""Return the voucher doc if valid, else throw with a guest-readable reason.
@@ -975,20 +1009,9 @@ def validate_voucher(property: str, voucher_code: str, nights: int,
 	if not name:
 		frappe.throw(_("Voucher '{0}' does not exist.").format(voucher_code))
 	v = frappe.get_doc("Discount Voucher", name)
-	if check_limits:
-		today = getdate(nowdate())
-		if v.disabled:
-			frappe.throw(_("Voucher {0} is no longer active.").format(v.voucher_code))
-		if v.valid_from and getdate(v.valid_from) > today:
-			frappe.throw(_("Voucher {0} starts on {1}.").format(v.voucher_code, v.valid_from))
-		if v.valid_to and getdate(v.valid_to) < today:
-			frappe.throw(_("Voucher {0} expired on {1}.").format(v.voucher_code, v.valid_to))
-		used = v.times_used or 0
-		held = frappe.flags.kamra_held_voucher
-		if held and v.name == held:
-			used -= 1  # the use of the guest's own unpaid booking (public_api.search_stay, held_token)
-		if v.max_uses and used >= v.max_uses:
-			frappe.throw(_("Voucher {0} has been fully redeemed.").format(v.voucher_code))
+	why = voucher_refusal(v) if check_limits else None
+	if why:
+		frappe.throw(why)
 	if check_nights and nights < (v.min_nights or 1):
 		frappe.throw(
 			_("Voucher {0} needs a stay of at least {1} nights.").format(v.voucher_code, v.min_nights)

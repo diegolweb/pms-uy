@@ -322,8 +322,9 @@ export const creditNote = (name: string, amount: string, reason: string, guestIn
   post<Movement>(`${FACTURA}.credit_note`, { name, amount, reason, ...(guestInHand !== undefined && { guest_in_hand: guestInHand }) })
 
 /** What credit_note needs answered before it issues: of `amount`, how much was given back to the guest by hand
- *  (`guess`, what it would read by itself; `top`, the most it can be). Null when that was not why it refused. */
-export function creditAsk(e: unknown): { amount: string; guess: string; top: string } | null {
+ *  (`guess`, what it would read by itself; `top`, the most it can be); with `recorded`, what is already marked as given
+ *  back and has no note yet, how much besides that. Null when that was not why it refused. */
+export function creditAsk(e: unknown): { amount: string; guess: string; top: string; recorded?: string } | null {
   try {
     return JSON.parse((e as { body?: string }).body ?? "").credit_ask ?? null
   } catch {

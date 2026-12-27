@@ -314,12 +314,17 @@ def _booked_tax(reservation, charge_type: str, description: str, rate: float, po
 
 def _charged_apart(res) -> bool:
 	"""Whether a booking has something its bill may charge beyond its total: an
-	agreed extra guest, pets or a cleaning fee. Read from its row, with no query."""
+	agreed extra guest, pets or a cleaning fee. Read from its row; else, whether
+	its bill has one already: a fee charged before the hotel took it off its
+	settings stays on the bill, and the page gave it back where the check-out
+	does not (73A)."""
 	if float(res.get("over_capacity_charge") or 0) > 0 or int(res.get("pets") or 0) > 0 \
 			or float(frappe.get_cached_value("Property", res.property, "cleaning_fee") or 0) > 0:
 		return True
 	snap = res.get("quote_snapshot") or ""
-	return '"component": "cleaning_fee"' in (snap if isinstance(snap, str) else json.dumps(snap))
+	if '"component": "cleaning_fee"' in (snap if isinstance(snap, str) else json.dumps(snap)):
+		return True
+	return bool(res.get("name")) and bool(once_of("fees", res.name, _fees_billed_of))
 
 
 def beyond_total(res, stands: bool = True) -> float:

@@ -213,6 +213,9 @@ function PaymentChip({ row }: { row: ReservationRow }) {
   const { t } = useT()
   const paid = Number(row.paid_total ?? 0)
   const due = Number(row.balance_due ?? 0)
+  // it costs less than was paid: what goes back, as its page says it
+  if (due <= 0 && Number(row.to_give_back ?? 0) > 0)
+    return <Badge tone="amber">{t("To refund")} · {withCur(inr0(row.to_give_back ?? 0))}</Badge>
   // the main room of its group, or a company on credit, still pays part of it: nothing to ask here, but not paid
   if (due <= 0 && Number(row.group_owes ?? 0) > 0) return <Badge tone="amber"><GroupOwes amount={row.group_owes} /></Badge>
   if (due <= 0 && Number(row.covered ?? 0) > 0) return null
@@ -567,6 +570,7 @@ function InHouseTable({
     <ul className="divide-y divide-zinc-100 @min-[34rem]:hidden">
       {rows.map((row) => {
         const due = Number(row.balance_due ?? 0)
+        const back = Number(row.to_give_back ?? 0)
         const groupOwes = Number(row.group_owes ?? 0) > 0
         const onCredit = Number(row.covered ?? 0) > 0 && !!row.covered_by?.company
         return (
@@ -595,12 +599,15 @@ function InHouseTable({
                   </span>
                   {row.balance_due == null ? (
                     <span className="shrink-0 text-sm text-zinc-400">—</span>
-                  ) : due > 0 || groupOwes || onCredit ? null : (
+                  ) : due > 0 || back > 0 || groupOwes || onCredit ? null : (
                     <span className="shrink-0 tabular-nums text-sm text-zinc-400">{withCur(inr0(0))}</span>
                   )}
                 </span>
                 {due > 0 && (
                   <span className="block tabular-nums text-sm text-amber-700">{withCur(inr0(due))} {t("Due")}</span>
+                )}
+                {due <= 0 && back > 0 && (
+                  <span className="block tabular-nums text-sm text-amber-700">{withCur(inr0(back))} {t("To refund")}</span>
                 )}
                 {row.balance_due != null && due <= 0 && groupOwes && (
                   <GroupOwes amount={row.group_owes} className="block tabular-nums text-sm text-amber-700" />
@@ -630,6 +637,7 @@ function InHouseTable({
         <tbody className="divide-y divide-zinc-100">
           {rows.map((row) => {
             const due = Number(row.balance_due ?? 0)
+            const back = Number(row.to_give_back ?? 0)
             return (
               <tr
                 key={row.name}
@@ -666,6 +674,12 @@ function InHouseTable({
                       </span>
                       <OnCredit m={row} className="block tabular-nums text-xs text-zinc-500" />
                     </>
+                  ) : back > 0 ? ( // it costs less than was paid: what goes back, as its page says it
+                    <span className="flex flex-col items-start tabular-nums text-zinc-700">
+                      <span className="whitespace-nowrap">{withCur(inr0(back))}</span>
+                      <span className="whitespace-nowrap text-[11px] font-medium text-amber-700">{t("To refund")}</span>
+                      <GroupOwes amount={row.group_owes} className="whitespace-nowrap text-xs text-amber-700" />
+                    </span>
                   ) : Number(row.group_owes ?? 0) > 0 ? (
                     <GroupOwes amount={row.group_owes} className="whitespace-nowrap tabular-nums text-amber-700" />
                   ) : Number(row.covered ?? 0) > 0 && row.covered_by?.company ? (

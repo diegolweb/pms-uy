@@ -36,7 +36,10 @@ class TestLoDevueltoYSuNota(gsoft.TestLaNotaPregunta):
 	def twice_by_hand(self, note: float, given: float) -> list[str]:
 		x, mov = self.sold(44)
 		self.recorded(mov)
-		self.note(mov, note)
+		if self.asked_of(mov, note):  # por menos de lo apuntado, pregunta cuánto se devolvió además (73A)
+			self.answered(mov, note, given - 44)
+		else:
+			self.note(mov, note)
 		return self.ends(x, mov, given, given)
 
 	def by_hand_after_the_invoice_was_made_again(self) -> list[str]:

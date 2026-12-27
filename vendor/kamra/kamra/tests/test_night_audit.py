@@ -1215,13 +1215,13 @@ class RateLockTestCase(AuditTestCase):
 		                     rate_mode="custom", agreed_rate=1800)
 		doc = frappe.get_doc("Reservation", res.name)
 		self.assertEqual([float(r.rate) for r in doc.night_rates], [1800, 1800])
-		# Front Desk alone may not set a rate
+		# the price of a booking is the front desk's to agree too
 		ensure_user("ut.rate.desk@test.local", ["Front Desk"])
 		frappe.set_user("ut.rate.desk@test.local")  # nosemgrep: frappe-setuser -- acting as the persona
 		try:
-			with self.assertRaises(frappe.PermissionError):
-				api.room_move_preview(res.name, self.rooms[3],
-				                      rate_mode="custom", agreed_rate=900)
+			pv = api.room_move_preview(res.name, self.rooms[3],
+			                           rate_mode="custom", agreed_rate=900)
+			self.assertAlmostEqual(pv["new_amount"], pv["current_amount"] / 2, places=2)
 		finally:
 			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- restore
 

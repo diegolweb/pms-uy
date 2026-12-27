@@ -211,7 +211,7 @@ export default function InvoiceDialog(props: {
   const [amount, setAmount] = useState(liveAmount(props.movement.invoice).replace(".", ","))
   const [reason, setReason] = useState("")
   // what the server asked before issuing this note, for the amount typed then; and what was answered
-  const [ask, setAsk] = useState<{ amount: string; guess: string; top: string } | null>(null)
+  const [ask, setAsk] = useState<ReturnType<typeof creditAsk>>(null)
   const [inHand, setInHand] = useState("")
   const [recording, setRecording] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -649,9 +649,14 @@ export default function InvoiceDialog(props: {
                   className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
                   <label className="block">
                     <span className="mb-1 block">
-                      {t("Of these {amount}, how much was given back to the guest by hand?", {
-                        amount: `${inv.currency} ${fmtAmount(ask.amount, inv.currency)}`,
-                      })}
+                      {ask.recorded
+                        ? t("{recorded} is already marked as given back to the guest. Of these {amount}, how much was given back besides that?", {
+                            recorded: `${inv.currency} ${fmtAmount(ask.recorded, inv.currency)}`,
+                            amount: `${inv.currency} ${fmtAmount(ask.amount, inv.currency)}`,
+                          })
+                        : t("Of these {amount}, how much was given back to the guest by hand?", {
+                            amount: `${inv.currency} ${fmtAmount(ask.amount, inv.currency)}`,
+                          })}
                     </span>
                     <input className={inputCls} inputMode="decimal" autoFocus value={inHand} onChange={(e) => setInHand(e.target.value)} />
                   </label>

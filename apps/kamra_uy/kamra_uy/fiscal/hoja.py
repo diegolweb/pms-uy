@@ -125,9 +125,11 @@ def _totales(d: dict) -> list[tuple[str, str]]:
 	):
 		if dec(t[clave]):
 			filas.append((rotulo, numero(t[clave])))
-	if dec(t["total"]) != dec(t["payable"]):
+	redondeo = dec(t["total"]) != dec(t["payable"])
+	if redondeo:
 		filas.append(("Total", numero(t["total"])))
-	filas.append(("Total" if d.get("reference") else "Total a pagar", f'{_e(d["currency"])} {numero(t["payable"])}'))
+		filas.append(("Redondeo", numero(dec(t["payable"]) - dec(t["total"]))))  # A-C129, con su concepto por título
+	filas.append(("Total a pagar" if not d.get("reference") else "Total con redondeo" if redondeo else "Total", f'{_e(d["currency"])} {numero(t["payable"])}'))
 	return filas
 
 

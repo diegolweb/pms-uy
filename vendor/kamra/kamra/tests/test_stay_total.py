@@ -94,9 +94,6 @@ class TestStayTotalAtTheDesk(AuditTestCase):
 	def test_what_it_refuses_leaves_the_booking_as_it_was(self):
 		res = self.whole_price(1000, 2)
 		self.refuse(res.name, 900, api.PriceConfirmationRequired, "not the", seen=1100)
-		frappe.set_user(ensure_user("ut.hr438.desk@test.local", ["Front Desk"]))  # nosemgrep: frappe-setuser -- the role under test
-		self.refuse(res.name, 900, frappe.PermissionError, "Revenue Manager or Hotel Admin")
-		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- back to the fixture user
 		for collect, text in (("OTA", "collects the money"), ("Virtual card", "virtual card")):
 			frappe.db.set_value("Reservation", res.name, {"ota_collect": collect, "channel": "Booking.com"})
 			self.refuse(res.name, 900, frappe.ValidationError, text)

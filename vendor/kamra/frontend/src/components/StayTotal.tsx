@@ -22,6 +22,8 @@ interface TotalPreview {
   needs_confirmation: boolean
   paid: number
   new_balance: number
+  /** the live invoice, as text, when the new total leaves the stay under it (73C) */
+  invoiced?: string | null
   tax_amount: number
   /** the open payment links the save annuls */
   links: { link_id: string; amount: number; currency: string }[]
@@ -173,10 +175,15 @@ export default function StayTotal({
                 })}
               </p>
               <p>
-                {t("Paid so far {paid}. Still to pay after this change: {balance}.", {
-                  paid: money(preview.paid),
-                  balance: money(preview.new_balance),
-                })}
+                {preview.new_balance < 0 // as the night prices' box says it
+                  ? t("Paid so far {paid}. The guest is {credit} in credit after this change.", {
+                      paid: money(preview.paid),
+                      credit: money(-preview.new_balance),
+                    })
+                  : t("Paid so far {paid}. Still to pay after this change: {balance}.", {
+                      paid: money(preview.paid),
+                      balance: money(preview.new_balance),
+                    })}
               </p>
               <p>
                 {preview.total_if_home !== null
@@ -188,6 +195,7 @@ export default function StayTotal({
                     ? t("The total includes {amount} of tax.", { amount: money(preview.tax_amount) })
                     : t("No tax on this total.")}
               </p>
+              {preview.invoiced && <p>{t("The invoice is for {amount} and will no longer match the total. The Manager makes the credit note.", { amount: preview.invoiced })}</p>}
               {preview.needs_confirmation &&
                 preview.links.map((l) => (
                   <p key={l.link_id}>{t("The link of {amount} will be annulled.", { amount: money(l.amount) })}</p>

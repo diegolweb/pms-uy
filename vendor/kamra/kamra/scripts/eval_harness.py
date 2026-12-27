@@ -12245,7 +12245,7 @@ def t_blacklisted_number_books_typed_name():
 		"reference_name": banned, "action_type": "blacklist_override"})
 
 
-@check("typed nights with a voucher or without the right to set rates are refused")
+@check("typed nights with a voucher, or by an agent of the front desk, are refused; the front desk itself may price a night")
 def t_night_prices_refused():
 	from kamra.api import create_booking, get_quote
 	ci, co = "2033-08-10", "2033-08-12"
@@ -12272,10 +12272,14 @@ def t_night_prices_refused():
 	try:
 		frappe.set_user("frontdesk@kamra.local")  # nosemgrep: frappe-setuser -- controlled user context switch; target user is validated and scope-limited in this flow
 		try:
+			frappe.flags.kamra_agent_call = "MCP"
 			get_quote(P, RT, ci, co, night_prices=typed)
-			raise AssertionError("Front Desk was allowed to price a night")
+			raise AssertionError("an agent of the front desk was allowed to price a night")
 		except frappe.PermissionError:
 			pass
+		finally:
+			frappe.flags.kamra_agent_call = None
+		assert get_quote(P, RT, ci, co, night_prices=typed)["nightly"][0]["rate"] == 120
 	finally:
 		frappe.set_user(me)  # nosemgrep: frappe-setuser -- controlled user context switch; target user is validated and scope-limited in this flow
 

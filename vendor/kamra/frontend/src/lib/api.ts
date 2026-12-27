@@ -479,6 +479,8 @@ export interface ReservationRow {
   // null: the bill could not be worked out now (another writer held it): no figure
   paid_total: number | null
   balance_due: number | null
+  /** What goes back to the guest, as the booking's page says it: it costs less than was paid (73C). */
+  to_give_back?: number
   /** In a group: what its main room, or a company on credit, still pays for it; above 0 the stay is not paid yet. */
   covered?: number
   covered_by?: { reservation?: string; company?: string } | null
@@ -566,8 +568,10 @@ export interface BookingOptions {
   platform_collects?: string[]
   /** each OTA's default commission % (its Travel Agent record of type OTA) */
   ota_commission?: Record<string, number>
-  /** may type a night's price (Revenue Manager / Hotel Admin) */
+  /** may type a night's price (front desk, Revenue Manager, Hotel Admin) */
   can_set_rate?: boolean
+  /** the vouchers a booking made today can use, by code */
+  vouchers?: { code: string; discount_type: "Percent" | "Amount"; value: number; min_nights: number }[]
   experiences: {
     name: string
     experience_name: string
@@ -2471,7 +2475,8 @@ export interface PlatformCollectionRow {
   /** the refund's `amount` by whose it is, when some of it is the guest's and not the platform's virtual card's */
   parts?: RefundParts | null
   /** a refund of the guest's own money outside Kamra's bills, the virtual card charged (HR-553b): its text and where */
-  outside?: { text: string; by: string | null } | null
+  /** `left`: what is left there of a stay that costs less now (73C); then no text, `amount` says it */
+  outside?: { text: string | null; by: string | null; left?: boolean } | null
   folio: string | null
   state: PlatformCollectionState
 }

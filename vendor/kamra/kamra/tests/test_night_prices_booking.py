@@ -1,6 +1,6 @@
 """The desk sets the price of each night on a new booking (#634).
 
-A Revenue Manager / Hotel Admin types a price for some nights; Kamra prices
+The front desk, a Revenue Manager or a Hotel Admin types a price for some nights; Kamra prices
 the rest. The quote, the booking, its locked night rates and the folio's first
 room night all carry the typed price, and anything else that would also set
 the room price (a voucher, a rate plan, an OTA total) is refused."""
@@ -219,9 +219,9 @@ class NightPricesBookingTestCase(IntegrationTestCase):
 		self.assertFalse(frappe.db.exists("Group Booking", {
 			"property": self.property, "group_name": "Refused"}))
 
-	def test_only_a_rate_manager_can_type_a_night(self):
+	def test_who_may_not_price_a_booking_can_not_type_a_night(self):
 		typed = [{"date": self.ci, "price": 1200}]
-		with patch("kamra.api._can_set_rate", return_value=False):
+		with patch("kamra.api._can_price_booking", return_value=False):
 			with self.assertRaises(frappe.PermissionError):
 				get_quote(**self.two_nights(night_prices=typed))
 			with self.assertRaises(frappe.PermissionError):

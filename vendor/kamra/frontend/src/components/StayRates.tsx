@@ -52,6 +52,8 @@ interface Preview {
   /** what the guest will still owe after the change (in house: the folio at
    *  check-out, extras included); below zero in credit, null when unknown */
   new_balance: number | null
+  /** the live invoice, as text, when the new price leaves the stay under it (73C) */
+  invoiced?: string | null
 }
 
 /** A night the desk is changing, as the server takes it. */
@@ -69,8 +71,8 @@ const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${withCur(fmtA
  *  what the save will bill) and the Save button carries that total. Nights
  *  already on the bill are closed; every night the desk does not change keeps
  *  the price it was booked at. Beside it, before check-in, "Change the total
- *  price" sets the whole stay at once (StayTotal). Shown only to a Revenue
- *  Manager or Hotel Admin. */
+ *  price" sets the whole stay at once (StayTotal). Shown only to who may price
+ *  a booking (the front desk, a Revenue Manager, a Hotel Admin). */
 export default function StayRates({
   reservation,
   onSaved,
@@ -455,6 +457,7 @@ export default function StayRates({
                     })}
                   </p>
                 ))}
+              {preview.invoiced && <p>{t("The invoice is for {amount} and will no longer match the total. The Manager makes the credit note.", { amount: preview.invoiced })}</p>}
             </>
           ) : (
             <p>{t("Checking the new total…")}</p>

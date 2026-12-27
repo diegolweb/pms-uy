@@ -43,6 +43,9 @@ function Balance({ row }: { row: ReservationRow }) {
   const { t } = useT()
   const due = Number(row.balance_due ?? 0)
   const paid = Number(row.paid_total ?? 0)
+  // it costs less than was paid: what goes back, as its page says it
+  if (due <= 0 && Number(row.to_give_back ?? 0) > 0)
+    return <><span className="block whitespace-nowrap font-medium tabular-nums text-zinc-700">{money(row.to_give_back ?? 0)}</span><span className="block whitespace-nowrap text-xs font-medium text-amber-700">{t("To refund")}</span><GroupOwes amount={row.group_owes} className="block whitespace-nowrap text-xs font-medium tabular-nums text-amber-700" /></>
   // `covered`: the main room of its group, or a company on credit, still pays part of it; `group_owes`: its group's bill is not paid yet
   if (due <= 0 && paid > 0 && !(Number(row.covered ?? 0) > 0) && !(Number(row.group_owes ?? 0) > 0)) return <Badge tone="green">{t("Paid")}</Badge>
   const group = <GroupOwes amount={row.group_owes} className="block whitespace-nowrap text-xs font-medium tabular-nums text-amber-700" />
