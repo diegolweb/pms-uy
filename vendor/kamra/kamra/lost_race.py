@@ -127,6 +127,24 @@ def wait_turn(property: str | None) -> None:
 	lock_property_for_inventory(property)
 
 
+def only_its_rows() -> None:
+	"""The first thing a request does that looks for something in every table and changes it: the transaction that starts
+	here, and no later one, keeps the rows it changes and lets go of the ones it only reads on its way (READ COMMITTED).
+	In the usual level every row of every table would stay taken to the end: nobody could save, and one row that somebody
+	else changed meanwhile would lose it all. It still waits for a row that somebody is changing, to see how it ends.
+	Each statement then sees what others saved before it, so whoever uses it takes first, FOR UPDATE, the row it decides on.
+
+	Nothing for a request that has written something: that cannot start over."""
+	if frappe.db.transaction_writes:
+		return
+	usual = frappe.db.sql("select @@session.transaction_isolation")[0][0]
+	frappe.db.sql("set session transaction_isolation = 'READ-COMMITTED'")  # of the next one: this one is already open
+	try:
+		frappe.db.rollback()
+	finally:
+		frappe.db.sql("set session transaction_isolation = %s", (usual,))
+
+
 def stay_property(reservation: str, *args, **kwargs) -> str | None:
 	return frappe.db.get_value("Reservation", reservation, "property")
 
@@ -149,7 +167,7 @@ def property_of(doctype: str, arg: str):
 
 
 def retry_lost_race(fn=None, *, entry_only: bool = True, refusal: str | None = None, turn=None,
-                    asks_again: bool = False):
+                    asks_again: bool = False, its_rows: bool = False):
 	"""Run `fn` again, twice at most and after a short wait, when the database dropped its transaction. Only that error,
 	and never past no_way_back() or a commit.
 
@@ -169,11 +187,13 @@ def retry_lost_race(fn=None, *, entry_only: bool = True, refusal: str | None = N
 	saw is annulled (payments.create_payment_link) and asked for again. What it saved by itself (a commit) is still not
 	done again. With no `turn`: nobody waits for the gateway's answer.
 
+	its_rows: each go keeps only the rows it changes (only_its_rows).
+
 	A message that went out (once) is why one that waited too long does have another go: "nothing was saved" would have it
 	sent twice."""
 	if fn is None:
 		return lambda f: retry_lost_race(f, entry_only=entry_only, refusal=refusal, turn=turn,
-		                                 asks_again=asks_again)
+		                                 asks_again=asks_again, its_rows=its_rows)
 
 	@wraps(fn)
 	def wrapper(*args, **kwargs):
@@ -188,6 +208,8 @@ def retry_lost_race(fn=None, *, entry_only: bool = True, refusal: str | None = N
 					frappe.flags.kamra_no_way_back, saved = False, []
 					start(goes)
 					try:
+						if its_rows:
+							only_its_rows()
 						if turn:
 							wait_turn(turn(*args, **kwargs))
 						if entry_only:

@@ -8,14 +8,17 @@ deletion (nobody signs in again, their name stays on what they did).
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import frappe
 from frappe.auth import validate_api_key_secret
+from frappe.tests import IntegrationTestCase
 from frappe.utils.password import check_password, get_decrypted_password
 
 from kamra import mcp_access, owners, staff
 from kamra.install import AGENT_EMAIL, ensure_agent_identity
 from kamra.tests.audit_fixtures import PROP_A, TODAY, AuditTestCase, ensure_user, make_property
+from kamra.tests.test_savings_lost_transaction import _second_connection
 
 ANA = "ut.staff.ana@example.com"
 NEW = "ut.staff.ana.nueva@example.com"
@@ -222,3 +225,67 @@ class StaffAdminTest(AuditTestCase):
 			staff.delete_staff(PROP_A, ANA)
 		check_password(ANA, OLD_PWD)
 		self.assertIn(ANA, self.listed())
+
+
+class StaffEmailWhileOthersSaveTest(IntegrationTestCase):
+	"""With a second connection, as another request: so the person is saved for real, and taken away at the end."""
+
+	def test_neither_waits_for_the_other(self):
+		other = _second_connection()
+		self.addCleanup(other.close)
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+		self.addCleanup(setattr, frappe.local, "request", getattr(frappe.local, "request", None))
+		who = "ut.staff.mientras@example.com"
+		theirs, hers = f"UT-{frappe.generate_hash(length=8)}", f"UT-{frappe.generate_hash(length=8)}"
+		wait = frappe.db.sql("select @@innodb_lock_wait_timeout")[0][0]
+
+		def clean():
+			other.rollback()
+			frappe.db.rollback()
+			frappe.db.sql("set session innodb_lock_wait_timeout = %s", (wait,))
+			frappe.db.delete("ToDo", {"name": ("in", (theirs, hers))})
+			frappe.db.delete("Has Role", {"parent": who})
+			frappe.db.delete("User", {"name": who})
+			frappe.db.commit()
+
+		self.addCleanup(clean)
+		clean()
+		user = frappe.get_doc({"doctype": "User", "name": who, "email": who, "first_name": "Ana", "enabled": 1,
+		                       "user_type": "System User", "roles": [{"role": "Front Desk"}]})
+		user.db_insert()
+		user.roles[0].update({"name": frappe.generate_hash(length=10), "parent": who})
+		user.roles[0].db_insert()
+		for name, owner in ((theirs, "Administrator"), (hers, who)):
+			todo = frappe.get_doc({"doctype": "ToDo", "name": name, "description": "x", "owner": owner})
+			todo.db_insert()
+			frappe.db.set_value("ToDo", name, "owner", owner, update_modified=False)
+		frappe.db.commit()
+
+		cmd = "kamra.staff.change_staff_email"
+		frappe.local.request = frappe._dict(path=f"/api/method/{cmd}")
+		frappe.local.form_dict = frappe._dict(cmd=cmd)
+		self.enterContext(patch.object(frappe.local, "request_ip", "127.0.0.1", create=True))
+		for db in (frappe.db, other):
+			db.sql("set session innodb_lock_wait_timeout = 1")
+		usual = staff._close_sessions
+
+		def save(name):
+			other.sql("UPDATE `tabToDo` SET `description` = %s WHERE `name` = %s", (frappe.generate_hash(), name))
+			other.commit()
+
+		def meanwhile(user):
+			save(theirs)  # in every go, somebody else saves a row of their own once this one has begun
+			usual(user)
+
+		with patch.object(staff, "_close_sessions", meanwhile):
+			self.assertTrue(staff.change_staff_email(None, who, NEW)["ok"])
+		self.assertEqual(frappe.db.get_value("ToDo", hers, "owner"), NEW)
+		save(theirs)  # and again, with the change not saved yet
+		with self.assertRaises(frappe.QueryTimeoutError):
+			save(hers)  # a row that changes does wait
+		other.rollback()
+		# the next transaction is as always; and nothing is left half way
+		frappe.db.rollback()
+		self.assertEqual(frappe.db.sql("select @@session.transaction_isolation")[0][0], "REPEATABLE-READ")
+		self.assertEqual((frappe.db.exists("User", who), frappe.db.exists("User", NEW)), (who, None))
+		self.assertEqual(frappe.db.get_value("ToDo", hers, "owner"), who)

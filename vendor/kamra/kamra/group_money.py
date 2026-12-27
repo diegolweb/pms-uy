@@ -923,6 +923,25 @@ def fees_left(res, fields: list) -> list:
 	                      order_by="creation asc") if names else []
 
 
+def fees_alone(group: str | None) -> list:
+	"""[(room, its folio, what is owed)] of a group whose rooms each pay their own (no `in_the_end`): the fees nobody paid
+	yet of its rooms cancelled or that did not come, while another is to come or in. They are part of what the group costs:
+	what its rooms left over outside Kamra's bills covers them before any of it goes back. Worked out each time, so it follows
+	that money up and down; the app writes it when the last room leaves (76B). With a main room, `unpaid_fees` says them.
+	None in a group with a room its platform's virtual card pays: as it was."""
+	rows = frappe.db.sql(
+		"""SELECT r.name, r.status, r.ota_collect, f.name AS folio, f.balance FROM `tabReservation` r
+		   LEFT JOIN `tabFolio` f ON f.reservation = r.name AND f.folio_type = 'Guest'
+		   WHERE r.group_booking = %s ORDER BY r.creation, r.name, f.creation""", (group,), as_dict=True) if group else []
+	back = {r.name for r in rows if flt(r.balance) < -CENT}  # money to give back on its own bill: nothing is asked of it
+	fees = [(r.name, r.folio, round(flt(r.balance), 2)) for r in rows
+	        if r.status in ENDED and r.name not in back and flt(r.balance) >= CENT]
+	if not fees or not any(r.status in LIVE for r in rows) or any(r.ota_collect == "Virtual card" for r in rows) \
+			or in_the_end(group):
+		return []
+	return fees
+
+
 def settled_with(res) -> bool:
 	"""Is the group's bill settled when this room leaves? (`Position.last`)"""
 	return bool(res.get("group_booking")) and Position(res.group_booking).last(res.name)

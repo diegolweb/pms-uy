@@ -236,6 +236,166 @@ class TestDinero74A(base.TestDinero73D):
 				frappe.local.document_cache = {}
 				self.day(0)
 
+	def test_the_fee_of_one_that_will_not_come_is_part_of_what_the_group_costs(self):
+		"""Sin principal, una paga las dos (600) y la otra se cancela o no viene con 100 de cargo: sobran 200, no 300, en las
+		pantallas y en la última salida, y el cargo queda pagado."""
+		for ends in ("cancela", "no vino"):
+			with self.subTest(ends):
+				frappe.db.savepoint("ut_74d")
+				frappe.db.set_value("Property", PROP, {"free_cancel_days": 30, "cancellation_fee": "First Night", "no_show_charge": "First Night"})
+				frappe.clear_document_cache("Property", PROP)
+				gone, stays = self.rooms_of(2)
+				for name in (gone, stays):
+					api.amend_stay(name, d(0), d(3), confirm_price=1)
+				self.in_the_book(stays, 600.0)
+				if ends == "cancela":
+					api.cancel_reservation(gone, reason="UT")
+				else:
+					night_audit.eod_mark_no_show(gone)
+				self.assertEqual((self.over(stays)[1], self.over(gone)[1]), (200.0, 0))
+				self.assertEqual(api.reservation_detail(gone)["money"]["due"], 0.0)  # antes, su ficha pedía 100
+				self.enter(stays)
+				self.until(3)
+				self.assertEqual([x["left"] for x in saldo.before_check_out(stays) if x.get("left")], ["US$200,00"])
+				self.assertEqual(self.leaves_paid(stays), (0.0, 0.0, 0.0))
+				frappe.db.rollback(save_point="ut_74d")
+				frappe.local.document_cache = {}
+				self.day(0)
+
+	def one_with_a_fee(self, paid: float, billed: bool = False) -> tuple[str, str, str]:
+		"""Dos de 300, sin principal, `paid` en Caja por la primera (y `billed`, facturados): (la que viene, la otra, el movimiento).
+		La otra, al cancelarse, deja 100 de cargo."""
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 30, "cancellation_fee": "First Night"})
+		frappe.clear_document_cache("Property", PROP)
+		if billed:
+			self.can_invoice()
+			tf.connector._session.return_value = tf.KeyedCore()
+		stays, gone = self.rooms_of(2)
+		for name in (stays, gone):
+			api.amend_stay(name, d(0), d(3), confirm_price=1)
+		self.in_the_book(stays, paid)
+		move = frappe.db.get_value(rules.DOCTYPE, {"reservation": stays})
+		if billed:
+			factura.generate(move, self.buyer)
+		return stays, gone, move
+
+	def says(self, stays: str, gone: str) -> tuple[float, float]:
+		"""(lo que sobra según la que viene, en la ficha y en «Por cobrar»; lo que se pide de la otra)."""
+		said, listed = self.over(stays)
+		self.assertEqual(said.get("amount", 0), listed)
+		self.assertEqual(self.over(gone), ({}, 0))
+		return listed, api.reservation_detail(gone)["money"]["due"]
+
+	def test_the_note_made_after_the_other_was_cancelled_leaves_its_fee_owed(self):
+		"""57,80 dados en mano y su nota hecha después: el cargo se pedía por 42,20, pagado con dinero que ya no estaba."""
+		for inside in (False, True):
+			with self.subTest(inside=inside):
+				frappe.db.savepoint("ut_76b")
+				stays, gone, move = self.one_with_a_fee(300.0, billed=True)
+				api.set_stay_total(stays, 242.2, seen_total=api.stay_total_preview(stays, 242.2)["current_amount"], reason="UT")
+				api.cancel_reservation(gone, reason="UT")
+				self.assertEqual(self.says(stays, gone), (0, 42.2))
+				if inside:
+					self.enter(stays)
+					self.until(1)
+				factura.credit_note(move, "57.80", "UT", "57.80")
+				self.assertEqual(self.says(stays, gone), (0, 100.0))
+				if not inside:
+					self.enter(stays)
+				self.until(3)
+				self.assertEqual(self.leaves_paid(stays), (0.0, 0.0, 0.0))
+				self.assertEqual(self.says(stays, gone), (0, 100.0))
+				frappe.db.rollback(save_point="ut_76b")
+				frappe.local.document_cache = {}
+				self.day(0)
+
+	def test_the_amount_put_right_after_the_other_was_cancelled_leaves_its_fee_owed(self):
+		stays, gone, move = self.one_with_a_fee(600.0)
+		api.cancel_reservation(gone, reason="UT")
+
+		def put(amount: str) -> tuple[float, float]:
+			caja.save_movement(json.dumps({"name": move, "amount": amount}), confirm_mismatch=1)
+			return self.says(stays, gone)
+
+		self.assertEqual(self.says(stays, gone), (200.0, 0.0))
+		self.assertEqual(put("300.00"), (0, 100.0))
+		self.assertEqual(put("400.00"), (0, 0.0))
+		self.enter(stays)
+		self.until(3)
+		self.assertEqual(self.leaves_paid(stays), (0.0, 0.0, 0.0))
+		self.assertEqual([put(x)[1] for x in ("300.00", "350.00", "400.00", "500.00")], [100.0, 50.0, 0.0, 0.0])  # y ya fuera, igual
+
+	def test_the_rest_of_the_fee_paid_in_caja_settles_only_that_and_the_other_part_is_asked_again(self):
+		"""A la que viene le sobran 60 y la cancelada paga en Caja los 40 que pide su ficha: daban por pagados los 100, y lo que
+		después costaba de más la otra, o se le devolvía, no lo pedía nadie."""
+		for later in ("precio", "nota"):
+			with self.subTest(later):
+				frappe.db.savepoint("ut_76b")
+				stays, gone, move = self.one_with_a_fee(360.0, billed=later == "nota")
+				api.cancel_reservation(gone, reason="UT")
+				self.assertEqual(self.says(stays, gone), (0, 40.0))
+				self.in_the_book(gone, 40.0)
+				self.assertEqual(self.says(stays, gone), (0, 0.0))
+				if later == "precio":
+					api.set_stay_total(stays, 360.0, seen_total=api.stay_total_preview(stays, 360.0)["current_amount"], reason="UT")
+				else:
+					factura.credit_note(move, "60.00", "UT", "60.00")
+				self.assertEqual(self.says(stays, gone), (0, 60.0))
+				self.enter(stays)
+				self.until(3)
+				self.assertEqual(self.leaves_paid(stays), (0.0, 0.0, 0.0))
+				self.assertEqual(self.says(stays, gone), (0, 60.0))  # tras la última salida, igual: en la ficha de la cancelada
+				frappe.db.rollback(save_point="ut_76b")
+				frappe.local.document_cache = {}
+				self.day(0)
+
+	def test_a_fee_let_go_is_over_in_one_place_and_given_back_nobody_pays_it(self):
+		stays, gone, move = self.one_with_a_fee(600.0, billed=True)
+		api.cancel_reservation(gone, reason="UT")
+		bill = frappe.get_doc("Folio", {"reservation": gone})
+		self.assertEqual((bill.balance, bill.payments), (100.0, []))  # hasta la última salida, solo se calcula
+		frappe.set_user("Administrator")
+		api.void_folio_charge(bill.name, bill.charges[0].name, "UT")
+		self.assertEqual(self.says(stays, gone), (300.0, 0.0))
+		factura.credit_note(move, "300.00", "UT", "300.00")
+		self.assertEqual(self.says(stays, gone), (0, 0.0))
+		self.enter(stays)
+		self.until(3)
+		self.assertEqual(self.leaves_paid(stays), (0.0, 0.0, 0.0))
+
+	def test_the_last_check_out_pays_the_fee_and_a_note_or_undoing_it_owes_it_again(self):
+		stays, gone, move = self.one_with_a_fee(600.0, billed=True)
+		api.cancel_reservation(gone, reason="UT")
+		self.assertIsNone(api._left_for_a_link(frappe.get_doc("Reservation", gone)) or None)  # un enlace no lo pide otra vez
+		self.enter(stays)
+		self.until(3)
+		self.leaves_paid(stays)
+		bill = frappe.get_doc("Folio", {"reservation": gone})
+		self.assertEqual((bill.balance, [p.amount for p in bill.payments]), (0.0, [100.0]))
+		frappe.set_user("Administrator")
+		frappe.db.savepoint("ut_76b_fuera")
+		factura.credit_note(move, "250.00", "UT", "250.00")  # 50 más de lo que sobraba
+		self.assertEqual(frappe.db.get_value("Folio", bill.name, "balance"), 50.0)
+		frappe.db.rollback(save_point="ut_76b_fuera")
+		frappe.local.document_cache = {}
+		api.reinstate_checkout(stays, "UT")
+		self.assertEqual(frappe.db.get_value("Folio", bill.name, "balance"), 100.0)
+		cost = api.reservation_detail(stays)["money"]["total"]  # al deshacerla, Kamra le vuelve a mirar el IVA de sus noches
+		self.assertEqual(self.says(stays, gone), (600.0 - cost - 100.0, 0.0))
+
+	def test_one_that_left_a_group_with_another_still_in_says_it_too_and_its_method_changes_nothing(self):
+		names, move = self.paid_and_billed(2, master_index=0, master_pays=base.grupo.ROOM)
+		self.enter(*names)
+		self.until(3)
+		self.leaves_paid(names[0])
+		self.assertEqual(self.asks(move, "50.00")["spare"], "0.00")  # los pediría la salida de la otra
+		self.leaves_paid(names[1])
+		self.assertNotIn("spare", self.asks(move, "50.00"))
+		factura.credit_note(move, "50.00", "UT", "50.00")
+		caja.save_movement(json.dumps({"name": move, "payment_method": "Efectivo"}), confirm_mismatch=1)
+		bill = frappe.db.get_value("Folio", {"group_booking": frappe.db.get_value("Reservation", names[0], "group_booking"), "folio_type": "Group"}, "balance")
+		self.assertEqual(bill, 0.0)
+
 	def can_invoice(self) -> None:
 		self.buyer = json.dumps({"name": "UT Cliente", "doc_type": "passport", "doc": "AB123456", "country": "AR", "address": "Calle 1",
 		                         "city": "Rosario", "state": "Santa Fe", "address_country": "AR"})

@@ -503,6 +503,12 @@ def _paid_outside(money: dict, shown: bool = False, here: bool = False) -> dict:
 				                                 "card_movement": o.get("movement"), **_card_back_text(r.property, back, o)}} if shown
 				                    else {"outside_left": {"amount": back, "by": o.get("by"), "card": True}})}
 			continue
+		# one of a group cancelled, or that did not come: its fee, as far as what its mates left over covers it (76B)
+		if r.status in ENDED and r.group_booking and (pays := min(taken.get(n, 0.0), max(0.0, flt(m.get("due"))))) > _CENT:
+			by = [x["by"] for k, x in got.items() if k in every and every[k].group_booking == r.group_booking and x.get("by")]
+			money[n] = {**m, "due": round(flt(m["due"]) - pays, 2), "paid": round(flt(m.get("paid")) + pays, 2),
+			            **({"outside": {"amount": pays, "by": by[0] if len(by) == 1 else by[0].rsplit(" ", 1)[0]}} if shown and by else {})}
+			continue
 		# one cancelled, or that did not come: what the hotel keeps is settled already, and the rest still goes back (73D)
 		if (r.status not in live and not left) or (flt(m.get("due")) <= _CENT and not its_card and not left):
 			continue
@@ -732,10 +738,12 @@ def paid_outside_now(res, said: bool = False) -> dict | None:
 	platform's virtual card pays, only its card charged there (`card` True, with `card` True here): the guest's own money
 	goes back after the card is charged (D-HR-169/170). With `said`, also the line the page still says once it pays
 	nothing more (`said` True, `amount` 0: the card charged there, its check-out opened, 68N-5): «Pago» says it as the
-	page does, and counts nothing of it (review 68d)."""
+	page does, and counts nothing of it (review 68d). Of a group's room cancelled or that did not come, what of its fee
+	its mates' money covers, so a link does not ask it again (76B)."""
 	from kamra.reservation_state import paid_outside_bills_of
 
-	if res.get("status") not in _OUTSIDE_COUNTS:
+	fee = res.get("status") in ENDED and res.get("group_booking") and res.get("ota_collect") != VIRTUAL_CARD
+	if res.get("status") not in _OUTSIDE_COUNTS and not fee:
 		return None
 	names = [res.name, *(frappe.get_all("Reservation", filters={"group_booking": res.group_booking}, pluck="name")
 	                     if res.get("group_booking") else ())]
@@ -749,6 +757,8 @@ def paid_outside_now(res, said: bool = False) -> dict | None:
 		return None
 	m = paid_outside_shown({res.name: money})[res.name]
 	o = m.get("outside")
+	if fee and flt((o or {}).get("amount")) <= _CENT:
+		return None
 	if not o or (flt(o.get("amount")) <= _CENT and not o.get("over")):
 		# it pays nothing now: only the page says it, its line and what goes back to the card (_card_back_said, 68N-5)
 		return {**o, "amount": 0.0, "said": True, "left": round(max(0.0, flt(m.get("due"))), 2)} if said and o else None
@@ -829,7 +839,8 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 	beyond their own, the slack)}, for _group_left; `free`, {group: what is left of that money once every room is paid};
 	`leaves`, {group: (what the last check-out will say is left there, where)}: all that is left of its movements
 	(`left_there`) less what its rooms still owe, one that brought less than its room cost taken off, beyond a dollar and
-	the exchange (saldo._left_over, 74A)."""
+	the exchange (saldo._left_over, 74A), and less the fees of its rooms that will not come, which that money covers first: what
+	of each is in what this returns, on that room (group_money.fees_alone, 76B)."""
 	from kamra.api import _stay_balances
 
 	def platforms(r, o) -> bool:
@@ -929,7 +940,7 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 	if free is not None:
 		free.update({g: round(pool[0], 2) for g, pool in pools.items()})
 	if leaves is not None:
-		from kamra.group_money import in_the_end
+		from kamra.group_money import fees_alone, in_the_end
 		mine: dict = {g: [o for n, o in got.items() if n in rooms and rooms[n].group_booking == g] for g in pools}
 		for g, there in mine.items():
 			if any(o.get("ask") or (o.get("card") is not True and o.get("left_there") is None) for o in there):
@@ -940,6 +951,11 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 			slack = 1.0 + sum(flt(o["margin"]) if "margin" in o else max(0.0, flt(o.get("card_slack")) - 1.0) for o in there)
 			if left > slack and (group := in_the_end(g)):  # and the fees of the rooms that will not come it pays then
 				left -= max(0.0, sum(f.balance for f in group.unpaid_fees()) - max(0.0, lacks[g] - asked[g]))
+			elif left > slack:  # each room on its own: what is over covers them, and their pages do not ask it
+				for room, _folio, owed in fees_alone(g):
+					pays = round(min(owed, max(0.0, left)), 2)
+					out[room] = round(out.get(room, 0.0) + pays, 2)
+					left -= owed
 			if left > slack:  # and what the guest of a room its virtual card pays owes of their own, which that money pays then;
 				# with their card charged there («Sí»), what it settles beyond what it brought
 				own_part = [r for r in rooms.values() if r.group_booking == g and r.status in live and r.ota_collect == VIRTUAL_CARD

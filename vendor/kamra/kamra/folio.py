@@ -947,7 +947,7 @@ def _room_gst(reservation) -> float:
 	if locked is not None:
 		return float(locked.gst_rate or 0)
 
-	rt = frappe.get_doc("Room Type", reservation.room_type)
+	rt = _room_type_of(reservation)
 	rate = Decimal(str(_nightly_room_rate(reservation, reservation.check_in_date)))
 	return float(room_gst_rate(reservation.property, rt, rate))
 
@@ -1012,7 +1012,7 @@ def _day_use_room_charge(reservation, date) -> tuple[float, float, str] | None:
 		amount = float(_plan_free_night_rate(reservation, date))
 		return amount, _nightly_gst(reservation, date), "day use · full day"
 	gross = Decimal(str(units["amount"]))
-	rt = frappe.get_doc("Room Type", reservation.room_type)
+	rt = _room_type_of(reservation)
 	net, gst_rate = room_net_rate(reservation.property, rt, gross,
 	                              _over_cap_night(reservation))
 	gst, amount = float(gst_rate), float(net)
@@ -1056,7 +1056,7 @@ def _plan_free_night_rate(reservation, date) -> Decimal:
 		small_group_allows_stay,
 	)
 
-	rt = frappe.get_doc("Room Type", reservation.room_type)
+	rt = _room_type_of(reservation)
 	base = occupancy_rate(
 		rt, reservation.adults, reservation.billable_children(), date,
 		allow_small_group=small_group_allows_stay(
@@ -1087,6 +1087,11 @@ def _over_cap_tax_included(reservation) -> bool | None:
 	return None
 
 
+def _room_type_of(reservation):
+	"""Its room type's document, read once a list (reads.once) and not again for every night of every stay: only read."""
+	return once(("room type", reservation.room_type), lambda: frappe.get_doc("Room Type", reservation.room_type))
+
+
 def _nightly_gst(reservation, date) -> float:
 	locked = locked_night(reservation, date)
 	if locked is not None:
@@ -1098,7 +1103,7 @@ def _nightly_gst(reservation, date) -> float:
 		small_group_allows_stay,
 	)
 
-	rt = frappe.get_doc("Room Type", reservation.room_type)
+	rt = _room_type_of(reservation)
 	base = occupancy_rate(
 		rt, reservation.adults, reservation.billable_children(), date,
 		allow_small_group=small_group_allows_stay(

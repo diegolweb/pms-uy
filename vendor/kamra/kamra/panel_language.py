@@ -55,9 +55,13 @@ def use_site_language() -> None:
 
 
 def sign_in_title(context) -> None:
-	"""update_website_context: Frappe leaves the tab of its sign-in page as "Login"."""
-	if context.get("path") == "login" and context.get("title") == "Login":
+	"""update_website_context: Frappe leaves the tab of its sign-in page as "Login", and offers there a link by email for
+	a forgotten password, which staff don't have (kamra.staff)."""
+	if context.get("path") != "login":
+		return
+	if context.get("title") == "Login":
 		context.title = _("Login")
+	context.colocated_css = (context.get("colocated_css") or "") + '\na[href="#forgot"] { display: none; }\n'
 
 
 def at_sign_in(login_manager=None) -> None:

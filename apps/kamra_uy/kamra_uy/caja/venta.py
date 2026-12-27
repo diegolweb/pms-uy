@@ -264,10 +264,12 @@ def _left_of_group(res, doc, money: dict, rooms: dict, got: dict) -> float:
 
 
 def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, float, float, float]:
-	"""({habitación con movimiento: lo que su dinero tiene más allá de lo suyo}, lo que deben de lo suyo las que no lo tienen,
-	lo que falta en la cuenta del grupo, la diferencia que no se dice)."""
+	"""({habitación con movimiento: lo que su dinero tiene más allá de lo suyo}, lo que deben de lo suyo las que no lo tienen y el
+	cargo sin pagar de las que no vienen (`group_money.fees_alone`, 76B), lo que falta en la cuenta del grupo, la diferencia que no
+	se dice)."""
 	from kamra.api import _stay_balances
 	from kamra.channel_payments import _OUTSIDE_COUNTS, _outside_in_groups, _own_part, _own_reach
+	from kamra.group_money import fees_alone
 
 	counted = {n: o for n, o in got.items() if o.get("amount") is not None
 	           and not (rooms[n].ota_collect == VIRTUAL_CARD and o.get("card") is True)}
@@ -276,7 +278,7 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 	# lo que paga de su propia habitación, como `_outside_in_groups`: de una con tarjeta virtual, lo de su huésped
 	taken = _outside_in_groups({res.name: money}, rooms, got, _OUTSIDE_COUNTS)
 	own = {n: flt(taken.get(n)) for n in counted if rooms[n].ota_collect == VIRTUAL_CARD}
-	bill, others = 0.0, 0.0
+	bill, others = 0.0, sum(owed for _room, _folio, owed in fees_alone(res.get("group_booking")))
 	for n, m in live.items():
 		if rooms[n].ota_collect == VIRTUAL_CARD:
 			continue

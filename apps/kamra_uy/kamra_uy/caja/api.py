@@ -609,7 +609,8 @@ def _settle_saved(movement) -> None:
 	saldo.keep_rate(movement)  # su cotización, guardada ya: si no, las pantallas y la salida daban otra cifra (HR-553m)
 	res = frappe.db.get_value("Reservation", movement.reservation, ["name", "status", "group_booking"], as_dict=True)
 	if movement.recheck_group and res.group_booking:
-		saldo.give_back(res)
+		# con lo devuelto con su nota aún apuntado, como al hacerla: cambiar el medio de pago no deja debiendo la cuenta (74D)
+		saldo.give_back(res, noted=res.status == saldo.GONE and saldo.given_back(movement) > saldo.CENT)
 	if res.status in saldo.ENDED:  # HR-490: una Cancelada o No Show no pasa por el check-out: aquí salda su penalidad pendiente
 		saldo.settle(res.name)
 	if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):

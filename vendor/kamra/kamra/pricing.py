@@ -13,6 +13,7 @@ from frappe import _
 from frappe.utils import add_days, cint, date_diff, formatdate, getdate, nowdate
 
 from kamra.localization import default_currency, pack_for
+from kamra.reads import once
 from kamra.reservation_state import LIVE_STATUSES
 
 
@@ -402,7 +403,9 @@ def season_adjust(property: str, date, base: Decimal,
 	228. An Absolute season priced by occupancy (`priced_by_occupancy`) prices
 	the party instead of replacing `base`: pass the room type and `adults`
 	(and `children`)."""
-	stack = season_stack(seasons_between(property, date, date), date, room_type)
+	# read once a list: for every night of every stay in house, the same few (76B)
+	seasons = once(("seasons", property, str(date)), lambda: seasons_between(property, date, date))
+	stack = season_stack(seasons, date, room_type)
 	if not stack:
 		return base
 	rt = frappe.get_cached_doc("Room Type", room_type) if room_type else None

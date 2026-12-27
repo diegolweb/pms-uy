@@ -20,16 +20,18 @@ Property access is Frappe User Permissions on Property - the same thing
 import json
 import re
 import unicodedata
+from contextlib import contextmanager
 
 import frappe
 from frappe import _
 from frappe.auth import MAX_PASSWORD_SIZE
-from frappe.model.rename_doc import rename_doc
+from frappe.model.rename_doc import get_link_fields, rename_doc
 from frappe.rate_limiter import rate_limit
 from frappe.utils import cint, now_datetime, today, validate_email_address
 from frappe.utils.password import (
 	delete_all_passwords_for,
 	delete_login_failed_cache,
+	remove_encrypted_password,
 	update_password,
 )
 from frappe.utils.password_strength import test_password_strength
@@ -39,6 +41,7 @@ from kamra.install import AGENT_EMAIL
 from kamra.languages import site_language
 from kamra.localization import pack_for
 from kamra.lost_race import retry_lost_race
+from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 
 ROLES = (
 	("Hotel Admin", "Hotel Admin",
@@ -96,6 +99,7 @@ MIN_PASSWORD_SCORE = 2  # zxcvbn, 0 to 4
 # the word itself, which zxcvbn's English lists don't have
 WEAK_WORDS = ("contraseña", "contrasena", "senha", "clave", "recepcion", "hotel", "kamra")
 DELETED_DOMAIN = "@cuenta-borrada.invalid"  # .invalid never receives mail (RFC 2606)
+WRITTEN_ONCE = ("tabVersion", "tabComment", "tabActivity Log", "tabAgent Action Log", "tabNotification Log")
 
 
 def _administrator_only() -> None:
@@ -112,7 +116,9 @@ def _service_users() -> set:
 def _managed(user: str):
 	"""The User behind a person on the staff list, or a refusal: never a
 	built-in account, the caller's own, an integration's or a deleted one."""
-	name = frappe.db.exists("User", user) if user else None  # its real name: the lookup ignores case
+	# its real name: the lookup ignores case. Taken to the end: nobody else changes the account, nor does the person sign
+	# in, meanwhile (a session that appeared half way would have the rename commit there)
+	name = frappe.db.get_value("User", user, "name", for_update=True) if user else None
 	doc = None
 	if name and name not in (*NEVER_LISTED, AGENT_EMAIL, frappe.session.user) and name not in _service_users():
 		doc = frappe.get_doc("User", name)
@@ -165,7 +171,31 @@ def _close_sessions(user: str) -> None:
 		frappe.db.after_commit.add(lambda: frappe.cache.hdel("session", sids))
 
 
-def _rename_account(old: str, new: str) -> None:
+@contextmanager
+def _only_where_it_is(old: str, new: str):
+	"""Frappe renames the owner of every row table by table, all of them, with everybody waiting. What can go before does:
+	the tables where nobody saves a row again are renamed here, and the ones where `old`, looked for taking nothing, is no
+	owner are told to Frappe as having none (it would find no row there). Any other goes as always."""
+	done = set()
+	for table, columns in frappe.db.sql("""select table_name, group_concat(column_name) from information_schema.columns
+			where table_schema = database() and column_name in ('owner', 'modified_by') group by table_name"""):
+		columns = columns.split(",")
+		here = " or ".join(f"exists(select 1 from `{table}` where `{c}` = %(old)s)" for c in columns)
+		if frappe.db.sql(f"select {here}", {"old": old})[0][0]:
+			if table not in WRITTEN_ONCE:
+				continue
+			for c in columns:
+				frappe.db.sql(f"update `{table}` set `{c}` = %(new)s where `{c}` = %(old)s", {"old": old, "new": new})
+		done.add(table)
+	usual = frappe.db.get_table_columns_description
+	frappe.db.get_table_columns_description = lambda table: [] if table in done else usual(table)
+	try:
+		yield
+	finally:
+		frappe.db.get_table_columns_description = usual
+
+
+def _rename_account(old: str, new: str, property: str) -> None:
 	"""Move an account to another email, all or nothing. rename_doc carries
 	every link, owner, role, permission and the password; not the till PIN
 	(named after the user) nor the user's own defaults and second step."""
@@ -174,25 +204,34 @@ def _rename_account(old: str, new: str) -> None:
 		if frappe.db.exists("Cashier PIN", new):  # a leftover of an account that is gone
 			frappe.delete_doc("Cashier PIN", new, force=True, ignore_permissions=True, delete_permanently=True)
 		rename_doc("Cashier PIN", old, new, force=True, ignore_permissions=True, show_alert=False, rebuild_search=False)
-	rename_doc("User", old, new, force=True, ignore_permissions=True, show_alert=False, rebuild_search=False)
 	frappe.db.set_value("DefaultValue", {"parent": old}, "parent", new, update_modified=False)
 	for key in ("otpsecret", "otplogin"):
 		frappe.db.set_value("DefaultValue", {"parent": "__2fa", "defkey": f"{old}_{key}"}, "defkey", f"{new}_{key}",
 		                    update_modified=False)
+	# from the property's row on, everybody who saves a stay, a bill or a room waits: what can go before it does. The
+	# person's notification settings, which the rename would move at its end, emptying the cache once more
+	if frappe.db.exists("Notification Settings", old):
+		rename_doc("Notification Settings", old, new, force=True, show_alert=False)
+	frappe.get_doc("User", old)  # the renames above emptied the cache
+	for field in get_link_fields("User"):
+		frappe.get_meta(field["parent"])
+	with _only_where_it_is(old, new):
+		lock_property_for_inventory(property)  # its turn, as theirs: they hold rows this one wants, and the other way round
+		rename_doc("User", old, new, force=True, ignore_permissions=True, show_alert=False, rebuild_search=False)
 	frappe.clear_cache(user=old)
 	frappe.clear_cache(user=new)
 
 
-def _claim_email(email: str) -> None:
+def _claim_email(email: str, property: str) -> None:
 	"""Make `email` free for an account, or refuse. A deleted account gives it
 	up and keeps its history under a name of its own: whoever comes next
 	starts clean."""
-	name = frappe.db.exists("User", email)
+	name = frappe.db.get_value("User", email, "name", for_update=True)
 	if not name:
 		return
 	if not frappe.db.get_value("User", name, "kamra_deleted_on"):
 		frappe.throw(_("There is already an account with that email."), frappe.DuplicateEntryError)
-	_rename_account(name, f"baja-{today()}-{frappe.generate_hash(length=8)}{DELETED_DOMAIN}")
+	_rename_account(name, f"baja-{today()}-{frappe.generate_hash(length=8)}{DELETED_DOMAIN}", property)
 
 
 def _caller_is_it() -> bool:
@@ -284,7 +323,7 @@ def _parse_list(val) -> list | None:
 @frappe.whitelist(methods=["POST"])
 @require_perm("Property", "configure")
 @rate_limit(limit=120, seconds=3600)
-@retry_lost_race
+@retry_lost_race(its_rows=True)
 def save_staff(property: str, email: str, full_name: str, roles, properties=None,
                enabled=1, job_title=None, new_password: str | None = None) -> dict:
 	"""Add a person, with `new_password`, or change an existing person's name,
@@ -320,7 +359,7 @@ def save_staff(property: str, email: str, full_name: str, roles, properties=None
 	else:
 		new_password = (new_password or "").strip()  # a phone keyboard leaves a space behind
 		_check_password(new_password, property, full_name, email)
-		_claim_email(email)
+		_claim_email(email, property)
 		user = frappe.get_doc({
 			"doctype": "User", "email": email, "first_name": full_name,
 			"user_type": "System User", "send_welcome_email": 0, "enabled": 1,
@@ -385,7 +424,8 @@ def set_staff_password(property: str, user: str, new_password: str) -> dict:
 	# what signs in without the password: it would outlive the change
 	frappe.db.delete("OAuth Bearer Token", {"user": doc.name})
 	frappe.db.set_value("MCP OAuth Grant", {"user": doc.name, "revoked": 0}, "revoked", 1)
-	frappe.db.set_value("User", doc.name, {"reset_password_key": "", "last_password_reset_date": today()})
+	frappe.db.set_value("User", doc.name, {"api_key": None, "reset_password_key": "", "last_password_reset_date": today()})
+	remove_encrypted_password("User", doc.name, "api_secret")
 	from kamra.savings import log_action
 	log_action("staff_password_set", "User", doc.name, property=property,
 	           rationale=f"Set a new password for {doc.full_name} <{doc.name}>")
@@ -398,7 +438,7 @@ def set_staff_password(property: str, user: str, new_password: str) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_perm("Property", "configure")
 @rate_limit(limit=60, seconds=3600)
-@retry_lost_race
+@retry_lost_race(its_rows=True)
 def change_staff_email(property: str, user: str, new_email: str) -> dict:
 	"""Move a person to another email, the one they sign in with. Password,
 	till PIN, roles, tasks and history go with them."""
@@ -407,8 +447,8 @@ def change_staff_email(property: str, user: str, new_email: str) -> dict:
 	old, new = doc.name, _valid_email(new_email)
 	if new == old:
 		return {"ok": True, "user": old}
-	_claim_email(new)
-	_rename_account(old, new)
+	_claim_email(new, property)
+	_rename_account(old, new, property)
 	from kamra.savings import log_action
 	log_action("staff_email_changed", "User", new, property=property,
 	           rationale=f"Changed the email of {doc.full_name}: {old} to {new}",
