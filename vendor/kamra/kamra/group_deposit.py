@@ -161,13 +161,17 @@ def deposit_state(res) -> dict:
 	is only what it owes, as its bill says (channel_payments.over_on_card). Of the main room still to come, `expected` is
 	what `due` is worked out from, the rooms it pays included (_expected_of_main)."""
 	from kamra.api import _deposit_state, _stay_balances
-	from kamra.channel_payments import ENDED, _own_part, over_on_card, paid_outside_shown
+	from kamra.channel_payments import ENDED, _own_part, asked_on_bill, over_on_card, paid_outside_shown
 	from kamra.folio import paid_by_group
 	from kamra.pricing import advance_amount
 	state = _deposit_state(res)
 	if res.status in ENDED:
 		owes = _stay_balances([res.name]).get(res.name) or {}
+		if owes and res.get("group_booking"):  # nor what its group's money, or the last one in, pays of its fee: as its page (78C)
+			owes = {**owes, "due": min(flt(owes["due"]), flt(paid_outside_shown({res.name: owes})[res.name]["due"]))}
 		return {**state, "pct": 0.0, "expected": 0.0, "due": max(0.0, over_on_card(res, owes)[1]) if owes else 0.0}
+	if res.status == "Checked In" and (others := asked_on_bill(res)):  # its bill holds what others' lack: no less received (78C)
+		state = {**state, "paid": round(flt(state["paid"]) + others, 2), "due": max(0.0, round(flt(state["due"]) - others, 2))}
 	if not res.get("group_booking") or not paid_by_group(res):
 		return _adds_up(_with_extras_to_bill(res, _said(res, _with_outside(res, _with_card(res, state)))))
 	state = _of_the_group(res, state)

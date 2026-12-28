@@ -244,7 +244,7 @@ def _rooms_with(res) -> dict:
 	"""{reserva: su fila} de su grupo; una suelta, ella."""
 	group = res.get("group_booking")
 	return {r.name: r for r in frappe.get_all("Reservation", filters={"group_booking": group} if group else {
-		"name": res.name}, fields=["name", "status", "ota_collect", "group_booking"])}
+		"name": res.name}, fields=["name", "status", "ota_collect", "group_booking", "check_out_date"])}
 
 
 def _left_of_group(res, doc, money: dict, rooms: dict, got: dict) -> float:
@@ -268,17 +268,19 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 	cargo sin pagar de las que no vienen (`group_money.fees_alone`, 76B), lo que falta en la cuenta del grupo, la diferencia que no
 	se dice)."""
 	from kamra.api import _stay_balances
-	from kamra.channel_payments import _OUTSIDE_COUNTS, _outside_in_groups, _own_part, _own_reach
-	from kamra.group_money import fees_alone
+	from kamra.channel_payments import _OUTSIDE_COUNTS, _fees_apart, _outside_in_groups, _own_part, _own_reach
+	from kamra.group_money import fees_alone, in_the_end
 
 	counted = {n: o for n, o in got.items() if o.get("amount") is not None
 	           and not (rooms[n].ota_collect == VIRTUAL_CARD and o.get("card") is True)}
 	live = {n: _own_part(m) for n, m in _stay_balances([n for n, r in rooms.items() if r.status in _OUTSIDE_COUNTS]).items()
 	        if not m.get("unknown")}
 	# lo que paga de su propia habitación, como `_outside_in_groups`: de una con tarjeta virtual, lo de su huésped
-	taken = _outside_in_groups({res.name: money}, rooms, got, _OUTSIDE_COUNTS)
+	asks: dict = {}  # y lo que ese dinero pagó por otras que ya salieron y ya no está (77B)
+	taken = _outside_in_groups({res.name: money}, rooms, got, _OUTSIDE_COUNTS, asks=asks)
 	own = {n: flt(taken.get(n)) for n in counted if rooms[n].ota_collect == VIRTUAL_CARD}
 	bill, others = 0.0, sum(owed for _room, _folio, owed in fees_alone(res.get("group_booking")))
+	others += sum(sum(x["of"].values()) for x in asks.values())
 	for n, m in live.items():
 		if rooms[n].ota_collect == VIRTUAL_CARD:
 			continue
@@ -286,7 +288,7 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 		mine = max(0.0, flt(m["due"]) - shared)
 		bill += shared
 		if n in counted:
-			reach = _own_reach(counted[n])  # lo que subió después y no cubre lo paga antes lo que sobra a las demás (73D)
+			reach = _own_reach(counted[n], mine)  # lo que subió después y no cubre lo paga antes lo que sobra a las demás (73D)
 			own[n] = mine if reach is None else min(mine, reach)
 			others += mine - own[n]
 		else:
@@ -294,6 +296,8 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 	# lo que falta en la cuenta del grupo: repartido entre las que están por llegar, en la última o, si no la pide ninguna
 	# todavía, lo que dicen las alojadas (`group_owes`)
 	bill = max([bill, *(flt(m.get("group_owes")) for m in live.values())])
+	if live and not any(r.ota_collect == VIRTUAL_CARD for r in rooms.values()) and (position := in_the_end(res.get("group_booking"))):
+		others += _fees_apart(position, bill)  # con principal, el cargo de la que no viene que esas cifras no llevan (77B)
 	# sin lo que ya saldó en otra cuenta (`elsewhere`, 70B): ese dinero pagó la del grupo o la de otra habitación, y contado
 	# como sobrante la factura decía «Todo lo cobrado por esta estadía se devuelve» con 150 cobrados (71C)
 	spare = {n: max(0.0, flt(o["amount"]) - flt(o.get("elsewhere")) - own.get(n, 0.0)) for n, o in counted.items()}

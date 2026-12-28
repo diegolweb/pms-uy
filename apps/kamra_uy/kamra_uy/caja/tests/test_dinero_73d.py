@@ -21,7 +21,7 @@ class TestDinero73D(grupo.TestGrupoPantallasYSalida):
 		"""Una suelta o un grupo sin principal (con ella, en `group`), extranjeros, dos noches de 100."""
 		at = {"property": PROP, "check_in_date": d(0), "check_out_date": d(2), "guest_name": "UT 73D", "tax_resident": "0"}
 		names = [api.create_booking(room_type=self.rt, **at)["reservation"]] if count == 1 else api.create_group_booking(
-			group_name="UT 73D", rooms=json.dumps([{"room_type": self.rt, "count": count, "adults": 2}]), **at, **group)["created"]
+			group_name="UT 73D", rooms=json.dumps([{"room_type": self.rt, "count": count, "adults": 2}]), **{**at, **group})["created"]
 		for name in names:
 			self.guest(name, False)
 			if frappe.db.get_value("Reservation", name, "status") == "Pending Payment":

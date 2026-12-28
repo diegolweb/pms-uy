@@ -507,6 +507,8 @@ def _checkout_context(reservation: str) -> dict:
 				undo_to("kamra_checkout_nights", writes)
 				nights_error = _plain(e) or _("The remaining nights could not be posted.")
 		pos = settlement_position(res.name)
+		from kamra.channel_payments import asked_on_bill
+		for_others = asked_on_bill(res)
 		folio_rows = []
 		will_post_lines = []
 		display = list(pos["folios"])
@@ -907,7 +909,8 @@ def _checkout_context(reservation: str) -> dict:
 		"bill_split": bill_split,
 		"totals": {
 			"charges": checkout_charges,
-			"paid": round(sum(f["paid_total"] for f in own), 2),
+			"paid": round(sum(f["paid_total"] for f in own) + for_others, 2),
+			"for_others": for_others,  # of what the guest owes, what is the rest of the group's, as its page says it (78C)
 			"balance": round(sum(f["balance"] for f in own), 2),
 			"owed": owed, "refund_due": refund_due,
 			"city_ledger_eligible": city_total,

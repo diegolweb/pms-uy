@@ -189,6 +189,7 @@ export interface CheckoutContext {
   totals: {
     charges: number
     paid: number
+    for_others?: number
     balance: number
     owed: number
     refund_due: number
@@ -999,6 +1000,11 @@ export default function CheckOutDialog(props: {
                     </div>
                   ))}
                 </dl>
+                {Number(ctx.totals.for_others ?? 0) > EPS && (
+                  <p className="mt-2 text-xs text-zinc-600">
+                    {t("Includes {amount} for the rest of the group.", { amount: fmt(ctx.totals.for_others ?? 0) })}
+                  </p>
+                )}
                 {ctx.totals.to_city_ledger > EPS && (
                   <p className="mt-2 text-xs text-sky-800">
                     {t("{amount} is billed to the company.", { amount: fmt(ctx.totals.to_city_ledger) })}

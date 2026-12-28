@@ -39,6 +39,7 @@ import frappe
 from frappe.utils import cint, cstr, flt, now_datetime
 
 from kamra.authz import ADMIN, act_as, assert_property_access
+from kamra.lost_race import property_of, retry_lost_race
 from kamra.reads import reads_only
 from kamra_uy.caja import rules, saldo, venta
 from kamra_uy.caja.api import RES, READ_METHODS, _money, _movement, _reference_amounts, _require_admin_for, _resident_charged_of, caja_roles, is_admin
@@ -1065,10 +1066,13 @@ def _locked(name: str):
 	lo que el otro confirmó: su transacción ya tiene instantánea y MariaDB (`innodb_snapshot_isolation`) responde 1020
 	«Record has changed since last read» (QueryDeadlockError), como midió HR-484 en `api._insert`. Hasta aquí la
 	petición solo ha leído: se deshace la transacción y se relee en una nueva, que ya ve la factura del otro clic (→ 409
-	«ya tiene factura», nunca una doble ni un error de base de datos)."""
+	«ya tiene factura», nunca una doble ni un error de base de datos). Con el turno del hotel tomado (`credit_note`) lo
+	repite entera `retry_lost_race`: deshecha aquí, lo soltaba (78D)."""
 	try:
 		return _movement_for(name, lock=True)
 	except frappe.QueryDeadlockError:
+		if frappe.flags.kamra_retrying:
+			raise
 		frappe.db.rollback()
 		return _movement_for(name, lock=True)
 
@@ -1395,7 +1399,8 @@ def _with_in_hand(pieces: list[tuple], in_hand: Decimal | None) -> list[tuple]:
 def _note_given(doc, in_hand: float) -> None:
 	"""Apunta en «Ya se le devolvió» lo contestado en una nota, además de lo que ya hubiera; sin lo que el monto ya bajó. Si su
 	habitación ya salió o se canceló y ese dinero había pagado la cuenta del grupo, se quita de ahí, y lo paga lo que le sobre a
-	otra que ya salió: hecha la nota tras la última salida, la cuenta cerrada quedaba debiendo (revisión 74, 74D)."""
+	otra que ya salió: hecha la nota tras la última salida, la cuenta cerrada quedaba debiendo (revisión 74, 74D). Alojada y
+	con su hoja de salida ya abierta, lo que ese dinero dejó pagado se vuelve a deber (78C; suelta, 78D)."""
 	back = round(in_hand - saldo.lowered(doc), 2)
 	if back <= saldo.CENT:
 		return
@@ -1405,10 +1410,13 @@ def _note_given(doc, in_hand: float) -> None:
 	if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):
 		saldo.give_back(res, noted=res.status == saldo.GONE)
 		saldo.pay_late(res)
+	elif res.status == saldo.STAY:
+		saldo.owed_again(res)
 
 
 @frappe.whitelist(methods=["POST"])
 @caja_roles(*ADMIN, scope={"name": DOCTYPE})
+@retry_lost_race(turn=property_of(DOCTYPE, "name"))
 def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	"""La nota de crédito de la factura viva del movimiento (D-SC-8, D-HR-153 punto 5), por `amount` ≤ lo facturado vivo
 	(`invoice.total − invoice.credited`, nunca el monto del movimiento). La total devuelve «Generar factura». De una
@@ -1418,7 +1426,10 @@ def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	tarjeta, la pasarela, el mostrador) o no se devolvió. Se pregunta siempre que haya dinero suyo en Caja
 	(`saldo.note_question`): sin él, 422 con `credit_ask` (lo que se propone, `guess`, y lo más que puede ser, `top`; de
 	una por llegar o alojada, desde cuánto la salida lo volvería a pedir, `spare`, y lo que cuesta, `price`). Queda
-	guardado en la nota y en «Ya se le devolvió», que es lo que leen la ficha, la salida y la factura siguiente (D-HR-199)."""
+	guardado en la nota y en «Ya se le devolvió», que es lo que leen la ficha, la salida y la factura siguiente (D-HR-199).
+
+	Espera el turno del hotel, como la salida: a la vez, van una detrás de otra y cada una ve lo que hizo la otra. Lo suelta al
+	guardar la nota, antes de mandarla (`_keep`): nadie espera a que contesten core y la DGI (78D)."""
 	_locked(name)
 	refresh_movement(name)
 	doc = frappe.get_doc(DOCTYPE, name)

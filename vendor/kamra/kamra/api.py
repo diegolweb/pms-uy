@@ -5628,7 +5628,7 @@ def stay_account(reservation: str, with_group: bool = True) -> dict | None:
 	owes; `own`: what of `due` is this room's own. None when that cannot be worked out.
 	`with_group` off: only the room's own bill, whoever is the last of its group.
 	What is over on the platform's virtual card is the card's: it pays nothing of it."""
-	from kamra.channel_payments import _own_part, over_on_card, paid_outside_shown
+	from kamra.channel_payments import _own_part, _paid_outside, over_on_card, paid_outside_shown
 	money = _stay_balance(reservation)
 	if with_group and flt(money.get("group_over")) > 0 \
 			and "group_over" not in paid_outside_shown({reservation: money})[reservation]:
@@ -5638,9 +5638,14 @@ def stay_account(reservation: str, with_group: bool = True) -> dict | None:
 		# otherwise): with what the guest's money in Caja pays of their part at the check-out, «Pago» and the link asked
 		# 7,33 the check-out does not collect (review 68u2, 🟡; 68N-10c)
 		money = {**_own_part(money), "group_part": 0.0}
-	res = frappe.db.get_value("Reservation", reservation, ["name", "status", "ota_collect"], as_dict=True) or frappe._dict()
+	res = frappe.db.get_value("Reservation", reservation, ["name", "status", "ota_collect", "group_booking"], as_dict=True) or frappe._dict()
 	if res.status == "Checked In" and (money.get("unknown") or not money["has_folio"]):
 		return None
+	# what its group's money paid of others that left and no longer has, asked on this one: its check-out collects it with its
+	# own, and a link may too (78C)
+	asks = flt(_paid_outside({reservation: money})[reservation].get("outside_asks")) \
+		if with_group and res.status == "Checked In" and res.group_booking else 0.0
+	money = {**money, "due": round(flt(money["due"]) + asks, 2)} if asks else money
 	over, owes = over_on_card(res, money)
 	due, part, covered = owes if over else flt(money["due"]), flt(money.get("group_part")), flt(money.get("covered"))
 	total, own = flt(money["total"]), {}
@@ -5650,6 +5655,8 @@ def stay_account(reservation: str, with_group: bool = True) -> dict | None:
 		own = {"own": round(max(0.0, min(due, due - part)), 2)}
 	elif part < 0:  # the group has money over: it pays this room's own first
 		covered += max(0.0, min(-part, due - part))
+	elif asks:
+		own = {"own": round(max(0.0, due - asks), 2)}
 	return {"total": round(total, 2), "paid": round(flt(money["paid"]) - over, 2), "due": round(max(0.0, due), 2),
 	        **({"covered": round(covered, 2)} if covered else {}), **own}
 
@@ -9201,13 +9208,20 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 	with _NoTrace("kamra_new_total"):  # a bill is worth its booking's total to the cent (folio._recalculate): the new one
 		frappe.db.set_value("Reservation", res.name, "amount_after_tax", preview["new_amount"], update_modified=False)
 		after = _checkout_projection([res.name], docs={res.name: res}).get(res.name)
+		# the last of its group to leave: what the group's bill lacks at the new price, which its page asks too (78C)
+		bill = flt(_stay_balance(res.name).get("group_part")) if res.get("group_booking") else 0.0
 	if before and after:
 		m, more = _stay_balance(res.name), flt(after.due) - flt(before.due)
-		m = {**m, "total": flt(m["total"]) + more, "due": flt(m["due"]) + more}
+		was, lacks = flt(m.get("group_part")), max(0.0, bill)
+		m = {**m, "total": flt(m["total"]) + more + lacks - max(0.0, was), "due": flt(m["due"]) + more + bill - was,
+		     **({"group_part": bill} if bill != was else {})}
+		if bill != was and (was < 0 or bill < 0):
+			m["group_over"] = max(0.0, -bill)
 		if outside := _with_outside_money(res.name, m):
 			return outside
 		if over := _group_over_outside(res, m):
-			return round(paid + over, 2), round(flt(after.due) - over, 2)
+			return round(paid + over, 2), round(flt(after.due) + lacks - over, 2)
+		return round(paid, 2), round(flt(after.due) + lacks, 2)
 	return round(paid, 2), round(float(after.due), 2) if after else None
 
 
@@ -9251,7 +9265,9 @@ def _with_outside_money(reservation: str, m: dict) -> tuple[float, float] | None
 	with none. Without it the box said nothing was paid and the whole new total was left."""
 	from kamra.channel_payments import paid_outside_shown
 	shown = paid_outside_shown({reservation: m}, here=True)[reservation]
-	if not (outside := shown.get("outside")):
+	outside = shown.get("outside") or {}
+	# more: what its group's money paid of others and no longer has (77B), on its bill already or not (78C)
+	if not outside and flt(shown["due"]) <= flt(m["due"]) + 0.005 and flt(shown["paid"]) <= flt(m["paid"]) + 0.005:
 		return None
 	over = flt((outside.get("over") or {}).get("amount"))
 	if over and frappe.db.get_value("Reservation", reservation, "group_booking"):
