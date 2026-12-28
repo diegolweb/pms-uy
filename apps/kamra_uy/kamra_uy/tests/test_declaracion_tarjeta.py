@@ -22,10 +22,13 @@ from kamra_uy.tests.test_pago_a_mano import CasoDeCorreos
 
 FIRMA = "data:image/png;base64,iVBORw0KGgo="
 FALTAN = {"cards": [], "ask": True}
+# lo que core dice de una operación de Mercado Pago (84A), cobrada a las 23:30 de Uruguay
+OPERACION = {"status": "approved", "amount": "100.00", "currency": "USD", "paid_at": "2026-12-21T02:30:00.000Z",
+             "card_last_four": "1111"}
 
 
 class Core:
-	"""El servicio de cobros: {pago: sus números, None (saldo) o un CoreError}; cuenta lo que se le pide."""
+	"""El servicio de cobros: {pago: sus números, None (saldo), una operación entera o un CoreError}; cuenta lo que se le pide."""
 
 	def __init__(self, said: dict):
 		self.said, self.asked = said, []
@@ -39,6 +42,8 @@ class Core:
 		got = self.said[path.rpartition("/")[2]]
 		if isinstance(got, Exception):
 			raise got
+		if isinstance(got, dict):
+			return got
 		return {"payment_id": path, **({"card_last_four": got} if got else {})}
 
 
@@ -161,6 +166,141 @@ class TestDeclaracionTarjeta(CasoDeCorreos):
 		fila = frappe.db.get_value("Folio Payment", {"reference": "pago-duda"})
 		frappe.cache.delete_value(f"kamra_guest_card:wait:{fila}")  # pasó el minuto sin preguntarle
 		self.dice(res)
+
+	# --- Mercado Pago, cobrado fuera de Kamra y apuntado a mano con su número de operación (84A) ---
+
+	def cobrada_fuera(self, dice, monto: float = 100, numero: str = "138000000001", res: str | None = None,
+	                  tasa: float | None = 40.0) -> tuple[str, Core]:
+		"""Una reserva de Booking que cobra el hotel, su pago apuntado a mano y lo que core dice de esa operación."""
+		res = res or self.nueva("Hotel")
+		self.cobra(res, "Tarjeta extranjera", monto, reference=numero)
+		for donde in ("stored_rate", "last_known"):
+			p = patch(f"kamra_uy.fiscal.fx.{donde}", return_value=tasa)
+			p.start()
+			self.addCleanup(p.stop)
+		return res, self.core(**{numero: dice})
+
+	def test_la_operacion_apuntada_a_mano_que_cuadra_da_sus_numeros_una_vez(self):
+		for dice in (OPERACION, {**OPERACION, "amount": "4000.00", "currency": "UYU"},
+		             {**OPERACION, "amount": "4119.99", "currency": "UYU"}, {**OPERACION, "amount": "3880.01", "currency": "UYU"}):
+			with self.subTest(dice=dice):
+				frappe.db.sql("UPDATE `tabFolio Payment` SET reference = NULL WHERE reference = '138000000001'")
+				res, core = self.cobrada_fuera(dice)
+				self.assertTrue(self.http("kamra.checkin.checkin_flow", reservation=res)["grc"]["card"]["pending"])
+				self.dice(res, "1111")
+				self.dice(res, "1111")
+				self.assertEqual(core.asked, ["/v1/payments/mercadopago/138000000001"])
+				fila = frappe.db.get_value("Folio Payment", {"reference": "138000000001"}, ["card_last4", "amount"])
+				self.assertEqual(fila, ("1111", 100))
+				self.assertFalse(self.hoja(res)["by_hand"])  # lo de Mercado Pago no se edita
+
+	def test_la_que_no_cuadra_no_existe_o_se_devolvio_se_pregunta(self):
+		for dice in ({**OPERACION, "amount": "100.01"}, {**OPERACION, "amount": "4120.01", "currency": "UYU"},
+		             {**OPERACION, "amount": "3879.99", "currency": "UYU"}, {**OPERACION, "currency": "BRL"},
+		             *({**OPERACION, "status": s} for s in ("refunded", "partially_refunded", "charged_back", "pending", "rejected")),
+		             {k: v for k, v in OPERACION.items() if k != "card_last_four"}, CoreError(404, "not_found")):
+			with self.subTest(dice=dice):
+				frappe.db.sql("UPDATE `tabFolio Payment` SET reference = NULL WHERE reference = '138000000001'")
+				res, core = self.cobrada_fuera(dice)
+				self.pide(res)
+				self.pide(res)
+				self.assertEqual(len(core.asked), 1)
+				self.escribe(res, "4444")
+				self.dice(res, "4444")
+
+	def test_mercado_pago_lento_o_caido_no_frena_y_se_le_vuelve_a_preguntar(self):
+		res, core = self.cobrada_fuera(CoreError(503, "upstream_unavailable", retryable=True))
+		self.mercado_pago(res, "pago-web")
+		self.cobra(res, "Tarjeta local", 60, reference="138000000002")
+		core.said.update({"pago-web": "3333", "138000000002": {**OPERACION, "amount": "60.00", "card_last_four": "2222"}})
+		self.http("kamra.guest_card.find_guest_card", reservation=res)
+		hoja = self.hoja(res)
+		self.assertEqual((hoja["cards"], hoja["ask"], hoja["pending"]), (["3333"], True, False))
+		self.assertEqual(len(core.asked), 2)  # el pago por enlace, primero; y a la que no contesta no la sigue otra
+		core.said["138000000001"] = OPERACION
+		for fila in frappe.get_all("Folio Payment", {"reference": ("like", "13800000000%")}, pluck="name"):
+			frappe.cache.delete_value(f"kamra_guest_card:wait:{fila}")
+		self.http("kamra.guest_card.find_guest_card", reservation=res)
+		self.assertEqual(sorted(self.hoja(res)["cards"]), ["1111", "2222", "3333"])
+
+	def test_sin_la_cotizacion_de_ese_dia_se_pregunta_y_se_pide_al_fondo(self):
+		res, core = self.cobrada_fuera({**OPERACION, "amount": "4000.00", "currency": "UYU"}, tasa=None)
+		with patch("kamra_uy.fiscal.fx.fetch_later") as pedida:
+			self.pide(res)
+		self.assertEqual([str(x) for x in pedida.call_args.args], [PROP, "USD", "2026-12-20"])  # el día del cobro, en Uruguay
+
+	def test_un_numero_que_no_es_de_operacion_no_sale_de_kamra(self):
+		for numero in ("4509953566233704", "4509 9535 6623 3704", "12345678", "138000000001-2", "voucher 138000000001"):
+			with self.subTest(numero=numero):
+				res, core = self.cobrada_fuera(OPERACION, numero=numero)
+				self.pide(res)
+				self.assertEqual(core.asked, [])
+
+	def test_el_mismo_numero_en_otra_reserva_se_pregunta_en_las_dos(self):
+		una, core = self.cobrada_fuera(OPERACION)
+		otra, core = self.cobrada_fuera(OPERACION)
+		self.pide(una)
+		self.pide(otra)
+		self.assertEqual(core.asked, [])
+
+	def test_mal_apuntada_en_otra_reserva_y_devuelta_alli_vale_en_la_suya(self):
+		mala = self.nueva("Hotel")
+		fila = self.cobra(mala, "Tarjeta extranjera", reference="138000000001")
+		self.http("kamra.api.refund_folio_payment", folio=frappe.db.get_value("Folio Payment", fila, "parent"), amount=100,
+		          mode="Tarjeta extranjera", reason="UT", refund_of=fila)
+		buena, _ = self.cobrada_fuera(OPERACION)
+		self.dice(buena, "1111")
+		self.dice(mala)
+
+	def test_lo_que_recepcion_ya_escribio_no_lo_cambia_mercado_pago_ni_quita_la_firma(self):
+		res = self.nueva("Hotel")
+		self.cobra(res, "Tarjeta extranjera", reference="138000000001")
+		self.escribe(res, "4444")
+		self.http("kamra.checkin.sign_registration_card", reservation=res, signature=FIRMA)
+		core = self.core(**{"138000000001": OPERACION})
+		self.dice(res, "4444")
+		self.assertEqual(self.http("kamra.api.registration_card", reservation=res)["signature"], FIRMA)
+		self.assertTrue(self.hoja(res)["by_hand"])  # y se puede seguir corrigiendo
+		self.assertEqual(core.asked, [])
+
+	def test_en_la_cuenta_de_un_grupo_con_una_virtual_se_pregunta(self):
+		una, otra = self.nueva("Hotel"), self.nueva(VIRTUAL_CARD)
+		frappe.set_user("Administrator")
+		grupo = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT 84A", "check_in_date": d(40),
+		                        "check_out_date": d(60), "status": "Confirmed"}).insert(ignore_permissions=True).name
+		for r in (una, otra):
+			frappe.db.set_value("Reservation", r, "group_booking", grupo)
+		frappe.db.set_value("Folio", open_folio(frappe.get_doc("Reservation", una)), {"folio_type": "Group", "group_booking": grupo})
+		self.entra()
+		folio = frappe.db.get_value("Folio", {"group_booking": grupo, "folio_type": "Group"})
+		self.http("kamra.api.add_folio_payment", folio=folio, mode="Tarjeta extranjera", amount=100,
+		          idempotency_key=uuid.uuid4().hex, reference="138000000001")
+		core = self.core(**{"138000000001": OPERACION})
+		self.pide(una)
+		self.assertEqual(core.asked, [])
+		frappe.db.set_value("Reservation", otra, "ota_collect", "Hotel")
+		self.dice(una, "1111")
+
+	def test_sin_saber_quien_cobra_la_plataforma_se_pregunta(self):
+		res = self.nueva("Hotel")
+		frappe.db.set_value("Reservation", res, "ota_collect", "")
+		_, core = self.cobrada_fuera(OPERACION, res=res)
+		self.pide(res)
+		self.assertEqual(core.asked, [])
+
+	def test_la_virtual_no_se_declara_por_enlace_ni_apuntada_a_mano_salvo_que_sea_la_del_huesped(self):
+		res = self.nueva(VIRTUAL_CARD)
+		folio = self.mercado_pago(res, "pago-virtual")
+		_, core = self.cobrada_fuera(OPERACION, res=res)
+		core.said["pago-virtual"] = "9999"
+		self.dice(res)
+		self.assertEqual(core.asked, [])
+		frappe.db.set_value("Folio Payment", {"parent": folio, "reference": "pago-virtual"}, "guest_card", 1)
+		self.dice(res, "9999")
+		frappe.db.set_value("Folio Payment", {"parent": folio, "reference": "138000000001"}, "guest_card", 1)
+		self.dice(res, "9999", "1111")
+		frappe.db.set_value("Folio Payment", {"parent": folio, "reference": "pago-virtual"}, "guest_card", 0)
+		self.dice(res, "1111")  # aunque sus números ya estén guardados
 
 	# --- a mano ---
 

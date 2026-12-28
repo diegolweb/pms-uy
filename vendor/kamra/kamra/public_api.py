@@ -15,11 +15,11 @@ from kamra.authz import act_as
 from kamra.booking_slugs import resolve_public_slug, slugify
 from kamra.install import AGENT_EMAIL
 from kamra.lost_race import LOST, NOTHING_BOOKED, no_way_back, retry_lost_race
+from kamra.stay_length import MOST_NIGHTS
 from kamra.token_limit import rate_limit_token
 
 # What one anonymous request may ask for, whatever the property sells: the work grows with each of them, and a booking
-# does it holding the property's row. Far above any real stay.
-MOST_NIGHTS = 400
+# does it holding the property's row. Far above any real stay (MOST_NIGHTS, kamra.stay_length, too).
 MOST_AGES = 50
 MOST_EXTRAS = 50
 
@@ -471,6 +471,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	mine = held.name if held else None
 	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	voucher = _usable_voucher(property, voucher_code, nights)
+	short = _agreed_short_stay()
 	# the first plan is the room-only price: a free plan (EP) when the
 	# property has one, else no meal plan at all
 	mps = frappe.get_all(
@@ -501,7 +502,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 			row.update(needs_confirmation=True,
 			           confirmation_reason=_over_capacity_note(above))
 		blocked = left and stay_restriction_error(
-			property, rt, None, check_in_date, check_out_date)
+			property, rt, None, check_in_date, check_out_date, short)
 		if blocked:
 			row.update(available=False, reason=blocked)
 		elif left:
@@ -510,7 +511,8 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 				for mp in meal_plans:
 					pq = quote(property, rt, check_in_date, check_out_date,
 					           a, c, mp or None, voucher_code=voucher,
-					           pets=int(pets or 0), smaller_room_exclude=mine)
+					           pets=int(pets or 0), smaller_room_exclude=mine,
+					           short_stay=short)
 					plan = {"meal_plan": mp, "amount_after_tax": pq["amount_after_tax"],
 					        **_payment_split(prop, pq["amount_after_tax"],
 					                         pq.get("stay_rules"), nights)}
@@ -518,7 +520,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 						plan["list_amount"] = quote(
 							property, rt, check_in_date, check_out_date, a, c,
 							mp or None, pets=int(pets or 0),
-							smaller_room_exclude=mine)["amount_after_tax"]
+							smaller_room_exclude=mine, short_stay=short)["amount_after_tax"]
 					if not plans:
 						q = pq
 					plans.append(plan)
@@ -534,7 +536,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 					nq = quote(property, rt, check_in_date, check_out_date,
 					           a, c, meal_plans[0] or None, rate_plan=nr_plan,
 					           voucher_code=voucher, pets=int(pets or 0),
-					           smaller_room_exclude=mine)
+					           smaller_room_exclude=mine, short_stay=short)
 					q["non_refundable_offer"] = {
 						"amount_after_tax": nq["amount_after_tax"],
 						"advance_due": _payment_split(prop, nq["amount_after_tax"],
@@ -546,7 +548,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 				row["plans"] = plans
 				# the stay rules of the dates (seasons and stay restrictions),
 				# the same ones a channel manager is sent
-				refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date)
+				refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date, short)
 				if refused and need:
 					row.update(available=False, minimum_nights=need, reason=refused)
 				elif refused:
@@ -678,7 +680,13 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	or several): its rooms are not sold to anybody else."""
 	from kamra import non_refundable, sold_terms
 	from kamra.localization import default_currency, pack_for
-	from kamra.pricing import NightWithoutPrice, quote, stay_restriction_error, stay_rules_refusal
+	from kamra.pricing import (
+		NightWithoutPrice,
+		quote,
+		stay_restriction_error,
+		stay_rules_refusal,
+		stay_season_rules,
+	)
 	from kamra.siu.availability import stays_left
 
 	nights = date_diff(check_out_date, check_in_date)
@@ -692,6 +700,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	mine = _held_rooms(held)
 	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	voucher = _usable_voucher(property, voucher_code, nights)
+	short = _agreed_short_stay()
 	plan = _room_only_plan(property)
 	nr_plan = non_refundable.web_plan(property)
 	policy, tiers = {f: prop.get(f) for f in sold_terms.POLICY_FIELDS}, sold_terms.tiers_of(property)
@@ -703,16 +712,21 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 		       "late_cancel_days": None}
 		types.append(row)
 		left = stays_left(property, rt, check_in_date, check_out_date, exclude=mine) if row["sleeps"] else 0
-		blocked = left and stay_restriction_error(property, rt, None, check_in_date, check_out_date)
+		blocked = left and stay_restriction_error(property, rt, None, check_in_date, check_out_date, short)
 		if blocked:
-			row["reason"] = blocked
+			# the terms of the dates all the same, with the keys a quote gives them: a page
+			# with these dates in its link still tells the guest whether they are refundable
+			rules = {k: v for k, v in stay_season_rules(property, check_in_date, check_out_date, rt).items()
+			         if k not in ("nights", "no_small_group", "package")}
+			row.update(reason=blocked, stay_rules=rules, late_cancel_days=sold_terms.late_cancel_days(
+				sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date))
 			continue
 		if not left:
 			continue
 		try:
 			for party in range(1, min(row["sleeps"], guests) + 1):
 				q = quote(property, rt, check_in_date, check_out_date, party, 0, plan,
-				          smaller_room_exclude=mine)
+				          smaller_room_exclude=mine, short_stay=short)
 				row["by_guests"][str(party)] = {
 					"amount": _money(property, q["amount_after_tax"]),
 					"priced_guests": q["priced_guests"],
@@ -722,7 +736,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 				}
 				if nr_plan and not (q.get("stay_rules") or {}).get("non_refundable"):  # non_refundable.offered
 					nq = quote(property, rt, check_in_date, check_out_date, party, 0, plan,
-					           rate_plan=nr_plan, smaller_room_exclude=mine)
+					           rate_plan=nr_plan, smaller_room_exclude=mine, short_stay=short)
 					row["by_guests"][str(party)].update(
 						nr_amount=_money(property, nq["amount_after_tax"]),
 						nr_advance_due=_money(property, _advance_terms(
@@ -739,7 +753,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 		row["stay_rules"] = rules
 		row["late_cancel_days"] = sold_terms.late_cancel_days(
 			sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
-		refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date)
+		refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date, short)
 		if refused:
 			row.update(by_guests={}, reason=refused, **({"minimum_nights": need} if need else {}))
 			continue
@@ -1665,6 +1679,7 @@ def _ask_about_the_hold(replaces: str, property: str, key: str | None) -> tuple:
 
 
 AGREED_NIGHT_PRICES = "kamra_agreed_night_prices"
+AGREED_SHORT_STAY = "kamra_agreed_short_stay"
 
 
 def _non_refundable_plan(asked, property: str, room_types, check_in_date: str, check_out_date: str) -> str | None:
@@ -1696,6 +1711,16 @@ def _agreed_nights(rooms: int) -> list | None:
 	if not isinstance(agreed, list) or len(agreed) != rooms or not all(isinstance(a, list) and a for a in agreed):
 		frappe.throw(frappe._(NOTHING_BOOKED))
 	return agreed
+
+
+def _agreed_short_stay() -> bool:
+	"""Whether the desk agreed THIS web booking below the minimum of nights: the
+	searches, _price_rooms, book and book_rooms then let the minimum through (and
+	only it: a closed date, the longest stay and the stock refuse as always), as
+	New booking does with its short_stay. It comes in frappe.flags[AGREED_SHORT_STAY],
+	which only server code sets (the app that checked the agreement, around its
+	call): never from the request."""
+	return frappe.flags.get(AGREED_SHORT_STAY) is True
 
 
 @retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
@@ -1778,6 +1803,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 			property, room_type, check_in_date, check_out_date,
 			int(adults), int(children), meal_plan or None, rate_plan=rate_plan,
 			voucher_code=voucher_code or None, pets=int(pets or 0), night_prices=agreed_nights,
+			short_stay=_agreed_short_stay(),
 		)
 	except NightWithoutPrice:
 		frappe.clear_last_message()  # the desk's reason is not for the guest
@@ -1839,6 +1865,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 				rate_plan=rate_plan,
 				voucher_code=voucher_code or None,
 				night_prices=agreed_nights,
+				short_stay=int(_agreed_short_stay()),
 				source="Website",
 				addons=safe_addons or None,
 				assign_room=assign_room,
@@ -2181,23 +2208,26 @@ def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date:
 	_within_online_stay(prop, nights)
 	voucher = (voucher_code or "").strip() or None
 	terms = _voucher_terms(property, voucher) if voucher else None
+	short = _agreed_short_stay()
 	listed, priced = [], []
 	try:
 		for i, (room_type, guests) in enumerate(lines):
 			listed.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
-			                    rate_plan=rate_plan, night_prices=night_prices[i] if night_prices else None))
+			                    rate_plan=rate_plan, night_prices=night_prices[i] if night_prices else None,
+			                    short_stay=short))
 		shares = [None] * len(lines)
 		if terms and terms["kind"] == "amount":
 			shares = _voucher_shares(terms["value"], [_money(property, q["amount_after_tax"]) for q in listed])
 		for (room_type, guests), share in zip(lines, shares, strict=True):
 			priced.append(quote(property, room_type, check_in_date, check_out_date, guests, 0, meal_plan or None,
-			                    rate_plan=rate_plan, voucher_code=voucher, voucher_amount=share) if voucher else None)
+			                    rate_plan=rate_plan, voucher_code=voucher, voucher_amount=share,
+			                    short_stay=short) if voucher else None)
 	except NightWithoutPrice:
 		frappe.clear_last_message()  # the desk's reason is not for the guest
 		frappe.throw(frappe._("These dates are closed to new bookings."))
 	priced = [p or q for p, q in zip(priced, listed, strict=True)]
 	for q in priced:
-		refused, _need = stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date)
+		refused, _need = stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date, short)
 		if refused:
 			frappe.throw(refused)
 	return {
@@ -2258,7 +2288,8 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 		if stays_left(property, room_type, check_in_date, check_out_date) < wanted:
 			frappe.throw(frappe._("No {0} is left for these dates.").format(
 				frappe.get_cached_value("Room Type", room_type, "room_type_name") or room_type), InventoryRefused)
-		blocked = stay_restriction_error(property, room_type, None, check_in_date, check_out_date)
+		blocked = stay_restriction_error(property, room_type, None, check_in_date, check_out_date,
+		                                 _agreed_short_stay())
 		if blocked:
 			frappe.throw(blocked)
 
@@ -2308,7 +2339,8 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 					property=property, room_type=room_type, check_in_date=check_in_date,
 					check_out_date=check_out_date, guest=guest, guest_name=guest_name, phone=phone,
 					adults=guests, children=0, meal_plan=meal_plan or None, rate_plan=rate_plan, voucher_code=voucher,
-					voucher_share=shares[i] or 0, night_prices=agreed[i] if agreed else None, source="Website",
+					voucher_share=shares[i] or 0, night_prices=agreed[i] if agreed else None,
+					short_stay=int(_agreed_short_stay()), source="Website",
 					booking_type="Group",
 					group_booking=group.name, assign_room=assign_room, status=status,
 					idempotency_key=key if i == 0 else None,

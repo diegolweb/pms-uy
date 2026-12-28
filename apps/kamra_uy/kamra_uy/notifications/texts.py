@@ -3,8 +3,9 @@
 Todos están aprobados (HR-282: el fundador aprobó todos los textos el 22-11, D-HR-48), y cada uno lleva su fuente en
 FUENTES:
 - DE_LA_WEB: los que el correo repite, literales de web/content/{es,pt,en}/reservar.md: el título y el resumen de la
-  página de confirmada (fuente «HR-175») y el aviso del IVA a residentes, que con D-HR-47 (HR-266: el 10 % se paga al
-  reservar) es el `iva.aviso` nuevo de reservar.md (fuente «D-HR-48»). Si cambian allí, cambian aquí (la guarda es
+  página de confirmada (fuente «HR-175») y el aviso del IVA a quien ya reservó sin él, el `estado.iva` de reservar.md
+  (el fundador, 28-12: lo que falta se cobra en el check-in; el `iva.aviso` de antes de reservar sigue diciendo «al
+  momento de la reserva», D-HR-47). Si cambian allí, cambian aquí (la guarda es
   kamra_uy/tests/test_confirmation_mail.py).
 - Los nuevos del correo (asunto, saludo, entrada, horario, ayuda, despedida, y pagado_total y factura, que pidió el
   fundador el 23-11: el correo es el aviso del pago y la factura se entrega en el check-in; y recibo, HR-349: el enlace
@@ -23,7 +24,7 @@ DE_LA_WEB = ("confirmada", "referencia", "llegada", "salida", "noches", "habitac
 TEXTOS = {
 	"es": {
 		# de la web (HR-175): estado.confirmada, estado.referencia, resumen.*, estado.pagado, estado.direccion,
-		# estado.contacto, iva.aviso
+		# estado.contacto, estado.iva
 		"confirmada": "Reserva confirmada",
 		"referencia": "Referencia",
 		"llegada": "Llegada",
@@ -35,8 +36,9 @@ TEXTOS = {
 		"pagado": "Pagado",
 		"direccion": "Dirección",
 		"contacto": "Contacto",
-		"iva": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento de la reserva "
-		       "por las noches entre el 16 de noviembre y Semana de Turismo.",
+		"iva": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento del check-in, "
+		       "por las noches entre el 16 de noviembre y Semana de Turismo. Ese 10% no está incluido en el precio de la "
+		       "reserva.",
 		# los nuevos del correo (aprobados con D-HR-48)
 		"asunto": "Tu reserva en {hotel} está confirmada",
 		"saludo": "Hola, {nombre}:",
@@ -61,8 +63,9 @@ TEXTOS = {
 		"pagado": "Pago",
 		"direccion": "Endereço",
 		"contacto": "Contato",
-		"iva": "Os hóspedes com documento uruguaio deverão pagar 10% de IVA adicional no momento da reserva pelas "
-		       "noites entre 16 de novembro e a Semana de Turismo (Semana Santa).",
+		"iva": "Os hóspedes com documento uruguaio deverão pagar 10% de IVA adicional no momento do check-in, "
+		       "pelas noites entre 16 de novembro e a Semana de Turismo (Semana Santa). Esses 10% não estão incluídos no "
+		       "preço da reserva.",
 		"asunto": "Sua reserva no {hotel} está confirmada",
 		"saludo": "Olá, {nombre},",
 		"intro": "Recebemos o seu pagamento e a sua reserva está confirmada. Estes são os dados da sua estadia.",
@@ -85,8 +88,8 @@ TEXTOS = {
 		"pagado": "Paid",
 		"direccion": "Address",
 		"contacto": "Contact",
-		"iva": "Guests with a Uruguayan ID or passport must pay an additional 10% VAT when booking for nights between "
-		       "November 16 and Tourism Week (Holy Week).",
+		"iva": "Guests with a Uruguayan ID or passport must pay an additional 10% VAT at check-in for nights between "
+		       "November 16 and Tourism Week (Holy Week). This 10% is not included in the booking price.",
 		"asunto": "Your booking at {hotel} is confirmed",
 		"saludo": "Hello {nombre},",
 		"intro": "We have received your payment and your booking is confirmed. Here are the details of your stay.",
@@ -658,5 +661,118 @@ RESUMEN = {
 		"nota_plataforma": "The stay was charged by {canal}.",
 		"plataforma": "the platform",
 		"pedir_enlace": "If you would like to pay it now, ask us for the link.",
+	},
+}
+
+# 85B (el fundador, 28-12): el agradecimiento, una hora después de la salida. GRACIAS, el correo de las reservas directas:
+# el cupón va aparte y sin condición (Google prohíbe dar algo a cambio de una reseña) y la opinión se le pide a todos por
+# igual. GRACIAS_CHAT, el mensaje por el chat de Booking.com, Expedia y Airbnb: sin cupón, web, correo ni teléfono, que sus
+# normas no los dejan. «{en_ciudad}» es la pieza de ese nombre con la ciudad de la Property, o nada si no la tiene.
+GRACIAS_FUENTE = "85B"
+GRACIAS = {
+	"es": {
+		"asunto": "Gracias por tu estadía en {hotel}",
+		"en_ciudad": " en {ciudad}",
+		"saludo": "Hola, {nombre}:",
+		"saludo_sin_nombre": "Hola:",
+		"gracias": "Gracias por elegir {hotel} para tu estadía{en_ciudad}. Ojalá hayas disfrutado de estos días y te hayas "
+		           "sentido como en casa.",
+		"resena_titulo": "¿Nos cuentas cómo te fue?",
+		"resena": "Tu opinión ayuda a otros viajeros a elegir, y a nosotros, a mejorar. Te llevará solo un par de minutos.",
+		"resena_boton": "Dejar mi reseña en Google",
+		"resena_sin_enlace": "Puedes dejarla en Google.",
+		"sugerencias": "Y si además tienes una sugerencia, o hubo algo que podríamos haber hecho mejor, escríbenos a "
+		               "{correo}. Leemos todos los mensajes.",
+		"porcentaje": "{n}\u00a0%",
+		"cupon_titulo": "Un {descuento} para tu próxima estadía",
+		"cupon": "En agradecimiento, te dejamos un {descuento} de descuento para cuando vuelvas. Úsalo al reservar en nuestra "
+		         "web con el código {codigo}. Es tuyo, dejes o no una reseña.",
+		"cupon_boton": "Reservar con mi descuento",
+		"despedida": "¡Te esperamos pronto{en_ciudad}!",
+		"firma": "El equipo de {hotel}",
+	},
+	"pt": {
+		"asunto": "Obrigado pela sua estadia no {hotel}",
+		"en_ciudad": " em {ciudad}",
+		"saludo": "Olá, {nombre}!",
+		"saludo_sin_nombre": "Olá!",
+		"gracias": "Obrigado por escolher o {hotel} para a sua estadia{en_ciudad}. Esperamos que você tenha aproveitado "
+		           "esses dias e se sentido em casa.",
+		"resena_titulo": "Como foi a sua experiência?",
+		"resena": "Sua opinião ajuda outros viajantes a escolher e nos ajuda a melhorar. Vai levar só alguns minutos.",
+		"resena_boton": "Avaliar no Google",
+		"resena_sin_enlace": "Você pode deixar sua avaliação no Google.",
+		"sugerencias": "E se tiver alguma sugestão, ou se algo poderia ter sido melhor, escreva para {correo}. Lemos todas "
+		               "as mensagens.",
+		"porcentaje": "{n}%",
+		"cupon_titulo": "{descuento} de desconto na sua próxima estadia",
+		"cupon": "Para agradecer, deixamos {descuento} de desconto para quando você voltar. É só usar o código {codigo} ao "
+		         "reservar no nosso site. O desconto é seu, com ou sem avaliação.",
+		"cupon_boton": "Reservar com meu desconto",
+		"despedida": "Esperamos ver você de novo em breve{en_ciudad}!",
+		"firma": "Equipe do {hotel}",
+	},
+	"en": {
+		"asunto": "Thank you for staying at {hotel}",
+		"en_ciudad": " in {ciudad}",
+		"saludo": "Hi {nombre},",
+		"saludo_sin_nombre": "Hi there,",
+		"gracias": "Thank you for choosing {hotel} for your stay{en_ciudad}. We hope you enjoyed your time here and felt "
+		           "right at home.",
+		"resena_titulo": "How was your stay?",
+		"resena": "Your review helps other travellers decide where to stay, and it helps us get better. It will "
+		          "only take a couple of minutes.",
+		"resena_boton": "Leave a Google review",
+		"resena_sin_enlace": "You can leave it on Google.",
+		"sugerencias": "And if you have a suggestion, or there was something we could have done better, write to us at "
+		               "{correo}. We read every message.",
+		"porcentaje": "{n}%",
+		"cupon_titulo": "{descuento} off your next stay",
+		"cupon": "As a thank-you, here is {descuento} off for when you come back. Just enter the code {codigo} when you book "
+		         "on our website. It is yours whether or not you leave a review.",
+		"cupon_boton": "Book with my discount",
+		"despedida": "We hope to see you again soon{en_ciudad}!",
+		"firma": "The {hotel} team",
+	},
+}
+GRACIAS_CHAT = {
+	"es": {
+		"saludo": "Hola, {nombre}: gracias",
+		"saludo_sin_nombre": "Hola: gracias",
+		"gracias": "{saludo} por elegir {hotel} para tu estadía{en_ciudad}. Ojalá la hayas disfrutado y te hayas sentido como "
+		           "en casa.",
+		"pide": "¿Nos dejas tu opinión en {plataforma}? Ayuda a otros viajeros a elegir, y a nosotros, a mejorar.",
+		"con_enlace": "Puedes hacerlo aquí: {enlace}",
+		"con_enlace_viajes": "Puedes hacerlo aquí, en tus viajes: {enlace}",
+		"sin_enlace": "Puedes hacerlo en tus viajes de {plataforma}.",
+		"notas": {"Booking.com": "Booking.com también te escribirá en un par de días para pedírtela."},
+		"sugerencias": "Si además tienes una sugerencia, responde a este mensaje: lo leemos todo.",
+		"despedida": "¡Te esperamos pronto! El equipo de {hotel}",
+	},
+	"pt": {
+		"saludo": "Olá, {nombre}! Obrigado",
+		"saludo_sin_nombre": "Olá! Obrigado",
+		"gracias": "{saludo} por escolher o {hotel} para a sua estadia{en_ciudad}. Esperamos que você tenha aproveitado e se "
+		           "sentido em casa.",
+		"pide": "Você pode deixar sua avaliação no {plataforma}? Ela ajuda outros viajantes a escolher e nos ajuda a melhorar.",
+		"con_enlace": "É só clicar aqui: {enlace}",
+		"con_enlace_viajes": "É só clicar aqui e entrar nas suas viagens: {enlace}",
+		"sin_enlace": "É só entrar nas suas viagens no {plataforma}.",
+		"notas": {"Booking.com": "O Booking.com também vai escrever para você em um ou dois dias pedindo a avaliação."},
+		"sugerencias": "Se tiver alguma sugestão, é só responder a esta mensagem: lemos tudo.",
+		"despedida": "Até breve! Equipe do {hotel}",
+	},
+	"en": {
+		"saludo": "Hi {nombre}, thank you",
+		"saludo_sin_nombre": "Hi there, thank you",
+		"gracias": "{saludo} for choosing {hotel} for your stay{en_ciudad}. We hope you enjoyed it and felt right at home.",
+		"pide": "Would you leave us a review on {plataforma}? It helps other travellers decide where to stay, and it helps us "
+		        "get better.",
+		"con_enlace": "You can do it here: {enlace}",
+		"con_enlace_viajes": "You can do it here, under your trips: {enlace}",
+		"sin_enlace": "You will find it under your trips on {plataforma}.",
+		"notas": {"Booking.com": "Booking.com will also write to you in a couple of days to ask for it."},
+		"sugerencias": "If you have a suggestion too, just reply to this message: we read everything.",
+		"despedida": "We hope to see you again soon! The {hotel} team",
 	},
 }

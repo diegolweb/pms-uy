@@ -63,8 +63,8 @@ def on_reservation_validate(doc, method=None) -> None:
 	if not (doc.status == "Cancelled" or (doc.status == "Confirmed" and _stay(doc) != _stay(before))):
 		return
 	if confirmation.de_plataforma(doc) or any(frappe.flags.get(f) for f in (
-			"kamra_from_channel", "kamra_public_booking")) or doc.flags.get("kamra_assistant_change"):
-		return
+			"kamra_from_channel", "kamra_public_booking")) or doc.flags.get("kamra_assistant_change") or doc.flags.get("kamra_room_swap"):
+		return  # el intercambio de habitaciones (kamra.room_swap) lo cuenta el hotel, no un correo
 	group = grupo.de_varias(doc)
 	antes = frappe.flags.get(_FLAG)
 	if antes is None:

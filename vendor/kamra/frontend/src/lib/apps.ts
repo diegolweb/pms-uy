@@ -7,6 +7,7 @@
     Every app is open and included - Kamra is fully open source. */
 
 import {
+  ArrowLeftRight,
   BadgePercent,
   Ban,
   Share2,
@@ -174,6 +175,10 @@ export const APPS: AppDef[] = [
         keywords: ["Gym", "Pool", "Spa", "Membership", "Walk-in"] },
       { to: "/groups", label: "Group Booking", icon: Users, perm: ["Group Booking", "book_group"],
         keywords: ["Groups", "Group bookings", "Rooming list", "Blocks"] },
+      // two guests to come exchange rooms (82A), the admin's only (kamra.room_swap)
+      { to: "/room-swap", label: "Swap Rooms", icon: ArrowLeftRight, group: "Guests",
+        roles: ["Hotel Admin", "System Manager", "Administrator"],
+        keywords: ["Swap rooms", "Exchange rooms", "Room change"] },
       { to: "/reports", label: "Reports", icon: ChartLine },
       { to: "/settings/front-desk", label: "Settings", icon: SettingsIcon,
         roles: ["Hotel Admin", "System Manager", "Administrator"] },
@@ -289,7 +294,8 @@ export const APPS: AppDef[] = [
         keywords: ["Phone", "Mobile", "Owner", "Flash", "MTD"] },
       { to: "/reports", label: "Reports", icon: ChartLine },
       { to: "/channel-manager", label: "Channel Manager", icon: Share2 },
-      { to: "/ota-mappings", label: "OTA Room Mappings", icon: Network },
+      { to: "/ota-mappings", label: "Channel Room Mapping", icon: Network, // its title is too long for the menu in Spanish
+        keywords: ["OTA Room Mappings"] },
       { to: "/rate-calendar", label: "Rate Calendar", icon: CalendarDays,
         keywords: ["bar", "best available rate", "base rate", "rack rate", "tariff", "pricing", "price by date"] },
       { to: "/rate-plans", label: "Rate Plans", icon: Tags },

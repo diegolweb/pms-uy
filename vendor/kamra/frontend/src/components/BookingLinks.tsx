@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react"
 import { callGuest, call } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { fmtMoney } from "../lib/money"
+import { LAST_DAY } from "../lib/stay"
 import { t as translate, useUILanguage } from "../lib/i18n"
 import { Button } from "./ui/button"
 
@@ -89,11 +90,11 @@ export default function BookingLinks({ property, slug }: { property: string; slu
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-zinc-600">{translate("Check-in (optional)")}</span>
-          <input type="date" className={inputCls} value={checkIn} onChange={(e) => setCheckIn(e.target.value)} />
+          <input type="date" className={inputCls} value={checkIn} max={LAST_DAY} onChange={(e) => setCheckIn(e.target.value)} />
         </label>
         <label className="block">
           <span className="mb-1 block text-sm font-medium text-zinc-600">{translate("Check-out (optional)")}</span>
-          <input type="date" className={inputCls} value={checkOut} onChange={(e) => setCheckOut(e.target.value)} />
+          <input type="date" className={inputCls} value={checkOut} max={LAST_DAY} onChange={(e) => setCheckOut(e.target.value)} />
         </label>
         <label className="block sm:col-span-2">
           <span className="mb-1 block text-sm font-medium text-zinc-600">{translate("Source tag")}</span>

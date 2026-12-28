@@ -4,7 +4,9 @@
     why in plain words, lets the desk try again and, where the caller can,
     upload a file instead. Hands back a JPEG data URL.
 
-    frame="document" is for an ID on the desk's computer: it asks for 1080p,
+    frame="document" is for an ID on a phone or a tablet (the desk's computer
+    scans or uploads it, lib/deskScanner; there only the guest's photo is taken
+    here): it asks for 1080p,
     draws a frame to place the document in, and keeps only that frame (plus a
     small margin) so what the preview shows is exactly what gets saved, with
     none of the front desk behind it. The picture is never mirrored, so the
@@ -13,7 +15,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Camera, RefreshCw, SwitchCamera, Upload, X } from "lucide-react"
 import { useT, t as translate } from "../lib/i18n"
-import { deskPointer } from "../lib/deskCamera"
+import { deskPointer } from "../lib/deskScanner"
 import { Button } from "./ui/button"
 
 /** The desk's chosen camera when the computer has more than one. Only a

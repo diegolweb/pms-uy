@@ -15,6 +15,7 @@ const HkTaskMediaPanel = lazy(() =>
 )
 const ReservationDetail = lazy(() => import("./ReservationDetail"))
 const NonRefundableRate = lazy(() => import("../components/NonRefundableRate"))
+const ThankYouMail = lazy(() => import("../components/ThankYouMail")) // 85B
 import { getLang } from "../lib/dir"
 import { locale, sellsAlcohol } from "../lib/money"
 
@@ -316,6 +317,7 @@ export const vouchersConfig: ScreenConfig = {
     { field: "times_used", label: "Times used", type: "readonly" },
     { field: "disabled", label: "Disabled", type: "check", hint: "Tick to deactivate; clear to activate" },
   ],
+  top: ThankYouMail,
 }
 
 export const longStayConfig: ScreenConfig = {

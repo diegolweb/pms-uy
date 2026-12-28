@@ -732,12 +732,12 @@ export default function AppShell() {
 
   const navFooter = (
     <>
-      <div className="mt-auto pt-6">
+      <div className="mt-auto w-0 min-w-full pt-6">
         <AlertSettings />
       </div>
       {build ? (
         <p
-          className="px-2.5 pt-2 text-[11px] text-zinc-400"
+          className="w-0 min-w-full px-2.5 pt-2 text-[11px] text-zinc-400"
           title={t("The Kamra version this site is running")}
         >
           Kamra v{build}
@@ -771,9 +771,10 @@ export default function AppShell() {
       {!kiosk && !demoMode && <UpdateNag />}
       {!kiosk && !demoMode && properties.some((p) => p.name === property) && <SetupNag />}
       <div className="flex min-h-0 flex-1">
+      {/* as wide as the longest page name of the app, on one line, its scrollbar apart: nothing else in it widens it */}
       {!kiosk && (
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-zinc-200 bg-white px-3 py-5 sm:sticky sm:top-0 sm:flex sm:h-screen sm:overflow-y-auto sm:overscroll-contain">
-        <div className="mb-5">{navBrand}</div>
+      <aside className="hidden w-max min-w-56 max-w-64 shrink-0 flex-col border-r border-zinc-200 bg-white px-3 py-5 [scrollbar-gutter:stable] [scrollbar-width:thin] sm:sticky sm:top-0 sm:flex sm:h-screen sm:overflow-y-auto sm:overscroll-contain lg:max-w-92">
+        <div className="mb-5 w-0 min-w-full">{navBrand}</div>
         {navAppLabel}
         <nav className="space-y-0.5">{navGroups}</nav>
         {navFooter}
@@ -788,8 +789,8 @@ export default function AppShell() {
             onClick={() => setNavOpen(false)}
             aria-hidden
           />
-          <aside className="absolute inset-y-0 start-0 flex w-64 max-w-[85vw] flex-col border-e border-zinc-200 bg-white px-3 py-5 shadow-2xl animate-fade-in">
-            <div className="mb-5 flex items-center justify-between gap-2">
+          <aside className="absolute inset-y-0 start-0 flex w-max min-w-64 max-w-[calc(100vw-2rem)] flex-col border-e border-zinc-200 bg-white px-3 py-5 shadow-2xl animate-fade-in">
+            <div className="mb-5 flex w-0 min-w-full items-center justify-between gap-2">
               <div className="min-w-0 flex-1">{navBrand}</div>
               <button
                 type="button"
@@ -801,7 +802,7 @@ export default function AppShell() {
               </button>
             </div>
             {/* on a phone the bar keeps what is used all day; the hotel and the language, here */}
-            <div className="mb-4 flex min-w-0 flex-col items-start gap-1 px-1">
+            <div className="mb-4 flex w-0 min-w-full flex-col items-start gap-1 px-1">
               {properties.length > 1 && propertySelect("w-full")}
               <LanguageToggle />
             </div>

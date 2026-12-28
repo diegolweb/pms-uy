@@ -70,8 +70,17 @@ const MENSAJES: Record<Idioma, string> = {
   en: 'Hello, here is the link to book at Hotel Roosevelt:\n\n{enlace}',
 }
 
+/** 82B: el de un enlace que caduca (menos noches que el mínimo), con el día y la hora. */
+const MENSAJES_HASTA: Record<Idioma, string> = {
+  es: 'Hola, te paso el enlace para reservar en el Hotel Roosevelt. Vale hasta el {fecha} a las {hora} (hora de Uruguay):\n\n{enlace}',
+  pt: 'Olá, segue o link para reservar no Hotel Roosevelt. Vale até {fecha} às {hora} (horário do Uruguai):\n\n{enlace}',
+  en: 'Hello, here is the link to book at Hotel Roosevelt. It is valid until {fecha} at {hora} (Uruguay time):\n\n{enlace}',
+}
+
 /** El mensaje para copiar o mandar por WhatsApp, en el idioma elegido para el mensaje (HR-482):
- *  el enlace, solo en su línea tras una en blanco, para poder copiarlo (HR-528). */
-export function mensajeReserva(idioma: Idioma, enlace: string): string {
-  return MENSAJES[idioma].replace('{enlace}', () => enlace)
+ *  el enlace, solo en su línea tras una en blanco, para poder copiarlo (HR-528). `hasta` (82B): hasta cuándo vale, ya
+ *  escrito en ese idioma (momentParts). */
+export function mensajeReserva(idioma: Idioma, enlace: string, hasta?: { date: string; time: string } | null): string {
+  return (hasta ? MENSAJES_HASTA : MENSAJES)[idioma]
+    .replace('{fecha}', () => hasta?.date ?? '').replace('{hora}', () => hasta?.time ?? '').replace('{enlace}', () => enlace)
 }

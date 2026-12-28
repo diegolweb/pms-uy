@@ -2,6 +2,7 @@
 garantía en el servidor (residence.book y book_rooms con `precio`): el huésped paga el precio del enlace, al céntimo, con
 una habitación y con varias; el residente suma su IVA (C2, D-HR-173); otras fechas, personas, habitaciones, otra
 propiedad, un token cambiado o un cupón no reservan nada; y el enlace sirve para UNA reserva viva (C1).
+82B: el enlace por menos noches que el mínimo («Permitir de todas formas»): solo con él se reserva por debajo, y caduca.
 
 Lo corre `bench run-tests --module kamra_uy.booking.tests.test_precio_enlace`.
 """
@@ -14,7 +15,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import frappe
-from frappe.utils import add_to_date, getdate, now_datetime, nowdate
+from frappe.utils import add_to_date, get_datetime, getdate, now_datetime, nowdate
+from kamra import public_api
 from kamra.reservation_state import expire_holds
 from kamra.tests.audit_fixtures import AuditTestCase, make_property, make_room, make_room_type
 
@@ -190,3 +192,154 @@ class TestPrecioEnlace(AuditTestCase):
 				                           price=precio)["selections"]
 				self.assertIsNone(dentro["error"])
 		self.assertTrue(self.fija([(self.doble, 2)], 300))
+
+
+class TestEnlaceCorto(TestPrecioEnlace):
+	"""82B: 3 noches en una temporada que pide 5, con la seña del 30 %."""
+
+	def setUp(self):
+		super().setUp()
+		self.temporada = frappe.get_doc({
+			"doctype": "Season", "property": PROP, "season_name": "UT Alta", "start_date": str(self.ci),
+			"end_date": str(self.ci + timedelta(days=20)), "minimum_nights": 5, "advance_percent": 30,
+			"adjustment_type": "Percent", "adjustment_value": 0, "price_adjustment_type": "Percent",
+		}).insert(ignore_permissions=True)
+
+	def corto(self, rooms, total, **kw) -> str:
+		return self.fija(rooms, total, short_stay=1, **kw)
+
+	def vence(self, token: str, minutos: int) -> None:
+		frappe.db.set_value(enlace.OFERTA, {"token": token}, "expires_at", add_to_date(now_datetime(), minutes=minutos))
+
+	def cae(self, reserva: str) -> None:
+		frappe.db.set_value("Reservation", reserva, "hold_expires_on", add_to_date(now_datetime(), minutes=-5))
+		expire_holds()
+
+	def no_reserva(self, fn, *a, **kw) -> str:
+		antes = self.reservas()
+		with self.assertRaises(frappe.ValidationError) as e:
+			fn(*a, **kw)
+		self.assertEqual(self.reservas(), antes)
+		return str(e.exception)
+
+	def test_p1_sin_el_enlace_nadie_reserva_por_debajo_del_minimo(self):
+		rooms = [(self.triple, 3), (self.doble, 2)]
+		minimo = "at least 5 nights"
+		self.assertIn(minimo, self.no_reserva(self.fija, [(self.doble, 2)], 330))
+		def cerrado():
+			for fn, a, kw in ((self.book, ("",), {}), (self.book_rooms, ("", rooms, 811.11), {})):
+				self.assertIn(minimo, self.no_reserva(fn, *a, **kw))
+				self.no_reserva(fn, *a, **kw, short_stay=1, kamra_agreed_short_stay=1)
+			filas = public_api.search_rooms(PROP, str(self.ci), str(self.co), 2)["types"]
+			self.assertEqual([(t["free"], t["minimum_nights"], t["by_guests"]) for t in filas], [(0, 5, {}), (0, 5, {})])
+			self.assertFalse(any(f["available"] for f in public_api.search_stay(PROP, str(self.ci), str(self.co))))
+			self.assertNotIn(public_api.AGREED_SHORT_STAY, frappe.flags)
+		cerrado()
+		token = self.corto([(self.doble, 2)], 330)
+		cerrado()  # crear uno no abre nada
+		self.assertEqual(enlace.precio(token)["state"], "ok")
+		self.rechaza(self.book, token, adults=1)
+		self.book(token)
+		enlace.importe(PROP, str(self.ci), str(self.co), short_stay=1)
+		enlace.habitaciones(PROP, str(self.ci), str(self.co), short_stay=1)
+		cerrado()  # ni usarlo, ni un intento fallido, ni mirar los precios
+
+	def test_p2_el_codigo_es_solo_para_lo_suyo_y_un_agente_no_lo_crea(self):
+		token = self.corto([(self.doble, 2)], 330)
+		self.rechaza(self.book, token, check_out_date=str(self.co - timedelta(days=1)))
+		self.rechaza(self.book, token, check_in_date=str(self.ci + timedelta(days=1)))
+		self.rechaza(self.book, token, adults=1)
+		self.rechaza(self.book, token, room_type=self.triple)
+		self.rechaza(self.book, token, voucher_code="PRECIO10")
+		self.rechaza(self.book_rooms, token, [(self.doble, 1), (self.doble, 1)], 330)
+		frappe.flags.kamra_agent_call = "MCP"
+		self.addCleanup(frappe.flags.pop, "kamra_agent_call", None)
+		antes = frappe.db.count(enlace.OFERTA, {"property": PROP})
+		with self.assertRaises(frappe.PermissionError):
+			self.corto([(self.doble, 2)], 330)
+		self.assertEqual(frappe.db.count(enlace.OFERTA, {"property": PROP}), antes)
+
+	def test_p3_una_y_varias_al_centimo_con_la_sena_y_el_iva(self):
+		vistas = enlace.habitaciones(PROP, str(self.ci), str(self.co), 5)
+		self.assertEqual((vistas["minimum_nights"], set(vistas["short_types"])), (5, {self.doble, self.triple}))
+		self.assertEqual({t["free"] for t in vistas["types"]}, {0})
+		self.assertEqual({t["free"] for t in enlace.habitaciones(PROP, str(self.ci), str(self.co), 5, short_stay=1)["types"]}, {4})
+		cinco = enlace.habitaciones(PROP, str(self.ci), str(self.ci + timedelta(days=5)), 5)
+		self.assertEqual((cinco["minimum_nights"], cinco["short_types"]), (None, []))
+		(fila,) = enlace.importe(PROP, str(self.ci), str(self.co), room_type=self.doble, short_stay=1)["rooms"]
+		self.assertEqual((fila["foreign"]["total"], fila["foreign"]["due"], fila["resident"]["total"]), (330.0, 99.0, 363.0))
+		self.assertEqual(enlace.importe(PROP, str(self.ci), str(self.co))["reason"], {"code": "nights", "n": 5})
+
+		token = self.corto([(self.doble, 2)], 330)
+		self.assertNotEqual(token, self.corto([(self.doble, 2)], 330))  # cada uno es nuevo
+		visto = enlace.precio(token)
+		self.assertEqual((visto["state"], visto["total"], visto["due"], visto["resident_total"]), ("ok", 330.0, 99.0, 363.0))
+		hecho = self.book(token, "1")
+		self.assertEqual((hecho["status"], hecho["amount_after_tax"], hecho["advance_due"]), ("Pending Payment", 363.0, 108.9))
+		self.assertEqual(frappe.db.get_value("Reservation", hecho["reservation"], "short_stay"), 1)
+
+		rooms = [(self.triple, 3), (self.doble, 2)]
+		varias = self.corto(rooms, "811.11")  # también con el precio cambiado
+		visto = enlace.precio(varias)
+		hecho = self.book_rooms(varias, rooms, visto["total"])
+		habs = frappe.get_all("Reservation", {"group_booking": hecho["group_booking"]}, ["amount_after_tax", "short_stay"])
+		self.assertEqual(sum(Decimal(str(h.amount_after_tax)) for h in habs), Decimal("811.11"))
+		self.assertEqual([h.short_stay for h in habs], [1, 1])
+		self.assertEqual(hecho["advance_due"], visto["due"])
+		self.assertAlmostEqual(visto["due"], 243.33, delta=0.01)
+
+	def test_p4_caduca_a_las_24_horas_o_al_acabar_el_dia_de_llegada(self):
+		antes = now_datetime().replace(microsecond=0)
+		hecho = enlace.fija_precio(PROP, str(self.ci), str(self.co), 2, json.dumps([{"room_type": self.doble, "guests": 2}]),
+		                           330, short_stay=1)
+		token, hasta = hecho["token"], get_datetime(hecho["expires_at"])
+		self.assertRegex(hecho["expires_at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+		self.assertTrue(timedelta(hours=24) <= hasta - antes <= timedelta(hours=24, minutes=2), hasta - antes)
+		self.assertEqual(get_datetime(frappe.db.get_value(enlace.OFERTA, {"token": token}, "expires_at")), hasta)
+		self.assertEqual(str(enlace._vence(nowdate())), f"{nowdate()} 23:59:59")
+		# caída sin pagar dentro del plazo: vuelve a servir
+		self.cae(self.book(token)["reservation"])
+		self.assertEqual(enlace.precio(token)["state"], "ok")
+		# vencido con su reserva viva: la repetición del mismo envío es la suya; otro envío, o corregirla, no
+		clave = uuid.uuid4().hex
+		viva = self.book(token, idempotency_key=clave)
+		self.vence(token, -1)
+		self.assertEqual(self.book(token, idempotency_key=clave)["reservation"], viva["reservation"])
+		self.rechaza(self.book, token, idempotency_key=uuid.uuid4().hex,
+		             replaces=public_api.booking_status_token(viva["reservation"]))
+		self.assertEqual(frappe.db.get_value("Reservation", viva["reservation"], "status"), "Pending Payment")
+		self.assertEqual(enlace.precio(token)["state"], "used")
+		self.cae(viva["reservation"])
+		self.assertEqual(enlace.precio(token), {"state": "invalid"})
+		self.rechaza(self.book, token)
+		# en fechas que cumplen el mínimo no caduca, aunque se marque la casilla: es el de siempre
+		largo = [PROP, str(self.ci), str(self.ci + timedelta(days=5)), 2, json.dumps([{"room_type": self.doble, "guests": 2}]), 500]
+		uno, otro = enlace.fija_precio(*largo), enlace.fija_precio(*largo, short_stay=1)
+		self.assertIsNone(uno["expires_at"])
+		self.assertEqual(uno, otro)
+
+	def test_p5_lo_demas_sigue_frenando_y_la_web_dice_que_no_es_reembolsable(self):
+		token = self.corto([(self.doble, 2)], 330)
+		cierre = frappe.get_doc({"doctype": "Rate Restriction", "property": PROP, "restriction_name": "UT cierre",
+		                         "start_date": str(self.ci), "end_date": str(self.ci), "closed_to_arrival": 1}).insert(
+			ignore_permissions=True)
+		self.assertEqual(enlace.precio(token)["state"], "full")
+		self.assertIn("Arrivals are closed", self.no_reserva(self.book, token))
+		self.no_reserva(self.corto, [(self.doble, 2)], 330)
+		cierre.delete(ignore_permissions=True)
+		# el mínimo, de una «Restricción de tarifa», en una temporada no reembolsable
+		self.temporada.db_set({"minimum_nights": 0, "non_refundable": 1})
+		frappe.get_doc({"doctype": "Rate Restriction", "property": PROP, "restriction_name": "UT mínimo", "min_nights": 5,
+		                "start_date": str(self.ci), "end_date": str(self.ci)}).insert(ignore_permissions=True)
+		frappe.clear_cache()
+		for t in public_api.search_rooms(PROP, str(self.ci), str(self.co), 2)["types"]:
+			self.assertEqual((t["free"], t["stay_rules"]["non_refundable"]), (0, 1))
+			self.assertIn("late_cancel_days", t)
+		self.assertEqual(enlace.importe(PROP, str(self.ci), str(self.co))["reason"], {"code": "nights", "n": 5})
+		self.no_reserva(self.book, "")
+		self.assertEqual(enlace.precio(token)["state"], "ok")
+		self.assertEqual(self.book(token)["amount_after_tax"], 330.0)
+
+
+for _n in [n for n in dir(TestPrecioEnlace) if n.startswith("test_")]:
+	setattr(TestEnlaceCorto, _n, None)  # las de TestPrecioEnlace, una vez

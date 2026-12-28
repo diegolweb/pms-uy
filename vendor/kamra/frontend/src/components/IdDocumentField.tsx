@@ -1,9 +1,9 @@
-import { useCallback, useRef, useState } from "react"
-import { Camera, Check, Loader2, RefreshCw, TriangleAlert, Upload } from "lucide-react"
+import { useCallback, useRef, useState, type ReactNode } from "react"
+import { Camera, Check, IdCard, Loader2, RefreshCw, ScanLine, TriangleAlert, Upload } from "lucide-react"
 import { call } from "../lib/api"
-import { useDeskCamera } from "../lib/deskCamera"
-import CameraCapture from "./CameraCapture"
+import { copyNotice, scanFailure, scanLabel, useDeskScanner, type ScanRequest } from "../lib/deskScanner"
 import { Button } from "./ui/button"
+import DocumentImage from "./DocumentImage"
 import { cn } from "../lib/utils"
 import { t as translate, useUILanguage } from "../lib/i18n"
 
@@ -20,9 +20,9 @@ import { t as translate, useUILanguage } from "../lib/i18n"
  * kamra.api.upload_id_document + a reservation. Mirrors the backend, where
  * both gates land in the same storage helper.
  *
- * `webcam` (the desk only): on a computer, "Take photo" opens the webcam with
- * a frame for the document, next to "Upload". The picture goes to the same
- * endpoint as a file. On a tablet or a phone the single button stays, and
+ * `scan` (the desk only): on a computer, "Scan" next to "Upload" where there is
+ * a scanner, else "Upload" alone. The scan goes to the same endpoint as a file,
+ * as the scanner made it. On a tablet or a phone the single button stays, and
  * the device's own camera opens through `capture`.
  */
 
@@ -32,7 +32,7 @@ const QUALITY = 0.8
 /** Downscale before upload. This is a UX measure, not a security one - a 12MB
  *  phone photo over hotel wifi is a failed check-in. The server re-encodes and
  *  trusts nothing that arrives from here. */
-async function toDownscaledDataUrl(file: File): Promise<string> {
+export async function toDownscaledDataUrl(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file)
   const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height))
   const canvas = document.createElement("canvas")
@@ -46,7 +46,7 @@ async function toDownscaledDataUrl(file: File): Promise<string> {
 }
 
 export function IdDocumentField({
-  method, params, uploaded, onUploaded, label = "Add a photo of your ID", hint, webcam = false,
+  method, params, uploaded, onUploaded, label = "Add a photo of your ID", hint, scan, preview: shows = true, stored,
 }: {
   /** Whitelisted method: the guest's token endpoint or the desk's. */
   method: string
@@ -54,32 +54,39 @@ export function IdDocumentField({
   params: Record<string, unknown>
   /** Server-side truth: has this booking already got one? */
   uploaded: boolean
-  onUploaded: () => void
+  /** The picture just saved, for a caller that shows it itself. */
+  onUploaded: (data: string) => void
   label?: string
   hint?: string
-  /** The desk's own screens: the webcam on a computer. Never the guest's page. */
-  webcam?: boolean
+  /** The desk's own screens: whose document the scanner reads. Never the guest's page. */
+  scan?: ScanRequest
+  /** false: the caller shows the picture. */
+  preview?: boolean
+  /** The one already on file, shown until another is taken here. */
+  stored?: ReactNode
 }) {
   useUILanguage()
-  const desk = useDeskCamera()
-  const withCamera = webcam && desk
+  const scanner = useDeskScanner()
+  const desk = !!scan && scanner.desk
   const fileRef = useRef<HTMLInputElement>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const [camera, setCamera] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
 
-  /** The one way in, from a file or from the camera. */
+  /** The one way in, from a file or from the scanner. */
   const send = useCallback(async (read: () => Promise<string>) => {
     setBusy(true)
     setErr(null)
+    setNotice(null)
     try {
       const data = await read()
       await call(method, { ...params, data })
       // Kept only for this session: Frappe refuses a Guest session any private
       // file, so after a reload the guest sees "received", never the image.
       setPreview(data)
-      onUploaded()
+      onUploaded(data)
     } catch (e) {
       setErr(e instanceof Error ? translate(e.message) : String(e))
     } finally {
@@ -91,6 +98,22 @@ export function IdDocumentField({
   const pick = useCallback((file: File | undefined) => {
     if (file) void send(() => toDownscaledDataUrl(file))
   }, [send])
+
+  async function scanIt(request: ScanRequest) {
+    setScanning(true)
+    setErr(null)
+    setNotice(null)
+    try {
+      const s = await scanner.scan(request)
+      setScanning(false)
+      await send(async () => s.data)
+      setNotice(copyNotice(s))
+    } catch (e) {
+      setErr(scanFailure(e))
+    } finally {
+      setScanning(false)
+    }
+  }
 
   const have = uploaded || !!preview
 
@@ -105,10 +128,13 @@ export function IdDocumentField({
         onChange={(e) => void pick(e.target.files?.[0])}
       />
 
-      {preview && (
-        <img src={preview} alt={translate("Your ID")}
-          className="mb-2 max-h-44 w-auto rounded-lg border border-zinc-200" />
+      {shows && preview && (
+        <div className="mb-2">
+          <DocumentImage src={preview} alt={translate("Your ID")}
+            className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+        </div>
       )}
+      {shows && !preview && stored && <div className="mb-2">{stored}</div>}
 
       {/* wraps: the buttons drop to their own row when they don't fit beside the
           title, never squeeze it under them (68P) */}
@@ -116,6 +142,8 @@ export function IdDocumentField({
         have ? "border-emerald-300 bg-emerald-50/60" : "border-zinc-300 bg-white")}>
         {have ? (
           <Check className="size-5 shrink-0 text-emerald-600" />
+        ) : desk ? (
+          <IdCard className="size-5 shrink-0 text-zinc-400" />
         ) : (
           <Camera className="size-5 shrink-0 text-zinc-400" />
         )}
@@ -126,12 +154,16 @@ export function IdDocumentField({
           </div>
           {hint && !have && <div className="mt-0.5 text-xs text-zinc-500">{translate(hint)}</div>}
         </div>
-        {withCamera && !busy ? (
-          <div className="ml-auto flex shrink-0 flex-wrap justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setCamera(true)}>
-              <Camera className="size-4" />{translate("Take photo")}
-            </Button>
-            <Button type="button" variant="outline" onClick={() => fileRef.current?.click()}>
+        {scan && desk && !busy ? (
+          <div className="ml-auto flex flex-wrap justify-end gap-2">
+            {scanner.available && (
+              <Button type="button" variant="outline" disabled={scanner.scanning} onClick={() => void scanIt(scan)}
+                className={cn(scanning && "disabled:opacity-100")}>
+                {scanning ? <Loader2 className="size-4 animate-spin" /> : <ScanLine className="size-4" />}
+                {scanLabel(scanning, have)}
+              </Button>
+            )}
+            <Button type="button" variant="outline" disabled={scanning} onClick={() => fileRef.current?.click()}>
               <Upload className="size-4" />{translate("Upload")}
             </Button>
           </div>
@@ -146,21 +178,13 @@ export function IdDocumentField({
         )}
       </div>
 
-      {camera && (
-        <CameraCapture
-          title={label}
-          facing="environment"
-          frame="document"
-          onUse={(data) => { setCamera(false); void send(async () => data) }}
-          onUpload={() => { setCamera(false); fileRef.current?.click() }}
-          onClose={() => setCamera(false)}
-        />
-      )}
-
       {err && (
         <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
           <TriangleAlert className="mt-px size-3.5 shrink-0" />{translate(err)}
         </div>
+      )}
+      {notice && !err && (
+        <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">{notice}</p>
       )}
     </div>
   )

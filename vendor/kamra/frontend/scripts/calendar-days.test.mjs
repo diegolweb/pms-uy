@@ -302,3 +302,14 @@ describe("lib/stay: a day is read and written on the device's own calendar", () 
     })
   }
 })
+
+test("lib/stay: a year still being typed is not a stay that is too long, nor dates to ask the server about", async () => {
+  const { code } = await transform(fs.readFileSync(path.join(SRC, "lib/stay.ts"), "utf8"), { loader: "ts" })
+  const stay = await import(`data:text/javascript,${encodeURIComponent(code)}`)
+  for (const typed of ["", "0002-01-05", "0020-01-05", "0202-01-05"]) {
+    assert.equal(stay.stayTooLong(typed, "2027-01-08"), false, typed)
+    assert.equal(stay.stayDatesOk(typed, "2027-01-08"), false, typed)
+  }
+  assert.equal(stay.stayDatesOk("2027-01-05", "2027-01-08"), true)
+  assert.equal(stay.stayTooLong("2027-01-05", "9026-01-08"), true)
+})

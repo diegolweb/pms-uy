@@ -11,6 +11,15 @@ RAIZ = Path(__file__).resolve().parents[4]
 SEMILLA = RAIZ / "apps/kamra_uy/kamra_uy/conserje/semilla/conocimiento-es.json"
 FUENTES = ("web/content/es/", "apps/kamra_uy/kamra_uy/notifications/texts.py")
 
+# 84E (el fundador, 28-12): la única que no es literal de la web. La página de condiciones habla a quien va a reservar en
+# la web; la IA también contesta a quien reservó por una plataforma, que lo paga en el check-in. Texto aprobado, literal.
+APROBADAS_APARTE = {
+	"web/content/es/condiciones.md:70": (
+		"Los huéspedes con documento uruguayo abonan un 10% de IVA adicional por las noches entre el 16 de noviembre y "
+		"Semana de Turismo. En nuestra web se paga al reservar; si la reserva es de Booking, Expedia u otra plataforma, "
+		"se paga al hacer el check-in."),
+}
+
 
 def _plano(texto: str) -> str:
 	"""Sin marcas de markdown (**, enlaces [x](y) → x) y con los espacios normalizados."""
@@ -42,6 +51,9 @@ def test_cada_respuesta_esta_literal_en_su_fuente() -> None:
 	for e in con_respuesta:
 		ruta, _, linea = e["reference"].rpartition(":")
 		assert ruta.startswith(FUENTES), e["reference"]
+		if e["reference"] in APROBADAS_APARTE:
+			assert e["answer"] == APROBADAS_APARTE[e["reference"]]
+			continue
 		parrafo = _parrafo(ruta, int(linea))
 		texto = "\n".join(parrafo)
 		# cada línea de la respuesta, literal y en el orden de la fuente

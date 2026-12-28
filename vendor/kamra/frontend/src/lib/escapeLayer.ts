@@ -45,7 +45,7 @@ const CHOICE = 'button, [role="radio"], [role="checkbox"], [role="switch"], [rol
 /** «Touched»: a mark for Escape, set by any change of a field, a press on a
     choice (a button, a radio…) or a stroke on a canvas (the signature) inside
     the element `touchProps` go on; a press in a dialog's header (its close
-    button) does not count. Values are not compared: once set, it stays set. */
+    button) or on what only shows (`data-only-shows`: a picture) does not count. Values are not compared: once set, it stays set. */
 export function useTouched() {
   const touched = useRef(false)
   const onChangeCapture = useCallback(() => {
@@ -53,7 +53,7 @@ export function useTouched() {
   }, [])
   const onClickCapture = useCallback((e: SyntheticEvent) => {
     const at = e.target instanceof Element ? e.target : null
-    if (at?.closest(CHOICE) && !at.closest("header")) touched.current = true
+    if (at?.closest(CHOICE) && !at.closest("header, [data-only-shows]")) touched.current = true
   }, [])
   const onPointerDownCapture = useCallback((e: SyntheticEvent) => {
     if (e.target instanceof Element && e.target.closest("canvas")) touched.current = true

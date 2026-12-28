@@ -377,6 +377,23 @@ class TestPagoAMano(CasoDeCorreos):
 
 	# --- C-2: el enlace o la web sobre una confirmada ---
 
+	def test_84e_el_recibo_de_una_de_booking_sin_iva_lo_manda_al_check_in_y_con_el_iva_cobrado_no_lo_dice(self):
+		"""El fundador, 28-12 (una de Booking): el 10 % que falta se paga en el check-in, no «al momento de la reserva»."""
+		def texto(**fields) -> str:
+			res = self.reserva(status="Confirmed", source="OTA", channel="Booking.com", ota_collect="Hotel",
+			                   ota_ref=f"UT-84E-{uuid.uuid4().hex[:8]}", **fields)
+			pago.record_advance(res.name, 500, mode="Cash", idempotency_key=f"ut-84e-{res.name}")
+			(mail,) = self.correos(res.name)
+			return " ".join((mail["html"] or mail["texto"]).split())
+
+		with patch.object(confirmation, "aviso_iva_residentes", return_value=True):  # noches de temporada
+			sin_iva = texto()
+			con_iva = texto(tax_amount=150, amount_before_tax=1500)
+		self.assertIn(ES["iva"], sin_iva)
+		self.assertIn("al momento del check-in", sin_iva)
+		self.assertNotIn("al momento de la reserva", sin_iva)
+		self.assertNotIn("10% de IVA", con_iva)
+
 	def test_c2_el_enlace_pagado_sobre_una_confirmada_manda_el_correo_del_pago_una_vez(self):
 		res = self.reserva(status="Confirmed")
 		folio = open_folio(res)

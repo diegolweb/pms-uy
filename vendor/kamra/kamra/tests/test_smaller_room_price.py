@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import frappe
 
-from kamra import channel_ari, public_api, rates
+from kamra import api, channel_ari, folio, public_api, rates
 from kamra.tests.audit_fixtures import (
 	AuditTestCase,
 	d,
+	ensure_user,
 	make_property,
 	make_reservation,
 	make_room,
@@ -128,3 +129,103 @@ class TestSmallerRoomPrice(AuditTestCase):
 
 	def test_7_the_channel_sync_still_prices_the_party(self):
 		self.assertEqual(channel_ari._plan_night_rate(PROP, self.trp, None, self.ci, adults=2), 100)
+
+	def as_the_desk(self):
+		desk = "ut-smaller-desk@example.com"
+		ensure_user(desk, ["Front Desk"])
+		frappe.set_user(desk)  # nosemgrep: frappe-setuser -- the counter books with its own role
+		self.addCleanup(frappe.set_user, "Administrator")
+
+	def group(self, *types, **kw) -> dict:
+		return api.create_group_booking(
+			PROP, "UT Several", self.ci, self.co, [{"room_type": rt, "count": 1, "adults": 2} if isinstance(rt, str) else rt
+			                                       for rt in types],
+			"UT Several", phone="+59899000381", short_stay=1, **kw)
+
+	def saved(self, names, field="amount_after_tax") -> list:
+		return [frappe.db.get_value("Reservation", name, field) for name in names]
+
+	def test_8_several_rooms_are_saved_at_the_price_shown_whatever_their_order(self):
+		"""81A: the last double of the same booking does not lower the triple's price: it was free when the
+		desk was quoted, as on the web (book_rooms)."""
+		self.as_the_desk()
+		dbl, trp = self.dbl, self.trp
+		price = {dbl: 180, trp: 260}  # two nights; the triple whole
+		for free, types, triple in (
+				(1, [dbl, trp], 260), (1, [trp, dbl], 260),
+				(1, [dbl, trp, trp], 260), (1, [trp, dbl, trp], 260),
+				(2, [dbl, dbl, trp], 260), (2, [dbl, trp, dbl], 260), (2, [dbl, trp], 260),
+				(0, [trp, trp], 200), (0, [trp], 200), (1, [trp], 260), (1, [dbl], 180)):
+			with self.subTest(free=free, types=types):
+				frappe.db.savepoint("ut_several")
+				try:
+					for room in self.doubles[free:]:
+						make_reservation(PROP, dbl, self.ci, self.co, room=room)
+					shown = [api.get_quote(PROP, rt, self.ci, self.co, adults=2, short_stay=1)["amount_after_tax"]
+					         for rt in types]
+					out = self.group(*types)
+					self.assertEqual((out["skipped"], self.saved(out["created"], "room_type")), ([], types))
+					self.assertEqual(shown, [{**price, trp: triple}[rt] for rt in types])
+					self.assertEqual(self.saved(out["created"]), shown)
+					# saved again, each keeps its price
+					for name in out["created"]:
+						frappe.get_doc("Reservation", name).save(ignore_permissions=True)
+					self.assertEqual(self.saved(out["created"]), shown)
+				finally:
+					frappe.db.rollback(save_point="ut_several")
+
+	def test_9_the_rows_keep_their_order_their_prices_and_their_main_room(self):
+		self.as_the_desk()
+		dbl, trp = self.dbl, self.trp
+		# no main room: the group's bill hangs from the first row, as before
+		out = self.group(dbl, trp)
+		self.assertFalse(out["master_reservation"])
+		first = frappe.get_all("Reservation", filters={"group_booking": out["group_booking"]}, pluck="name",
+		                       order_by="creation asc")
+		self.assertEqual(first, out["created"])
+		bill = folio.open_group_folio(out["group_booking"])
+		self.assertEqual(frappe.db.get_value("Folio", bill, "reservation"), out["created"][0])
+		# with one: the row asked for; and what cannot be booked is said in its row's order
+		self.ci, self.co = d(30), d(32)
+		out = self.group(dbl, dbl, dbl, trp, "UT Nothing", master_index=0)
+		self.assertEqual(self.saved(out["created"], "room_type"), [dbl, dbl, trp])
+		self.assertEqual([x["room_type"] for x in out["skipped"]], [dbl, "UT Nothing"])
+		self.assertEqual(out["master_reservation"], out["created"][0])
+		self.ci, self.co = d(40), d(42)
+		out = self.group(dbl, trp, dbl, master_index=1)
+		self.assertEqual(out["master_reservation"], out["created"][1])
+		# what a site sold it for, split by row; the last one takes the rounding
+		self.ci, self.co = d(50), d(52)
+		out = self.group(dbl, trp, booked_via="Booking.com", ota_ref="UT81A", ota_total=333.33)
+		self.assertEqual(self.saved(out["created"]), [157.89, 175.44])  # 180 : 200, the party's price
+
+	def test_10_nights_priced_by_hand_stay_on_their_row(self):
+		dbl, trp = self.dbl, self.trp
+		hand = [{"date": self.ci, "price": 50}, {"date": d(21), "price": 60}]
+		out = self.group({"room_type": dbl, "count": 1, "adults": 2, "night_prices": hand}, trp)
+		self.assertEqual(self.saved(out["created"]), [110, 260])
+
+	def test_11_a_group_already_saved_keeps_its_price(self):
+		"""One made before 81A, its double first: the triple stays at the price for two it was saved at."""
+		make_reservation(PROP, self.dbl, self.ci, self.co, room=self.doubles[0])
+		out = self.group(self.dbl)
+		old = api.create_booking(PROP, self.trp, self.ci, self.co, "UT Several", phone="+59899000381",
+		                         group_booking=out["group_booking"])["reservation"]
+		self.assertEqual(self.saved([old]), [200])
+		frappe.get_doc("Reservation", old).save(ignore_permissions=True)
+		self.assertEqual(self.saved([old]), [200])
+
+	def test_12_a_group_s_own_block_does_not_lower_its_triple(self):
+		"""The rooming list saves what the block was shown at, the last double being in that same block."""
+		make_reservation(PROP, self.dbl, self.ci, self.co, room=self.doubles[0])
+		for types in ([self.dbl, self.trp], [self.trp, self.dbl]):
+			frappe.db.savepoint("ut_block")
+			blocks = [{"room_type": rt, "rooms_blocked": 1} for rt in types]
+			shown = [r["total"] for r in api.group_price_preview(PROP, self.ci, self.co, blocks)["rows"]]
+			out = api.create_group_with_rooming_list(PROP, "UT Block", self.ci, self.co, blocks, [
+				{"room_type": rt, "guest_name": f"UT Block {i}", "others": "UT Other"} for i, rt in enumerate(types)],
+				master_index=0, master_pays="Room only")
+			self.assertEqual((self.saved(out["created"], "room_type"), out["master_reservation"]), (types, out["created"][0]))
+			self.assertEqual(sorted(shown), [180, 260])
+			self.assertEqual(self.saved(out["created"]), shown)
+			frappe.db.rollback(save_point="ut_block")

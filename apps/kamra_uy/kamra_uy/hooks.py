@@ -78,6 +78,7 @@ permission_query_conditions = {
 	"UY Conserje Delivery": "kamra.authz.property_query_conditions",
 	"UY Conserje Knowledge Review": "kamra.authz.property_query_conditions",  # HR-397
 	"UY Booking Link Price": "kamra.authz.property_query_conditions",  # HR-561
+	"UY Thanks Settings": "kamra.authz.property_query_conditions",  # 85B
 }
 has_permission = {
 	"UY Contingency Settings": "kamra.authz.property_has_permission",
@@ -88,6 +89,7 @@ has_permission = {
 	"UY Conserje Delivery": "kamra.authz.property_has_permission",
 	"UY Conserje Knowledge Review": "kamra.authz.property_has_permission",  # HR-397
 	"UY Booking Link Price": "kamra.authz.property_has_permission",  # HR-561
+	"UY Thanks Settings": "kamra.authz.property_has_permission",  # 85B
 }
 
 # Modo contingencia sin sincronización (HR-34). El informe diario sale a las 07:00 de la propiedad: Frappe evalúa los
@@ -106,7 +108,9 @@ scheduler_events = {
 		# HR-359: también el recibo del cobro que no se pudo emitir al cobrar (kamra_uy/receipts/issue.py)
 		# HR-558: la cotización del BCU del día, guardada antes de que la pida un convertidor (kamra_uy/fiscal/fx.py, warm)
 		"*/5 * * * *": ["kamra_uy.fiscal.sync.sweep", "kamra_uy.fiscal.forfeit.sweep", "kamra_uy.receipts.issue.sweep",
-		                "kamra_uy.fiscal.fx.warm"],
+		                "kamra_uy.fiscal.fx.warm",
+		                # 85B: el agradecimiento, una hora después de la salida (kamra_uy/notifications/gracias.py)
+		                "kamra_uy.notifications.gracias.sweep"],
 	},
 	# HR-314: las consultas del formulario de contacto de la web, fuera de la cola de correo en cuanto salen
 	# (kamra_uy/contact/form.py)
@@ -244,11 +248,13 @@ after_install = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
                  "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
                  "kamra_uy.notifications.cancelada.ensure_fields", "kamra_uy.booking.enlace.ensure_fields",
+                 "kamra_uy.notifications.gracias.ensure_fields",
                  "kamra_uy.health.trabajos.ensure_logs"]
 after_migrate = ["kamra_uy.notifications.confirmation.ensure_fields", "kamra_uy.booking.residence.ensure_fields",
                  "kamra_uy.contact.form.ensure_fields", "kamra_uy.payments.payer.ensure_fields",
                  "kamra_uy.payments.link_page.ensure_fields", "kamra_uy.fiscal.agency.ensure_fields",
                  "kamra_uy.notifications.cancelada.ensure_fields", "kamra_uy.booking.enlace.ensure_fields",
+                 "kamra_uy.notifications.gracias.ensure_fields",
                  "kamra_uy.fiscal.retention.keep_documents", "kamra_uy.health.trabajos.ensure_logs"]
 
 # El IVA del residente al reservar (HR-266, D-HR-47): book de la página pública (la de la web y la de /book de Kamra)

@@ -14,7 +14,8 @@ intentar (`RENDIDO` en `retry`, un número al que Frappe no llega) y suena una v
 - las fechas de la reserva cambiaron después y al mismo destinatario ya se le escribió con las nuevas; o
 - es el del enlace de pago y el enlace venció.
 El del enlace que ya se pagó, se anuló o se cambió por otro tampoco sale, y sin campana (`CALLADO`): no hay nada que decirle
-al huésped.
+al huésped. El agradecimiento de después de la salida (85B) nunca suena: si se deshizo la salida o pasaron las `HORAS`, se
+calla.
 
 Los que ya estaban en «Error» cuando esto llega al sitio no salen nunca: los marca `VIEJO` el parche
 kamra_uy.patches.v1_0.correos_viejos_en_error.
@@ -33,7 +34,7 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 HORAS = 24
 RENDIDO = 100  # en Email Queue.retry: ya no se intenta y la campana sonó (el tope de Frappe es de 3)
 VIEJO = 101  # estaba en «Error» antes de HR-454: ni se intenta ni se avisa
-CALLADO = 102  # el del enlace de pago que ya no está abierto: ídem
+CALLADO = 102  # el del enlace de pago que ya no está abierto, y el agradecimiento que se deja: ídem
 ENLACE_PREFIX = "kamra-uy-enlace."  # el Message-Id del correo de un enlace lleva su Payment Link Record
 CANCELADAS = ("Cancelled", "No Show")
 FECHAS = ("check_in_date", "check_out_date")
@@ -55,6 +56,8 @@ def reintenta() -> None:
 		try:
 			enlace = _enlace(fila)
 			if enlace and enlace.state != "Open":
+				frappe.db.set_value("Email Queue", fila.name, "retry", CALLADO)
+			elif _es_gracias(fila) and (get_datetime(fila.creation) < limite or not _salio(fila)):
 				frappe.db.set_value("Email Queue", fila.name, "retry", CALLADO)
 			elif get_datetime(fila.creation) < limite or _ya_no_vale(fila, enlace):
 				_se_rinde(fila)
@@ -79,6 +82,16 @@ def _enlace(fila):
 		return None
 	registro = fila.message_id.removeprefix(ENLACE_PREFIX).partition(".")[0]
 	return frappe.db.get_value("Payment Link Record", registro, ["state", "expires_at"], as_dict=True)
+
+
+def _es_gracias(fila) -> bool:
+	from kamra_uy.notifications import gracias
+
+	return (fila.message_id or "").startswith(gracias.PREFIX)
+
+
+def _salio(fila) -> bool:
+	return frappe.db.get_value("Reservation", fila.reference_name, "status") == "Checked Out"
 
 
 def _ya_no_vale(fila, enlace=None) -> bool:

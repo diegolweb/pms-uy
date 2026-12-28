@@ -30,6 +30,7 @@ class StaffAdminTest(AuditTestCase):
 	properties = (PROP_A,)
 
 	def setUp(self):
+		self.enterContext(patch.object(frappe.local, "request_ip", "127.0.0.1", create=True))  # the log of a closed session asks for it
 		super().setUp()
 		make_property(PROP_A, business_date=TODAY)
 		self.add(ANA, "Ana Pereyra")

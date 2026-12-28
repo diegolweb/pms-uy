@@ -1270,9 +1270,12 @@ def room_type_sellable(property: str, room_type: str, check_in_date, check_out_d
 	a stay left (`exclude`'s hold not counted), the party within what it sleeps,
 	no stay restriction, a price on every night and the stay rules of the dates
 	met (HR-483). short_stay: the desk sells it below the minimum, so it would sell
-	this room below it too."""
+	this room below it too. While a group is being booked with its rooming list
+	(api.create_group_with_rooming_list), what its own block holds is still free:
+	the block was priced before it was held."""
 	from kamra.siu.availability import stays_left
-	if stays_left(property, room_type, check_in_date, check_out_date, exclude=exclude) <= 0:
+	if stays_left(property, room_type, check_in_date, check_out_date, exclude=exclude,
+	              for_group=frappe.flags.get("kamra_group_being_booked")) <= 0:
 		return False
 	rtd = frappe.get_cached_doc("Room Type", room_type)
 	if capacity_overflow(rtd, adults, children)[0] != 0:

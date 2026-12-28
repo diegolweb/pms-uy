@@ -2,6 +2,9 @@
 # For license information, please see license.txt
 
 from frappe.model.document import Document
+from frappe.utils import getdate
+
+from kamra.stay_length import assert_stay_length
 
 
 class GroupBooking(Document):
@@ -17,6 +20,10 @@ class GroupBooking(Document):
 		# the block rate is billed (Reservation.agreed_rate), so setting or
 		# changing it is a rate decision on every write path, REST included
 		before = self.get_doc_before_save()
+		# every search for a free room walks the nights of the groups that hold some
+		if not before or (getdate(before.check_in_date), getdate(before.check_out_date)) != (
+				getdate(self.check_in_date), getdate(self.check_out_date)):
+			assert_stay_length(self.check_in_date, self.check_out_date)
 		old = {b.room_type: float(b.block_rate or 0) for b in (before.blocks if before else [])}
 		if any(float(b.block_rate or 0) != old.get(b.room_type, 0) for b in self.blocks):
 			from kamra.api import _can_set_rate

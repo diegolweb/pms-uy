@@ -114,7 +114,7 @@ def accept_booking_request(reservation: str, room: str | None = None):
 	again - double-booking guard, villa <-> room lockout, category capacity,
 	group-block holds - so a request whose dates sold in the meantime is
 	refused with the reason; decline it instead."""
-	from kamra.api import _available_rooms_raw, agent_channel, available_rooms
+	from kamra.api import _available_rooms_raw, agent_channel, free_rooms
 	from kamra.kamra.doctype.reservation.reservation import (
 		InventoryRefused, lock_property_for_inventory, uses_member_rooms,
 		villa_lockout_conflict)
@@ -142,7 +142,7 @@ def accept_booking_request(reservation: str, room: str | None = None):
 			title=_("No inventory left"), exc=InventoryRefused)
 
 	if not room and not uses_member_rooms(res.property, res.room_type):
-		free = available_rooms(res.property, res.room_type, ci, co,
+		free = free_rooms(res.property, res.room_type, ci, co,
 		                       group_booking=res.get("group_booking"))
 		if not free:
 			frappe.throw(

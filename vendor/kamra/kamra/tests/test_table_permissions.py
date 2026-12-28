@@ -174,6 +174,48 @@ class TestTablesRefuseWhatScreensDo(TablePermissionsCase):
 		self.assertTrue(api.id_document_image(self.res.name)["data"])
 		self.assertEqual(api.reservation_detail(self.res.name)["precheckin_token"], "ut-token")
 
+	def test_every_document_of_the_stay_is_listed_to_who_may_open_it(self):
+		from kamra.checkin import checkin_flow
+		from kamra.guest_documents import guest_file, save_guest_file
+		frappe.db.set_value("Property", PROP_A, "id_retention", "Store")
+		self.as_("Front Desk")
+		row = api.update_occupants(self.res.name, [{"full_name": "UT Other", "age": 40}])["rows"][0]["row"]
+		self.assertEqual(api.reservation_detail(self.res.name)["documents"], [])
+		save_guest_file(self.res.guest, "id", photo())
+		save_guest_file(self.res.guest, "visa", photo())
+		save_guest_file(self.res.guest, "address", photo())
+		api.upload_occupant_id(self.res.name, row, photo())
+		name = self.res.guest_name
+
+		def kept(docs):
+			return [(x["kind"], x["person"], x["row"], x["guest"]) for x in docs]
+		on_profile = [("visa", name, None, self.res.guest), ("address", name, None, self.res.guest)]
+		other = ("id", "UT Other", row, None)
+		self.assertEqual(kept(api.reservation_detail(self.res.name)["documents"]),
+		                 [("id", name, None, self.res.guest), *on_profile, other])
+		api.upload_id_document(self.res.name, photo())  # the one handed in for the stay goes before the profile's
+		for docs in (api.reservation_detail(self.res.name), api.registration_card(self.res.name), checkin_flow(self.res.name)):
+			self.assertEqual(kept(docs["documents"]), [("id", name, None, None), *on_profile, other])
+		for x in api.reservation_detail(self.res.name)["documents"]:
+			self.addCleanup(frappe.get_doc("File", x["file"]).delete_file_from_filesystem)
+			opened = guest_file(x["guest"], x["kind"]) if x["guest"] else api.id_document_image(self.res.name, x["row"])
+			self.assertTrue(opened["data"].startswith("data:image/"), x)
+		stranger = make_reservation(PROP_A, self.rt, TODAY, d(2), room=self.room2)
+		with self.assertRaises(frappe.ValidationError):  # a row of another stay opens nothing
+			api.id_document_image(stranger.name, row)
+		for role in STAFF:
+			self.as_(role)
+			with self.subTest(role):
+				stay = bool(frappe.has_permission("Reservation", "handle_stays"))
+				profile = bool(frappe.has_permission("Guest", "handle_guests"))
+				try:
+					docs = api.reservation_detail(self.res.name)["documents"]
+				except frappe.PermissionError:
+					docs = []
+				self.assertFalse([x for x in docs if not (profile if x["guest"] else stay)])
+				if not stay:
+					self.refused(f"{role}: an occupant's ID", api.id_document_image, self.res.name, row)
+
 	def test_the_precheckin_link_is_for_who_sends_it(self):
 		from frappe.desk.form import load
 		from kamra.patches.v48.restricted_fields_out_of_booking_history import execute

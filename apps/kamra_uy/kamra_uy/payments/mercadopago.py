@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import time
 import uuid
-from datetime import UTC
+from datetime import UTC, datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import frappe
@@ -226,10 +227,54 @@ def card_last4(settings, reference: str, timeout: float) -> str | None:
 	contesta en `timeout` segundos en total: recepción se los pregunta al huésped y el check-in sigue."""
 	from urllib.parse import quote
 
+	return _ask(settings, f"/v1/payments/{quote(str(reference), safe='')}", timeout).get("card_last_four") or None
+
+
+# 84A: lo cobrado en otra moneda que la del hotel es lo apuntado si no se aparta más que esto de la cotización de ese día
+FX_SLACK = Decimal("0.03")
+
+
+def desk_card_last4(settings, operation: str, amount: float, timeout: float) -> str | None:
+	"""Los últimos 4 números de la tarjeta de un cobro hecho en la cuenta de Mercado Pago del hotel FUERA de Kamra y
+	apuntado a mano con su número de operación (84A; kamra.guest_card). Solo si sigue aprobado, sin nada devuelto, y es de lo
+	apuntado (`amount`, en la moneda del hotel): el número lo tecleó una persona, y la tarjeta de otro huésped en una hoja
+	firmada es peor que preguntar. None si no hay tal cobro, no cuadra o no fue con tarjeta. CoreError como en `card_last4`."""
+	try:
+		got = _ask(settings, f"/v1/payments/mercadopago/{operation}", timeout)
+	except CoreError as e:
+		if e.status in (404, 422):
+			return None
+		raise
+	if got.get("status") != "approved" or not got.get("card_last_four") or not _is_that_money(settings.property, amount, got):
+		return None
+	return got["card_last_four"]
+
+
+def _ask(settings, path: str, timeout: float) -> dict:
+	"""Una pregunta a core, sin repetirla, que tarda como mucho `timeout` segundos en total."""
 	connect = min(1.0, timeout / 2)
-	got = _client(settings, only_asks=True).get(f"/v1/payments/{quote(str(reference), safe='')}",
-	                                            timeout=(connect, timeout - connect), retry=False)
-	return got.get("card_last_four") or None
+	return _client(settings, only_asks=True).get(path, timeout=(connect, timeout - connect), retry=False)
+
+
+def _is_that_money(property: str, amount: float, operation: dict) -> bool:
+	"""Si lo que cobró Mercado Pago es lo apuntado: al céntimo en la moneda del hotel; en la otra (pesos o dólares), con la
+	cotización del BCU del día del cobro que Kamra ya tiene, la de Caja Mayor. CoreError si no la tiene: se pide al fondo."""
+	home = frappe.get_cached_value("Property", property, "currency")
+	paid, written = Decimal(operation["amount"]), Decimal(str(round(float(amount), 2)))
+	if operation["currency"] == home:
+		return paid == written
+	if {operation["currency"], home} != {"UYU", "USD"} or not operation.get("paid_at"):
+		return False
+	from kamra_uy.fiscal import fx
+	from kamra_uy.localization.uruguay import DEFAULT_TIMEZONE
+
+	day = datetime.fromisoformat(operation["paid_at"]).astimezone(ZoneInfo(DEFAULT_TIMEZONE)).date()
+	rate = fx.stored_rate(property, "USD", day) or fx.last_known(property, "USD", day)
+	if not rate:
+		fx.fetch_later(property, "USD", day)
+		raise CoreError(None, "no_rate", retryable=True)
+	worth = written * Decimal(str(rate)) if home == "USD" else written / Decimal(str(rate))
+	return abs(paid - worth) <= worth * FX_SLACK
 
 
 def test_link(link_id: str) -> str:

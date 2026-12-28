@@ -54,6 +54,7 @@ from kamra import assistant_conversations as ac
 from kamra.authz import act_as, require_perm
 from kamra.lost_race import property_of, retry_lost_race
 from kamra.panel_language import kept_lang, kept_language
+from kamra.stay_length import assert_stay_length
 
 DT = "Assistant Change Request"
 KINDS = ("arrival", "note", "dates", "cancel")
@@ -334,6 +335,8 @@ def _dates_preview(reservation: str, check_in: str, check_out: str, window: int)
 		return "status", None
 	elif date_diff(res.check_in_date, today) < window or date_diff(check_in, today) < window:
 		return "inside_window", None
+	if not _quiet(assert_stay_length, check_in, check_out):
+		return "unavailable", None
 	current = _stay_money(res)
 	before = frappe.get_doc("Reservation", reservation)
 	res.flags.keep_booked_nights = True

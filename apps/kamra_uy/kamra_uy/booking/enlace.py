@@ -18,7 +18,7 @@ from contextlib import contextmanager
 
 import frappe
 from frappe.rate_limiter import rate_limit
-from frappe.utils import cint, date_diff, getdate, nowdate
+from frappe.utils import add_to_date, cint, date_diff, get_datetime, getdate, now_datetime, nowdate
 from kamra.authz import assert_property_access, require_roles
 
 from kamra_uy.pure import enlace
@@ -55,7 +55,7 @@ def contexto(property: str) -> dict:
 @frappe.whitelist(methods=["GET"])
 @require_roles("Revenue Manager", "Hotel Admin")
 def importe(property: str, check_in_date: str, check_out_date: str, adults: int = 2, room_type: str = "",
-            voucher_code: str = "", rooms: str = "", price: str = "") -> dict:
+            voucher_code: str = "", rooms: str = "", price: str = "", short_stay: int = 0) -> dict:
 	"""HR-529: lo que pagará al reservar quien abra un enlace con esos datos. No es otro cálculo: la búsqueda de la web
 	(`kamra.public_api.search_stay`, el mismo plan que reserva: el primero) con el IVA que pone `book` según el documento
 	(`residence.quote_for`) y su mismo reparto (`_payment_split`). Solo lee. Se llama a la función de Kamra por dentro, sin el
@@ -72,13 +72,21 @@ def importe(property: str, check_in_date: str, check_out_date: str, adults: int 
 	una fila por selección y en su orden, con lo que cobra `book_rooms` (`cobro_varias`).
 
 	HR-561, `price` (con UNA selección en `rooms`): lo que se cobraría con ese precio a medida (`reparto` y
-	`cobro_noches`, lo mismo que guardará `fija_precio` y cobrará la reserva), en la misma fila; sin cupón."""
+	`cobro_noches`, lo mismo que guardará `fija_precio` y cobrará la reserva), en la misma fila; sin cupón.
+
+	`short_stay` (82B): recepción marcó «Permitir de todas formas»: lo mismo, sin que frene el mínimo de noches."""
+	assert_property_access(property)
+	with menos_noches(short_stay):
+		return _importe(property, check_in_date, check_out_date, adults, room_type, voucher_code, rooms, price)
+
+
+def _importe(property: str, check_in_date: str, check_out_date: str, adults, room_type: str, voucher_code: str, rooms,
+             price) -> dict:
 	from kamra import public_api
 
 	from kamra_uy.booking import residence
 	from kamra_uy.pure.voucher import motivo
 
-	assert_property_access(property)
 	hoy, personas, noches = getdate(nowdate()), cint(adults), date_diff(check_out_date, check_in_date)
 	fuera = enlace.fuera_de_la_web(getdate(check_in_date), hoy)
 	if fuera:
@@ -114,12 +122,26 @@ def importe(property: str, check_in_date: str, check_out_date: str, adults: int 
 		              "foreign": extranjero, "resident": residente if residente["due"] != extranjero["due"] else None})
 	vale = frappe.db.get_value("Discount Voucher", {"property": property, "voucher_code": codigo}, FIELDS,
 	                           as_dict=True) if codigo else None
+	if not rooms:
+		_nota_minimos(property, check_in_date, check_out_date, filas)
 	return {
 		"rooms": rooms,
 		"reason": None if rooms else enlace.sin_sitio(
 			filas, {n: cint(t.adults_capacity) for n, t in tipos.items()}, personas, bool(room_type)),
 		"voucher": motivo(dict(vale) if vale else None, hoy, noches) if codigo else None,
 	}
+
+
+def _nota_minimos(property: str, check_in_date: str, check_out_date: str, filas: list[dict]) -> None:
+	"""El mínimo de una «Restricción de tarifa» llega de `search_stay` solo como frase: cuando es lo único que frena un tipo,
+	su `minimum_nights`, para que la pantalla lo diga como el de una temporada y no como una fecha cerrada (82B)."""
+	from kamra.pricing import stay_minimum, stay_restriction_error
+
+	for f in filas:
+		donde = (property, f["room_type"], None, check_in_date, check_out_date)
+		if f.get("rooms_left") and f.get("reason") and f["reason"] == stay_restriction_error(*donde) \
+				and not stay_restriction_error(*donde, True):
+			f["minimum_nights"] = stay_minimum(*donde)
 
 
 MAX_SELECCIONES = 20  # el generador pide las 6 a la vista (COMBOS_A_LA_VISTA de la web) o una
@@ -246,18 +268,35 @@ def _importe_a_medida(property: str, check_in_date: str, check_out_date: str, ro
 
 @frappe.whitelist(methods=["GET"])
 @require_roles("Revenue Manager", "Hotel Admin")
-def habitaciones(property: str, check_in_date: str, check_out_date: str, adults: int = 2, voucher_code: str = "") -> dict:
+def habitaciones(property: str, check_in_date: str, check_out_date: str, adults: int = 2, voucher_code: str = "",
+                 short_stay: int = 0) -> dict:
 	"""HR-560: lo que da la búsqueda de varias habitaciones de la web (`kamra.public_api.search_rooms`) para esas fechas y
 	personas, para que el generador arme las mismas combinaciones que la web (las funciones de web/src/booking/reglas.ts).
 	Se llama a la función de Kamra por dentro, sin el presupuesto por IP de la pública: es recepción. Solo lee. Una llegada
-	que la web no busca (pasada o a más de dos años), sin tipos."""
+	que la web no busca (pasada o a más de dos años), sin tipos.
+
+	82B: `minimum_nights`, el menor mínimo de noches que esas fechas no cumplen (None si ninguno las frena), y `short_types`,
+	los tipos que solo se venden permitiendo menos noches: no dependen de `short_stay`, con el que las habitaciones salen
+	como si el mínimo no frenara."""
 	from kamra import public_api
 
 	assert_property_access(property)
 	if enlace.fuera_de_la_web(getdate(check_in_date), getdate(nowdate())):
-		return {"types": []}
-	return public_api.search_rooms(property, check_in_date, check_out_date, guests=cint(adults),
-	                               voucher_code=(voucher_code or "").strip().upper())
+		return {"types": [], "minimum_nights": None, "short_types": []}
+	with menos_noches(short_stay):
+		datos = public_api.search_rooms(property, check_in_date, check_out_date, guests=cint(adults),
+		                                voucher_code=(voucher_code or "").strip().upper())
+	return {**datos, **_minimos(property, check_in_date, check_out_date, [t["room_type"] for t in datos["types"]])}
+
+
+def _minimos(property: str, check_in_date: str, check_out_date: str, tipos: list[str]) -> dict:
+	from kamra.pricing import is_short_stay, stay_minimum
+
+	donde = (None, check_in_date, check_out_date)
+	noches = date_diff(check_out_date, check_in_date)
+	piden = [m for m in (stay_minimum(property, t, *donde) for t in tipos) if m > noches]
+	return {"minimum_nights": min(piden) if piden else None,
+	        "short_types": [t for t in tipos if is_short_stay(property, t, *donde)] if piden else []}
 
 
 def _pesos_por_unidad(property: str, moneda: str | None) -> float | None:
@@ -283,11 +322,17 @@ def _pesos_por_unidad(property: str, moneda: str | None) -> float | None:
 # frappe.flags (public_api.AGREED_NIGHT_PRICES), nunca por un parámetro público; Kamra los guarda como noches puestas a mano.
 # C2 (D-HR-173): son el precio sin el IVA del residente, como el habitual: el residente suma su IVA encima.
 
+# 82B: «Permitir de todas formas». El enlace por menos noches que el mínimo es una oferta más, con dos campos: `short_stay` y
+# `expires_at` (HORAS_CORTA desde que se crea, o el final del día de llegada si es antes; lo que cuenta es el momento de
+# reservar). El permiso viaja igual que el precio, por frappe.flags (public_api.AGREED_SHORT_STAY), que solo pone
+# `menos_noches` alrededor de su llamada. Las ofertas sin `expires_at` no caducan.
+
 OFERTA = "UY Booking Link Price"
 CAMPO = "uy_link_price"
 BANDERA = "kamra_uy_link_price"
 MODULE = "Kamra UY"
 USOS = 1  # C1 del fundador (D-HR-173): una reserva por enlace
+HORAS_CORTA = 24  # D-HR-122
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 CAMPOS_RESERVA = {
@@ -310,6 +355,9 @@ RECHAZO = {
 	"cupon": {"es": "Este precio ya es especial: no admite cupón.",
 	          "pt": "Este preço já é especial: não aceita cupom.",
 	          "en": "This price is already special: it doesn't take a discount code."},
+	"vencido": {"es": "Este enlace venció. Pide uno nuevo al hotel.",
+	            "pt": "Este link venceu. Peça um novo ao hotel.",
+	            "en": "This link has expired. Ask the hotel for a new one."},
 	"usado": {"es": "Este enlace ya se usó para una reserva. Si necesitas otra, escríbenos.",
 	          "pt": "Este link já foi usado para uma reserva. Se precisar de outra, fale com a gente.",
 	          "en": "This link has already been used for a booking. If you need another one, write to us."},
@@ -325,6 +373,34 @@ def ensure_fields() -> None:
 	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 	create_custom_fields(CAMPOS_RESERVA, update=True)
+
+
+@contextmanager
+def menos_noches(si):
+	"""82B: lo de dentro se calcula y se reserva sin que frene el mínimo de noches (y solo él), si `si`. Al salir, también con
+	un error, la marca queda como estaba."""
+	from kamra import public_api
+
+	marca = public_api.AGREED_SHORT_STAY
+	antes = frappe.flags.get(marca)
+	frappe.flags[marca] = bool(cint(si))
+	try:
+		yield
+	finally:
+		if antes is None:
+			frappe.flags.pop(marca, None)
+		else:
+			frappe.flags[marca] = antes
+
+
+def _vence(check_in_date):
+	"""Hasta cuándo se puede reservar con un enlace corto creado ahora, al segundo."""
+	return min(add_to_date(now_datetime(), hours=HORAS_CORTA).replace(microsecond=0),
+	           get_datetime(f"{getdate(check_in_date)} 23:59:59"))
+
+
+def _vencido(oferta) -> bool:
+	return bool(oferta.expires_at) and get_datetime(oferta.expires_at) <= now_datetime()
 
 
 def _rechaza(motivo: str, property: str) -> None:
@@ -461,16 +537,32 @@ def cobro_noches(property: str, lineas_: list[tuple[str, int]], check_in_date: s
 @frappe.whitelist(methods=["POST"])
 @require_roles("Revenue Manager", "Hotel Admin")
 def fija_precio(property: str, check_in_date: str, check_out_date: str, adults: int, rooms: str, total,
-                source_tag: str = "") -> dict:
+                source_tag: str = "", short_stay: int = 0) -> dict:
 	"""HR-561: el enlace con un precio a medida. `rooms`, la opción elegida en el generador, `[{room_type, guests}, …]`
 	(una habitación o varias, con el reparto de la web); `total`, lo que pagará el huésped con documento extranjero por toda
 	la estadía (más de 0, 2 decimales como mucho; el residente suma su IVA, C2). El habitual se vuelve a calcular aquí
 	(`public_api._price_rooms`, el de book_rooms); el total se reparte entre las habitaciones en proporción a su habitual
 	(la última, el redondeo) y se guarda. Mientras nada cambie (y el enlace no se haya usado), el mismo usuario recibe el
-	mismo token. {"token", "url"}: la reserva de la web con `precio` (y `src`), o None sin la dirección de la web."""
-	from urllib.parse import urlencode
+	mismo token. {"token", "url", "expires_at"}: la reserva de la web con `precio` (y `src`), o None sin la dirección de la
+	web; `expires_at`, «AAAA-MM-DD HH:MM:SS» en la hora del sitio, o None si no caduca.
+
+	`short_stay` (82B, «Permitir de todas formas»): el enlace puede ser por menos noches que el mínimo. Si lo es, caduca
+	(`_vence`) y es siempre uno nuevo, con sus horas enteras. Un agente de IA no puede."""
+	from kamra.api import agent_channel
 
 	assert_property_access(property)
+	if cint(short_stay) and agent_channel():
+		frappe.throw("Un agente no puede crear enlaces por menos noches que el mínimo.", frappe.PermissionError)
+	with menos_noches(short_stay):
+		return _fija_precio(property, check_in_date, check_out_date, adults, rooms, total, source_tag, cint(short_stay))
+
+
+def _fija_precio(property: str, check_in_date: str, check_out_date: str, adults, rooms, total, source_tag: str,
+                 permitida: int) -> dict:
+	from urllib.parse import urlencode
+
+	from kamra.pricing import is_short_stay
+
 	personas = cint(adults)
 	lineas_ = lineas(property, frappe.parse_json(rooms) if isinstance(rooms, str) else rooms)
 	if sum(g for _t, g in lineas_) != personas or enlace.fuera_de_la_web(getdate(check_in_date), getdate(nowdate())):
@@ -485,23 +577,29 @@ def fija_precio(property: str, check_in_date: str, check_out_date: str, adults: 
 	                           for (t, g), p in zip(lineas_, partes, strict=True)], separators=(",", ":"))
 	# la etiqueta como la limpia el generador (hotelBookingLink.ts, limpiaSrc) y la web (delEnlace)
 	etiqueta = re.sub(r"[^A-Za-z0-9_.-]+", "-", (source_tag or "").strip()).strip("-")[:60]
+	corta = bool(permitida) and any(
+		is_short_stay(property, t, None, check_in_date, check_out_date) for t in {t for t, _g in lineas_})
+	vence = _vence(check_in_date) if corta else None
 	datos = {"property": property, "check_in_date": str(getdate(check_in_date)), "check_out_date": str(getdate(check_out_date)),
-	         "guests": personas, "rooms": habitaciones, "total": float(precio), "source_tag": etiqueta}
+	         "guests": personas, "rooms": habitaciones, "total": float(precio), "source_tag": etiqueta,
+	         "short_stay": int(corta)}
 	token = None
-	for ya in frappe.get_all(OFERTA, filters={**{k: v for k, v in datos.items() if k != "rooms"},
-	                                          "owner": frappe.session.user}, fields=["name", "token", "rooms"]):
+	iguales = [] if corta else frappe.get_all(OFERTA, filters={
+		**{k: v for k, v in datos.items() if k != "rooms"}, "owner": frappe.session.user}, fields=["name", "token", "rooms"])
+	for ya in iguales:
 		if json.dumps(json.loads(ya.rooms), separators=(",", ":")) == habitaciones and not frappe.db.exists(
 				"Reservation", {CAMPO: ya.name}):
 			token = ya.token
 			break
 	if not token:
 		token = secrets.token_urlsafe(16)
-		frappe.get_doc({"doctype": OFERTA, **datos, "usual_total": habitual["list_total"], "max_uses": USOS,
+		frappe.get_doc({"doctype": OFERTA, **datos, "usual_total": habitual["list_total"], "max_uses": USOS, "expires_at": vence,
 		                "currency": frappe.get_cached_value("Property", property, "currency"), "token": token}).insert(
 			ignore_permissions=True)
 	paginas = enlace.paginas(_origenes())
 	consulta = urlencode({"precio": token, **({"src": etiqueta} if etiqueta else {})})
-	return {"token": token, "url": f"{paginas['es']}?{consulta}" if paginas else None}
+	return {"token": token, "url": f"{paginas['es']}?{consulta}" if paginas else None,
+	        "expires_at": str(vence) if vence else None}
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET"])
@@ -510,12 +608,18 @@ def precio(token: str = "") -> dict:
 	"""HR-561, para la web (pública, en web/src/booking/rutas-kamra.json): el precio a medida de un enlace. {"state":
 	"ok" | "used" | "past" | "invalid" | "full", "llegada", "salida", "huespedes", "seleccion": {"tipo"} | {"habitaciones"},
 	"rooms": [{room_type, guests}], "total", "resident_total" (None si es el mismo), "due" (lo que se paga al reservar),
-	"currency"}; con "invalid", nada más. Nada de quién lo hizo ni del precio habitual."""
+	"currency"}; con "invalid", nada más. Nada de quién lo hizo ni del precio habitual. Uno vencido (82B) es "invalid": es
+	el estado que la web publicada sabe decir («Este enlace no es válido. Pide uno nuevo al hotel.»)."""
 	nombre = frappe.db.get_value(OFERTA, {"token": token}, "name") if _TOKEN.fullmatch(token or "") else None
 	if not nombre:
 		return {"state": "invalid"}
 	oferta = frappe.db.get_value(OFERTA, nombre, ["name", "property", "check_in_date", "check_out_date", "guests", "rooms",
-	                                               "total", "currency", "max_uses"], as_dict=True)
+	                                               "total", "currency", "max_uses", "short_stay", "expires_at"], as_dict=True)
+	with menos_noches(oferta.short_stay):
+		return _precio(oferta)
+
+
+def _precio(oferta) -> dict:
 	property, llegada, salida = oferta.property, str(oferta.check_in_date), str(oferta.check_out_date)
 	cuartos = _noches_de(oferta)
 	lineas_ = [(t, g) for t, g, _n in cuartos]
@@ -523,6 +627,8 @@ def precio(token: str = "") -> dict:
 		state = "past"
 	elif _agotado(oferta):
 		state = "used"
+	elif _vencido(oferta):
+		return {"state": "invalid"}
 	else:
 		state = "ok" if _libres(property, oferta) else "full"
 	salida_ = {"state": state, "llegada": llegada, "salida": salida, "huespedes": cint(oferta.guests),
@@ -550,7 +656,10 @@ def con_precio(token: str, property: str, check_in_date: str, check_out_date: st
 	mismas habitaciones `(room_type, guests)` como multiconjunto, o trae cualquier cupón, o ya tiene sus reservas vivas
 	(contadas con lectura bloqueante: `usos`), se rechaza antes de reservar nada (LinkPriceRefused). Quien llama la abre
 	antes de leer nada más. Si vale, los precios por noche de cada habitación, en el orden de
-	`lineas_`, van a Kamra por frappe.flags (public_api.AGREED_NIGHT_PRICES) y la oferta, a `apunta_oferta`."""
+	`lineas_`, van a Kamra por frappe.flags (public_api.AGREED_NIGHT_PRICES) y la oferta, a `apunta_oferta`.
+
+	82B: vencido, solo pasa la repetición del mismo envío (la misma clave: Kamra devuelve la reserva que ya hizo), y el
+	permiso de menos noches que el mínimo es el de la oferta (`menos_noches`), nunca el de la petición."""
 	from collections import Counter
 
 	from kamra import public_api
@@ -572,6 +681,8 @@ def con_precio(token: str, property: str, check_in_date: str, check_out_date: st
 		_rechaza("cupon", property)
 	if _agotado(oferta, _propias(property, oferta.name, idempotency_key, replaces), bloquea=True):
 		_rechaza("usado", property)
+	if _vencido(oferta) and not _propias(property, oferta.name, idempotency_key, ""):
+		_rechaza("vencido", property)
 	quedan = list(cuartos)
 	noches = []
 	for linea in lineas_:  # en el orden en que se reservan
@@ -580,7 +691,8 @@ def con_precio(token: str, property: str, check_in_date: str, check_out_date: st
 	frappe.flags[BANDERA] = oferta.name
 	frappe.flags[public_api.AGREED_NIGHT_PRICES] = noches
 	try:
-		yield
+		with menos_noches(oferta.short_stay):
+			yield
 	finally:
 		frappe.flags.pop(BANDERA, None)
 		frappe.flags.pop(public_api.AGREED_NIGHT_PRICES, None)

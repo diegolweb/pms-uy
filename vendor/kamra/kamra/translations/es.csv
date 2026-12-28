@@ -1992,6 +1992,11 @@ The guest has already paid {0}: the new total cannot be lower. Give the differen
 "This booking's total is {0} now, not the {1} you were shown. Look at it again and save.","El total de esta reserva es ahora {0}, no los {1} que se le mostraron. Vuelva a mirarlo y guarde."
 Send the total you were shown (seen_total).,Falta el total que se le mostró (seen_total).
 The new total could not be saved as {0}. Nothing was changed.,El nuevo total no se pudo guardar como {0}. No se cambió nada.
+"Guests can only be changed on a confirmed booking, before check-in.","Las personas solo se pueden cambiar en una reserva confirmada, antes del check-in."
+"Room {0} ({1}) sleeps {2}. To add guests, change the room first.","En la habitación {0} ({1}) caben {2}. Para añadir personas, primero cambie la habitación."
+"A {0} room sleeps {1}. To add guests, change the room first.","En una habitación {0} caben {1}. Para añadir personas, primero cambie la habitación."
+"Guests changed: adults {0} → {1}, children {2} → {3}.","Personas cambiadas: adultos {0} → {1}, niños {2} → {3}."
+The total stays at {0}.,El total se queda en {0}.
 The link of {0} was already paid: the price was not changed. Wait for the payment to show on the booking and look at it again.,El enlace de {0} ya está pagado: el precio no se cambió. Espere a que el pago aparezca en la reserva y vuelva a mirarla.
 Total changed from {0} to {1}.,Total cambiado de {0} a {1}.
 Reason: {0},Motivo: {0}
@@ -2391,3 +2396,17 @@ name,nombre
 Only {0} is due back to the guest: the rest pays for the rooms of the group that are still booked.,Solo se le deben {0} al huésped: el resto paga las habitaciones del grupo que siguen reservadas.
 "{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back to the virtual card of {2}, not to the guest. It is not given back automatically.","De lo que la tarjeta virtual pagó en {1}, {0} es más que su parte de esta estadía: vuelve a la tarjeta virtual de {2}, no al huésped. No se devuelve de forma automática."
 Type the 4 numbers.,Escriba los 4 números.
+One of the bookings changed while you were looking. Check it and try again.,Una de las reservas cambió mientras miraba. Revísela y vuelva a intentarlo.
+Choose two different bookings.,Elija dos reservas distintas.
+{0} has no room yet. Assign one from the booking.,{0} todavía no tiene habitación asignada. Asígnele una desde su reserva.
+Both already have the same room.,Las dos ya tienen la misma habitación.
+Room {0} ({1}) sleeps {2} and {3}'s booking is for {4}.,La habitación {0} ({1}) es para {2} personas y en la reserva de {3} son {4}.
+No {0} rooms are left on {1}: {2} cannot move to that type.,No quedan habitaciones {0} la noche del {1}: {2} no puede pasar a ese tipo.
+Room {0} is out of order.,La habitación {0} está fuera de servicio.
+Room {0} is blocked from {1} to {2}.,La habitación {0} está bloqueada del {1} al {2}.
+Room {0} is not free every night of {1}'s stay: {2} has it from {3} to {4}.,La habitación {0} no está libre todas las noches de {1}: la tiene {2} del {3} al {4}.
+"{0} moves from {1} to {2} and keeps the price: {3}. If it should be different, change it from the booking.","{0} pasa de {1} a {2} y conserva su precio: {3}. Si le corresponde otro, cámbielo desde su reserva."
+"The price of {0}'s booking would change, so nothing was swapped.","El precio de la reserva de {0} cambiaría, así que no se intercambió nada."
+Rooms swapped with {0} ({1}): from room {2} to {3}. The price did not change.,Habitaciones intercambiadas con {0} ({1}): de la {2} a la {3}. El precio no cambió.
+"{0} moves from {1} to {2} and keeps the price: {3}. {4} collects it: if it should be different, charge the difference separately at the hotel.","{0} pasa de {1} a {2} y conserva su precio: {3}. Lo cobra {4}: si le corresponde otro, la diferencia se cobra aparte en el hotel."
+The stay cannot be longer than {0} nights. Check the dates.,La estadía no puede tener más de {0} noches. Revise las fechas.

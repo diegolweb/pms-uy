@@ -15,8 +15,8 @@ from unittest.mock import patch
 
 import frappe
 from frappe.utils import getdate, nowdate
-from kamra.tests.audit_fixtures import (TODAY, AuditTestCase, d, make_guest, make_property, make_reservation, make_room,
-                                        make_room_type)
+from kamra.tests.audit_fixtures import (TODAY, AuditTestCase, d, ensure_user, make_guest, make_property, make_reservation,
+                                        make_room, make_room_type)
 
 from kamra_uy.booking import residence
 from kamra_uy.fiscal import connector
@@ -803,6 +803,53 @@ class TestResidenceAtTheDesk(AuditTestCase):
 			                  defer_check_in=1)
 			self.assertEqual(float(out["amount_after_tax"]), 110)
 			self.assertEqual(self.who_pays(checkin.checkin_flow(out["reservation"])), (110, 110, 0))
+
+	def test_sin_reserva_previa_se_avisa_de_la_foto_antes_de_confirmar(self):
+		"""81A: el total que ve recepción es el que se guarda, y si falta la foto del documento extranjero, lo que sumará el
+		check-in se dice antes de confirmar. El número del documento no lo quita: la foto, sí."""
+		from kamra import api
+
+		def ficha(**kw):
+			nombre = f"UT Foto {uuid.uuid4().hex[:8]}"
+			g = frappe.get_doc({"doctype": "Guest", "first_name": nombre}).insert(ignore_permissions=True).name
+			frappe.db.set_value("Guest", g, {"uy_document_country": "Argentina", **kw})
+			return g
+
+		foto = {"id_file": "/private/files/ut-81a.png"}
+		numero = {"id_type": "Passport", "id_number": "AR81A001"}
+		casos = (  # la ficha, lo declarado, lo que se teclea, la plataforma y lo que falta por la foto
+			("nuevo", None, "0", {}, {}, 20),
+			("nuevo, con número", None, "0", numero, {}, 20),
+			("con ficha y número, sin foto", numero, "0", {}, {}, 20),
+			("con foto", foto, "0", {}, {}, None),
+			("con foto y número", {**foto, **numero}, "0", {}, {}, None),
+			("documento uruguayo", None, "1", {}, {}, None),
+			("vendida por una plataforma", None, "0", {}, {"booked_via": "Booking.com", "ota_total": 150}, 20),
+		)
+		ensure_user("ut-foto-81a@example.com", ["Front Desk"])
+		hoy, sale = str(getdate(nowdate())), str(getdate(nowdate()) + timedelta(days=2))
+		with patch("kamra_uy.pure.turismo.en_alta_temporada", return_value=True):
+			for i, (caso, datos, declarado, tecleado, via, falta) in enumerate(casos):
+				with self.subTest(caso=caso):
+					room, guest = make_room(PROP, self.rt, f"F{i}"), ficha(**datos) if datos else None
+					pide = {"property": PROP, "room_type": self.rt, "check_out_date": sale, "guest": guest,
+					        "tax_resident": declarado, "short_stay": 1}
+					frappe.set_user("ut-foto-81a@example.com")  # nosemgrep: frappe-setuser -- el papel de recepción
+					try:
+						q = frappe.call(api.get_quote, check_in_date=hoy, arriving=1, booked_via=via.get("booked_via"), **pide)
+						sin_llegar = frappe.call(api.get_quote, check_in_date=hoy, booked_via=via.get("booked_via"), **pide)
+						out = api.walk_in(room=room, guest_name=f"UT Foto {i}", defer_check_in=1,
+						                  **(via and {**via, "ota_ref": f"UT81A{i}"}), **tecleado, **pide)
+					finally:
+						frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+					self.assertEqual(q.get("photo_missing_tax"), falta)
+					self.assertEqual(q.get("photo_missing_rates"), [10, 10] if falta else None)
+					self.assertNotIn("photo_missing_tax", sin_llegar)  # la pestaña «Reserva» no cambia
+					guardado = float(frappe.db.get_value("Reservation", out["reservation"], "amount_after_tax"))
+					self.assertEqual(guardado, via.get("ota_total") or q["amount_after_tax"])
+					# lo que dirá el check-in: en la de plataforma, sobre lo que vendió (lo reparte la ventana)
+					dice = residence.desk_residence(out["reservation"])["photo_missing_tax"]
+					self.assertEqual(dice, 15 if via else falta)
 
 	def test_nadie_nace_uruguayo_sin_decirlo(self):
 		# HR-458: con documento extranjero o sin decir nada, sin nacionalidad; la del documento, en cuanto se sabe

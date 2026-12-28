@@ -27,7 +27,7 @@ import { isEmailComplete } from "../lib/email"
 import { bareFeeText, feeText } from "../lib/feeText"
 import { isPhoneComplete } from "../lib/phone"
 import { listResource } from "../lib/resource"
-import { hotelToday, nightsBetween, parseDate, shiftDate } from "../lib/stay"
+import { hotelToday, LAST_DAY, MOST_NIGHTS, nightsBetween, parseDate, shiftDate, stayTooLong } from "../lib/stay"
 import { typedNights, type NightPrice } from "../lib/nightPrices"
 import PhoneInput from "./PhoneInput"
 import { CountInput } from "./CountInput"
@@ -91,14 +91,15 @@ function Field(props: { label: string; children: React.ReactNode }) {
   )
 }
 
-/** The stay is below the season's minimum: scrolls into sight when it appears or its number changes.
+/** The stay is below the season's minimum: scrolls into sight when it appears, its number changes, or
+ *  `pushed` does: the warning about a room not cleaned shows up above it later and moves it down.
  *  The focus stays in the date being typed. */
-function MinimumNotice({ nights }: { nights: number }) {
+function MinimumNotice({ nights, pushed }: { nights: number; pushed: boolean }) {
   const box = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
     box.current?.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" })
-  }, [nights])
+  }, [nights, pushed])
   return (
     <p
       ref={box}
@@ -496,7 +497,11 @@ export function BookingDialog(props: {
 
   // a date typed key by key is empty, or a year like 0002, until the year is
   // complete: leave check-out empty and hold quotes and submit until then
-  const badDate = !parseDate(form.check_in_date) || pastCheckIn
+  const badArrival = !parseDate(form.check_in_date) || pastCheckIn
+  // a year typed wrong, or a number of nights: the server would refuse it
+  const tooLong = !dayUse && (form.nights > MOST_NIGHTS
+    || (outDraft !== null && stayTooLong(form.check_in_date, outDraft)))
+  const badDate = badArrival || (!dayUse && form.nights > MOST_NIGHTS)
   const checkOut = badDate
     ? ""
     : dayUse
@@ -575,6 +580,12 @@ export function BookingDialog(props: {
   const blacklisted = !!alert?.blacklisted
   const blacklistBlocked =
     blacklisted && (moreRooms.length > 0 || !blAck || !blReason.trim() || !alert?.can_override)
+  // the profile a walk-in is booked under, as the server picks it: the one chosen, or the one with this phone
+  // and this name
+  const arrivingGuest =
+    profile?.name ??
+    ((alert?.guest && alert.full_name?.trim().toLowerCase() === form.guest_name.trim().toLowerCase() && alert.guest) ||
+      undefined)
   const blacklistOverride = blacklisted && blAck ? blReason.trim() || undefined : undefined
 
   const creditFails = !!credit?.applies && !credit.ok
@@ -621,6 +632,7 @@ export function BookingDialog(props: {
         levy_exempt: levyExempt ? 1 : undefined,
         short_stay: 1,
         booked_via: viaName || undefined,
+        ...(walkIn ? { arriving: 1, guest: arrivingGuest } : {}),
         ...nightPricesParam,
       })
         .then((q) => {
@@ -660,6 +672,8 @@ export function BookingDialog(props: {
     form.tax_resident,
     levyExempt,
     viaName,
+    walkIn,
+    walkIn && arrivingGuest,
     checkOut,
     // a typed price re-quotes: the totals, tax and advance follow it
     JSON.stringify(nightPricesArg),
@@ -749,6 +763,8 @@ export function BookingDialog(props: {
   // a walk-in is offered no room of a type with nothing left to sell, however
   // empty its rooms look
   const walkRooms = freeRooms && sellableRooms(freeRooms, sales?.[form.room_type])
+  const pickedRoom = walkRooms?.find((x) => x.name === walk.room)
+  const notCleaned = !!pickedRoom?.housekeeping_status && !["Clean", "Inspected"].includes(pickedRoom.housekeeping_status)
   useEffect(() => {
     if (!walkIn || !walkRooms) return
     setWalk((w) =>
@@ -1073,11 +1089,13 @@ export function BookingDialog(props: {
     const rooms = [quote, ...moreQuotes.flatMap((q, i) => new Array<typeof q>(moreRooms[i]?.count ?? 1).fill(q))]
     const nightTax = quote.nightly.map((n) => (quote.residence_tax ? (n.gst_rate ?? 0) : 0))
     const extraNight = (quote.over_capacity_total ?? 0) / Math.max(1, nightTax.length)
+    const taxOf = (room: number, n: number, rates: number[]) =>
+      cents(sharesOf(room, nightTax.map(() => 1))
+        .reduce((s, night, i) => s + ((night + (n === 0 ? extraNight : 0)) * (rates[i] ?? 0)) / 100, 0))
     const sold = sharesOf(otaTotal, rooms.map((q) => (q ? q.amount_after_tax - (q.residence_tax ?? 0) : 0)))
       .map((room, n) => ({
         room,
-        tax: cents(sharesOf(room, nightTax.map(() => 1))
-          .reduce((s, night, i) => s + ((night + (n === 0 ? extraNight : 0)) * nightTax[i]) / 100, 0)),
+        tax: taxOf(room, n, nightTax),
       }))
     let next = 1
     return {
@@ -1085,8 +1103,11 @@ export function BookingDialog(props: {
       more: moreQuotes.map((_, i) => sold.slice(next, (next += moreRooms[i]?.count ?? 1))),
       taxPercent: Math.round((nightTax.reduce((s, x) => s + x, 0) / Math.max(1, nightTax.length)) * 100) / 100,
       tax: cents(sold.reduce((s, r) => s + r.tax, 0)),
+      photoTax: quote.photo_missing_rates ? taxOf(sold[0].room, 0, quote.photo_missing_rates) : 0,
     }
   })()
+  // what the check-in of a walk-in will add if the photo of the foreign document does not come
+  const photoTax = walkIn ? (soldRooms ? soldRooms.photoTax : (quote?.photo_missing_tax ?? 0)) : 0
   const otaTax = soldRooms
     ? soldRooms.tax
     : viaName && quote?.residence_tax
@@ -1813,17 +1834,13 @@ export function BookingDialog(props: {
                         {t("This type is full tonight - try another room type.")}
                       </p>
                     )}
-                    {(() => {
-                      const r = walkRooms?.find((x) => x.name === walk.room)
-                      return r?.housekeeping_status &&
-                        !["Clean", "Inspected"].includes(r.housekeeping_status) ? (
-                        <p className="mt-1.5 text-xs text-amber-700">
-                          {t("{room} hasn't been cleaned yet - housekeeping will see the room flip to occupied.", {
-                            room: r.room_number,
-                          })}
-                        </p>
-                      ) : null
-                    })()}
+                    {notCleaned && (
+                      <p className="mt-1.5 text-xs text-amber-700">
+                        {t("{room} hasn't been cleaned yet - housekeeping will see the room flip to occupied.", {
+                          room: pickedRoom.room_number,
+                        })}
+                      </p>
+                    )}
                   </Field>
                 )}
                 </div>
@@ -1862,6 +1879,7 @@ export function BookingDialog(props: {
                       type="date"
                       className={inputCls + (walkIn ? " bg-zinc-50 text-zinc-500" : "")}
                       min={hotelToday()}
+                      max={LAST_DAY}
                       value={form.check_in_date}
                       readOnly={walkIn}
                       title={(walkIn ? t("A walk-in arrives today") : undefined)}
@@ -1910,12 +1928,13 @@ export function BookingDialog(props: {
                         type="date"
                         className={inputCls}
                         min={shiftDate(form.check_in_date || hotelToday(), 1)}
+                        max={LAST_DAY}
                         value={outDraft ?? checkOut}
                         onChange={(e) => {
                           const v = e.target.value
                           // keep a half-typed or too-early date in the box (it
                           // blocks Confirm); only a date after check-in sets the nights
-                          if (!parseDate(v) || badDate || v <= form.check_in_date) {
+                          if (!parseDate(v) || badArrival || v <= form.check_in_date || stayTooLong(form.check_in_date, v)) {
                             setOutDraft(v)
                             return
                           }
@@ -1923,15 +1942,17 @@ export function BookingDialog(props: {
                           set("nights", Math.max(1, nightsBetween(form.check_in_date, v)))
                         }}
                       />
-                      {outError && (
+                      {(outError || tooLong) && (
                         <p className="mt-1.5 text-xs text-rose-600">
-                          {t("Check-out must be after check-in.")}
+                          {tooLong
+                            ? t("The stay cannot be longer than {n} nights. Check the dates.", { n: MOST_NIGHTS })
+                            : t("Check-out must be after check-in.")}
                         </p>
                       )}
                     </Field>
                   )}
                 </div>
-                {belowMinimum && <MinimumNotice nights={minimumNights} />}
+                {belowMinimum && <MinimumNotice nights={minimumNights} pushed={walkIn && notCleaned} />}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {!dayUse && (
                     <Field label={t("Nights")}>
@@ -2976,6 +2997,13 @@ export function BookingDialog(props: {
                       {alsoBilled && (
                         <p className="mt-1 text-xs font-medium text-zinc-700">
                           {t("The hotel's bill also charges: {list}.", { list: alsoBilled })}
+                        </p>
+                      )}
+                      {photoTax > 0 && (
+                        <p className="mt-2 text-xs font-medium text-amber-800" role="alert" data-testid="id-photo-missing">
+                          {t("The photo of the ID document is missing: without it the stay adds {amount} of tax. Upload it and it is not charged.", {
+                            amount: withCur(inr(photoTax)),
+                          })}
                         </p>
                       )}
                     </div>

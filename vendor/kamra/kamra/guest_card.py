@@ -4,8 +4,10 @@ card they sign, naming the last 4 digits of the card. Never for a platform's vir
 transfer, a gateway's balance or what a platform collected.
 
 One answer for the check-in step, the printed card and the signature (`declared`). The digits of a
-payment taken at the gateway come from it, once (`look`), into Folio Payment.card_last4; those of a
-card charged at the desk are asked once for the whole booking (Reservation.guest_card_last4).
+payment taken at the gateway come from it, once (`look`), into Folio Payment.card_last4; so do those of a
+card charged in the hotel's account there outside Kamra and written down with its number, only when that
+payment stands and is of the same money. Those of any other card charged at the desk are asked once for the
+whole booking (Reservation.guest_card_last4).
 Only the last 4 digits are ever read or kept.
 """
 
@@ -28,7 +30,11 @@ TYPED_MAX = 2
 WAIT_S = 3.0
 # how long it is left alone after it did not answer, and what it said was no card is remembered
 RETRY_S, NO_CARD_S = 60, 90 * 24 * 3600
+# how long it is remembered that a number the desk wrote is not a payment that can be told by it
+NOT_IT_S = 24 * 3600
 _FOUR = re.compile(r"[0-9]{4}")
+# the gateway's own number of a payment, as the desk writes it. Never as long as a card's: that leaves Kamra for nobody
+_OPERATION = re.compile(r"[1-9][0-9]{8,11}")
 
 
 def _asked_here(property: str) -> bool:
@@ -42,7 +48,7 @@ def _payments(res) -> tuple[list, dict]:
 	group = res.get("group_booking") or ""
 	rows = frappe.db.sql(
 		"""SELECT p.name, p.mode, p.amount, p.payment_kind, p.reference, p.idempotency_key, p.refund_of,
-		          p.guest_card, p.card_last4, f.reservation AS stay
+		          p.guest_card, p.card_last4, f.reservation AS stay, f.folio_type
 		   FROM `tabFolio Payment` p JOIN `tabFolio` f ON f.name = p.parent
 		   WHERE p.parenttype = 'Folio' AND f.folio_type IN ('Guest', 'Group')
 		     AND (f.reservation = %(res)s OR (%(group)s != '' AND f.folio_type = 'Group' AND f.group_booking = %(group)s))
@@ -76,12 +82,37 @@ def _cards(res) -> tuple[list, list]:
 		p.left = flt(p.amount) - back.get(p.name, 0.0)
 		if p.left <= CENT:
 			continue
+		# with the platform's virtual card on the booking, only a card the desk said was the guest's: the payment may
+		# have been charged to the virtual one, by a payment link too
+		if res.get("ota_collect") == VIRTUAL_CARD and not cint(p.guest_card):
+			continue
 		if (p.idempotency_key or "").startswith(GATEWAY_KEY):
 			gateway.append(p)
-		# with the platform's virtual card on the booking, only a card the desk said was the guest's
-		elif p.mode in by_card and (res.get("ota_collect") != VIRTUAL_CARD or cint(p.guest_card)):
+		elif p.mode in by_card:
 			desk.append(p)
 	return gateway, desk
+
+
+def _operation(res, p) -> str:
+	"""The gateway's number of a payment the desk wrote down, or "" when its reference is anything else. On a
+	platform's booking that does not say who collects, or on the bill of a group with a room of a platform's virtual
+	card, the card may be the platform's: the desk is asked."""
+	from kamra.channel_payments import VIRTUAL_CARD
+	number = (p.reference or "").strip()
+	if not _OPERATION.fullmatch(number) or (res.get("channel") and not res.get("ota_collect")):
+		return ""
+	if p.folio_type == "Group" and res.get("group_booking") and frappe.db.exists(
+			"Reservation", {"group_booking": res.group_booking, "ota_collect": VIRTUAL_CARD}):
+		return ""
+	return number
+
+
+def _to_look(res, gateway: list, desk: list) -> list:
+	"""The payments whose digits the gateway is still to be asked; its own first. None the desk wrote down once it
+	typed the guest's card: that stands, and may be signed already."""
+	written = [] if _typed(res.get("guest_card_last4")) else [p for p in desk if _operation(res, p)]
+	return [p for p in (*gateway, *written)
+	        if not p.card_last4 and p.reference and not _told("none", p.name) and not _told("wait", p.name)]
 
 
 def _paid_outside(res, known: float) -> bool:
@@ -110,7 +141,7 @@ def declared(res) -> dict | None:
 		return None
 	gateway, desk = _cards(res)
 	waiting = [p for p in gateway if not p.card_last4 and not _told("none", p.name)]
-	pending = any(not _told("wait", p.name) for p in waiting)
+	pending = bool(_to_look(res, gateway, desk))
 	known = [p for p in (*gateway, *desk) if p.card_last4]
 	# a gateway's payment is a card till the gateway says it was not: its way to pay may not say so («Payment Link»)
 	by_hand = bool(waiting) or any(not p.card_last4 for p in desk) or _paid_outside(res, sum(p.left for p in known))
@@ -123,20 +154,21 @@ def declared(res) -> dict | None:
 
 
 def look(res) -> None:
-	"""Asks the gateway, once, the digits of the cards it charged, and keeps them on their payments. One that was
-	no card (a balance) is remembered; when it does not answer in time, the desk is asked."""
+	"""Asks the gateway, once, the digits of the cards charged there, and keeps them on their payments. One that was
+	no card (a balance) is remembered, and so is a number written by the desk that is not that payment; when it does
+	not answer in time, the desk is asked."""
 	if not _asked_here(res.property):
 		return
-	todo = [p for p in _cards(res)[0] if not p.card_last4 and p.reference
-	        and not _told("none", p.name) and not _told("wait", p.name)]
+	gateway, desk = _cards(res)
+	todo = _to_look(res, gateway, desk)
 	if not todo:
 		return
-	ask = _asker(res.property)
+	ask = _asker(res)
 	until = time.monotonic() + WAIT_S
 	for p in todo:
 		left = until - time.monotonic()
 		try:
-			last4 = ask(p.reference, left) if ask and left > 0.2 else False
+			last4 = ask(p, p in desk, left) if ask and left > 0.2 else False
 			if last4 and _FOUR.fullmatch(str(last4)):
 				frappe.db.set_value("Folio Payment", p.name, "card_last4", str(last4), update_modified=False)
 		except Exception:  # whatever failed, the check-in goes on: the desk asks the guest
@@ -145,24 +177,46 @@ def look(res) -> None:
 			until = 0.0  # it does not answer: the others are not waited for either
 			frappe.cache.set_value(_key("wait", p.name), 1, expires_in_sec=RETRY_S)
 		elif not last4:
-			frappe.cache.set_value(_key("none", p.name), 1, expires_in_sec=NO_CARD_S)
+			frappe.cache.set_value(_key("none", p.name), 1, expires_in_sec=NOT_IT_S if p in desk else NO_CARD_S)
 
 
-def _asker(property: str):
-	"""The gateway's own `card_last4(settings, reference, timeout)`: the digits, or None for a payment that was no
-	card. None where the property's gateway cannot tell."""
+def _asker(res):
+	"""ask(payment, whether the desk wrote it down, timeout): the digits, or None for a payment that was no card or
+	is not the one written down. By the gateway's own `card_last4(settings, reference, timeout)` and
+	`desk_card_last4(settings, number, amount, timeout)`. None where the property's gateway cannot tell."""
 	from kamra import localization as loc
 	from kamra.payments import _settings
 	muted = frappe.flags.mute_messages
 	frappe.flags.mute_messages = True
 	try:
-		settings = _settings(property)
-		tell = getattr(loc._provider(loc.pack_for(property), settings.gateway), "card_last4", None)
+		settings = _settings(res.property)
+		provider = loc._provider(loc.pack_for(res.property), settings.gateway)
 	except frappe.ValidationError:
 		return None
 	finally:
 		frappe.flags.mute_messages = muted
-	return (lambda reference, timeout: tell(settings, reference, timeout)) if callable(tell) else None
+	own, written = getattr(provider, "card_last4", None), getattr(provider, "desk_card_last4", None)
+
+	def ask(p, by_desk: bool, timeout: float):
+		if not by_desk:
+			return own(settings, p.reference, timeout) if callable(own) else False
+		number = _operation(res, p)
+		if not callable(written) or _written_elsewhere(res, number):
+			return None
+		return written(settings, number, flt(p.amount), timeout)
+
+	return ask
+
+
+def _written_elsewhere(res, number: str) -> bool:
+	"""Whether another booking has a payment with the same number, not given back whole: one of the two is wrong, and
+	nobody knows which."""
+	return bool(frappe.db.sql(
+		"""SELECT p.name FROM `tabFolio Payment` p JOIN `tabFolio` f ON f.name = p.parent
+		   WHERE p.parenttype = 'Folio' AND p.amount > 0 AND TRIM(p.reference) = %s
+		     AND IFNULL(f.reservation, '') != %s
+		     AND p.amount + IFNULL((SELECT SUM(b.amount) FROM `tabFolio Payment` b
+		                            WHERE b.refund_of = p.name AND b.amount < 0), 0) > %s LIMIT 1""", (number, res.name, CENT)))
 
 
 def signed(res, card: dict | None, records: dict | None = None) -> bool:

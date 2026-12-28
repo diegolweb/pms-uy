@@ -429,6 +429,35 @@ class TestVariasHabitaciones(CobrosCase):
 		subject = cancelada.compose_for_the_hotel(frappe.get_doc("Reservation", main))["subject"]
 		self.assertNotIn(" · ", subject)
 
+	def test_intercambiar_la_habitacion_con_otro_huesped_no_escribe_al_grupo(self):
+		"""82A: la Doble de una reserva web de varias pasa a la Triple de otro huésped, venga de donde venga, y vuelve.
+		Ni un correo a ninguno de los dos, ni un precio."""
+		from kamra import api, room_swap
+
+		make_room(PROP, self.trp, "VT2")
+		_out, main, rooms = self.paid_three()
+		dbl = rooms[self.dbl]
+		if not dbl.room:
+			dbl.room = frappe.db.get_value("Room", {"property": PROP, "room_type": self.dbl})
+			dbl.save(ignore_permissions=True)
+		other = api.create_booking(PROP, self.trp, str(self.ci), str(self.co), "UT Otro Huésped")["reservation"]
+		trp = frappe.db.get_value("Reservation", other, "room")
+		totals = [frappe.db.get_value("Reservation", n, "amount_after_tax") for n in (dbl.name, other)]
+		frappe.db.set_value("Guest", frappe.db.get_value("Reservation", other, "guest"), "email", "ut-otro@example.com")
+		before = frappe.db.count("Email Queue")
+		for source, channel in (("Manual", None), ("Website", None), ("OTA", "Booking.com"), ("OTA", "Airbnb")):
+			with self.subTest(source=source, channel=channel):
+				frappe.db.set_value("Reservation", other, {"source": source, "channel": channel})
+				self.assertEqual(room_swap.swap_preview(dbl.name, other)["problems"], [])
+				frappe.flags.pop(grupo_cambio._FLAG, None)  # la previa y el intercambio son dos peticiones
+				self.commit(room_swap.swap_rooms, dbl.name, other, dbl.room, trp)
+				self.assertEqual(frappe.db.get_value("Reservation", dbl.name, ["room", "room_type"]), (trp, self.trp))
+				self.commit(room_swap.swap_rooms, dbl.name, other, trp, dbl.room)
+				self.assertEqual(frappe.db.get_value("Reservation", dbl.name, ["room", "room_type"]), (dbl.room, self.dbl))
+				self.assertEqual([frappe.db.get_value("Reservation", n, "amount_after_tax") for n in (dbl.name, other)], totals)
+				self.assertEqual(self.changes_mail(main), [])
+				self.assertEqual(frappe.db.count("Email Queue"), before)
+
 	def test_cambiar_una_a_mas_noches_pide_la_diferencia_contra_el_pago_del_grupo(self):
 		self.dates_changed(1)
 

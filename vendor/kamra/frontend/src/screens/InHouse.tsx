@@ -1,8 +1,8 @@
-import { Fragment, useCallback, useEffect, useState } from "react"
+import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom"
-import { ChevronLeft, ChevronRight, LogIn, LogOut, Receipt, Users } from "lucide-react"
+import { ChevronLeft, ChevronRight, LogIn, LogOut, Receipt, Users, UsersRound } from "lucide-react"
 
-import { getSnapshot, reservationDetail, type ReservationRow, type Snapshot } from "../lib/api"
+import { getPeopleInHouse, getSnapshot, reservationDetail, type HousePeople, type HousePerson, type ReservationRow, type Snapshot } from "../lib/api"
 import { GroupOwes, OnCredit } from "../components/GroupMoney"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
@@ -18,12 +18,14 @@ import { serverError } from "../lib/resource"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 
 /** Everyone at the property on a day, in one place: who is due in, who is
- *  in house and who is due out, each with the desk's actions. */
+ *  in house and who is due out, each with the desk's actions; and every
+ *  person in house, one by one, for the breakfasts. */
 
-type Tab = "arrivals" | "in-house" | "departures"
+type Tab = "arrivals" | "in-house" | "people" | "departures"
 const TABS: { id: Tab; label: string; icon: typeof LogIn }[] = [
   { id: "arrivals", label: "Arrivals", icon: LogIn },
   { id: "in-house", label: "In house", icon: Users },
+  { id: "people", label: "Total guests staying", icon: UsersRound },
   { id: "departures", label: "Departures", icon: LogOut },
 ]
 
@@ -56,6 +58,59 @@ function Balance({ row }: { row: ReservationRow }) {
   return Number(row.group_owes ?? 0) > 0 ? group : <span className="text-zinc-400">-</span>
 }
 
+function People({ house, onOpen }: { house: HousePeople; onOpen: (reservation: string) => void }) {
+  const { t, tn } = useT()
+  const kind = (p: HousePerson) =>
+    p.kind === "infant" ? t("Infant")
+      : p.kind === "adult" ? t("Adult")
+        : p.age ? tn(p.age, "Child, {n} year old", "Child, {n} years old") : t("Child")
+  return (
+    <>
+      <p className="border-b border-zinc-100 px-4 py-2.5 text-sm font-medium tabular-nums text-zinc-700">
+        {[
+          tn(house.adults, "{n} adult", "{n} adults"),
+          house.children > 0 && tn(house.children, "{n} child", "{n} children"),
+          house.infants > 0 && tn(house.infants, "{n} infant", "{n} infants"),
+        ].filter(Boolean).join(" · ")}
+      </p>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-zinc-100 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            <th className="px-4 py-2.5">{t("Guest")}</th>
+            <th className="px-3 py-2.5">{t("Room")}</th>
+            <th className="px-4 py-2.5">{t("Until")}</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-zinc-100">
+          {house.people.map((p, i) => (
+            <tr key={i} className="cursor-pointer hover:bg-zinc-50" onClick={() => onOpen(p.reservation)}>
+              <td className="px-4 py-2.5">
+                <div className="flex items-center gap-2.5">
+                  <Avatar name={p.name ?? "?"} className="max-sm:hidden" />
+                  <div className="min-w-0">
+                    <div className={cn("break-words", p.name ? "font-medium text-zinc-900" : "text-zinc-500")}>
+                      {p.name ?? t("No name yet")}
+                    </div>
+                    <div className="text-xs text-zinc-500">
+                      {kind(p)}
+                      {!p.main && <><span className="max-sm:hidden"> · </span><span className="max-sm:block">{t("Booking of {name}", { name: p.guest_name })}</span></>}
+                    </div>
+                  </div>
+                </div>
+              </td>
+              <td className="px-3 py-2.5 tabular-nums">
+                {p.room_number ?? t("Unassigned")}
+                <span className="block text-xs text-zinc-500">{p.room_type_name}</span>
+              </td>
+              <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-zinc-600">{short(p.check_out_date)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  )
+}
+
 export default function InHouse() {
   const { t, tn } = useT()
   const navigate = useNavigate()
@@ -67,6 +122,9 @@ export default function InHouse() {
   // expected arrivals over a range: date..until (one day when not set)
   const until = tab === "arrivals" && (params.get("until") ?? "") > date ? params.get("until")! : ""
   const [snap, setSnap] = useState<Snapshot | null>(null)
+  const [house, setHouse] = useState<(HousePeople & { asked: string }) | null>(null)
+  const [houseError, setHouseError] = useState<string | null>(null)
+  const asked = useRef("")
   const [rangeArrivals, setRangeArrivals] = useState<ReservationRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [checkingIn, setCheckingIn] = useState<string | null>(null)
@@ -79,6 +137,14 @@ export default function InHouse() {
         setError(null)
       })
       .catch((e) => setError(serverError(e)))
+    asked.current = date
+    getPeopleInHouse(date === today ? undefined : date)
+      .then((h) => {
+        if (asked.current !== date) return
+        setHouse({ ...h, asked: date })
+        setHouseError(null)
+      })
+      .catch((e) => { if (asked.current === date) { setHouse(null); setHouseError(serverError(e)) } })
   }, [date, today])
   useEffect(load, [load, refreshKey])
 
@@ -109,12 +175,14 @@ export default function InHouse() {
     setParams(p, { replace: true })
   }
 
-  const rows: Record<Tab, ReservationRow[]> = {
+  // the kitchen counts with it: never another day's number under this date
+  const people = house?.asked === date ? house : null
+  const rows: Record<Exclude<Tab, "people">, ReservationRow[]> = {
     arrivals: [...(snap?.arrivals ?? []), ...(rangeArrivals ?? [])],
     "in-house": snap?.in_house ?? [],
     departures: snap?.departures ?? [],
   }
-  const shown = rows[tab]
+  const shown = tab === "people" ? [] : rows[tab]
 
   async function openFolio(name: string) {
     try {
@@ -173,7 +241,7 @@ export default function InHouse() {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 sm:max-w-2xl" role="tablist">
+      <div className="grid grid-cols-[auto_auto] gap-2 sm:flex sm:flex-wrap" role="tablist">
         {TABS.map((x) => (
           <button
             key={x.id}
@@ -181,7 +249,7 @@ export default function InHouse() {
             aria-selected={tab === x.id}
             onClick={() => setQuery({ tab: x.id })}
             className={cn(
-              "flex flex-col-reverse items-start justify-end gap-0.5 rounded-xl border px-3 py-2 text-start transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-2.5",
+              "flex flex-col-reverse items-start justify-end gap-0.5 rounded-xl border px-3 py-2 text-start transition-colors sm:flex-row sm:items-center sm:min-w-44 sm:justify-between sm:gap-3 sm:py-2.5",
               tab === x.id
                 ? "border-brand-600 bg-brand-50 text-brand-800"
                 : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300",
@@ -189,21 +257,25 @@ export default function InHouse() {
           >
             <span className="flex min-w-0 max-w-full items-center gap-1.5 text-xs font-medium sm:gap-2 sm:text-sm">
               <x.icon className="hidden size-4 shrink-0 sm:block" aria-hidden />
-              <span className="min-w-0 break-words leading-tight">{t(x.label)}</span>
+              <span className="whitespace-nowrap leading-tight">{t(x.label)}</span>
             </span>
-            <span className="text-lg font-semibold tabular-nums">{rows[x.id].length}</span>
+            <span className="text-lg font-semibold tabular-nums">{x.id === "people" ? people?.people.length ?? (houseError ? "-" : "…") : rows[x.id].length}</span>
           </button>
         ))}
       </div>
 
-      {error && (
+      {(error || houseError) && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-          {translate(error)}
+          {translate((error || houseError)!)}
         </div>
       )}
 
       <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
-        {shown.length === 0 ? (
+        {tab === "people" && people?.people.length ? (
+          <People house={people} onOpen={(name) => navigate(`/grc/${encodeURIComponent(name)}`)} />
+        ) : tab === "people" && !people ? (
+          <p className="px-4 py-10 text-center text-sm text-zinc-400">{houseError ? "-" : t("Loading…")}</p>
+        ) : shown.length === 0 ? (
           <p className="px-4 py-10 text-center text-sm text-zinc-400">
             {tab === "arrivals"
               ? t("No arrivals on this day.")

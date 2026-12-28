@@ -106,6 +106,9 @@ function quote(asked, { nights, rate, own = {} } = { nights: 7, rate: 160 }) {
     advance: { percent: 100, amount: room + tax },
     ...own,
     ...(asked.tax_resident ? { account_tax_rate: tax ? 10 : 0 } : {}),
+    // the server knows whether the walk-in's profile has the photo of the document (residence._warn_photo)
+    ...(asked.arriving && asked.tax_resident === "0" && asked.guest !== "GUEST-PHOTO"
+      ? { photo_missing_tax: room / 10, photo_missing_rates: Array(nights).fill(10) } : {}),
   }
 }
 
@@ -120,6 +123,10 @@ class Server {
     this.unknown = []
     this.hits = []
     this.skipped = []
+    this.roomed = []
+    this.sold = []
+    this.roomStatus = "Clean"
+    this.roomsAfter = 0
   }
 
   async answer(route) {
@@ -151,6 +158,7 @@ class Server {
       case "kamra.api.booking_options":
         return reply({ ...OPTIONS, ...this.options, experiences: this.experiences })
       case "kamra.api.rooms_to_sell":
+        this.sold.push(sent())
         return reply({ "RT-1": { free: 5, without_room: false } })
       case "kamra.api.guest_search":
         return reply(this.hits.filter((h) => h.full_name.startsWith(sent().q ?? sent().query ?? "")))
@@ -161,7 +169,9 @@ class Server {
         this.quoted.push(sent())
         return reply(quote(sent(), typeof this.priced === "function" ? this.priced(sent()) : this.priced))
       case "kamra.api.available_rooms":
-        return reply([{ name: "R-101", room_number: "101", housekeeping_status: "Clean" }])
+        this.roomed.push(sent())
+        await new Promise((done) => setTimeout(done, this.roomsAfter))
+        return reply([{ name: "R-101", room_number: "101", housekeeping_status: this.roomStatus }])
       case WALK_IN:
         this.created.push({ method, ...sent() })
         return reply({ reservation: "RES-T-0001", room: "R-101", room_number: "101", folio: null, paid: 0 })
@@ -643,6 +653,32 @@ describe("Below the season's minimum of nights: a notice, never a stop", () => {
     }
   })
 
+  // The walk-in's rooms are asked again for the new dates: "hasn't been cleaned yet" comes back after the
+  // notice, above it, and pushed it out of the window (82E)
+  test("a room not cleaned, said later above it, does not leave the notice cut", async () => {
+    const page = await opened({ priced: minimum(() => 3) })
+    page.server.roomStatus = "Dirty"
+    page.server.roomsAfter = 900
+    await page.setViewportSize({ width: 1366, height: 768 })
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.addStyleTag({ content: await panelCss() })
+    await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+    const dirty = page.getByText(/hasn't been cleaned yet/)
+    await dirty.waitFor()
+    const departure = field(page, /^Check-out/)
+    const form = page.locator(".overflow-y-auto", { has: departure })
+    await departure.evaluate((e) => e.scrollIntoView({ block: "end" }))
+    const next = new Date(`${await field(page, /^Check-in/).inputValue()}T00:00:00Z`)
+    next.setUTCDate(next.getUTCDate() + 1)
+    await departure.fill(next.toISOString().slice(0, 10))
+    await notice(page).waitFor()
+    assert.equal(await dirty.count(), 0, "the rooms answered before the quote: nothing is measured")
+    await dirty.waitFor()
+    await page.waitForTimeout(150)
+    const [view, box] = [await form.boundingBox(), await notice(page).boundingBox()]
+    assert.ok(box.y + box.height <= view.y + view.height + 1, `cut ${box.y + box.height - view.y - view.height}px`)
+  })
+
   test("other dates never show the minimum of the ones before", async () => {
     const page = await short({ priced: minimum((a) => (a.check_in_date === ARRIVAL ? 3 : 1)) })
     await notice(page).waitFor()
@@ -691,5 +727,83 @@ describe("Below the season's minimum of nights: a notice, never a stop", () => {
     await page.getByRole("button", { name: /continue to check-in/i }).and(page.locator(":enabled")).click()
     for (let i = 0; i < 20 && !page.server.created.length; i++) await page.waitForTimeout(50)
     assert.deepEqual([page.server.created[0].method, page.server.created[0].short_stay], [WALK_IN, 1])
+  })
+})
+
+// 81A: the total is what is saved, and what the check-in will add for want of the photo is said before confirming
+describe("A walk-in with a foreign document and no photo of it", () => {
+  const line = (page) => page.getByTestId("id-photo-missing")
+
+  test("the line is there only then: not for a document from here, a profile with the photo or a booking", async () => {
+    const page = await opened()
+    page.server.hits = [{ name: "GUEST-PHOTO", full_name: "Ana Photo", phone: null, email: null, vip: 0, blacklisted: 0, stays: 1 }]
+    await pickDocument(page, "Foreign document")
+    await page.getByText("US$1,120").first().waitFor()
+    await page.waitForTimeout(500)
+    assert.equal(await line(page).count(), 0)
+    await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+    await line(page).waitFor()
+    assert.match(await line(page).innerText(), /without it the stay adds US\$112.00 of tax/)
+    const total = page.getByRole("button", { name: /continue to check-in/i })
+    assert.match(await total.innerText(), /1,120/)
+    await pickDocument(page, "Document from Uruguay")
+    await line(page).waitFor({ state: "detached" })
+    await pickDocument(page, "Foreign document")
+    await line(page).waitFor()
+    await page.locator('input[value="Test Guest"]').fill("Ana Photo")
+    await page.getByText("Ana Photo").last().click()
+    await line(page).waitFor({ state: "detached" })
+    assert.equal(page.server.quoted.at(-1).guest, "GUEST-PHOTO")
+    assert.match(await total.innerText(), /1,120/)
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("sold by a site: the tax is on what the site sold it for", async () => {
+    const page = await opened()
+    page.server.priced = { nights: 1, rate: 110 }
+    await page.locator("select", { has: page.locator('option[value="Booking.com"]') }).selectOption("Booking.com")
+    await page.getByPlaceholder("Rate card price").fill("200")
+    await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+    await pickDocument(page, "Foreign document")
+    await line(page).getByText(/adds US\$20.00 of tax/).waitFor()
+  })
+})
+
+// 82E: a year of six digits typed over Check-out priced thousands of nights and stopped the server for everybody
+describe("A departure with the wrong year never reaches the server", () => {
+  const TOO_LONG = "The stay cannot be longer than 400 nights. Check the dates."
+  const nightsOf = (a) => (Date.parse(a.check_out_date) - Date.parse(a.check_in_date)) / 864e5
+  const field = (page, name) => page.locator("label", { hasText: name }).locator("input")
+
+  test("typed key by key, or as a number of nights: it is said there, and the right date goes on", async () => {
+    const page = await opened()
+    const [departure, nights] = [field(page, /^Check-out/), field(page, /^Nights/)]
+    const { server } = page
+    const said = page.getByText(TOO_LONG)
+    const confirm = page.getByRole("button", { name: "Confirm booking" })
+    const year = ARRIVAL.slice(0, 4)
+
+    await departure.focus()
+    await page.keyboard.type("0130122026", { delay: 30 })
+    assert.match(await departure.inputValue(), /^(\d{4}-\d{2}-\d{2})?$/, "a year of more than four digits")
+
+    await departure.fill("9026-12-30")
+    await said.waitFor()
+    assert.ok(await confirm.isDisabled())
+    await departure.fill(`${year}-01-20`)
+    await said.waitFor({ state: "detached" })
+
+    await nights.fill("5000")
+    await said.waitFor()
+    assert.ok(await confirm.isDisabled())
+    await page.waitForTimeout(600) // the quote waits for the typing to end
+    await departure.fill(`${year}-01-21`)
+    await said.waitFor({ state: "detached" })
+    await confirm.and(page.locator(":enabled")).waitFor()
+
+    assert.equal(server.quoted.at(-1).check_out_date, `${year}-01-21`)
+    const asked = [...server.quoted, ...server.rated, ...server.sold, ...server.roomed]
+    assert.deepEqual(asked.filter((a) => !(nightsOf(a) <= 400)), [])
+    assert.deepEqual(page.errors, [])
   })
 })

@@ -38,15 +38,15 @@ HOTEL_PHONE = "+000 0000 0227"
 HOTEL_ADDRESS = "Calle UT 227"
 HOTEL_CITY = "Ciudad UT"
 PAY_1 = "7a2b0c11-1111-4222-8333-555555555555"
-# El aviso del IVA a residentes, el `iva.aviso` de reservar.md (HR-266, D-HR-47: el 10 % se paga al reservar): aprobado
-# con todos los textos el 22-11 (D-HR-48), literal también aquí.
+# El aviso del IVA a quien ya reservó sin él, el `estado.iva` de reservar.md (84E, el fundador, 28-12: lo que falta se cobra
+# en el check-in), literal también aquí.
 IVA = {
-	"es": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento de la reserva por las "
-	      "noches entre el 16 de noviembre y Semana de Turismo.",
-	"pt": "Os hóspedes com documento uruguaio deverão pagar 10% de IVA adicional no momento da reserva pelas noites entre "
-	      "16 de novembro e a Semana de Turismo (Semana Santa).",
-	"en": "Guests with a Uruguayan ID or passport must pay an additional 10% VAT when booking for nights between "
-	      "November 16 and Tourism Week (Holy Week).",
+	"es": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento del check-in, por las "
+	      "noches entre el 16 de noviembre y Semana de Turismo. Ese 10% no está incluido en el precio de la reserva.",
+	"pt": "Os hóspedes com documento uruguaio deverão pagar 10% de IVA adicional no momento do check-in, pelas noites entre "
+	      "16 de novembro e a Semana de Turismo (Semana Santa). Esses 10% não estão incluídos no preço da reserva.",
+	"en": "Guests with a Uruguayan ID or passport must pay an additional 10% VAT at check-in for nights between "
+	      "November 16 and Tourism Week (Holy Week). This 10% is not included in the booking price.",
 }
 # Los textos de la web que el correo repite (texts.DE_LA_WEB), literales de web/content/{es,pt,en}/reservar.md: el
 # contenedor de Kamra no tiene web/, así que la guarda vive aquí.
@@ -147,13 +147,12 @@ class TestFormato(unittest.TestCase):
 					self.assertEqual(texts.TEXTOS[idioma][clave], literal)
 		self.assertEqual(set(texts.DE_LA_WEB), set(APPROVED["es"]))
 
-	def test_the_vat_notice_is_approved_and_no_longer_sends_to_the_check_in(self):
-		# HR-266 (D-HR-47): el 10 % del residente se paga al reservar, así que el aviso ya no manda a pagarlo en el
-		# check-in; D-HR-48 (22-11): aprobado, como el `iva.aviso` de la web
+	def test_the_vat_notice_of_a_booking_already_made_sends_to_the_check_in(self):
+		# 84E (el fundador, 28-12): el correo sale con la reserva ya hecha y sin el IVA cobrado: se cobra en el check-in
 		for idioma, literal in IVA.items():
 			with self.subTest(idioma=idioma):
 				self.assertEqual(texts.TEXTOS[idioma]["iva"], literal)
-				self.assertNotIn("check-in", literal)
+				self.assertIn("check-in", literal)
 		self.assertIn("iva", texts.DE_LA_WEB)
 		self.assertEqual(texts.FUENTES["iva"], "D-HR-48")
 		# HR-282 (D-HR-48): ninguno queda a la espera del fundador

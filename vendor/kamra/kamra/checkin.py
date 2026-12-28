@@ -305,12 +305,12 @@ def _free_rooms(res) -> list[dict]:
 	"""Rooms of the booked type the guest can go into now - clean first."""
 	if res.status != "Confirmed":
 		return []
-	from kamra.api import available_rooms
+	from kamra.api import free_rooms
 	start = early_arrival_to(res) or str(res.check_in_date)  # early, the room is slept in from today, not from the booked date
 	rank = {"Inspected": 0, "Clean": 1, "Dirty": 3}
 	rows = [{"name": r["name"], "room_number": r["room_number"],
 	         "housekeeping_status": r["housekeeping_status"]}
-	        for r in available_rooms(res.property, res.room_type,
+	        for r in free_rooms(res.property, res.room_type,
 	                                 start, str(res.check_out_date),
 	                                 group_booking=res.group_booking, ready_now=1)
 	        if r["name"] != res.room]
@@ -556,6 +556,7 @@ def _till(property: str) -> dict:
 
 
 def _flow_payload(res, steps, ctx, guest) -> dict:
+	from kamra.id_documents import documents_on_file
 	from kamra.localization import (
 		default_nationality,
 		front_desk_vocabulary,
@@ -621,6 +622,7 @@ def _flow_payload(res, steps, ctx, guest) -> dict:
 			"address": ", ".join(x for x in [guest.get("address_line"), guest.get("city")]
 			                     if x) if guest else "",
 		},
+		"documents": documents_on_file(res),
 		"vocabulary": front_desk_vocabulary(pack_for(res.property)),
 		"steps": steps,
 		# where the guest lives, where the country taxes by it: the check-in

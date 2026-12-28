@@ -116,6 +116,37 @@ def _existing(reservation: str) -> list:
 	}, pluck="name")
 
 
+def documents_on_file(res) -> list[dict]:
+	"""The documents a stay's screens can open and whose each one is: the main
+	guest's ID (the one handed in for this stay, else the profile's), visa and
+	address proof, and each occupant's ID. Only what this user may open
+	(api.id_document_image, guest_documents.guest_file), and never the picture:
+	`file` tells one picture from the one that replaces it. A document of the
+	profile carries its `guest`; an occupant's, their `row`."""
+	def may(doctype: str, needs: str) -> bool:
+		return bool(frappe.has_permission(doctype, needs, ignore_share_permissions=True))
+
+	stay, profile = may("Reservation", "handle_stays"), may("Guest", "handle_guests")
+	found = []  # (kind, person, occupant's row, profile, the picture's address)
+	if stay and res.get("id_document"):
+		found.append(("id", res.guest_name, None, None, res.id_document))
+	if profile and res.guest:
+		held = frappe.db.get_value("Guest", res.guest, ["id_file", "visa_file", "address_proof_file"], as_dict=True) or {}
+		found += [(kind, res.guest_name, None, res.guest, held.get(field)) for kind, field in (
+			("id", "id_file"), ("visa", "visa_file"), ("address", "address_proof_file"))
+			if held.get(field) and not (kind == "id" and found)]
+	if stay:
+		found += [("id", o.full_name, o.name, None, o.id_file) for o in res.get("occupants") or [] if o.get("id_file")]
+	if not found:
+		return []
+	files = {(f.attached_to_doctype, f.file_url): f.name for f in frappe.get_all("File", filters={
+		"attached_to_doctype": ("in", ("Reservation", "Guest")), "attached_to_name": ("in", [n for n in (res.name, res.guest) if n]),
+		"file_url": ("in", [url for *_rest, url in found])}, fields=["name", "attached_to_doctype", "file_url"])}
+	return [{"kind": kind, "person": person, "row": row, "guest": guest, "file": file}
+	        for kind, person, row, guest, url in found
+	        if (file := files.get(("Guest" if guest else "Reservation", url)))]
+
+
 def store_id_document(res, data: str, source: str) -> str:
 	"""Replace (never append) this booking's ID scan. Returns the file_url.
 

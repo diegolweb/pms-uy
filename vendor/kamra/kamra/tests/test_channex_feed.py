@@ -603,6 +603,21 @@ class ChannexFeedTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 				self.deliver(self.rev(code=code, status="cancelled"))
 				self.assertEqual(self.stay_of(code).status, "Cancelled")
 
+	def test_new_dates_after_a_room_swap_keep_the_swapped_room(self):
+		"""Two guests swapped rooms (kamra.room_swap): the platform's later change of dates does not undo it."""
+		from kamra.room_swap import swap_rooms
+		sup, room = self.superior()
+		a, b = ("UT-SWAP-" + frappe.generate_hash(length=6) for _ in range(2))
+		self.deliver(self.change(a, 10, 2, status="new"), self.change(b, 10, 2, "rt-sup", status="new"))
+		std = self.number("101")
+		one, two = self.put(a, room=std), self.put(b, room=room)
+		swap_rooms(one, two, std, room)
+		self.assertEqual(self.deliver(self.change(a, 10, 3)), {"acked": 1, "failed": 0, "skipped": 0})
+		doc, other = self.stay_of(a), self.stay_of(b)
+		self.assertEqual((doc.status, doc.room_type, doc.room, doc.nights, float(doc.amount_after_tax)),
+		                 ("Confirmed", sup, room, 3, 300.0))
+		self.assertEqual((other.room_type, other.room, float(other.amount_after_tax)), (self.room_type, std, 200.0))
+
 	def test_a_category_the_platform_changed_drops_the_old_number(self):
 		sup, _room = self.superior()
 		code = "UT-TYPE-" + frappe.generate_hash(length=6)

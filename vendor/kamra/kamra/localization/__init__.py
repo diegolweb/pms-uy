@@ -457,6 +457,9 @@ def front_desk_vocabulary(pack) -> dict:
 #   declare_residence(reservation, resident: bool)    an existing booking
 #   residence_on_new_booking(doc, resident: bool)     a booking being made
 #   quote_residence(quote, resident: bool, inputs) -> quote    (get_quote)
+#       for a guest checking in right after (inputs["arriving"], with their
+#       profile in inputs["guest"]) it may add `photo_missing_tax`, as above,
+#       and `photo_missing_rates`, the tax % of each night without the photo
 #   save_residence_country(guest, country)            at check-in
 #
 # A pack without them never asks: the desk screens show nothing.

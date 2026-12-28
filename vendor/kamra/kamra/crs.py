@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import cint, date_diff, getdate
 
 from kamra.authz import require_perm
+from kamra.stay_length import assert_stay_length
 
 
 def permitted_properties() -> set[str]:
@@ -51,6 +52,7 @@ def crs_search(check_in_date: str, check_out_date: str,
 	from kamra.pricing import quote
 	from kamra.siu.availability import free_to_sell
 
+	assert_stay_length(check_in_date, check_out_date)
 	nights = max(1, date_diff(check_out_date, check_in_date))
 	results = []
 	for prop in sorted(permitted_properties()):

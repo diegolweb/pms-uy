@@ -29,7 +29,8 @@ bórrala. Si una subida de Kamra trae entradas nuevas, nacen ocultas: decide aqu
 Rutas de Kamra (2.8.6) y su nombre en el panel:
   /  Hoy · /assistant  Agente Kamra · /reservations  Reservas · /in-house  Alojados · /tape  Calendario de ocupación ·
   /room-board  Panel de habitaciones · /ota-messages  Mensajes de las plataformas · /whatsapp  WhatsApp ·
-  /guests  Historial de huéspedes · /companies  Empresas · /groups  Reserva de grupo · /billing  Facturación ·
+  /guests  Historial de huéspedes · /companies  Empresas · /groups  Reserva de grupo ·
+  /room-swap  Intercambiar Habitaciones (82A, solo administración) · /billing  Facturación ·
   /facturas  Facturas pendientes (del paquete; fuera del menú desde Caja Mayor, D-HR-153) · /caja-mayor  Caja Mayor
   (HR-487) · /extra-payments  Enlace de Pagos Extra (HR-525) · /cashier  Mi caja · /end-of-day  Auditoría nocturna ·
   /reports  Informes · /calendar  Calendario · /crs  Central de reservas · /room-blocks  Bloqueos de habitaciones ·
@@ -71,7 +72,7 @@ DESK_PANEL = {
 				{"app": "front-desk", "groups": [  # Recepción: lo de recepción, más Agente Kamra e Informes
 					{"title": "", "paths": ["/assistant", "/", "/reservations", "/in-house", "/tape", "/room-board"]},
 					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/tickets"]},  # Solicitudes: su campana lleva ahí
-					{"title": "Guests", "paths": ["/guests", "/companies", "/groups"]},
+					{"title": "Guests", "paths": ["/guests", "/companies", "/groups", "/room-swap"]},  # Intercambiar Habitaciones, solo administración (82A)
 					# Caja Mayor primero (HR-487) y, junto a ella, «Enlace de Pagos Extra» (HR-525); /facturas fuera del menú (D-HR-153): sigue abierta por dirección
 					{"title": "Accounts", "paths": ["/caja-mayor", "/extra-payments", "/billing", "/cashier", "/end-of-day"]},
 					{"title": "", "paths": ["/reports"]},

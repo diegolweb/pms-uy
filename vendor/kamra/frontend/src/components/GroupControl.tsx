@@ -21,6 +21,7 @@ import CheckOutDialog from "./CheckOutDialog"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { shownDate, shownDay } from "../lib/shownDates"
+import { LAST_DAY, MOST_NIGHTS, stayDatesOk, stayTooLong } from "../lib/stay"
 
 /** One group, in the order the desk works it. A "What to do next" box
  *  follows the group's stage (quotation, before arrival, arrival day, in
@@ -640,13 +641,13 @@ export default function GroupControl({
           )}
           {datesOpen && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2">
-              <input type="date" aria-label={translate("New arrival")} className={inputSm}
+              <input type="date" aria-label={translate("New arrival")} className={inputSm} max={LAST_DAY}
                 value={newDates.check_in_date} onChange={(e) => setNewDates({ ...newDates, check_in_date: e.target.value })} />
               →
-              <input type="date" aria-label={translate("New departure")} className={inputSm}
+              <input type="date" aria-label={translate("New departure")} className={inputSm} max={LAST_DAY}
                 value={newDates.check_out_date} onChange={(e) => setNewDates({ ...newDates, check_out_date: e.target.value })} />
               <Button
-                disabled={busy || !newDates.check_in_date || newDates.check_out_date <= newDates.check_in_date}
+                disabled={busy || !stayDatesOk(newDates.check_in_date, newDates.check_out_date)}
                 onClick={() => {
                   setDatesOpen(false)
                   groupAction(
@@ -658,6 +659,11 @@ export default function GroupControl({
                   )
                 }}
               >{translate("Apply")}</Button>
+              {stayTooLong(newDates.check_in_date, newDates.check_out_date) && (
+                <p className="w-full text-xs text-rose-600">
+                  {translate("The stay cannot be longer than {n} nights. Check the dates.", { n: MOST_NIGHTS })}
+                </p>
+              )}
             </div>
           )}
 

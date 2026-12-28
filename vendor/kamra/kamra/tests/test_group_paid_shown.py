@@ -85,6 +85,19 @@ class GroupPaidShownTestCase(AuditTestCase):
 		self.assertEqual(self.money(b), {"paid": self.cost(b), "covered": 0.0, "due": 0.0, "for_others": 0.0})
 		self.assertEqual(self.money(main), {"paid": 0.0, "covered": 0.0, "due": self.cost(main), "for_others": 0.0})
 
+	def test_a_price_box_says_paid_what_the_page_says_of_each_room(self):  # 84C
+		from kamra.party_change import party_preview
+		main, b = self.group(master_index=0, master_pays="Room only")
+		both = self.cost(main, b)
+		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", main)), "Cash", both, kind="Advance")
+		for x in (main, b):
+			seen, page = party_preview(x, 2), self.money(x)
+			self.assertEqual((seen["paid"], seen["new_balance"]), (page["paid"], page["due"]))
+		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", main)), "Cash", 300, kind="Advance")
+		seen = party_preview(main, 2)  # something goes back: all that room paid, and what is over
+		self.assertEqual((seen["paid"], seen["new_balance"]), (both + 300, -300))
+		self.assertEqual(party_preview(b, 2)["paid"], self.cost(b))
+
 	def test_a_room_paid_itself(self):
 		main, b = self.group(master_index=0, master_pays="Room only")
 		api.add_folio_payment(open_folio(frappe.get_doc("Reservation", b)), "Cash", self.cost(b), kind="Advance")

@@ -823,6 +823,11 @@ The guest has already paid {0}: the new total cannot be lower. Give the differen
 "This booking's total is {0} now, not the {1} you were shown. Look at it again and save.","O total desta reserva agora é {0}, não os {1} que lhe foram mostrados. Confira de novo e salve."
 Send the total you were shown (seen_total).,Falta o total que lhe foi mostrado (seen_total).
 The new total could not be saved as {0}. Nothing was changed.,O novo total não pôde ser salvo como {0}. Nada foi alterado.
+"Guests can only be changed on a confirmed booking, before check-in.","As pessoas só podem ser alteradas em uma reserva confirmada, antes do check-in."
+"Room {0} ({1}) sleeps {2}. To add guests, change the room first.","No quarto {0} ({1}) cabem {2}. Para adicionar pessoas, primeiro troque o quarto."
+"A {0} room sleeps {1}. To add guests, change the room first.","Em um quarto {0} cabem {1}. Para adicionar pessoas, primeiro troque o quarto."
+"Guests changed: adults {0} → {1}, children {2} → {3}.","Pessoas alteradas: adultos {0} → {1}, crianças {2} → {3}."
+The total stays at {0}.,O total fica em {0}.
 The link of {0} was already paid: the price was not changed. Wait for the payment to show on the booking and look at it again.,O link de {0} já foi pago: o preço não foi alterado. Espere o pagamento aparecer na reserva e confira de novo.
 Total changed from {0} to {1}.,Total alterado de {0} para {1}.
 Reason: {0},Motivo: {0}
@@ -1567,3 +1572,17 @@ This property does not keep ID images. Verify the ID at check-in instead.,Este h
 Nothing on file.,Não há nada guardado.
 That file is no longer stored.,Esse arquivo não está mais guardado.
 Type the 4 numbers.,Digite os 4 números.
+One of the bookings changed while you were looking. Check it and try again.,Uma das reservas mudou enquanto você olhava. Confira e tente de novo.
+Choose two different bookings.,Escolha duas reservas diferentes.
+{0} has no room yet. Assign one from the booking.,{0} ainda não tem quarto. Atribua um na reserva.
+Both already have the same room.,As duas já têm o mesmo quarto.
+Room {0} ({1}) sleeps {2} and {3}'s booking is for {4}.,O quarto {0} ({1}) é para {2} pessoas e a reserva de {3} é para {4}.
+No {0} rooms are left on {1}: {2} cannot move to that type.,Não há quartos {0} na noite de {1}: {2} não pode passar para esse tipo.
+Room {0} is out of order.,O quarto {0} está fora de serviço.
+Room {0} is blocked from {1} to {2}.,O quarto {0} está bloqueado de {1} a {2}.
+Room {0} is not free every night of {1}'s stay: {2} has it from {3} to {4}.,O quarto {0} não está livre em todas as noites de {1}: está com {2} de {3} a {4}.
+"{0} moves from {1} to {2} and keeps the price: {3}. If it should be different, change it from the booking.","{0} passa de {1} para {2} e mantém o preço: {3}. Se for outro, altere-o na reserva."
+"The price of {0}'s booking would change, so nothing was swapped.","O preço da reserva de {0} mudaria, por isso nada foi trocado."
+Rooms swapped with {0} ({1}): from room {2} to {3}. The price did not change.,Quartos trocados com {0} ({1}): do {2} para o {3}. O preço não mudou.
+"{0} moves from {1} to {2} and keeps the price: {3}. {4} collects it: if it should be different, charge the difference separately at the hotel.","{0} passa de {1} para {2} e mantém o preço: {3}. Quem cobra é {4}: se for outro, cobre a diferença à parte no hotel."
+The stay cannot be longer than {0} nights. Check the dates.,A estadia não pode ter mais de {0} noites. Verifique as datas.

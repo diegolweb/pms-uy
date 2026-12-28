@@ -7,7 +7,9 @@
     first, each with its amount, in one call. HR-561: with one option chosen,
     the foreign guest's total is a field: another price there makes the link
     go at that price (HotelBookingLinks creates it); with «Any room», a row
-    picked chooses its option. */
+    picked chooses its option. 82B: on dates that ask for more nights, the
+    warning and, under it, «Allow anyway»: the amounts of a stay below the
+    minimum, at the price the link fixes. */
 
 import { useEffect, useState } from "react"
 import { frappeFetch } from "../lib/api"
@@ -97,6 +99,10 @@ export default function HotelBookingLinkAmount(props: {
   name: (roomType: string) => string
   /** HR-561: the price written in place of the usual one (null: the usual), whether it differs and is a price. */
   price: string | null; custom: boolean; priceOk: boolean
+  /** 82B: the nights these dates ask for when the stay is shorter (null: it is not), whether the desk ticked «Allow
+   *  anyway», and whether that holds for what is chosen. */
+  minimum: number | null; allow: boolean; short: boolean
+  onAllow: (allow: boolean) => void
   onPrice: (price: string | null) => void
   /** the usual total of the option chosen (null without one), to tell the price written from it */
   onUsual: (total: number | null) => void
@@ -104,7 +110,7 @@ export default function HotelBookingLinkAmount(props: {
   onChoose: (key: string) => void
 }) {
   useUILanguage()
-  const { property, checkIn, checkOut, guests, voucher, selection, ofertas, name, price, custom, priceOk, onPrice, onUsual, onChoose } = props
+  const { property, checkIn, checkOut, guests, voucher, selection, ofertas, name, price, custom, priceOk, minimum, allow, short, onAllow, onPrice, onUsual, onChoose } = props
   const [answer, setAnswer] = useState<Answer | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const ask = askOf(selection, ofertas, guests, name)
@@ -120,6 +126,7 @@ export default function HotelBookingLinkAmount(props: {
     const timer = setTimeout(() => {
       const q = new URLSearchParams({
         property, check_in_date: checkIn, check_out_date: checkOut, adults: String(guests), room_type: oneRoom, voucher_code: voucher,
+        short_stay: short ? "1" : "0",
         ...(several.length ? { rooms: JSON.stringify(several) } : {}),
       })
       frappeFetch<{ message: Answer }>(`/api/method/kamra_uy.booking.enlace.importe?${q}`)
@@ -130,7 +137,7 @@ export default function HotelBookingLinkAmount(props: {
       live = false
       clearTimeout(timer)
     }
-  }, [property, checkIn, checkOut, guests, voucher, askKey])
+  }, [property, checkIn, checkOut, guests, voucher, askKey, short])
 
   const rows: Row[] = answer?.selections
     ? answer.selections.map((s, i) => ({ id: ask?.rooms[i]?.key ?? s.key, name: ask?.rooms[i]?.name ?? s.key, foreign: s.foreign, resident: s.resident, error: s.error }))
@@ -154,6 +161,7 @@ export default function HotelBookingLinkAmount(props: {
     const timer = setTimeout(() => {
       const q = new URLSearchParams({
         property, check_in_date: checkIn, check_out_date: checkOut, adults: String(guests), rooms: JSON.stringify([lines]), price: total,
+        short_stay: short ? "1" : "0",
       })
       frappeFetch<{ message: Answer }>(`/api/method/kamra_uy.booking.enlace.importe?${q}`)
         .then((r) => { if (live) setAtPrice(r.message.selections?.[0] ?? null) })
@@ -163,9 +171,13 @@ export default function HotelBookingLinkAmount(props: {
       live = false
       clearTimeout(timer)
     }
-  }, [priceKey, property, checkIn, checkOut, guests])
+  }, [priceKey, property, checkIn, checkOut, guests, short])
 
   const shown = custom ? atPrice : one
+  // 82B: the minimum is said once, above «Allow anyway»; until it is ticked, «no room sleeps that many» would only be
+  // the combinations held back by it
+  const reason = answer?.reason
+  const why = reason && !(minimum !== null && (reason.code === "nights" || (reason.code === "party" && !allow))) ? reason : null
   const pesosOf = (a: Amount | null | undefined) => (a && a.pesos !== null ? (
     <span className="block text-xs tabular-nums text-zinc-500">
       {translate("about {amount}", { amount: withCur(a.pesos.toLocaleString(moneyLocale(), { maximumFractionDigits: 0 }), "$") })}
@@ -174,9 +186,18 @@ export default function HotelBookingLinkAmount(props: {
   return (
     <div className="rounded-lg border border-zinc-200 px-3 py-2 text-sm" aria-live="polite" aria-busy={!answer && !err} data-guest-pays>
       <p className="font-medium text-zinc-700">{translate("The guest will have to pay:")}</p>
+      {minimum !== null ? (
+        <div className="mt-1 space-y-1.5" data-below-minimum>
+          <p className="text-amber-800">{translate("These dates need a stay of at least {n} nights.", { n: minimum })}</p>
+          <label className="flex w-fit items-center gap-2 text-zinc-700">
+            <input type="checkbox" className="size-4 accent-brand-600" checked={allow} onChange={(e) => onAllow(e.target.checked)} />
+            {translate("Allow anyway")}
+          </label>
+        </div>
+      ) : null}
       {!answer && !err ? <p className="text-zinc-500">{translate("Calculating…")}</p> : null}
       {err ? <p className="text-rose-600">{translate(err)}</p> : null}
-      {answer?.reason ? <p className="text-amber-800">{whyNot(answer.reason, Boolean(room))}</p> : null}
+      {why ? <p className="text-amber-800">{whyNot(why, Boolean(room))}</p> : null}
       {chosen && rows.length === 1 && rows[0].error ? <p className="text-amber-800">{rows[0].error}</p> : null}
       {one?.foreign ? (
         <div className="mt-1 flex flex-wrap items-start gap-x-6 gap-y-2">
@@ -244,9 +265,13 @@ export default function HotelBookingLinkAmount(props: {
       {rooms.length && !chosen ? (
         <p className="mt-1 text-zinc-600">{translate("To set another price, choose the room or the combination.")}</p>
       ) : null}
-      {rooms.length && answer?.voucher && !custom ? <p className="mt-1 text-amber-800">{voucherNote(answer.voucher)}</p> : null}
+      {rooms.length && answer?.voucher && !custom && !short ? <p className="mt-1 text-amber-800">{voucherNote(answer.voucher)}</p> : null}
       {rooms.length && !custom ? (
-        <p className="mt-1 text-xs text-zinc-500">{translate("It is the price right now: if it changes before the guest books, they pay the new one.")}</p>
+        <p className="mt-1 text-xs text-zinc-500">
+          {short
+            ? translate("The guest will pay this even if prices change.")
+            : translate("It is the price right now: if it changes before the guest books, they pay the new one.")}
+        </p>
       ) : null}
     </div>
   )

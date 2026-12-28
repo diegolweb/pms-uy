@@ -21,6 +21,7 @@ from frappe import _
 from frappe.utils import add_days, cint, date_diff, getdate
 
 from kamra.authz import assert_property_access, require_perm
+from kamra.stay_length import assert_stay_length
 
 RATE_ROLES = ("Front Desk", "Revenue Manager", "Hotel Admin", "Kamra Agent")
 
@@ -171,6 +172,7 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 	rt = frappe.get_doc("Room Type", room_type)
 	if rt.property != property:
 		frappe.throw(_("That room type is not at this property."))
+	assert_stay_length(check_in_date, check_out_date)
 	nights = date_diff(check_out_date, check_in_date)
 	if nights < 0:
 		frappe.throw(_("Check-out cannot be before check-in."))

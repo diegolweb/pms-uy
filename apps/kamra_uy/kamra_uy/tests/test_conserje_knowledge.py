@@ -14,7 +14,7 @@ import frappe
 from kamra import assistant_conversations as ac
 from kamra import assistant_knowledge as ak
 from kamra_uy.conserje import knowledge, outbox, settings
-from kamra_uy.patches.v1_0 import conocimiento_a_preguntas
+from kamra_uy.patches.v1_0 import conocimiento_a_preguntas, iva_del_asistente_en_el_check_in
 from kamra_uy.tests.test_conserje import PROP, ConserjeCase
 
 KEY = f"settings:{PROP}"
@@ -166,3 +166,21 @@ class PatchTestCase(KnowledgeCase):
 		                 [("General", old, "Approved", "Previous")])
 		self.assertFalse(frappe.db.get_value(outbox.SETTINGS, PROP, "knowledge"))
 		self.assertEqual(self.knowledge(), f"## General\n{old}")
+
+	def test_the_vat_answer_already_seeded_changes_unless_the_hotel_edited_it(self):
+		# 84E: la siembra no vuelve a correr; el parche cambia la que sigue literal y conserva su estado
+		parche = iva_del_asistente_en_el_check_in
+		knowledge.seed(PROP)
+		name = frappe.db.get_value(ak.DT, {"property": PROP, "reference": parche.REFERENCE})
+		nuevo = frappe.db.get_value(ak.DT, name, "answer")
+		self.assertIn("se paga al hacer el check-in", nuevo)
+		frappe.db.set_value(ak.DT, name, {"answer": parche.ANTES, "status": "Approved"})
+		outbox.deliver(KEY)
+		parche.execute()
+		self.assertEqual(frappe.db.get_value(ak.DT, name, ["answer", "status"]), (nuevo, "Approved"))
+		self.assertEqual(self.queued(), "Pending")  # y el conserje la recibe
+		self.assertIn(nuevo, self.knowledge())
+		a_mano = parche.ANTES + " Consúltanos."
+		frappe.db.set_value(ak.DT, name, "answer", a_mano)
+		parche.execute()
+		self.assertEqual(frappe.db.get_value(ak.DT, name, "answer"), a_mano)

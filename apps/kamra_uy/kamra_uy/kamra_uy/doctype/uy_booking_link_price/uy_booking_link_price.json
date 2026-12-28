@@ -15,7 +15,9 @@
   "currency",
   "source_tag",
   "max_uses",
-  "token"
+  "token",
+  "short_stay",
+  "expires_at"
  ],
  "fields": [
   {
@@ -104,10 +106,24 @@
    "hidden": 1,
    "read_only": 1,
    "permlevel": 1
+  },
+  {
+   "fieldname": "short_stay",
+   "fieldtype": "Check",
+   "label": "Menos noches que el mínimo",
+   "description": "Recepción permitió menos noches que el mínimo de esas fechas («Permitir de todas formas»).",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Vale hasta",
+   "description": "Hasta cuándo se puede reservar con el enlace, hora del hotel. Vacío: no caduca.",
+   "read_only": 1
   }
  ],
  "links": [],
- "modified": "2026-12-19 23:30:00.000000",
+ "modified": "2026-12-28 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra UY",
  "name": "UY Booking Link Price",

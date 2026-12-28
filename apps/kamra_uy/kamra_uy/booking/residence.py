@@ -621,7 +621,7 @@ def quote_for(quote: dict, resident: bool, inputs: dict) -> dict:
 	`account_tax_rate`: el IVA con que la cuenta cobrará lo que se le cargue al llegar, como una experiencia elegida al
 	reservar (el de la noche de ese día, la primera: fiscal.connector.charge_rate), para que lo que enseña el diálogo
 	sea lo que cobra la cuenta. Y `residence_tax`: lo que esa declaración suma al total, que en una reserva vendida por una
-	plataforma se paga en el hotel (L45-1)."""
+	plataforma se paga en el hotel (L45-1). Sin reserva previa (`arriving`), además, el aviso de la foto (_warn_photo)."""
 	property = inputs.get("property")
 	if not isinstance(quote, dict) or not applies(property):
 		return quote
@@ -632,11 +632,29 @@ def quote_for(quote: dict, resident: bool, inputs: dict) -> dict:
 		if rates is not None:
 			out = uy_tax.quote_with_rates(quote, rates)
 			out["residence_tax"] = round(flt(out["amount_after_tax"]) - flt(quote["amount_after_tax"]), 2)
+			if inputs.get("arriving") and not resident:
+				_warn_photo(out, quote, inputs)
 	out["residence"] = "resident" if resident else "non_resident"
 	if out.get("nightly"):
 		first = min(out["nightly"], key=lambda n: str(n.get("date")))
 		out["account_tax_rate"] = float(first.get("gst_rate") or 0)
 	return out
+
+
+def _warn_photo(out: dict, quote: dict, inputs: dict) -> None:
+	"""81A: a quien llega sin reserva se le hace el check-in enseguida, y sin la foto de su documento extranjero ese check-in
+	suma el IVA (D-HR-74, `_copy_missing`). `photo_missing_tax` es cuánto, lo mismo que dirá el check-in
+	(`photo_missing_tax`), y `photo_missing_rates`, la tasa de cada noche, para la que vendió una plataforma a su precio. El
+	total no cambia: la reserva se guarda con lo declarado, y con la foto no se suma nada."""
+	guest = frappe._dict(guest=inputs.get("guest"), **{FIELD: uy_tax.NON_RESIDENT})
+	if not _copy_missing(guest, document_country(guest) or "XX"):
+		return
+	rates = iva_rates(frappe._dict(inputs), uy_tax.RESIDENT)
+	taxed = uy_tax.quote_with_rates(quote, rates)
+	extra = round(flt(taxed["amount_after_tax"]) - flt(out["amount_after_tax"]), 2)
+	if extra >= 0.01:
+		out["photo_missing_tax"] = extra
+		out["photo_missing_rates"] = [flt(n.get("gst_rate")) for n in taxed["nightly"]]
 
 
 def _document_taxed_as(res) -> str | None:

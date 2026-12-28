@@ -171,7 +171,7 @@
  },
  {
   "question": "IVA según el documento",
-  "answer": "Los huéspedes con documento uruguayo deberán abonar el 10% de IVA adicional al momento de la reserva por las noches entre el 16 de noviembre y Semana de Turismo.",
+  "answer": "Los huéspedes con documento uruguayo abonan un 10% de IVA adicional por las noches entre el 16 de noviembre y Semana de Turismo. En nuestra web se paga al reservar; si la reserva es de Booking, Expedia u otra plataforma, se paga al hacer el check-in.",
   "reference": "web/content/es/condiciones.md:70"
  },
  {

@@ -2,19 +2,23 @@
 
     The booking says how many adults and children are coming, so the desk
     sees that many cards: the main guest first, then one per extra guest.
-    Each card takes the person's photo, a picture of their ID, and the ID
-    details, typed or read by a scanner (IdScan). A child is kept by name
+    Each card takes the person's photo, a picture of their ID (on the desk's
+    computer, from its scanner or a file; else from the camera), and the ID
+    details, typed or read by a code reader (IdScan). A child is kept by name
     and age only, unless the country's register needs their ID. */
 
-import { useImperativeHandle, useState, type Ref } from "react"
-import { Camera, Check, IdCard, Loader2, ScanLine, UserRound } from "lucide-react"
-import { call } from "../lib/api"
+import { useImperativeHandle, useRef, useState, type Ref } from "react"
+import { Camera, Check, IdCard, Loader2, ScanLine, Upload, UserRound } from "lucide-react"
+import { call, type StayDocument } from "../lib/api"
+import { copyNotice, scanFailure, scanLabel, useDeskScanner } from "../lib/deskScanner"
 import { serverError } from "../lib/resource"
 import { useLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { Button } from "./ui/button"
 import CameraCapture from "./CameraCapture"
+import DocumentImage, { StoredDocument } from "./DocumentImage"
+import { toDownscaledDataUrl } from "./IdDocumentField"
 import IdScan, { type IdRead } from "./IdScan"
 import ChangeGuestDialog from "./ChangeGuestDialog"
 import NationalityInput from "./NationalityInput"
@@ -36,6 +40,9 @@ export interface GuestOccupant {
   exempt: boolean
   has_photo?: boolean
 }
+
+/** An ID just scanned or uploaded, and what to say of its copy. */
+export interface ShownScan { data: string; notice: string | null }
 
 interface Draft {
   row?: string
@@ -77,7 +84,7 @@ export interface GuestsDraft {
 type Shot = { who: "main" } | { who: number; kind: "id" | "photo" }
 
 export default function CheckInGuests({ reservation, guest, guestName, guestPhone, onlineCheckIn, guestHasPhoto,
-  adults, children, occupants, idTypes, onChanged, onMainRead: fillMain, ref }: {
+  adults, children, occupants, scans, documents, onScan, idTypes, onChanged, onMainRead: fillMain, ref }: {
   reservation: string
   guest: string | null
   guestName: string
@@ -87,6 +94,11 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
   adults: number
   children: number
   occupants: GuestOccupant[]
+  /** the documents scanned now, by row, to show them */
+  scans: Record<string, ShownScan>
+  /** the ones already on file */
+  documents?: StayDocument[]
+  onScan: (row: string, scan: ShownScan) => void
   idTypes: string[]
   onChanged: () => void
   /** a scan of the main guest's ID fills the details form; it saves with it */
@@ -105,6 +117,8 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
   const [mainRead, setMainRead] = useState<IdRead | null>(null)
   const [shot, setShot] = useState<Shot | null>(null)
   const [changingGuest, setChangingGuest] = useState(false)
+  const scanner = useDeskScanner()
+  const [scanningId, setScanningId] = useState<number | null>(null)
 
   const minor = (d: Draft) => d.age !== "" && Number(d.age) < loc.adult_age
   const noId = (d: Draft) => minor(d) && loc.minor_ids !== "all" &&
@@ -122,7 +136,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
     try {
       await fn()
     } catch (e) {
-      setErr(serverError(e))
+      setErr(scanFailure(e))
     } finally {
       setBusy(false)
     }
@@ -190,23 +204,43 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
   async function takeShot(data: string) {
     const s = shot
     setShot(null)
-    if (!s) return
-    await busyDo(async () => {
-      if (s.who === "main") {
-        if (!guest) throw new Error(t("This booking has no guest profile."))
-        await call("kamra.guest_documents.save_guest_file", { guest, kind: "photo", data })
-        onChanged()
-        return
-      }
-      const i = s.who
-      const row = dirty || !rows[i].row ? (await save())[i] : rows[i].row
-      if (!row) throw new Error(t("Type the guest's name first."))
-      await call("kamra.api.upload_occupant_id", { reservation, row, image: data, kind: s.kind })
-      set(i, s.kind === "id" ? { has_id: true } : { has_photo: true })
-      setDirty(false)
-      onChanged()
-    })
+    if (s) await busyDo(() => keep(s, data))
   }
+
+  async function keep(s: Shot, data: string, notice: string | null = null) {
+    if (s.who === "main") {
+      if (!guest) throw new Error(t("This booking has no guest profile."))
+      await call("kamra.guest_documents.save_guest_file", { guest, kind: "photo", data })
+      onChanged()
+      return
+    }
+    const i = s.who
+    // the check-in is read again only once the picture is in: a new guest's
+    // card starts over then, and what went wrong would go with it
+    const row = dirty || !rows[i].row ? (await store())[i] : rows[i].row
+    if (!row) throw new Error(t("Type the guest's name first."))
+    await call("kamra.api.upload_occupant_id", { reservation, row, image: data, kind: s.kind })
+    setRows((r) => r.map((d, j) => (j === i ? { ...d, ...(s.kind === "id" ? { has_id: true } : { has_photo: true }) } : d)))
+    if (s.kind === "id" && scanner.desk) onScan(row, { data, notice })
+    onChanged()
+  }
+
+  // a scan takes a while and the desk goes on typing: it is kept with the cards as they are when it ends
+  const latest = useRef(keep)
+  latest.current = keep
+
+  const scanId = (i: number) => busyDo(async () => {
+    setScanningId(i)
+    try {
+      const s = await scanner.scan({ nombre: rows[i].full_name.trim(), tipo: "documento" })
+      setScanningId(null)
+      await latest.current({ who: i, kind: "id" }, s.data, copyNotice(s))
+    } finally {
+      setScanningId(null)
+    }
+  })
+
+  const uploadId = (i: number, file: File) => busyDo(async () => keep({ who: i, kind: "id" }, await toDownscaledDataUrl(file)))
 
   const total = 1 + rows.length
 
@@ -227,12 +261,15 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
         <div className="flex flex-wrap items-center gap-2">
           <UserRound className="size-4 text-zinc-400" aria-hidden />
           <span className="min-w-0 flex-1 truncate text-sm font-semibold">{guestName}</span>
-          <button type="button" className="text-xs text-brand-700 underline" disabled={busy}
+          <button type="button" className="text-xs text-brand-700 underline disabled:opacity-50"
+            disabled={busy || scanner.scanning}
             onClick={() => setChangingGuest(true)}>{t("Not the right guest?")}</button>
           <PhotoButton has={guestHasPhoto} disabled={busy || !guest} onClick={() => setShot({ who: "main" })} />
-          <Button type="button" variant="outline" disabled={busy} onClick={() => setScanning("main")}>
-            <ScanLine className="size-4" />{t("Scan ID")}
-          </Button>
+          {!scanner.available && (
+            <Button type="button" variant="outline" disabled={busy} onClick={() => setScanning("main")}>
+              <ScanLine className="size-4" />{t("Scan ID")}
+            </Button>
+          )}
         </div>
         {scanning === "main" && (
           <div className="mt-2"><IdScan onRead={onMainRead} onClose={() => setScanning(null)} /></div>
@@ -257,21 +294,49 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
               <>
                 <PhotoButton has={d.has_photo} disabled={busy || !d.full_name.trim()}
                   onClick={() => setShot({ who: i, kind: "photo" })} />
-                <Button type="button" variant="outline" disabled={busy || !d.full_name.trim()}
-                  onClick={() => setShot({ who: i, kind: "id" })}
-                  title={t("Take a picture of this guest's ID")}>
-                  {d.has_id ? <Check className="size-4 text-emerald-600" /> : <IdCard className="size-4" />}
-                  {t("ID picture")}
-                </Button>
-                <Button type="button" variant="outline" disabled={busy} onClick={() => setScanning(i)}>
-                  <ScanLine className="size-4" />{t("Scan ID")}
-                </Button>
+                {!scanner.desk ? (
+                  <Button type="button" variant="outline" disabled={busy || !d.full_name.trim()}
+                    onClick={() => setShot({ who: i, kind: "id" })}
+                    title={t("Take a picture of this guest's ID")}>
+                    {d.has_id ? <Check className="size-4 text-emerald-600" /> : <IdCard className="size-4" />}
+                    {t("ID picture")}
+                  </Button>
+                ) : (
+                  <>
+                    {scanner.available && (
+                      <Button type="button" variant="outline" disabled={busy || scanner.scanning || !d.full_name.trim()}
+                        onClick={() => void scanId(i)} className={cn(scanningId === i && "disabled:opacity-100")}>
+                        {scanningId === i ? <Loader2 className="size-4 animate-spin" />
+                          : d.has_id ? <Check className="size-4 text-emerald-600" /> : <ScanLine className="size-4" />}
+                        {scanLabel(scanningId === i, d.has_id)}
+                      </Button>
+                    )}
+                    <UploadButton has={d.has_id && !scanner.available} disabled={busy || !d.full_name.trim()}
+                      onPick={(f) => void uploadId(i, f)} />
+                  </>
+                )}
+                {!scanner.available && (
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => setScanning(i)}>
+                    <ScanLine className="size-4" />{t("Scan ID")}
+                  </Button>
+                )}
               </>
             )}
           </div>
           {scanning === i && (
             <div className="mb-2"><IdScan onRead={(r) => onOtherRead(i, r)} onClose={() => setScanning(null)} /></div>
           )}
+          {d.row && scans[d.row] ? (
+            <div className="mb-2">
+              <DocumentImage src={scans[d.row].data} alt={t("Picture of the ID")}
+                className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+              {scans[d.row].notice && <p className="mt-1 text-xs font-medium text-amber-800">{scans[d.row].notice}</p>}
+            </div>
+          ) : documents?.filter((x) => d.row && x.row === d.row).map((x) => (
+            <div key={x.file} className="mb-2">
+              <StoredDocument reservation={reservation} doc={x} named={false} className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+            </div>
+          ))}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <input className={cn(inputCls, "col-span-2")} placeholder={t("Full name")} value={d.full_name}
               onChange={(e) => set(i, { full_name: e.target.value })} />
@@ -316,7 +381,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
         </Button>
         {rows.length > 0 && (
           <Button type="button" disabled={busy || !dirty} onClick={() => void busyDo(save)}>
-            {busy && <Loader2 className="size-4 animate-spin" />}{t("Save guests")}
+            {busy && scanningId === null && <Loader2 className="size-4 animate-spin" />}{t("Save guests")}
           </Button>
         )}
         {dirty && <span className="text-xs text-amber-700">{t("Not saved yet")}</span>}
@@ -346,6 +411,26 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
         />
       )}
     </section>
+  )
+}
+
+/** The ID from a file, where the desk's computer has no camera for it. */
+function UploadButton({ has, disabled, onPick }: { has: boolean; disabled: boolean; onPick: (f: File) => void }) {
+  const { t } = useT()
+  const file = useRef<HTMLInputElement>(null)
+  return (
+    <>
+      <Button type="button" variant="outline" disabled={disabled} onClick={() => file.current?.click()}>
+        {has ? <Check className="size-4 text-emerald-600" /> : <Upload className="size-4" />}
+        {t("Upload")}
+      </Button>
+      <input ref={file} type="file" accept="image/jpeg,image/png" className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ""
+          if (f) onPick(f)
+        }} />
+    </>
   )
 }
 

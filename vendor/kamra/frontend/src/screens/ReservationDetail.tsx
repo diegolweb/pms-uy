@@ -43,6 +43,8 @@ import {
   type ReservationDetail as Detail,
 } from "../lib/api"
 import { IdDocumentField } from "../components/IdDocumentField"
+import DocumentImage, { StoredDocument } from "../components/DocumentImage"
+import { useDeskScanner } from "../lib/deskScanner"
 import { serverError, type Row } from "../lib/resource"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
@@ -61,7 +63,9 @@ import StayInstructions from "../components/StayInstructions"
 import OtaMessagesCard from "../components/OtaMessagesCard"
 import StayRates from "../components/StayRates"
 import HotelLinkPrice from "../components/HotelLinkPrice" // HR-561
+import { ThankYouLine } from "../components/ThankYouMail" // 85B
 import ChangeGuestDialog from "../components/ChangeGuestDialog"
+import PartyDialog from "../components/PartyDialog"
 import { useAuth } from "../lib/auth"
 import CashMovementDialog from "../components/CashMovementDialog"
 import { givenBack, invoiceLive, isCashAdmin, isCashDesk, movementForReservation, type Movement } from "../lib/caja"
@@ -72,7 +76,7 @@ import { BesideTitle } from "../components/ui/sheet"
 import { t as translate, tn, useUILanguage } from "../lib/i18n"
 import { countryName, findCountry, useCountries } from "../lib/countries"
 import { listDate, momentParts } from "../lib/localDates"
-import { isoDate } from "../lib/stay"
+import { isoDate, LAST_DAY, MOST_NIGHTS, stayTooLong } from "../lib/stay"
 import { cn } from "../lib/utils"
 import type { OutsideBack, PlatformCollection } from "../lib/api"
 import { shownDate, shownStamp } from "../lib/shownDates"
@@ -344,11 +348,17 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
   const [err, setErr] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
 
+  const docs = d.documents ?? []
+  // the ID handed in for this stay is the one in large; the rest go under it
+  const own = docs.find((x) => !x.row && !x.guest)
+  const others = docs.filter((x) => x !== own)
+
   useEffect(() => {
-    setImg(null)
-    if (!d.id_document) return
-    idDocumentImage(d.name).then((r) => setImg(r.data)).catch(() => setImg(null))
-  }, [d.id_document, d.name])
+    if (!d.id_document) { setImg(null); return }
+    let live = true
+    idDocumentImage(d.name).then((r) => { if (live) setImg(r.data) }).catch(() => { if (live) setImg(null) })
+    return () => { live = false }
+  }, [d.id_document, d.name, own?.file]) // the same address can hold another picture
 
   const verify = async () => {
     setBusy(true)
@@ -364,6 +374,9 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
   }
 
   const open = d.status === "Confirmed" || d.status === "Checked In"
+  // with the scanner at hand, one already on file can be scanned again
+  const scanner = useDeskScanner()
+  const again = scanner.available && !!d.id_document
   // the same link, for the same people and stays, as on Today; the server only
   // sends the token to who may send it
   const canCopyLink = d.status === "Confirmed" && d.precheckin_status !== "Submitted" && !!d.precheckin_token
@@ -426,28 +439,35 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
       </dl>
 
       {img ? (
-        <img src={img} alt={translate("Guest ID document")}
+        <DocumentImage src={img} alt={translate("Guest ID document")}
           className="max-h-56 w-auto rounded-lg border border-zinc-200" />
       ) : d.id_document ? (
         <p className="text-sm text-zinc-400">{translate("Loading the document…")}</p>
       ) : d.id_document_discarded ? (
         <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-500">{translate("ID document discarded at checkout, per this property's retention policy.")}</p>
-      ) : open ? (
-        <div className="space-y-2">
+      ) : null}
+      {open && (again || (!d.id_document && !d.id_document_discarded)) && (
+        <div className={cn("space-y-2", img && "mt-2")}>
           {/* A warning, never a gate. The guest is standing here with a
               physical card; check-in works with or without this. */}
-          <div className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-            <TriangleAlert className="mt-px size-3.5 shrink-0" />{translate("No ID document on file - capture it at the counter.")}</div>
+          {!again && !img && !others.some((x) => x.kind === "id" && !x.row) && <div className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+            <TriangleAlert className="mt-px size-3.5 shrink-0" />{translate("No ID document on file - capture it at the counter.")}</div>}
           <IdDocumentField
             method="kamra.api.upload_id_document"
             params={{ reservation: d.name }}
-            uploaded={false}
-            onUploaded={reload}
-            label={translate("Photograph the guest's ID")}
-            webcam
+            uploaded={again || !!img}
+            onUploaded={(data) => { setImg(data); reload() }}
+            label={scanner.desk ? translate("Guest ID") : translate("Photograph the guest's ID")}
+            scan={{ nombre: d.guest?.full_name ?? "", tipo: "documento" }}
+            preview={false}
           />
         </div>
-      ) : null}
+      )}
+      {others.length > 0 && (
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          {others.map((x) => <StoredDocument key={`${x.kind} ${x.row ?? ""}`} reservation={d.name} doc={x} />)}
+        </div>
+      )}
 
       {err && (
         <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
@@ -654,6 +674,9 @@ export default function ReservationDetail({
   const [reverseKeys, setReverseKeys] = useState<string | null>(null)
   const [changingRoom, setChangingRoom] = useState(false)
   const [changingGuest, setChangingGuest] = useState(false)
+  const [changingParty, setChangingParty] = useState(false)
+  // the nights have other prices once the party changed: their box reads them again
+  const [partySaves, setPartySaves] = useState(0)
   // each total set by hand starts the deposit panel again: the amount it was
   // about to ask for and the link it had sent are no longer valid
   const [totalSaves, setTotalSaves] = useState(0)
@@ -664,6 +687,8 @@ export default function ReservationDetail({
   const { shown, control: showIn } = useShowIn()
   const inr = moneyIn(shown)
   const [declineReason, setDeclineReason] = useState("")
+  // the scan under way is of this guest's document
+  const { scanning } = useDeskScanner()
   // the country of the guest's document (or home), in the desk's language
   const kept = d?.residence?.country ?? ""
   const countries = useCountries(!!kept && !uiLang.startsWith("en"))
@@ -1010,6 +1035,7 @@ export default function ReservationDetail({
                     ? d.check_in_date
                     : todayLocal()
                 }
+                max={LAST_DAY}
                 disabled={!d.actions.can_amend}
                 onChange={(e) => setCi(e.target.value)}
                 className="mt-0.5 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm disabled:bg-zinc-50 disabled:text-zinc-400"
@@ -1020,16 +1046,22 @@ export default function ReservationDetail({
               <input
                 type="date"
                 value={co}
+                max={LAST_DAY}
                 disabled={!d.actions.can_amend}
                 onChange={(e) => setCo(e.target.value)}
                 className="mt-0.5 w-full rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm disabled:bg-zinc-50 disabled:text-zinc-400"
               />
             </label>
           </div>
+          {stayTooLong(ci, co) && (
+            <p className="mt-1.5 text-xs text-rose-600">
+              {translate("The stay cannot be longer than {n} nights. Check the dates.", { n: MOST_NIGHTS })}
+            </p>
+          )}
           {datesChanged && d.actions.can_amend && (
             <Button
               className="mt-3"
-              disabled={busy}
+              disabled={busy || stayTooLong(ci, co)}
               onClick={() =>
                 act("dates", () =>
                   amendStayConfirmed(name, ci, co, (p) =>
@@ -1064,9 +1096,25 @@ export default function ReservationDetail({
             <Field label={translate("Nights")} value={d.nights} />
             <Field
               label={translate("Guests")}
-              value={`${tn(d.adults, "{n} adult", "{n} adults")}${
-                d.children ? ` · ${d.children} child` : ""
-              }`}
+              value={
+                <span className="flex flex-wrap items-baseline gap-x-2">
+                  <span>
+                    {tn(d.adults, "{n} adult", "{n} adults")}
+                    {d.children ? ` · ${tn(d.children, "{n} child", "{n} children")}` : ""}
+                  </span>
+                  {/* before check-in only, by who may price a booking: it moves the total */}
+                  {d.status === "Confirmed" && allowed("Reservation", "plan_stays", ["Front Desk", "Revenue Manager", "Hotel Admin"]) && (
+                    <button
+                      type="button"
+                      aria-label={translate("Change guests")}
+                      onClick={() => setChangingParty(true)}
+                      className="text-xs font-medium text-brand-700 hover:underline"
+                    >
+                      {translate("Change")}
+                    </button>
+                  )}
+                </span>
+              }
             />
             {d.eta && <Field label={translate("ETA")} value={d.eta} />}
             {d.night_rates && d.night_rates.length > 0 && (
@@ -1080,6 +1128,7 @@ export default function ReservationDetail({
             )}
           </dl>
           <StayRates
+            key={partySaves}
             reservation={name}
             onSaved={() => { refresh(); reload() }}
             onTotalSaved={() => { setTotalSaves((n) => n + 1); refresh(); reload() }}
@@ -1108,7 +1157,7 @@ export default function ReservationDetail({
           )}
         </Card>
 
-        <IdentityCard d={d} reload={refresh} />
+        <IdentityCard key={d.name} d={d} reload={refresh} />
 
         {/* room */}
         <Card
@@ -1149,7 +1198,8 @@ export default function ReservationDetail({
                 allowed("Reservation", "handle_stays", ["Front Desk", "Hotel Admin"]) && (
                   <button
                     type="button"
-                    className="whitespace-nowrap text-xs font-medium text-brand-700 hover:underline"
+                    className="whitespace-nowrap text-xs font-medium text-brand-700 enabled:hover:underline disabled:opacity-50"
+                    disabled={scanning}
                     onClick={() => setChangingGuest(true)}
                   >{translate("Change guest")}</button>
                 )}
@@ -1182,6 +1232,7 @@ export default function ReservationDetail({
           ) : (
             <p className="text-sm text-zinc-400">{translate("No linked guest profile.")}</p>
           )}
+          {d.status === "Checked Out" && <ThankYouLine reservation={d.name} />}
         </Card>
 
         {/* booker / company, when someone booked on the guest's behalf */}
@@ -1554,6 +1605,25 @@ export default function ReservationDetail({
           onClose={() => setChangingGuest(false)}
           onDone={() => {
             setChangingGuest(false)
+            refresh()
+            reload()
+          }}
+        />
+      )}
+      {changingParty && (
+        <PartyDialog
+          reservation={d.name}
+          guestName={d.guest?.full_name ?? ""}
+          room={d.room_number ?? d.room}
+          roomType={d.room_type_name ?? d.room_type}
+          nights={d.nights}
+          adults={d.adults}
+          childCount={d.children ?? 0}
+          onClose={() => setChangingParty(false)}
+          onDone={() => {
+            setChangingParty(false)
+            setPartySaves((n) => n + 1)
+            setTotalSaves((n) => n + 1)
             refresh()
             reload()
           }}

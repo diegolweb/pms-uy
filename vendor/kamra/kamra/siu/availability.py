@@ -222,6 +222,7 @@ def stays_left(
 	check_in_date: str,
 	check_out_date: str,
 	exclude: str | None = None,
+	for_group: str | None = None,
 ) -> int:
 	"""How many more stays of the type can be sold online for these dates,
 	each night counted on its own, as the calendar and the channels count:
@@ -232,7 +233,8 @@ def stays_left(
 	on some night blocked or with its guest in house, cannot; and the stays
 	already sold need rooms of their own too (_stays_that_fit). `exclude` is a
 	reservation left out of the count (the one being replaced or moved), or the
-	names of several (the rooms of one booking made together: left_out)."""
+	names of several (the rooms of one booking made together: left_out).
+	`for_group`: a group whose own block does not count."""
 	from kamra.group_blocks import block_hold_by_night
 	from kamra.kamra.doctype.reservation.reservation import villa_lockout_conflict
 
@@ -246,11 +248,11 @@ def stays_left(
 		                         exclude=exclude)
 	if not free:
 		return 0
-	held = block_hold_by_night(property, room_type, nights)
+	held = block_hold_by_night(property, room_type, nights, for_group=for_group)
 	left = min(n - held.get(night, 0) for night, n in zip(nights, free))
 	if whole is not None:
 		left = min(left, whole)
-	unsold = unsold_by_night(property, room_type, nights, exclude=exclude)
+	unsold = unsold_by_night(property, room_type, nights, for_group=for_group, exclude=exclude)
 	left = max(0, left if unsold is None else min(left, *unsold))
 	if left and whole is not None and whole < len(_rooms_in_service(property, room_type)):
 		left = _stays_that_fit(property, room_type, nights, exclude, left)
@@ -378,16 +380,16 @@ def free_to_sell(
 	rooms, never more than it has left to sell. A whole-villa type with no
 	rooms of its own is one thing to sell - the property - unless one of the
 	member rooms is booked. Pass ready_now=1 for a guest taking the room now."""
-	from kamra.api import available_rooms
+	from kamra.api import free_rooms
 	from kamra.kamra.doctype.reservation.reservation import (
 		uses_member_rooms,
 		villa_lockout_conflict,
 	)
 
 	if not uses_member_rooms(property, room_type):
-		free = len(available_rooms(property, room_type, check_in_date,
-		                           check_out_date, group_booking=for_group,
-		                           ready_now=ready_now))
+		free = len(free_rooms(property, room_type, check_in_date,
+		                      check_out_date, group_booking=for_group,
+		                      ready_now=ready_now))
 	elif villa_lockout_conflict(property, room_type, check_in_date, check_out_date):
 		return 0
 	else:

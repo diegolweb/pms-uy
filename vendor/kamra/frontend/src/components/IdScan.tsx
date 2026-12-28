@@ -2,8 +2,8 @@
 
     A desk scanner in keyboard mode types the passport lines or the QR's
     text into the box; we read it once the typing stops. Where the browser
-    can read codes itself (Chrome on Android and Mac, Safari), "Use camera"
-    reads the QR on the card instead. The server turns the text into guest
+    can read codes itself (Chrome on Android, Safari), "Use camera" on a phone
+    or a tablet reads the QR on the card instead. The server turns the text into guest
     fields (kamra.id_scan.read_id_scan); nothing is saved from here. */
 
 import { useEffect, useRef, useState } from "react"
@@ -11,6 +11,7 @@ import { Camera, Loader2, ScanLine, X } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { useT } from "../lib/i18n"
+import { deskPointer } from "../lib/deskScanner"
 import { Button } from "./ui/button"
 
 export interface IdRead {
@@ -122,7 +123,7 @@ export default function IdScan({ onRead, onClose }: {
       )}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {busy && <span className="flex items-center gap-1 text-xs text-zinc-500"><Loader2 className="size-3.5 animate-spin" />{t("Reading")}</span>}
-        {Native && (
+        {Native && !deskPointer() && (
           <Button type="button" variant="outline" onClick={() => setCamera((c) => !c)}>
             <Camera className="size-4" />{camera ? t("Use the scanner") : t("Use camera")}
           </Button>

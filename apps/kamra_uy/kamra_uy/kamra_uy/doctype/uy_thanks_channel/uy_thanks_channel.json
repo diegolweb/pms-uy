@@ -1,0 +1,51 @@
+{
+ "actions": [],
+ "creation": "2026-12-28 15:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "channel",
+  "via",
+  "review_url"
+ ],
+ "fields": [
+  {
+   "fieldname": "channel",
+   "fieldtype": "Data",
+   "label": "Canal",
+   "reqd": 1,
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "via",
+   "fieldtype": "Select",
+   "label": "Vía",
+   "options": "Correo\nChat\nNo enviar",
+   "reqd": 1,
+   "in_list_view": 1,
+   "default": "No enviar",
+   "description": "Directas: Correo. Booking.com, Expedia y Airbnb: Chat. Despegar: No enviar, su contrato no lo permite."
+  },
+  {
+   "fieldname": "review_url",
+   "fieldtype": "Small Text",
+   "label": "Enlace para dejar la reseña",
+   "in_list_view": 1,
+   "description": "El de las directas es el enlace de Google de la propiedad (Property.google_reviews_url)."
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-28 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kamra UY",
+ "name": "UY Thanks Channel",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1,
+ "permissions": []
+}

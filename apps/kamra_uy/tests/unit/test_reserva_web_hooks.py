@@ -104,6 +104,7 @@ def test_los_campos_se_crean_al_instalar_y_en_cada_migrate() -> None:
                                "kamra_uy.fiscal.agency.ensure_fields",  # HR-236: la agencia del MINTUR
                                "kamra_uy.notifications.cancelada.ensure_fields",  # HR-374: el aviso de cancelación
                                "kamra_uy.booking.enlace.ensure_fields",  # HR-561: la reserva con el precio de un enlace
+                               "kamra_uy.notifications.gracias.ensure_fields",  # 85B: el agradecimiento tras la salida
                                "kamra_uy.health.trabajos.ensure_logs"], hook  # HR-454: el registro de los diarios
 
 

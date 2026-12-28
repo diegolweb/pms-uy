@@ -44,4 +44,16 @@ describe("HR-474: booking link to the hotel's website", () => {
     assert.equal(mensajeReserva("pt", link), `Olá, segue o link para reservar no Hotel Roosevelt:\n\n${link}`)
     assert.equal(mensajeReserva("en", link), `Hello, here is the link to book at Hotel Roosevelt:\n\n${link}`)
   })
+
+  test("82B: the message of a link that runs out says until when, and the link still goes alone in the last line", () => {
+    const link = "https://hotelrooseveltpunta.com/reservar?precio=a$&b"
+    const until = { date: "29-12", time: "15:26" }
+    assert.equal(mensajeReserva("es", link, until),
+      `Hola, te paso el enlace para reservar en el Hotel Roosevelt. Vale hasta el 29-12 a las 15:26 (hora de Uruguay):\n\n${link}`)
+    assert.equal(mensajeReserva("pt", link, until),
+      `Olá, segue o link para reservar no Hotel Roosevelt. Vale até 29-12 às 15:26 (horário do Uruguai):\n\n${link}`)
+    assert.equal(mensajeReserva("en", link, until),
+      `Hello, here is the link to book at Hotel Roosevelt. It is valid until 29-12 at 15:26 (Uruguay time):\n\n${link}`)
+    assert.equal(mensajeReserva("es", link, null), `Hola, te paso el enlace para reservar en el Hotel Roosevelt:\n\n${link}`)
+  })
 })

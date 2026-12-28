@@ -9,6 +9,7 @@ from frappe.utils import add_days, cint, date_diff, flt, formatdate, getdate, no
 from kamra import sold_terms
 from kamra.panel_language import kept_language
 from kamra.reads import once
+from kamra.stay_length import assert_stay_length
 
 
 class InventoryRefused(frappe.ValidationError):
@@ -398,6 +399,7 @@ class Reservation(Document):
 			rooms = total - out.get(d, 0)
 			limit = int(rooms * (1 + pct / 100))
 			if cnt + hold + 1 > limit:
+				self.flags.kamra_full_night = d  # room_swap says it with the guest's name
 				from kamra.localization import percent_text
 				from kamra.notifications import room_type_name
 				name, day = room_type_name(self.room_type), formatdate(d, "dd/MM/yyyy")
@@ -421,13 +423,14 @@ class Reservation(Document):
 
 	def _nights_held_before(self) -> set[str]:
 		"""Nights this stay already held in this room type before this save:
-		they are not checked against its capacity again."""
+		they are not checked against its capacity again. Nor are the ones the
+		guest it swaps rooms with leaves it (kamra.room_swap): nothing is sold."""
 		from frappe.utils import add_days
 
 		from kamra.reservation_state import holds_inventory
 		old = None if self.is_new() else self.get_doc_before_save()
 		if not old or old.room_type != self.room_type or not holds_inventory(old.status):
-			return set()
+			return set(self.flags.kamra_room_swap or ())
 		n = max(1, date_diff(old.check_out_date, old.check_in_date))
 		return {str(add_days(old.check_in_date, i)) for i in range(min(int(n), 366))}
 
@@ -540,8 +543,12 @@ class Reservation(Document):
 		only warned on the others (it can book over them). A stay the desk
 		agreed below the minimum in New booking (`short_stay`, D-HR-202) is never
 		refused on it, that day nor when it is changed later; it is when the guest
-		is the one asking for the dates (flags.guest_asks_dates)."""
+		is the one asking for the dates (flags.guest_asks_dates). Two bookings that
+		swap rooms sell no night: a rule set after they were made does not stop
+		them (kamra.room_swap)."""
 		self._settle_short_stay()
+		if self.flags.kamra_room_swap:
+			return
 		if self.status in ("Cancelled", "No Show", "Checked Out", "Inquiry", "Quoted"):
 			return
 		# day-use is nights == 0; min nights applies to overnight only
@@ -749,6 +756,11 @@ class Reservation(Document):
 				title=_("Over room capacity"))
 
 	def validate_dates(self):
+		old = self.get_doc_before_save()
+		# a platform already sold its stay: it comes in, or changes, whatever its length
+		if self.source != "OTA" and (not old or (getdate(old.check_in_date), getdate(old.check_out_date)) != (
+				getdate(self.check_in_date), getdate(self.check_out_date))):
+			assert_stay_length(self.check_in_date, self.check_out_date)
 		diff = date_diff(self.check_out_date, self.check_in_date)
 		if getattr(self, "is_day_use", 0):
 			if diff != 0:

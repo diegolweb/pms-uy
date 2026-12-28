@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Download,
   ArrowLeft,
   Bot,
@@ -399,9 +399,14 @@ export default function GuestJourney() {
   const [notes, setNotes] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  // a scan takes a while: the guest it was for may no longer be the one on screen
+  const shown = useRef(name)
+  shown.current = name
+
   const load = useCallback(() => {
     if (name)
       call<Journey>("kamra.api.guest_journey", { guest: name }).then((d) => {
+        if (shown.current !== name) return
         setData(d)
         setNotes(d.guest.notes ?? "")
       })
@@ -636,8 +641,8 @@ export default function GuestJourney() {
         <div className="space-y-4">
           {/* key on the saved values so the form resets after a save */}
           <GuestDocuments
-            key={`${guest.id_type}|${guest.id_number}|${data.documents.id.country}|${guest.id_place_of_issue}|${guest.id_issue_date}|${guest.id_expiry_date}`}
-            guestId={guest.name} docs={data.documents} onSaved={load} />
+            key={`${guest.name}|${guest.id_type}|${guest.id_number}|${data.documents.id.country}|${guest.id_place_of_issue}|${guest.id_issue_date}|${guest.id_expiry_date}`}
+            guestId={guest.name} guestName={guest.full_name} docs={data.documents} onSaved={load} />
           <Card>
             <CardHeader>
               <CardTitle>{translate("Notes & preferences")}</CardTitle>

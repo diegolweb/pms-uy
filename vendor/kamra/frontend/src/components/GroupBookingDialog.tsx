@@ -14,6 +14,7 @@ import { freeCounts, type RoomSales } from "../lib/roomsToSell"
 import { useT } from "../lib/i18n"
 import { stayDates } from "../lib/localDates"
 import { shownDate, shownDay } from "../lib/shownDates"
+import { LAST_DAY, MOST_NIGHTS, stayDatesOk, stayTooLong } from "../lib/stay"
 import { Button } from "./ui/button"
 import PhoneInput from "./PhoneInput"
 
@@ -185,7 +186,7 @@ export default function GroupBookingDialog(props: {
 
   // what the block costs, priced by the server as the quotation will be
   useEffect(() => {
-    if (!blockPayload.length || g.check_out_date <= g.check_in_date) { setPrices(null); return }
+    if (!blockPayload.length || !stayDatesOk(g.check_in_date, g.check_out_date)) { setPrices(null); return }
     const timer = setTimeout(() => {
       call<Prices>("kamra.api.group_price_preview", {
         property: getCurrentProperty(),
@@ -202,7 +203,7 @@ export default function GroupBookingDialog(props: {
   // count the save holds the block to
   useEffect(() => {
     setFree({})
-    if (g.check_out_date <= g.check_in_date) return
+    if (!stayDatesOk(g.check_in_date, g.check_out_date)) return
     let live = true
     call<RoomSales>("kamra.api.rooms_to_sell", {
       property: getCurrentProperty(),
@@ -255,7 +256,7 @@ export default function GroupBookingDialog(props: {
     g.group_name.trim() &&
     g.guest_name.trim() &&
     g.check_in_date >= today &&
-    g.check_out_date > g.check_in_date &&
+    stayDatesOk(g.check_in_date, g.check_out_date) &&
     (byMain || g.company)
   const step2Ok = total > 0 && blocks.every((b) => b.room_type && peak(b) > 0) && !shortTypes.length
   const masterNamed = !!rooming[masterKey]?.guest_name.trim() && slots.some((s) => s.key === masterKey)
@@ -473,15 +474,20 @@ export default function GroupBookingDialog(props: {
               <div />
               <label className="block">
                 <span className="mb-1 block text-sm font-medium text-zinc-600">{t("Arrival")}</span>
-                <input type="date" className={inputCls} value={g.check_in_date} min={today}
+                <input type="date" className={inputCls} value={g.check_in_date} min={today} max={LAST_DAY}
                   onChange={(e) => setG({ ...g, check_in_date: e.target.value,
                     check_out_date: g.check_out_date > e.target.value ? g.check_out_date : addDay(e.target.value) })} />
               </label>
               <label className="block">
                 <span className="mb-1 block text-sm font-medium text-zinc-600">{t("Departure")}</span>
-                <input type="date" className={inputCls} value={g.check_out_date} min={addDay(g.check_in_date)}
+                <input type="date" className={inputCls} value={g.check_out_date} min={addDay(g.check_in_date)} max={LAST_DAY}
                   onChange={(e) => setG({ ...g, check_out_date: e.target.value })} />
               </label>
+              {stayTooLong(g.check_in_date, g.check_out_date) && (
+                <p className="text-xs text-rose-600 sm:col-span-2">
+                  {t("The stay cannot be longer than {n} nights. Check the dates.", { n: MOST_NIGHTS })}
+                </p>
+              )}
               <fieldset className="sm:col-span-2">
                 <legend className="mb-1 text-sm font-medium text-zinc-600">{t("Who pays")}</legend>
                 <div className="flex flex-wrap gap-4 text-sm">

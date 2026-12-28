@@ -108,7 +108,7 @@ def suggest_allocation(property: str, date: str | None = None):
 	"""Propose a room for every unassigned arrival on `date`. No mutation."""
 	from frappe.utils import nowdate
 
-	from kamra.api import available_rooms
+	from kamra.api import free_rooms
 
 	d = date or nowdate()
 	arrivals = frappe.get_all(
@@ -136,7 +136,7 @@ def suggest_allocation(property: str, date: str | None = None):
 	def free_for(a):
 		# the room is wanted today: one whose guest has not checked out yet
 		# is not on offer (ready_now), even on that guest's departure date
-		free = available_rooms(property, a.room_type, a.check_in_date,
+		free = free_rooms(property, a.room_type, a.check_in_date,
 		                       a.check_out_date, group_booking=a.group_booking,
 		                       ready_now=1)
 		cands = [by_name[r["name"]] for r in free
@@ -238,7 +238,7 @@ def apply_allocation(property: str, assignments):
 	an AI client on their behalf. Every pair is checked again before it is
 	written: the stay is a confirmed one at this property still without a
 	room, and the room is of the booked type and free and ready for those
-	nights (the same available_rooms rule the suggestion used). Pairs that
+	nights (the same free_rooms rule the suggestion used). Pairs that
 	fail are returned in `skipped` with the reason. A pair already in place
 	is skipped too, so repeating the call changes nothing. Each assignment is
 	recorded in the action log."""
@@ -252,7 +252,7 @@ def apply_allocation(property: str, assignments):
 def give_rooms(property: str, assignments) -> dict:
 	"""apply_allocation, saved with the rest of what its caller is doing: a group
 	check-in the database drops halfway starts over whole, with no room given."""
-	from kamra.api import available_rooms
+	from kamra.api import free_rooms
 	from kamra.savings import log_action
 	executed, skipped = [], []
 	taken: set[str] = set()
@@ -284,7 +284,7 @@ def give_rooms(property: str, assignments) -> dict:
 			elif r.room_type != doc.room_type:
 				why = "That room is another type; use a room move so the price is shown first"
 			else:
-				free = available_rooms(property, doc.room_type, doc.check_in_date,
+				free = free_rooms(property, doc.room_type, doc.check_in_date,
 				                       doc.check_out_date, group_booking=doc.group_booking,
 				                       ready_now=1)
 				if room not in {f["name"] for f in free}:

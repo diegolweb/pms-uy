@@ -1,0 +1,97 @@
+{
+ "actions": [],
+ "creation": "2026-12-28 15:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "property",
+  "enabled",
+  "enabled_since",
+  "voucher_code",
+  "suggestions_email",
+  "channels"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enviar el agradecimiento",
+   "default": "0",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "enabled_since",
+   "fieldtype": "Datetime",
+   "label": "Encendido desde",
+   "read_only": 1,
+   "description": "Solo se manda a quien hizo la salida después de este momento."
+  },
+  {
+   "fieldname": "voucher_code",
+   "fieldtype": "Data",
+   "label": "Cupón de las reservas directas",
+   "default": "GRACIAS10",
+   "description": "El código de un vale de porcentaje. Si no existe o hoy no se puede usar, el correo sale sin él."
+  },
+  {
+   "fieldname": "suggestions_email",
+   "fieldtype": "Data",
+   "label": "Correo para las sugerencias",
+   "description": "Va en el correo y recibe las respuestas."
+  },
+  {
+   "fieldname": "channels",
+   "fieldtype": "Table",
+   "label": "Canales",
+   "options": "UY Thanks Channel"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-28 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kamra UY",
+ "name": "UY Thanks Settings",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "field:property",
+ "naming_rule": "By fieldname",
+ "track_changes": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "print": 1,
+   "email": 1,
+   "export": 1,
+   "share": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "print": 1,
+   "email": 1,
+   "export": 1,
+   "share": 1
+  }
+ ]
+}

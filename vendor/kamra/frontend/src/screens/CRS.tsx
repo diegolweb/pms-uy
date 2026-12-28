@@ -14,7 +14,7 @@ import { useT, t as translate } from "../lib/i18n"
 import { listDate, stayDates } from "../lib/localDates"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { isEmailComplete } from "../lib/email"
-import { shiftDate, todayPlus } from "../lib/stay"
+import { LAST_DAY, shiftDate, todayPlus } from "../lib/stay"
 import { shownDate } from "../lib/shownDates"
 
 
@@ -269,7 +269,7 @@ export default function CRS() {
         <CardContent className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-5">
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-zinc-500">{t("Check-in")}</span>
-            <input type="date" className={inputCls} value={checkIn}
+            <input type="date" className={inputCls} value={checkIn} max={LAST_DAY}
               onChange={(e) => setCheckIn(e.target.value)} />
           </label>
           <label className="block">

@@ -22,6 +22,7 @@ from kamra.over_paid import bell_if_over
 from kamra.panel_language import kept_lang, kept_language
 from kamra.reads import reads_only
 from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES, UNSECURED_STATUSES, _paid_on_bills
+from kamra.stay_length import assert_stay_length
 
 # The apps a property actually runs. The launcher and the sidebar read
 # this so a serviced-apartment operator never sees an empty restaurant.
@@ -713,6 +714,7 @@ def registration_card(reservation: str):
 	from kamra.checkin import _records
 	from kamra.guest_card import for_printing, look, signed
 	from kamra.guest_contact import _language
+	from kamra.id_documents import documents_on_file
 	res = frappe.get_doc("Reservation", reservation)
 	guest = frappe.get_doc("Guest", res.guest)
 	prop = frappe.get_doc("Property", res.property)
@@ -798,6 +800,7 @@ def registration_card(reservation: str):
 			 "arrived_at": _dt(o.get("arrived_at")), "left_at": _dt(o.get("left_at"))}
 			for o in (res.get("occupants") or [])
 		],
+		"documents": documents_on_file(res),
 	}
 
 
@@ -5680,6 +5683,21 @@ def _sends_precheckin_link() -> bool:
 	return bool(frappe.has_permission("Reservation", "handle_stays", ignore_share_permissions=True))
 
 
+def _in_house_on(scope, date: str, today: str, fields: list) -> list:
+	"""The stays in house on a day: now, or who stays that night, or stayed (front_desk_snapshot, and the people in
+	them: kamra.house_people)."""
+	filters = {"status": "Checked In"}
+	if date != today:
+		filters = {"check_in_date": ("<=", date), "check_out_date": (">=", date),
+		           "status": ("in", LIVE_STATUSES if date > today else ("Checked In", "Checked Out"))}
+	if scope:
+		filters["property"] = scope
+	rows = frappe.get_all("Reservation", filters=filters, fields=fields, order_by="room asc")
+	if date != today:  # gone that morning, unless it was only for the day
+		rows = [r for r in rows if getdate(r.check_out_date) > getdate(date) or r.check_in_date == r.check_out_date]
+	return rows
+
+
 @frappe.whitelist()
 @require_perm("Property", "view_snapshot")
 @reads_only
@@ -5695,17 +5713,13 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 
 	res_filters = {"check_in_date": date, "status": ("in", EXPECTED_STATUSES)}
 	dep_filters = {"check_out_date": date, "status": "Checked In"}
-	inh_filters = {"status": "Checked In"}
 	if date == today:
 		# whoever was due before and is still expected, or still in house, is
 		# an arrival or a departure of today too, as the night audit counts them
 		res_filters["check_in_date"] = dep_filters["check_out_date"] = ("<=", date)
-	else:  # who stays that night, or stayed
-		inh_filters = {"check_in_date": ("<=", date), "check_out_date": (">=", date),
-		               "status": ("in", LIVE_STATUSES if date > today else ("Checked In", "Checked Out"))}
 	room_filters = {}
 	if scope:
-		for flt in (res_filters, dep_filters, inh_filters, room_filters):
+		for flt in (res_filters, dep_filters, room_filters):
 			flt["property"] = scope
 
 	res_fields = [
@@ -5724,13 +5738,7 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 		"Reservation", filters=dep_filters, fields=res_fields,
 		order_by="creation asc",
 	)
-	in_house = frappe.get_all(
-		"Reservation", filters=inh_filters, fields=res_fields,
-		order_by="room asc",
-	)
-	if date != today:  # gone that morning, unless it was only for the day
-		in_house = [r for r in in_house if getdate(r.check_out_date) > getdate(date)
-		            or r.check_in_date == r.check_out_date]
+	in_house = _in_house_on(scope, date, today, res_fields)
 
 	# payment state per stay - the same rules as the reservation drawer
 	all_rows = arrivals + departures + in_house
@@ -5965,6 +5973,7 @@ def reservation_detail(reservation: str):
 	"""Everything about one booking in a single call - stay, money, guest,
 	booker and the actions currently available. Powers the reservation drawer."""
 	from kamra.business_date import get_business_date
+	from kamra.id_documents import documents_on_file
 	from kamra.kamra.doctype.reservation.reservation import uses_member_rooms
 	res = frappe.get_doc("Reservation", reservation)
 
@@ -6094,6 +6103,7 @@ def reservation_detail(reservation: str):
 		# private path, fetched separately through id_document_image so one
 		# role gate governs who ever sees the picture
 		"id_document": res.get("id_document"),
+		"documents": documents_on_file(res),
 		"id_document_source": res.get("id_document_source"),
 		"id_document_on": str(res.get("id_document_on") or "") or None,
 		"id_document_discarded": res.get("id_document_discarded") or 0,
@@ -6199,8 +6209,9 @@ def upload_id_document(reservation: str, data: str):
 
 @frappe.whitelist()
 @require_perm("Reservation", "handle_stays")
-def id_document_image(reservation: str):
-	"""The ID scan as a data URL, for the desk to eyeball.
+def id_document_image(reservation: str, row: str | None = None):
+	"""The ID scan as a data URL, for the desk to eyeball: the main guest's or,
+	with `row`, that occupant's.
 
 	Why not just point an <img> at the /private/files/ URL: Frappe would
 	authorise that through File.has_permission -> the Reservation's own
@@ -6214,12 +6225,14 @@ def id_document_image(reservation: str):
 	"""
 	import base64
 
-	url = frappe.db.get_value("Reservation", reservation, "id_document")
+	url = frappe.db.get_value("Stay Occupant", {
+		"name": row, "parent": reservation, "parenttype": "Reservation"}, "id_file") if row \
+		else frappe.db.get_value("Reservation", reservation, "id_document")
 	if not url:
 		frappe.throw(_("No ID document on this booking."))
 	name = frappe.db.get_value("File", {
 		"attached_to_doctype": "Reservation", "attached_to_name": reservation,
-		"attached_to_field": "id_document",
+		**({"file_url": url} if row else {"attached_to_field": "id_document"}),
 	})
 	if not name:
 		frappe.throw(_("That ID document is no longer stored."))
@@ -6300,7 +6313,7 @@ def checkin_context(reservation: str):
 		rooms = [
 			{"name": r["name"], "room_number": r["room_number"],
 			 "housekeeping_status": r["housekeeping_status"]}
-			for r in available_rooms(res.property, res.room_type,
+			for r in free_rooms(res.property, res.room_type,
 			                         res.check_in_date, res.check_out_date,
 			                         group_booking=res.group_booking,
 			                         ready_now=1)]
@@ -9203,6 +9216,10 @@ def _stay_balance_after(res, preview: dict) -> tuple[float, float | None]:
 			outside = _with_outside_money(res.name, m)
 			held = _with_held({res.name: m})[res.name] if res.get("group_booking") and not outside else {}
 			more = _group_over_outside(res, m) if not outside else 0.0
+		# as its page says it: also what its platform took of the guest, or kept (84C), and in a group its part of what came
+		# in; with something to give back of the group's, all it paid
+		if not sum(flt(x) for _f, x in held.get("over") or []) > 0.005:
+			paid = flt(m["paid"])
 		over = min(0.0, flt(m["total"]) - flt(m["paid"]) - flt(m.get("covered")))
 		if "over" in held:  # its group's bill, or main room, pays it: what goes back, as its page says it (73C)
 			over = min(over, -sum(flt(x) for _f, x in held["over"]))
@@ -9375,7 +9392,9 @@ def _reprice_preview(res, **changes) -> dict:
 	# the same nights the save locks: charged nights held by the policy
 	rows = res.quote_night_rows(q)
 	hold = res.hold_charged_nights(rows, quote=q)
-	new = round(float(res.held_totals(q, hold)[2]), 2)
+	# to the cent as the save puts it (apply_quote): half a cent goes up in both
+	new = round(float(res.held_totals(q, hold)[2] if hold["base"] or hold["tax"]
+	                  else res._money_digits(q["amount_after_tax"])), 2)
 	out.update({
 		"new_amount": new,
 		"difference": round(new - current, 2),
@@ -9521,6 +9540,8 @@ def movable_rooms(reservation: str, check_in_date: str | None = None,
 	from kamra.checkin import early_arrival_to
 	ci = check_in_date or (cint(early_arrival) and early_arrival_to(res)) or res.check_in_date
 	co = check_out_date or res.check_out_date
+	if check_in_date or check_out_date:
+		assert_stay_length(ci, co)
 	from kamra.crs import assert_property_access
 	assert_property_access(res.property)
 	rooms = frappe.get_all(
@@ -9583,6 +9604,7 @@ def amend_stay_preview(reservation: str, check_in_date: str, check_out_date: str
 	if cint(early_arrival):
 		out = _early_arrival_preview(doc)
 		return {**out, "owes": _early_arrival_owes(doc)}
+	assert_stay_length(check_in_date, check_out_date)
 	from kamra.channel_payments import keep_platform_nights
 	keep_platform_nights(doc, check_in_date, check_out_date)
 	_keep_booked_nights(doc, check_in_date, check_out_date)
@@ -9615,6 +9637,7 @@ def amend_stay(reservation: str, check_in_date: str, check_out_date: str,
 	doc = frappe.get_doc("Reservation", reservation)
 	from kamra.crs import assert_property_access
 	assert_property_access(doc.property)
+	assert_stay_length(check_in_date, check_out_date)
 	return _amend_dates(doc, check_in_date, check_out_date, confirm_price, links="refuse")
 
 
@@ -9952,7 +9975,8 @@ def get_quote(property: str, room_type: str, check_in_date: str,
               check_in_time: str | None = None,
               check_out_time: str | None = None,
               night_prices=None, levy_exempt: int = 0, tax_resident=None,
-              short_stay: int = 0, booked_via: str | None = None):
+              short_stay: int = 0, booked_via: str | None = None,
+              arriving: int = 0, guest: str | None = None):
 	"""Price a stay. With a company and no rate plan, the company's
 	negotiated plan applies - the same plan create_booking stores.
 	check_in_time / check_out_time price an hourly or block day-use plan.
@@ -9972,11 +9996,15 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 	smaller rooms are free.
 
 	tax_resident ("1" / "0"): where the guest lives, where the country
-	taxes by it (kamra.localization.quote_residence)."""
+	taxes by it (kamra.localization.quote_residence). arriving=1: a walk-in,
+	whose check-in comes right after; with `guest`, the profile it is booked
+	under (none: a new one), the answer says what that check-in will add for want
+	of the document's photo, where the country does so (`photo_missing_tax`)."""
 	from kamra.booking_refs import (resolve_meal_plan, resolve_rate_plan,
 	                                resolve_room_type)
 	from kamra.pricing import quote, stay_minimum
 
+	assert_stay_length(check_in_date, check_out_date)
 	# agents name things the way staff do ("Deluxe", "breakfast"); resolve
 	# to IDs at this property or refuse with the valid options
 	room_type = resolve_room_type(property, room_type)
@@ -10002,10 +10030,13 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 		q["cancellation"] = cancellation_outlook(
 			property, room_type, check_in_date, check_out_date, rate_plan or None)
 		from kamra import localization as loc
+		from kamra.authz import can_see_guest
 		q = loc.quote_residence(loc.pack_for(property), q, tax_resident, {
 			"property": property, "room_type": room_type,
 			"check_in_date": check_in_date, "check_out_date": check_out_date,
-			"company": company or None})
+			"company": company or None, "guest": guest or None,
+			# nothing about a profile this user cannot see
+			"arriving": bool(cint(arriving)) and (not guest or can_see_guest(guest))})
 	return q
 
 
@@ -10576,6 +10607,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 	# Before the free-room read and the stay insert, so a second booking
 	# waits and then sees this one.
 	lock_property_for_inventory(property)
+	assert_stay_length(check_in_date, check_out_date)
 	check_in_time, check_out_time = _stay_slot(
 		check_in_date, check_out_date, check_in_time, check_out_time)
 
@@ -10691,7 +10723,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 		# Serialize hybrid / SIU capacity before reading free rooms (ADR-007).
 		lock_sius_for_booking(property, room_type)
 		# a group pickup books against its own block, not general inventory
-		free = available_rooms(property, room_type, check_in_date,
+		free = free_rooms(property, room_type, check_in_date,
 		                       check_out_date, group_booking=group_booking)
 		if free and getdate(check_in_date) <= getdate(nowdate()):
 			# arriving today: hand out a room nobody is still checked in to
@@ -10963,7 +10995,7 @@ def promote_waitlist(reservation: str):
 	# a whole villa with no rooms of its own is confirmed without one: saving
 	# runs the same capacity and villa lockout checks as any booking
 	if not uses_member_rooms(doc.property, doc.room_type):
-		free = available_rooms(doc.property, doc.room_type,
+		free = free_rooms(doc.property, doc.room_type,
 		                       doc.check_in_date, doc.check_out_date)
 		if not free:
 			frappe.throw(_("Still no room free for those dates."))
@@ -11000,6 +11032,30 @@ def waitlist_ready(property: str):
 				"Guest", r.guest, "phone") if r.guest else None
 			ready.append(r)
 	return ready
+
+
+def _sleeps_at_most(property: str, room_type: str) -> int:
+	"""How many guests a room type sleeps, as pricing.priced_party compares them;
+	0 for one that is not there (create_booking says so)."""
+	from kamra.booking_refs import resolve_room_type
+	from kamra.pricing import full_occupancy
+	try:
+		return full_occupancy(frappe.get_cached_doc("Room Type", resolve_room_type(property, room_type)))
+	except frappe.ValidationError:
+		frappe.clear_last_message()
+		return 0
+
+
+def _created_by_row(made: dict) -> None:
+	"""`made`: the rooms of a group by their row, in the order they were saved. A
+	group with no main room is led by the room created first (folio.open_group_folio):
+	the first row."""
+	if list(made) == sorted(made):
+		return
+	names = [made[i] for i in sorted(made)]
+	stamps = sorted(frappe.db.get_value("Reservation", name, "creation") for name in names)
+	for name, stamp in zip(names, stamps, strict=True):
+		frappe.db.set_value("Reservation", name, "creation", stamp, update_modified=False)
 
 
 @frappe.whitelist()
@@ -11040,9 +11096,15 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 	Booked via an OTA (see create_booking): every room carries the site and
 	the one OTA reference, and the sold total (`ota_total`, tax included) is
 	split across the rooms in proportion to their rate-card prices, each
-	room locked to its share."""
+	room locked to its share.
+
+	The bigger rooms are saved first, as book_rooms does: each is priced before
+	the booking takes a smaller one, as the desk was shown it, whatever the order
+	of the rows. `created`, `skipped` and the main room go by the rows, and so
+	does which room was created first."""
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	lock_property_for_inventory(property)  # first, as every booking does: what it reads next is what the one before left
+	assert_stay_length(check_in_date, check_out_date)
 	email = _typed_email(email)  # before the group is made
 	if isinstance(rooms, str):
 		rooms = json.loads(rooms)
@@ -11098,9 +11160,9 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 		"status": "Confirmed",
 	}).insert(ignore_permissions=True)
 
-	created, skipped = [], []
-	main = None
-	for i, (spec, share) in enumerate(zip(lines, shares, strict=True)):
+	made, refused = {}, {}  # by row
+	for i in sorted(range(len(lines)), key=lambda n: -_sleeps_at_most(property, lines[n]["room_type"])):
+		spec, share = lines[i], shares[i]
 		try:
 			res = create_booking(
 				property=property,
@@ -11128,14 +11190,15 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 				tax_resident=tax_resident,
 				short_stay=short_stay,
 			)
-			created.append(res["reservation"])
-			if main is None and i >= int(master_index or 0):
-				main = res["reservation"]
+			made[i] = res["reservation"]
 		except LOST:
 			raise  # the group and the rooms before this one go with it
 		except Exception as e:
-			skipped.append({"room_type": spec["room_type"], "reason": str(e)})
+			refused[i] = {"room_type": spec["room_type"], "reason": str(e)}
 
+	created, skipped = ([by_row[i] for i in sorted(by_row)] for by_row in (made, refused))
+	main = next((made[i] for i in sorted(made) if i >= int(master_index or 0)), None)
+	_created_by_row(made)
 	if not created:
 		# no room could be booked: leave no empty group behind
 		frappe.delete_doc("Group Booking", group.name, ignore_permissions=True, force=True)
@@ -11250,6 +11313,7 @@ def create_group_with_rooming_list(property: str, group_name: str,
 		guests = []
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	lock_property_for_inventory(property)  # first, as every booking does
+	assert_stay_length(check_in_date, check_out_date)
 	from kamra.business_date import hotel_today
 	if getdate(check_in_date) < getdate(hotel_today(property, nowdate())):
 		frappe.throw(_("Check-in {0} has already passed. Pick today or a later date.")
@@ -11338,15 +11402,19 @@ def create_group_with_rooming_list(property: str, group_name: str,
 		} for rt, c in counts.items()],
 	}).insert(ignore_permissions=True)
 
-	created, skipped, warnings = [], [], []
-	main = None
-	for i, gst in enumerate(guests):
+	warnings = []
+	made, refused = {}, {}  # by row
+	# the bigger rooms first and with this block's own rooms still free, as
+	# create_group_booking: each is saved at the price the block was shown
+	for i in sorted(range(len(guests)), key=lambda n: -_sleeps_at_most(property, guests[n]["room_type"])):
+		gst = guests[i]
 		others = split_names(gst.get("others"))
 		capacity = cint(frappe.get_cached_value("Room Type", gst["room_type"], "adults_capacity")) or 2
 		name = gst["guest_name"].strip()
 		row_phone = gst.get("phone") or (phone if i == cint(master_index) else None)
 		sp = f"kamra_group_guest_{i}"
 		frappe.db.savepoint(sp)
+		frappe.flags.kamra_group_being_booked = group.name
 		try:
 			res = create_booking(
 				property=property, room_type=gst["room_type"],
@@ -11363,11 +11431,11 @@ def create_group_with_rooming_list(property: str, group_name: str,
 		except Exception as e:
 			frappe.db.rollback(save_point=sp)
 			frappe.clear_messages()
-			skipped.append({"room_type": gst["room_type"], "guest_name": name, "reason": str(e)})
+			refused[i] = {"room_type": gst["room_type"], "guest_name": name, "reason": str(e)}
 			continue
-		created.append(res["reservation"])
-		if main is None and i >= cint(master_index):
-			main = res["reservation"]
+		finally:
+			frappe.flags.kamra_group_being_booked = None
+		made[i] = res["reservation"]
 		if others:
 			# the room is booked: a failure here is a note, not a skipped room
 			sp_names = f"kamra_group_names_{i}"
@@ -11382,6 +11450,9 @@ def create_group_with_rooming_list(property: str, group_name: str,
 				warnings.append({"reservation": res["reservation"], "guest_name": name,
 				                 "reason": str(e)})
 
+	created, skipped = ([by_row[i] for i in sorted(by_row)] for by_row in (made, refused))
+	main = next((made[i] for i in sorted(made) if i >= cint(master_index)), None)
+	_created_by_row(made)
 	if with_master and created:
 		group.db_set({"master_reservation": main or created[0],
 		              "master_pays": master_pays or "Room only"})
@@ -11419,6 +11490,7 @@ def inventory_availability(property: str, check_in_date: str, check_out_date: st
                            room_type: str | None = None, siu: str | None = None,
                            include_reasons: int = 0):
 	"""Sellable Unit availability (ADR-003). Prefer this over ad-hoc room SQL."""
+	assert_stay_length(check_in_date, check_out_date)
 	from kamra.siu.availability import availability as avail
 	return avail(
 		property,
@@ -11447,6 +11519,16 @@ def available_rooms(property: str, room_type: str, check_in_date: str,
 	check out - the same rule Reservation.validate_room_vacant enforces.
 
 	accessible=1 keeps only rooms marked Accessible (#536)."""
+	assert_stay_length(check_in_date, check_out_date)
+	return free_rooms(property, room_type, check_in_date, check_out_date, group_booking,
+	                  ready_now, accessible)
+
+
+@require_perm("Reservation", "handle_stays")
+def free_rooms(property: str, room_type: str, check_in_date: str,
+               check_out_date: str, group_booking: str | None = None,
+               ready_now: int = 0, accessible: int = 0):
+	"""available_rooms for the code: a saved stay is served whatever its length."""
 	# Prefer Sellable Unit availability when SIUs exist for this type
 	# (ADR-003). Fall back to legacy Room SQL during migration.
 	rooms = None
@@ -11487,6 +11569,7 @@ def rooms_to_sell(property: str, check_in_date: str, check_out_date: str,
 	from kamra.kamra.doctype.reservation.reservation import uses_member_rooms
 	from kamra.siu.availability import can_save_without_room, free_to_sell
 
+	assert_stay_length(check_in_date, check_out_date)
 	if getdate(check_out_date) < getdate(check_in_date):
 		frappe.throw(_("Check-out cannot be before check-in."))
 	out = {}
@@ -11809,6 +11892,7 @@ def group_price_preview(property: str, check_in_date: str, check_out_date: str,
 	"""The price of a block before it is booked (New group booking)."""
 	from kamra.crs import assert_property_access
 	assert_property_access(property)
+	assert_stay_length(check_in_date, check_out_date)
 	blocks = frappe.parse_json(blocks) if isinstance(blocks, str) else blocks
 	return {**_block_prices(property, check_in_date, check_out_date, blocks),
 	        "can_set_rate": _can_set_rate()}
@@ -12177,7 +12261,7 @@ def _assign_free_room(reservation: str) -> str | None:
 	res = frappe.get_doc("Reservation", reservation)
 	if res.room:
 		return res.room
-	free = available_rooms(
+	free = free_rooms(
 		res.property, res.room_type, str(res.check_in_date),
 		str(res.check_out_date), group_booking=res.get("group_booking"),
 		ready_now=1)
@@ -12273,6 +12357,7 @@ def group_amend_dates(group_booking: str, check_in_date: str,
 	from kamra.siu.availability import free_to_sell
 	gb = frappe.get_doc("Group Booking", group_booking)
 	old_ci, old_co = getdate(gb.check_in_date), getdate(gb.check_out_date)
+	assert_stay_length(check_in_date, check_out_date)
 	new_ci, new_co = getdate(check_in_date), getdate(check_out_date)
 	if new_co <= new_ci:
 		frappe.throw(_("Departure must be after arrival."))
@@ -12516,6 +12601,7 @@ def create_group_block(property: str, group_name: str, check_in_date: str,
 	"""One call drafts the whole piece of MICE business: the group, its room
 	block, and (optionally) the banquet event - the agent wedge: an inquiry
 	agent turns "30 rooms + a 200-pax wedding on Dec 12" into a proposal."""
+	assert_stay_length(check_in_date, check_out_date)
 	if isinstance(blocks, str):
 		blocks = frappe.parse_json(blocks)
 	if any(flt(b.get("block_rate")) > 0 for b in blocks or []) and not _can_set_rate():

@@ -624,6 +624,10 @@ export interface Quote {
   /** what saying the guest lives here adds to the total; on a platform's sale
    * it is paid at the hotel */
   residence_tax?: number
+  /** a walk-in with a foreign document and no photo of it: the tax its
+   * check-in adds for want of the photo, and each night's tax % then */
+  photo_missing_tax?: number
+  photo_missing_rates?: number[]
 }
 
 export interface CancellationOutlook {
@@ -682,6 +686,34 @@ export const getSnapshot = (date?: string) =>
     return s
   })
 
+/** One person sleeping in the house; `name` is null while nobody wrote it down. */
+export interface HousePerson {
+  reservation: string
+  name: string | null
+  main: boolean
+  /** whose booking it is */
+  guest_name: string
+  kind: "adult" | "child" | "infant"
+  age: number | null
+  room_number: string | null
+  room_type_name: string | null
+  check_out_date: string
+}
+
+export interface HousePeople {
+  date: string
+  adults: number
+  children: number
+  infants: number
+  people: HousePerson[]
+}
+
+export const getPeopleInHouse = (date?: string) =>
+  call<HousePeople>("kamra.house_people.people_in_house", {
+    property: getCurrentProperty(),
+    ...(date ? { date } : {}),
+  })
+
 export const getCalendar = (days = 14, startDate?: string) =>
   call<CalendarData>("kamra.api.availability_calendar", {
     property: getCurrentProperty(),
@@ -722,6 +754,10 @@ export interface QuoteParams {
   short_stay?: number
   /** the site it was sold on: priced as a site's booking is saved */
   booked_via?: string
+  /** 1 = a walk-in: its check-in comes right after (see photo_missing_tax) */
+  arriving?: number
+  /** the profile a walk-in is booked under; none: a new one */
+  guest?: string
 }
 
 export const getQuote = (params: QuoteParams) =>
@@ -2207,6 +2243,8 @@ export interface ReservationDetail {
     cancelled_on: string | null
   } | null
   id_document: string | null
+  /** what this user may open of them, the occupants' and the profile's too */
+  documents?: StayDocument[]
   id_document_source: string | null
   id_document_on: string | null
   id_document_discarded: 0 | 1
@@ -2249,11 +2287,25 @@ export const reservationDetail = (name: string) =>
 /** The ID scan as a data URL. Served through a role-gated endpoint rather than
  *  its /private/files/ URL: Frappe would authorise that via the Reservation's
  *  doctype perms, which this site's Custom DocPerm rows deny to Front Desk. */
-export const idDocumentImage = (reservation: string) =>
-  call<{ data: string; captured_on: string }>("kamra.api.id_document_image", { reservation })
+export const idDocumentImage = (reservation: string, row?: string) =>
+  call<{ data: string; captured_on: string }>("kamra.api.id_document_image", { reservation, row })
+
+/** A document kept for a stay, and whose it is (kamra.id_documents.documents_on_file). */
+export interface StayDocument {
+  kind: "id" | "visa" | "address"
+  person: string
+  /** an occupant's; null for the main guest's */
+  row: string | null
+  /** kept on this guest's profile; null when kept on the stay */
+  guest: string | null
+  /** another one once the picture is replaced */
+  file: string
+}
+export const stayDocument = (reservation: string, d: StayDocument): Promise<{ data: string }> =>
+  d.guest ? guestFile(d.guest, d.kind) : idDocumentImage(reservation, d.row ?? undefined)
 
 /** Images kept on the guest profile: an optional photo, the ID, the address proof. */
-export type GuestFileKind = "photo" | "id" | "address"
+export type GuestFileKind = "photo" | "id" | "address" | "visa"
 export const guestFile = (guest: string, kind: GuestFileKind) =>
   call<{ data: string; is_image: boolean }>("kamra.guest_documents.guest_file", { guest, kind })
 export const saveGuestFile = (guest: string, kind: GuestFileKind, data: string) =>

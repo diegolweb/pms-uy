@@ -2306,7 +2306,7 @@ def _priced_then(room: str, at) -> float | None:
 	from kamra_uy.caja.api import _plain
 
 	for log in frappe.get_all("Agent Action Log", filters={"reference_name": room, "creation": (">", at), "action_type": (
-			"in", ("amend_stay", "set_night_prices", "set_stay_total", "room_move"))}, order_by="creation asc",
+			"in", ("amend_stay", "set_night_prices", "set_stay_total", "room_move", "change_party"))}, order_by="creation asc",
 			fields=["action_type", "creation", "rationale"]):
 		if log.action_type == "amend_stay":
 			return None  # lo dice su nota (`_booked_then`)

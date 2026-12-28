@@ -11,7 +11,7 @@ import {
   Star,
   Wifi,
 } from "lucide-react"
-import { call, earlyArrivalPreview, type EarlyArrivalPreview, type InvoiceCurrency, type TaxResidence } from "../lib/api"
+import { call, earlyArrivalPreview, type EarlyArrivalPreview, type InvoiceCurrency, type StayDocument, type TaxResidence } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
@@ -24,7 +24,9 @@ import { Button } from "./ui/button"
 import { Badge } from "./ui/badge"
 import { Sheet } from "./ui/sheet"
 import { IdDocumentField } from "./IdDocumentField"
-import CheckInGuests, { type GuestOccupant, type GuestsDraft } from "./CheckInGuests"
+import { StoredDocument } from "./DocumentImage"
+import { deskPointer, useDeskScanner } from "../lib/deskScanner"
+import CheckInGuests, { type ShownScan, type GuestOccupant, type GuestsDraft } from "./CheckInGuests"
 import CountryInput from "./CountryInput"
 import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
@@ -118,6 +120,8 @@ interface Flow {
     /** false under Verify & Discard — profile uploads of ID/visa photos are refused */
     keeps_id_images: boolean
   }
+  /** the pictures already on file, the occupants' too */
+  documents?: StayDocument[]
   vocabulary: {
     id_types: string[]
     visa_types: string[]
@@ -488,6 +492,12 @@ export default function CheckInDialog(props: {
     if (f.key_result?.message) setKeyMessage(f.key_result.message)
   }, [])
 
+  // the extra guests' documents scanned now, by their row: a new guest's card
+  // starts again once it has one
+  const [scans, setScans] = useState<Record<string, ShownScan>>({})
+  // a scan is kept, or says what went wrong, in this step: the next one waits for it
+  const { scanning } = useDeskScanner()
+
   const load = useCallback(async () => {
     try {
       let f = await call<Flow>("kamra.checkin.checkin_flow", { reservation: props.reservation })
@@ -580,6 +590,11 @@ export default function CheckInDialog(props: {
   // open on the first visible step still to do (room first when missing)
   const started = useRef(false)
   const { goTo } = nav
+  /** the main guest's document already on file, to see it again */
+  const stored = (kind: StayDocument["kind"]) => {
+    const doc = flow?.documents?.find((x) => !x.row && x.kind === kind)
+    return doc && <StoredDocument reservation={props.reservation} doc={doc} named={false} className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+  }
   // a foreign document without its photo: what it costs the guest, said at the
   // ID step and again before the last button
   // (of an early arrival, at its new price: nothing until it is known)
@@ -789,7 +804,7 @@ export default function CheckInDialog(props: {
   /** To another step by any other way: what the desk put in this one is saved
    *  as "Done, continue" does, and what cannot be saved stays in sight. */
   async function leave(go: () => void, forward = true) {
-    if (busy) return
+    if (busy || scanning) return
     if (!unsaved(nav.current, forward) || (await saveStep(nav.current, forward))) go()
   }
 
@@ -925,14 +940,14 @@ export default function CheckInDialog(props: {
                 {t("Close")}
               </Button>
               {!isConfirm && roomReady && (
-                <Button variant="ghost" disabled={busy} onClick={() => leave(() => nav.goTo("confirm"))}>
+                <Button variant="ghost" disabled={busy || scanning} onClick={() => leave(() => nav.goTo("confirm"))}>
                   {t("Skip to check-in")}
                 </Button>
               )}
             </div>
           }
           error={error}
-          busy={busy || !flow}
+          busy={busy || !flow || scanning}
           onBack={nav.isFirst ? undefined : () => leave(nav.back, false)}
           onSkip={optional ? onSkip : undefined}
           onContinue={onContinue}
@@ -1177,8 +1192,9 @@ export default function CheckInDialog(props: {
                 params={{ reservation: r.name }}
                 uploaded={flow.guest.id_photo_on_file}
                 onUploaded={load}
-                label={t("Photograph the guest's ID")}
-                webcam
+                label={deskPointer() ? t("Guest ID") : t("Photograph the guest's ID")}
+                scan={{ nombre: flow.guest.full_name, tipo: "documento" }}
+                stored={stored("id")}
               />
               {(isForeign(details.nationality, flow.guest.home_nationality) || !!flow.guest.visa_type) && (
                 <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
@@ -1257,8 +1273,9 @@ export default function CheckInDialog(props: {
                       params={{ guest: flow.guest.name, kind: "visa" }}
                       uploaded={flow.guest.visa_on_file}
                       onUploaded={load}
-                      label={t(flow.vocabulary.visa_photo_label)}
-                      webcam
+                      label={deskPointer() ? t(flow.vocabulary.visa_section) : t(flow.vocabulary.visa_photo_label)}
+                      scan={{ nombre: flow.guest.full_name, tipo: "visado" }}
+                      stored={stored("visa")}
                     />
                   )}
                 </div>
@@ -1275,6 +1292,9 @@ export default function CheckInDialog(props: {
                 adults={flow.reservation.adults}
                 children={flow.reservation.children}
                 occupants={flow.ids.occupants}
+                scans={scans}
+                documents={flow.documents}
+                onScan={(row, scan) => setScans((all) => ({ ...all, [row]: scan }))}
                 idTypes={flow.vocabulary.id_types}
                 onChanged={load}
                 onMainRead={(read) => {

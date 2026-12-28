@@ -17,6 +17,9 @@ export type { Cantidades, Combinacion, Oferta }
 
 /** What search_rooms gives of each room type (only what the rules read). */
 export type SearchRooms = {
+  /** 82B: the fewest nights these dates ask for when the stay is shorter (null when it is not), and the types it holds back. */
+  minimum_nights?: number | null
+  short_types?: string[]
   types?: { room_type: string; free?: number; sleeps?: number; by_guests?: Record<string, { amount: number; advance_due?: number | null }> }[]
 }
 

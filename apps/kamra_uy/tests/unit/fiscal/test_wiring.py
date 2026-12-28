@@ -74,7 +74,9 @@ def test_the_sweep_has_who_starts_it() -> None:
                                                                   "kamra_uy.receipts.issue.sweep",
                                                                   # HR-558: guarda la cotización del BCU del día antes
                                                                   # de que la pida un convertidor (≤ 5 min tras el cambio)
-                                                                  "kamra_uy.fiscal.fx.warm"]
+                                                                  "kamra_uy.fiscal.fx.warm",
+                                                                  # 85B: el agradecimiento tras la salida
+                                                                  "kamra_uy.notifications.gracias.sweep"]
 
 
 def test_every_hooked_handler_exists() -> None:

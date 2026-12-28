@@ -65,6 +65,24 @@ export function shiftDate(date: string, days: number) {
   return isoDate(d)
 }
 
+/** The `max` of a date input: Chrome takes years of six digits without one, and the desk types on past the fourth. */
+export const LAST_DAY = "9999-12-31"
+
+/** The longest stay the server prices or saves (kamra.stay_length). */
+export const MOST_NIGHTS = 400
+
+/** A year still being typed: the date box gives 0002, 0020 and 0202 on the way to 2027. */
+const halfYear = (date: string) => date.startsWith("0")
+
+/** A departure typed with the wrong year: said as the server says it, not while the arrival's year is half typed. */
+export const stayTooLong = (checkIn: string, checkOut: string) =>
+  !halfYear(checkIn) && checkOut > checkIn && nightsBetween(checkIn, checkOut) > MOST_NIGHTS
+
+/** Two whole dates, departure after arrival and no longer than MOST_NIGHTS: worth asking the server about. */
+export function stayDatesOk(checkIn: string, checkOut: string) {
+  return !!parseDate(checkIn) && !!parseDate(checkOut) && !halfYear(checkIn) && checkOut > checkIn && !stayTooLong(checkIn, checkOut)
+}
+
 export function nightsBetween(a: string, b: string) {
   const x = parseDate(a), y = parseDate(b)
   if (!x || !y) return 1

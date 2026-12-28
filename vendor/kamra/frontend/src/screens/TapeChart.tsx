@@ -12,7 +12,7 @@ import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
 import { cn } from "../lib/utils"
-import { dayOf, hotelToday, isUnpaid, noteHotelDay, parseDate, shiftDate } from "../lib/stay"
+import { dayOf, hotelToday, isUnpaid, LAST_DAY, MOST_NIGHTS, noteHotelDay, parseDate, shiftDate, stayDatesOk, stayTooLong } from "../lib/stay"
 import { fmtMoney, moneyLocale, withCur } from "../lib/money"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { listDate, stayDates } from "../lib/localDates"
@@ -299,7 +299,7 @@ export default function TapeChart() {
 
   const datesChanged = !!sel &&
     (draft.check_in !== sel.check_in_date || draft.check_out !== sel.check_out_date)
-  const datesValid = !!draft.check_in && !!draft.check_out && draft.check_in < draft.check_out
+  const datesValid = stayDatesOk(draft.check_in, draft.check_out)
 
   // new dates re-price the stay: show the server's preview before the desk
   // confirms; amend_stay refuses a changed total without confirm_price
@@ -925,21 +925,25 @@ export default function TapeChart() {
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block">
                     <span className="mb-1.5 block text-sm font-medium text-zinc-600">{t("Check-in")}</span>
-                    <input type="date" className={inputCls} value={draft.check_in}
+                    <input type="date" className={inputCls} value={draft.check_in} max={LAST_DAY}
                       disabled={sel.status === "Checked In"}
                       onChange={(e) => setDraft({ ...draft, check_in: e.target.value })} />
                   </label>
                   <label className="block">
                     <span className="mb-1.5 block text-sm font-medium text-zinc-600">{t("Check-out")}</span>
                     <input type="date" className={inputCls} value={draft.check_out}
-                      min={draft.check_in}
+                      min={draft.check_in} max={LAST_DAY}
                       onChange={(e) => setDraft({ ...draft, check_out: e.target.value })} />
                   </label>
                 </div>
                 {!datesChanged ? (
                   <p className="text-xs text-zinc-500">{t("Pick the new dates.")}</p>
                 ) : !datesValid ? (
-                  <p className="text-xs text-rose-600">{t("Check-out must be after check-in.")}</p>
+                  <p className="text-xs text-rose-600">
+                    {stayTooLong(draft.check_in, draft.check_out)
+                      ? t("The stay cannot be longer than {n} nights. Check the dates.", { n: MOST_NIGHTS })
+                      : t("Check-out must be after check-in.")}
+                  </p>
                 ) : !datePreview ? (
                   !error && <p className="text-xs text-zinc-400">{t("Checking price")}</p>
                 ) : datePreview.difference === 0 ? (
