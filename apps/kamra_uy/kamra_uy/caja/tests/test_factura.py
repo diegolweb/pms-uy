@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import contextmanager
+from datetime import date, datetime
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -19,12 +20,13 @@ from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservat
 from kamra_uy.booking import residence
 from kamra_uy.caja import api, factura, rules
 from kamra_uy.core.client import CoreError
-from kamra_uy.fiscal import agency, connector, model, sync
+from kamra_uy.fiscal import agency, connector, fx, model, sync
 from kamra_uy.fiscal.tests.test_connector import FiscalCase, _Resp
 from kamra_uy.fiscal.tests.test_forfeit_flow import ForfeitCore
 from kamra_uy.payments.tests.fixtures import PROP
-from kamra_uy.pure import uy_tax
+from kamra_uy.pure import bcu, uy_tax
 
+ASKS_BCU = fx.fiscal_rate  # la de verdad: FiscalCase la sustituye
 ADMIN_USER = "caja-factura-admin-ut@example.com"
 DESK_USER = "caja-factura-recepcion-ut@example.com"
 BUYER = {"name": "UT Cliente", "doc_type": "ci", "doc": "12345672", "country": "UY"}
@@ -233,6 +235,24 @@ class TestFactura(FiscalCase):
 		self.assertEqual(self.proposed(res), "Sí")
 		frappe.db.set_value("Reservation", res, "id_document_discarded", 1)
 		self.assertEqual(self.proposed(res), "No")
+
+	def test_the_morning_after_a_bank_holiday_the_invoice_goes_out_with_the_last_quote(self):
+		"""77A: el sábado 2-1-2027 a las 10:00 el BCU no tiene la del 31-12 ni la del 1-1. La factura en dólares quedaba
+		«Pending» hasta las 12 y el huésped se iba sin ella; sale en el acto con la del 30-12."""
+		self._stack.enter_context(patch.object(fx, "fiscal_rate", side_effect=ASKS_BCU))
+		self._stack.enter_context(patch.object(fx, "_now", return_value=datetime(2027, 1, 2, 10, 0)))
+		self._stack.enter_context(patch("kamra_uy.localization.uruguay.bcu_quotes", return_value=[
+			bcu.BcuQuote(date(2026, 12, day), 2225, Decimal(rate), Decimal(rate))
+			for day, rate in ((28, "41.1"), (29, "41.2"), (30, "41.3"))]))
+		frappe.cache.delete_keys(fx._KEY)
+		self.addCleanup(frappe.cache.delete_keys, fx._KEY)
+		mov = self.as_user(DESK_USER, api.save_movement, json.dumps({
+			"reservation": self.booking(), "amount": "350.00", "currency": "USD", "payment_method": "Tarjeta",
+			"resident": "Sí", "movement_date": "2027-01-02"}))
+		out = self.generate(mov["name"], buyer=BUYER)
+		self.assertEqual([(r.status, r.error) for r in self.rows(mov["name"])], [("Sent", "")])  # no «Pending»
+		self.assertEqual(out["invoice"]["state"], "issued")
+		self.assertEqual([(b["currency"], b["fx_rate"]) for b, _h in self.sent()], [("USD", "41.3")])
 
 	# --- (1) residente en temporada -----------------------------------------------------------------------------------
 

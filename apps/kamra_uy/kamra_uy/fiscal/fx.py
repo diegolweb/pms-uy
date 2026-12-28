@@ -4,7 +4,8 @@ El CFE en dólares lleva el dólar interbancario comprador billete del BCU (seri
 al día de la operación: el que toma Gsoft. Se pide al BCU (`kamra_uy.pure.bcu.fiscal_quote`) y nunca sale del Exchange
 Rate de Kamra: esa es la cotización de la caja, por fecha de negocio y tecleable a mano (sin margen desde HR-466: la misma).
 
-Sin cotización (el BCU no contesta o el día anterior todavía no está publicado), `fiscal_rate` da None y `quote` lanza
+Sin cotización (el BCU no contesta y no hay una tomada para ese día, o la del día anterior todavía no está publicada y no
+son las 04:00: desde esa hora es feriado y vale la última, `bcu.SETTLED_HOUR`), `fiscal_rate` da None y `quote` lanza
 FxPendingError: la fila del CFE queda «Pending» y el barrido de kamra_uy.fiscal.sync la reintenta cada 5 minutos. Nadie
 la teclea.
 
@@ -29,10 +30,11 @@ HOME = "UYU"
 FX_PENDING = ("Todavía no está la cotización del dólar del BCU del día anterior. No hace falta cargarla: el comprobante "
               "fiscal sale solo en cuanto llegue.")
 # una cotización del BCU ya publicada no cambia; la que falta se vuelve a pedir como mucho cada 5 minutos (lo que
-# tarda el barrido), para que un BCU caído no frene cada pantalla del check-in con su tope de tiempo. La que se toma
-# saltando un día hábil sin cotización (feriado desde las 12, bcu.SETTLED_HOUR) también dura solo MISS_TTL: si el BCU
-# publica tarde la que faltaba, la factura pasa a esa en el siguiente barrido y no se queda una semana con la de antes
-# (HR-355)
+# tarda el barrido), para que un BCU caído no frene cada pantalla del check-in con su tope de tiempo. Por la que se toma
+# saltando un día de semana sin cotización (feriado desde las 04:00, bcu.SETTLED_HOUR) también se vuelve a preguntar cada
+# MISS_TTL: si el BCU publica tarde la que faltaba, la factura pasa a esa en el siguiente barrido y no se queda una semana
+# con la de antes (HR-355). Pero sigue guardada mientras tanto: si el BCU no contesta (todas las tardes de 17:00 a 18:30
+# para para actualizar sus datos), vale la ya tomada y la factura no vuelve a esperar (77A)
 HIT_TTL = 7 * 86400
 MISS_TTL = 300
 # lo más que se espera al BCU, todo junto, quien pregunta con `within` (HR-553n): el guardado de un movimiento de Caja, con
@@ -68,11 +70,16 @@ def _code(currency: str) -> int:
 	return code
 
 
+def _key(code: int, on: date) -> str:
+	"""La clave de Redis de la cotización de una operación del día `on`. Con «:miss», por qué no está la del día hábil
+	anterior según la última vez que se preguntó: mientras dura (MISS_TTL), no se vuelve a preguntar."""
+	return f"{_KEY}:{code}:{bcu.FISCAL_SIDE}:{on.isoformat()}"
+
+
 def _stored(code: int, on: date) -> bcu.BcuQuote | None:
 	"""La cotización ya guardada para una operación del día `on`, sin preguntar a nadie."""
 	# las dos claves caducan en Redis, pero set_value también las deja en frappe.local, que no caduca: se leen solo de Redis
-	hit = frappe.cache.get_value(f"{_KEY}:{code}:{bcu.FISCAL_SIDE}:{on.isoformat()}", expires=True,
-	                             use_local_cache=False)
+	hit = frappe.cache.get_value(_key(code, on), expires=True, use_local_cache=False)
 	return bcu.BcuQuote(date.fromisoformat(hit[1]), code, Decimal(hit[0]), Decimal(hit[0])) if hit else None
 
 
@@ -107,26 +114,45 @@ def _ask_bcu(code: int, on: date, within: float | None) -> list[bcu.BcuQuote]:
 	return got["quotes"]
 
 
-def _lookup(code: int, on: date, now: datetime, within: float | None = None) -> tuple[bcu.BcuQuote | None, str]:
-	key = f"{_KEY}:{code}:{bcu.FISCAL_SIDE}:{on.isoformat()}"
-	hit = _stored(code, on)
-	if hit:
-		return hit, ""
+def _lookup(code: int, on: date, now: datetime, within: float | None = None,
+            again: bool = False) -> tuple[bcu.BcuQuote | None, str]:
+	"""(la cotización de una operación del día `on`, por qué no es la del día hábil anterior). La guardada, si es la de ese
+	día; si salta un día de semana o no hay, se pregunta al BCU como mucho cada MISS_TTL, y si no contesta vale la guardada.
+	Con `again`, se pregunta siempre."""
+	key = _key(code, on)
+	# «:miss» antes que la cotización: quien la guarda escribe primero la cotización, así nadie lee «feriado» sin ella
 	miss = frappe.cache.get_value(f"{key}:miss", expires=True, use_local_cache=False)
-	if miss:
-		return None, miss
+	hit = _stored(code, on)
+	if not again:
+		if hit and not bcu.skips_weekday(hit.day, on):
+			return hit, ""
+		if miss:
+			return hit, miss
 	try:
 		quote = bcu.fiscal_quote(_ask_bcu(code, on, within), code, on, now)
 		reason = "" if quote else "el BCU todavía no publicó la cotización del día anterior"
 	except Exception as e:
-		quote, reason = None, f"el BCU no contestó ({type(e).__name__}: {e})"[:300]
+		reason = f"el BCU no contestó ({type(e).__name__}: {e})"[:300]
+		hit = _stored(code, on) or hit  # otra petición pudo guardarla, o una posterior, mientras esta esperaba
+		if hit:
+			frappe.logger("kamra_uy.fx").warning(f"cotización fiscal del {on}: sigue la del {hit.day}, {reason}")
+			frappe.cache.set_value(f"{key}:miss", reason, expires_in_sec=MISS_TTL)
+			return hit, reason
+		quote = None
 	if quote is None:
+		if hit:
+			frappe.cache.delete_value(key)
 		frappe.logger("kamra_uy.fx").warning(f"sin cotización fiscal del {on}: {reason}")
 		frappe.cache.set_value(f"{key}:miss", reason, expires_in_sec=MISS_TTL)
 		return None, reason
+	held = _stored(code, on) or hit
+	if held and held.day > quote.day:
+		quote = held  # nunca una más vieja que la ya tomada: una respuesta corta, o la de quien preguntó antes y acabó después
 	rate = getattr(quote, bcu.FISCAL_SIDE.lower())
-	skipped = any((quote.day + timedelta(days=k)).weekday() < 5 for k in range(1, (on - quote.day).days))
-	frappe.cache.set_value(key, [str(rate), quote.day.isoformat()], expires_in_sec=MISS_TTL if skipped else HIT_TTL)
+	frappe.cache.set_value(key, [str(rate), quote.day.isoformat()], expires_in_sec=HIT_TTL)
+	if bcu.skips_weekday(quote.day, on):
+		frappe.cache.set_value(f"{key}:miss", f"feriado: vale la última publicada, la del {quote.day}",
+		                       expires_in_sec=MISS_TTL)
 	return quote, ""
 
 
@@ -157,7 +183,7 @@ def stored_rate(property: str, currency: str, on: date | str | None = None) -> D
 
 
 def last_known(property: str, currency: str, on: date | str | None = None) -> Decimal | None:
-	"""Mientras no está la cotización de una operación del día `on` (Redis reiniciado, un feriado hasta las 12, el BCU
+	"""Mientras no está la cotización de una operación del día `on` (Redis reiniciado, un feriado hasta las 04:00, el BCU
 	caído), la última guardada anterior a ella, o None: la de otro día (`_stored`) o la que la caja trajo del BCU
 	(Exchange Rate «Online», sin su margen; está en la base, así que sobrevive a un reinicio), la más cercana. La de la
 	caja de ese mismo día es la misma cotización del BCU. Nunca una tecleada, y nunca la red. SOLO para los saldos de Caja
@@ -209,13 +235,12 @@ def rate(property: str, currency: str, on: date | str | None = None) -> str:
 
 def diagnose(property: str, on: str | None = None) -> dict:
 	"""Para el despliegue (`bench execute kamra_uy.fiscal.fx.diagnose --kwargs '{"property": "…"}'`): qué cotización del
-	dólar toma hoy la factura y, si no hay, por qué. Pregunta al BCU aunque haya una guardada."""
+	dólar toma hoy la factura y, si no hay, por qué. Pregunta al BCU aunque haya una guardada; si no contesta, dice por qué
+	y la guardada sigue."""
 	now = _now(property)
 	day = date.fromisoformat(on) if on else now.date()
 	code = _code("USD")
-	frappe.cache.delete_value(f"{_KEY}:{code}:{bcu.FISCAL_SIDE}:{day.isoformat()}")
-	frappe.cache.delete_value(f"{_KEY}:{code}:{bcu.FISCAL_SIDE}:{day.isoformat()}:miss")
-	found, reason = _lookup(code, day, now)
+	found, reason = _lookup(code, day, now, again=True)
 	return {"operation_day": day.isoformat(), "series": code, "side": bcu.FISCAL_SIDE,
 	        "rate": str(getattr(found, bcu.FISCAL_SIDE.lower())) if found else None,
 	        "bcu_day": found.day.isoformat() if found else None, "reason": reason}
@@ -251,9 +276,10 @@ def rate_origin(property: str, row: dict) -> dict | None:
 
 def warm() -> None:
 	"""Programada cada 5 minutos (hooks.py, HR-558): pide la cotización de la factura del día de negocio de cada propiedad, para
-	que `rate_origin` la encuentre guardada desde la primera mirada del día sin que el convertidor espere al BCU. Con una
-	ya guardada no pregunta nada (7 días); sin BCU (dev no llega), el fallo queda guardado MISS_TTL,
-	lo dice el registro de `_lookup` y la etiqueta sigue con la de hoy."""
+	que `rate_origin` la encuentre guardada desde la primera mirada del día sin que el convertidor espere al BCU. Con la
+	del día hábil anterior ya guardada no pregunta nada (7 días); tras un feriado pregunta cada vez, por si el BCU publica
+	tarde la que faltaba; si el BCU no contesta, el fallo queda guardado MISS_TTL, lo dice el registro de `_lookup` y la
+	etiqueta sigue con la que haya."""
 	from kamra.business_date import get_business_date
 
 	for property in frappe.get_all("Property", pluck="name"):

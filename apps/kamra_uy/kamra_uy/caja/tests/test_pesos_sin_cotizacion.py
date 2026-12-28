@@ -1,5 +1,5 @@
 """Lote 70 (70D). Un cobro en pesos de Caja Mayor cuenta también mientras falta la cotización de su día (Redis reiniciado, y
-las mañanas tras un feriado, hasta las 12): la ficha, «Por cobrar» y la salida dicen la misma cifra, la de la última
+las madrugadas tras un feriado, hasta las 04:00): la ficha, «Por cobrar» y la salida dicen la misma cifra, la de la última
 cotización guardada, y al llegar la buena la diferencia cabe en el margen del cambio; la factura sigue esperando a la suya
 (D-HR-74). Y los avisos de la factura: el IVA de todas las habitaciones que entran en ella (15a), lo cobrado en Kamra a la
 principal cuando se factura otra (15b), y un anticipo no es posterior al movimiento porque el check-in lo pase a la
@@ -35,7 +35,7 @@ class TestPesosSinCotizacion(tv.TestFacturaTodaLaVenta):
 		self.published = [(self.on - timedelta(days=k), LAST) for k in range(6, 12)]  # falta algún día hábil hasta hoy
 		self._stack.enter_context(patch("kamra_uy.localization.uruguay.bcu_quotes", side_effect=lambda *a: [
 			bcu.BcuQuote(day, fx._code("USD"), Decimal(rate), Decimal(rate)) for day, rate in self.published]))
-		self._stack.enter_context(patch.object(fx, "_now", side_effect=lambda p: datetime.combine(self.on, time(9))))
+		self._stack.enter_context(patch.object(fx, "_now", side_effect=lambda p: datetime.combine(self.on, time(3))))
 		self._stack.enter_context(patch.object(fx, "fetch_later"))
 		self._stack.enter_context(patch.object(fx, "fiscal_rate", side_effect=ASKS_BCU))
 		self._stack.enter_context(patch("kamra_uy.localization.uruguay.nowdate", return_value=str(self.on)))

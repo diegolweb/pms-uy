@@ -32,9 +32,10 @@ FISCAL_CODES = {"USD": 2225}
 FISCAL_SIDE = "TCC"
 # cuántos días hacia atrás se piden: cubre la semana de Turismo con sus dos fines de semana
 FISCAL_LOOKBACK_DAYS = 15
-# desde esta hora del día de la operación, un día hábil sin cotización es un feriado del BCU y no una que aún no publicó
-# (el 24-11-2026 a las 16:42 todavía no estaba la del día)
-SETTLED_HOUR = 12
+# desde esta hora del día de la operación, un día de semana sin cotización es un feriado del BCU y no una que aún no
+# publicó: la de cada día hábil estuvo siempre antes de las 04:00 siguientes (23 de 23 en producción desde el
+# 24-11-2026), y los feriados bancarios, y casi siempre el 31-12, no los publica nunca (77A; antes se esperaba hasta las 12)
+SETTLED_HOUR = 4
 _NINE = Decimal("1e-9")
 
 
@@ -189,16 +190,21 @@ def fiscal_window(on: date) -> tuple[date, date]:
 	return on - timedelta(days=FISCAL_LOOKBACK_DAYS), on - timedelta(days=1)
 
 
+def skips_weekday(quoted: date, on: date) -> bool:
+	"""¿Queda entre la cotización del día `quoted` y la operación del día `on` algún día de semana sin cotización? (los
+	sábados y domingos el BCU no cotiza nunca)"""
+	return any((quoted + timedelta(days=k)).weekday() < 5 for k in range(1, (on - quoted).days))
+
+
 def fiscal_quote(quotes: Iterable[BcuQuote], code: int, on: date, now: datetime) -> BcuQuote | None:
 	"""La cotización con que se factura una operación del día `on` (D-HR-74): la del último día hábil del BCU ANTERIOR a
 	`on`. `now` es la hora local de la propiedad. None mientras no se sepa cuál es: sin ninguna anterior, o si entre ella y
-	`on` queda un día de semana sin cotización y todavía no son las SETTLED_HOUR del día de la operación (puede ser un
-	feriado o una que el BCU aún no publicó; los sábados y domingos no cotiza nunca)."""
+	`on` queda un día de semana sin cotización (`skips_weekday`) y todavía no son las SETTLED_HOUR del día de la operación
+	(puede ser un feriado o una que el BCU aún no publicó)."""
 	before = [q for q in quotes if q.code == code and q.day < on]
 	if not before:
 		return None
 	last = max(before, key=lambda q: q.day)
-	gap = [last.day + timedelta(days=k) for k in range(1, (on - last.day).days)]
-	if all(day.weekday() >= 5 for day in gap) or now >= datetime.combine(on, time(SETTLED_HOUR)):
+	if not skips_weekday(last.day, on) or now >= datetime.combine(on, time(SETTLED_HOUR)):
 		return last
 	return None

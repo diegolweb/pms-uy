@@ -75,24 +75,62 @@ class TestTheInvoiceRate(FxCase):
 		with self.bcu(up=False):
 			self.assertIn("el BCU no contestó", fx.diagnose(PROP)["reason"])
 
-	def test_before_noon_after_a_weekday_without_a_quote_it_waits(self):
-		# miércoles 25 a las 9 sin la del martes 24: puede que el BCU no la haya publicado; desde las 12, feriado
+	def test_before_4_am_after_a_weekday_without_a_quote_it_waits(self):
+		# miércoles 25 a las 03:59 sin la del martes 24: puede que el BCU no la haya publicado; desde las 04:00, feriado
+		self.now.return_value = datetime(2026, 11, 25, 3, 59)
 		with self.bcu():
 			self.assertIsNone(fx.fiscal_rate(PROP, "USD", "2026-11-25"))
 		frappe.cache.delete_keys("kamra_uy:fx_fiscal")
-		self.now.return_value = datetime(2026, 11, 25, 12, 0)
+		self.now.return_value = datetime(2026, 11, 25, 4, 0)
 		with self.bcu():
 			self.assertEqual(fx.quote(PROP, "USD", "2026-11-25"), ("40.721", "2026-11-23"))
 
+	def test_the_holiday_quote_taken_in_the_morning_stays_while_the_bcu_does_not_answer(self):
+		# 77A: de 17:00 a 18:30 el BCU no contesta; la que saltó el feriado se perdía a los 5 minutos y la factura esperaba
+		self._stack.enter_context(patch.object(fx, "MISS_TTL", 1))
+		day, taken = "2026-11-25", ("40.721", "2026-11-23")
+		self.now.return_value = datetime(2026, 11, 25, 9, 0)
+		with self.bcu():
+			self.assertEqual(fx.quote(PROP, "USD", day), taken)
+		time.sleep(1.2)
+		self.now.return_value = datetime(2026, 11, 25, 17, 30)
+		with self.bcu(up=False) as post:
+			self.assertEqual(fx.quote(PROP, "USD", day), taken)
+			self.assertEqual(fx.quote(PROP, "USD", day), taken)
+			self.assertEqual(post.call_count, 1)  # se le pregunta como mucho cada MISS_TTL
+			self.assertEqual(fx.stored_rate(PROP, "USD", day), Decimal("40.721"))
+			# el diagnóstico pregunta siempre, dice qué pasa y no la pierde
+			told = fx.diagnose(PROP)
+			self.assertEqual((told["rate"], told["bcu_day"]), ("40.721000", "2026-11-23"))
+			self.assertIn("el BCU no contestó", told["reason"])
+			self.assertEqual(post.call_count, 2)
+		time.sleep(1.2)
+		# tarda más de lo que se le espera: tampoco se pierde
+		with patch("kamra_uy.localization.uruguay.bcu_quotes", side_effect=lambda *a: time.sleep(1)):
+			self.assertEqual(fx.quote(PROP, "USD", day, within=0.1), taken)
+		time.sleep(1.2)
+		with self.bcu(body=LATE):
+			self.assertEqual(fx.quote(PROP, "USD", day), ("40.8", "2026-11-24"))
+
+	def test_a_shorter_answer_never_replaces_the_quote_taken_with_an_older_one(self):
+		# revisión 77: tomada la del 24, una respuesta que se queda en el 23 no la cambia
+		day, late = "2026-11-25", ("40.8", "2026-11-24")
+		self.now.return_value = datetime(2026, 11, 25, 9, 0)
+		with self.bcu(body=LATE):
+			self.assertEqual(fx.quote(PROP, "USD", day), late)
+		with self.bcu():
+			self.assertEqual(fx.diagnose(PROP)["bcu_day"], late[1])
+			self.assertEqual(fx.quote(PROP, "USD", day), late)
+
 	def test_a_quote_the_bcu_publishes_late_replaces_the_holiday_one_at_the_next_sweep(self):
-		# HR-355: la del lunes 23 se tomó el miércoles a las 12 porque el martes 24 no tenía cotización (¿feriado?); si
+		# HR-355: la del lunes 23 se tomó el miércoles a las 04:00 porque el martes 24 no tenía cotización (¿feriado?); si
 		# el BCU publica tarde la del 24, la factura pasa a esa al volver a mirar, no al cabo de los 7 días de HIT_TTL
 		self._stack.enter_context(patch.object(fx, "MISS_TTL", 1))
-		self.now.return_value = datetime(2026, 11, 25, 9, 0)
+		self.now.return_value = datetime(2026, 11, 25, 3, 0)
 		with self.bcu():
 			self.assertIsNone(fx.fiscal_rate(PROP, "USD", "2026-11-25"))
 		time.sleep(1.2)
-		self.now.return_value = datetime(2026, 11, 25, 12, 0)
+		self.now.return_value = datetime(2026, 11, 25, 4, 0)
 		with self.bcu():
 			self.assertEqual(fx.quote(PROP, "USD", "2026-11-25"), ("40.721", "2026-11-23"))
 		time.sleep(1.2)

@@ -236,12 +236,12 @@ def test_after_a_weekend_the_invoice_takes_fridays_quote_at_any_hour(live) -> No
         assert (found.day, found.tcc) == (date(2026, 11, 20), Decimal("40.629")), on
 
 
-def test_a_weekday_without_a_quote_waits_until_noon_then_counts_as_a_holiday(live) -> None:
+def test_a_weekday_without_a_quote_waits_until_4_am_then_counts_as_a_holiday(live) -> None:
     # la regla 3: el miércoles 25 sin la del martes 24 (la respuesta es de antes de que el BCU la publique) no hay
-    # cotización por la mañana; desde las 12, el 24 se toma por feriado y vale la del lunes
+    # cotización de madrugada; desde las 04:00, el 24 se toma por feriado y vale la del lunes
     wednesday = date(2026, 11, 25)
-    assert bcu.fiscal_quote(live, 2225, wednesday, _at(wednesday, 11)) is None
-    assert bcu.fiscal_quote(live, 2225, wednesday, _at(wednesday, bcu.SETTLED_HOUR)).day == date(2026, 11, 23)
+    assert bcu.fiscal_quote(live, 2225, wednesday, datetime.combine(wednesday, time(3, 59))) is None
+    assert bcu.fiscal_quote(live, 2225, wednesday, _at(wednesday, 4)).day == date(2026, 11, 23)
     # una operación de días pasados ya no espera
     assert bcu.fiscal_quote(live, 2225, wednesday, _at(date(2026, 11, 30), 8)).day == date(2026, 11, 23)
 
