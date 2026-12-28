@@ -90,6 +90,9 @@ INSTANT_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
 # y son las tarjetas: con una de ellas se cobra la tarjeta virtual de una plataforma, y lo cobrado ahí no se le devuelve al
 # huésped (HR-448e: la noche que añadió el hotel vuelve por el medio con que la pagó él)
 CARD_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
+# D-HR-203: quien pagó con SU tarjeta lo declara en la hoja del check-in que firma, con sus últimos 4 números, en
+# el idioma de la hoja (kamra.guest_card)
+CARD_DECLARATION = True
 # la virtual la emite la plataforma, fuera del país: su cobro se propone con la extranjera (HR-509b)
 VIRTUAL_CARD_PAYMENT_MODE = "Tarjeta extranjera"
 

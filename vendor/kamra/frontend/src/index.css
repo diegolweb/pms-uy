@@ -210,4 +210,25 @@ select:disabled {
     max-width: none !important;
     padding: 0 !important;
   }
+  /* the registration card with the guest's declaration (screens/RegistrationCard) is tighter, to keep to one A4 */
+  .card-declares {
+    .text-sm {
+      font-size: 12px;
+      line-height: 16px;
+    }
+    .py-1\.5 {
+      padding-block: 2px;
+    }
+    .mb-5 {
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+    }
+    .mt-5,
+    .mt-6 {
+      margin-top: 10px;
+    }
+    .max-h-32 {
+      max-height: 104px;
+    }
+  }
 }

@@ -2511,6 +2511,20 @@
 "Hotel Admin",
 "System Manager"
 ],
+"guest_card.find_guest_card": [
+"Administrator",
+"Front Desk",
+"Hotel Admin",
+"Night Auditor",
+"System Manager"
+],
+"guest_card.save_guest_card": [
+"Administrator",
+"Front Desk",
+"Hotel Admin",
+"Night Auditor",
+"System Manager"
+],
 "guest_documents.guest_file": [
 "Administrator",
 "Front Desk",

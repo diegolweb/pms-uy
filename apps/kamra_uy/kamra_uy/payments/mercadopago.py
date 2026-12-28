@@ -220,6 +220,18 @@ def wallet_link(settings, link_id: str, idempotency_key: str, return_url: str | 
 		return _client(settings).post(_link_path(link_id, "/wallet"), body, idempotency_key)
 
 
+def card_last4(settings, reference: str, timeout: float) -> str | None:
+	"""Los últimos 4 números de la tarjeta de un pago (`GET /v1/payments/{payment_id}`), para la declaración de la hoja del
+	check-in (D-HR-203; kamra.guest_card); None si se pagó sin tarjeta (con saldo de Mercado Pago). CoreError si core no
+	contesta en `timeout` segundos en total: recepción se los pregunta al huésped y el check-in sigue."""
+	from urllib.parse import quote
+
+	connect = min(1.0, timeout / 2)
+	got = _client(settings, only_asks=True).get(f"/v1/payments/{quote(str(reference), safe='')}",
+	                                            timeout=(connect, timeout - connect), retry=False)
+	return got.get("card_last_four") or None
+
+
 def test_link(link_id: str) -> str:
 	"""El modo prueba de Kamra: nada se cobra (lo asienta `kamra.api.simulate_payment_link`)."""
 	return get_url("/pago?demo=1")

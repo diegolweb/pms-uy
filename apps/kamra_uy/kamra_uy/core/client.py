@@ -57,11 +57,12 @@ class CoreClient:
         un 5xx (pedir un CFE lleva su propio tope total y repregunta él: fiscal.connector.post_cfe)."""
         return self._call("POST", path, body, idempotency_key, timeout, retry)
 
-    def get(self, path: str) -> dict:
-        return self._call("GET", path, None, None)
+    def get(self, path: str, timeout=None, retry: bool = True) -> dict:
+        """`timeout` (también el par conexión, lectura de requests) y `retry`, como en `post`."""
+        return self._call("GET", path, None, None, timeout, retry)
 
     def _call(self, method: str, path: str, body: dict | None, idempotency_key: str | None,
-              timeout: float | None = None, retry: bool = True) -> dict:
+              timeout=None, retry: bool = True) -> dict:
         headers = {"Authorization": f"Bearer {self._key}", "Accept": "application/json"}
         data = None
         if body is not None:

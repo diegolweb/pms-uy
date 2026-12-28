@@ -33,6 +33,7 @@ import { nationalityOf, nationalityOfCode, normalizeNationality } from "../lib/n
 import { shownDate, shownStamp } from "../lib/shownDates"
 import type { IdRead } from "./IdScan"
 import { SignaturePad } from "./SignaturePad"
+import GuestCardDigits, { type GuestCard } from "./GuestCardDigits"
 import DepositPanel, { type DepositState } from "./DepositPanel"
 import SecurityDepositPanel, { type SecurityDepositState } from "./SecurityDepositPanel"
 import RoomChangeDialog from "./RoomChangeDialog"
@@ -190,7 +191,7 @@ interface Flow {
     security_due: number
     advance_due: number
   }
-  grc: { signed: boolean }
+  grc: { signed: boolean; card?: GuestCard | null }
   keys: {
     count: number
     cards: string
@@ -620,6 +621,21 @@ export default function CheckInDialog(props: {
     }
   }
 
+  // The registration card names the guest's own card: its digits come from the payment
+  // gateway the first time the step opens, else the desk asks the guest for them.
+  const [askedGateway, setAskedGateway] = useState(false)
+  const lookingForCard = !!flow?.grc.card?.pending && !askedGateway
+  const cardWaits = lookingForCard || !!flow?.grc.card?.ask
+  useEffect(() => {
+    if (nav.current !== "registration_card" || !lookingForCard) return
+    let live = true
+    call<Flow>("kamra.guest_card.find_guest_card", { reservation: props.reservation })
+      .then((f) => { if (live) adopt(f) })
+      .catch(() => {}) // the desk asks the guest
+      .finally(() => { if (live) setAskedGateway(true) })
+    return () => { live = false }
+  }, [nav.current, lookingForCard, props.reservation, adopt])
+
   /** Whose document it is. It says the nationality too, while nobody wrote
    *  one: an answer given online or typed here stays. */
   function answerDocument(next: Residence) {
@@ -699,7 +715,7 @@ export default function CheckInDialog(props: {
       case "assign_room":
         return !!room && !flow.room.room && !flow.room.entire_place
       case "registration_card":
-        return !!signature || onPaper
+        return !cardWaits && (!!signature || onPaper)
       case "room_charges":
         return allowCharges !== kept.allowCharges || (allowCharges === false && !!chargesReason.trim())
       default:
@@ -724,7 +740,7 @@ export default function CheckInDialog(props: {
         return ok
       }
       case "registration_card": {
-        if (!signature && !onPaper) {
+        if (cardWaits || (!signature && !onPaper)) {
           return !!(flow.grc.signed
             ? await run("kamra.checkin.complete_checkin_step", { step: key, note: "Signed online" })
             : await later())
@@ -1487,6 +1503,16 @@ export default function CheckInDialog(props: {
 
           {nav.current === "registration_card" && (
             <div className="space-y-4">
+              {lookingForCard && <p className="text-sm text-zinc-500">{t("Loading…")}</p>}
+              {!lookingForCard && flow.grc.card && (
+                <GuestCardDigits card={flow.grc.card} busy={busy}
+                  onSave={async (last4) => !!(await run("kamra.guest_card.save_guest_card", { last4 }))} />
+              )}
+              {cardWaits ? (
+                <Button variant="outline" disabled className="gap-2 px-4 py-3 text-base">
+                  <Printer className="size-5" aria-hidden /> {t("Open the card to show or print")}
+                </Button>
+              ) : (<>
               <a
                 href={toFullPath(`/grc/${r.name}`)}
                 target="_blank"
@@ -1513,6 +1539,7 @@ export default function CheckInDialog(props: {
                 />
                 {t("The guest signed the printed card")}
               </label>
+              </>)}
             </div>
           )}
 

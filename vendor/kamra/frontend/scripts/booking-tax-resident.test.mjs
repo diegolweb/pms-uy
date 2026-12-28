@@ -17,6 +17,8 @@ import { after, before, beforeEach, describe, test } from "node:test"
 import { build } from "esbuild"
 import { viteGlob } from "./esbuild-vite-glob.mjs"
 import { chromium } from "playwright"
+import tailwindcss from "@tailwindcss/vite"
+import { build as viteBuild } from "vite"
 
 const SRC = path.resolve(import.meta.dirname, "../src")
 const ORIGIN = "http://kamra.test"
@@ -113,6 +115,8 @@ class Server {
     this.options = options
     this.experiences = experiences
     this.created = []
+    this.quoted = []
+    this.rated = []
     this.unknown = []
     this.hits = []
     this.skipped = []
@@ -150,7 +154,11 @@ class Server {
         return reply({ "RT-1": { free: 5, without_room: false } })
       case "kamra.api.guest_search":
         return reply(this.hits.filter((h) => h.full_name.startsWith(sent().q ?? sent().query ?? "")))
+      case "kamra.rates.rate_options":
+        this.rated.push(sent())
+        return reply(null)
       case "kamra.api.get_quote":
+        this.quoted.push(sent())
         return reply(quote(sent(), typeof this.priced === "function" ? this.priced(sent()) : this.priced))
       case "kamra.api.available_rooms":
         return reply([{ name: "R-101", room_number: "101", housekeeping_status: "Clean" }])
@@ -178,8 +186,21 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened({ asks = true, experiences = [], options = {} } = {}) {
+/** The panel's real styles: without them the form is not a window that scrolls. */
+async function panelCss() {
+  const out = await viteBuild({
+    root: path.dirname(SRC),
+    configFile: false,
+    logLevel: "silent",
+    plugins: [tailwindcss()],
+    build: { write: false, rollupOptions: { input: path.join(SRC, "index.css") } },
+  })
+  return String(out.output.find((f) => f.fileName.endsWith(".css")).source)
+}
+
+async function opened({ asks = true, experiences = [], options = {}, priced } = {}) {
   const server = new Server(asks, experiences, options)
+  server.priced = priced
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -521,4 +542,154 @@ describe("An add-on chosen when booking (HR, revision 2f F-1)", () => {
       assert.doesNotMatch(await page.locator("aside").innerText(), /1,244\.2|1,132\.2/)
     })
   }
+})
+
+// D-HR-202: New booking says what the season asks for and books fewer nights anyway. The server refuses a
+// short stay without `short_stay`, so every way of saving has to send it, and so does every quote
+describe("Below the season's minimum of nights: a notice, never a stop", () => {
+  const nightsOf = (a) => Math.round((Date.parse(a.check_out_date) - Date.parse(a.check_in_date)) / 864e5)
+  const minimum = (n) => (a) => ({ nights: nightsOf(a), rate: 160, own: { minimum_nights: n(a) } })
+  const NOTICE = /This season requires a minimum of (\d+) nights\. You can still create the booking\./
+  const notice = (page) => page.getByRole("status").filter({ hasText: NOTICE })
+  // a field's label also holds its − and + buttons
+  const field = (page, name) => page.locator("label", { hasText: name }).locator("input")
+  const nights = (page) => field(page, /^Nights/)
+  /** The form opens on 7 nights: ask for one. */
+  const oneNight = async (page) => {
+    await nights(page).fill("1")
+    await notice(page).waitFor()
+    return page
+  }
+  const short = async (own) => oneNight(await opened({ asks: false, priced: minimum(() => 3), ...own }))
+
+  test("it shows under the dates, stays while the adults change and leaves at the minimum", async () => {
+    const page = await short()
+    await notice(page).waitFor()
+    assert.match(await notice(page).innerText(), /minimum of 3 nights/)
+    const [dates, box] = [await field(page, /^Check-in/).boundingBox(), await notice(page).boundingBox()]
+    const under = await nights(page).boundingBox()
+    assert.ok(dates.y + dates.height <= box.y && box.y + box.height <= under.y, "between the dates and the counts")
+
+    await page.evaluate(() => {
+      window.gone = 0
+      new MutationObserver(() => { if (!/minimum of 3 nights/.test(document.body.innerText)) window.gone++ })
+        .observe(document.body, { childList: true, subtree: true, characterData: true })
+    })
+    const asked = page.server.quoted.length
+    await field(page, /^Adults/).fill("1")
+    for (let i = 0; i < 40 && page.server.quoted.length === asked; i++) await page.waitForTimeout(50)
+    await page.waitForTimeout(100)
+    assert.equal(page.server.quoted.at(-1).adults, 1)
+    assert.equal(await page.evaluate(() => window.gone), 0, "it blinked")
+
+    await nights(page).fill("3")
+    await notice(page).waitFor({ state: "detached" })
+    await nights(page).fill("2")
+    await notice(page).waitFor()
+    assert.ok(page.server.quoted.every((q) => q.short_stay === 1))
+    assert.ok(page.server.rated.length)
+    assert.ok(page.server.rated.every((q) => q.short_stay === 1))
+  })
+
+  // On a 1366x768 laptop the dates sit at the foot of the form and the notice came out below it (80B)
+  test("it is brought into sight under the dates, once, and the focus stays in the date", async () => {
+    const css = await panelCss()
+    for (const [tab, reducedMotion] of [["Reservation", "no-preference"], ["Walk-in", "reduce"]]) {
+      const page = await opened({ priced: minimum(() => 3) })
+      await page.setViewportSize({ width: 1366, height: 768 })
+      await page.emulateMedia({ reducedMotion })
+      await page.addStyleTag({ content: css })
+      await page.getByRole("radio", { name: tab, exact: true }).click()
+      const [arrival, departure] = [field(page, /^Check-in/), field(page, /^Check-out/)]
+      const form = page.locator(".overflow-y-auto", { has: departure })
+      const scrolled = () => form.evaluate((e) => e.scrollTop)
+      const settled = async () => {
+        for (let last = -1, now = await scrolled(); now !== last; now = await scrolled()) {
+          last = now
+          await page.waitForTimeout(150)
+        }
+        return scrolled()
+      }
+      const inSight = async (what) => {
+        const [view, box] = [await form.boundingBox(), await what.boundingBox()]
+        return box.y >= view.y - 1 && box.y + box.height <= view.y + view.height + 1
+      }
+      // the dates at the foot of what is seen, as the desk meets them
+      await departure.evaluate((e) => e.scrollIntoView({ block: "end" }))
+      const before = await settled()
+
+      const next = new Date(`${await arrival.inputValue()}T00:00:00Z`)
+      next.setUTCDate(next.getUTCDate() + 1)
+      await departure.fill(next.toISOString().slice(0, 10))
+      await notice(page).waitFor()
+      assert.ok((await settled()) > before, `${tab}: it did not scroll`)
+      assert.ok(await inSight(notice(page)), `${tab}: the notice is cut`)
+      assert.ok((await inSight(arrival)) && (await inSight(departure)), `${tab}: the dates left`)
+      assert.ok(await departure.evaluate((e) => e === document.activeElement), `${tab}: the focus left the date`)
+
+      // further down, with the notice out of sight (a lower window: this short form has no more to
+      // scroll): the same notice does not call again
+      await page.setViewportSize({ width: 1366, height: 500 })
+      const adults = field(page, /^Adults/)
+      await adults.evaluate((e) => e.scrollIntoView({ block: "start" }))
+      const down = await settled()
+      assert.ok(!(await inSight(notice(page))), `${tab}: the notice is still in sight`)
+      const asked = page.server.quoted.length
+      await adults.fill("1")
+      for (let i = 0; i < 40 && page.server.quoted.length === asked; i++) await page.waitForTimeout(50)
+      assert.equal(page.server.quoted.at(-1).adults, 1)
+      await page.waitForTimeout(100)
+      assert.equal(await settled(), down, `${tab}: the adults moved the form`)
+    }
+  })
+
+  test("other dates never show the minimum of the ones before", async () => {
+    const page = await short({ priced: minimum((a) => (a.check_in_date === ARRIVAL ? 3 : 1)) })
+    await notice(page).waitFor()
+    await field(page, /^Check-in/).fill(ARRIVAL.replace("-18", "-25"))
+    await notice(page).waitFor({ state: "detached", timeout: 250 })
+    await page.waitForTimeout(600)
+    assert.equal(await notice(page).count(), 0)
+  })
+
+  test("one room and the waitlist are sent as a short stay", async () => {
+    for (const [button, wait] of [["Confirm booking", undefined], ["Waitlist", 1]]) {
+      const page = await short()
+      await notice(page).waitFor()
+      const sent = await book(page, button)
+      assert.deepEqual([sent.method, sent.short_stay, sent.waitlist], [CREATE, 1, wait])
+    }
+  })
+
+  test("one room and the waitlist keep the platform it was booked via, and its price", async () => {
+    for (const [button, wait] of [["Confirm booking", undefined], ["Waitlist", 1]]) {
+      const page = await short()
+      await page.locator("label", { hasText: "Booked via" }).locator("select").selectOption("Booking.com")
+      await page.locator("label", { hasText: "Sold for (incl. tax)" }).locator("input").fill("100")
+      const sent = await book(page, button)
+      assert.deepEqual([sent.waitlist, sent.booked_via, sent.ota_total], [wait, "Booking.com", 100])
+    }
+  })
+
+  test("several rooms: the highest minimum of them, and the group is sent as a short stay", async () => {
+    const page = await short({ options: { room_types: [...OPTIONS.room_types,
+      { ...OPTIONS.room_types[0], name: "RT-2", room_type_name: "Triple" }] },
+    priced: minimum((a) => (a.room_type === "RT-2" ? 4 : 2)) })
+    await notice(page).filter({ hasText: "minimum of 2 nights" }).waitFor()
+    await page.getByRole("button", { name: "Add another room" }).click()
+    await page.locator("select", { has: page.locator('option[value="RT-2"]') }).last().selectOption("RT-2")
+    await notice(page).filter({ hasText: "minimum of 4 nights" }).waitFor()
+    const sent = await book(page)
+    assert.deepEqual([sent.method, sent.short_stay, sent.rooms.length], [CREATE_GROUP, 1, 2])
+    assert.ok(page.server.quoted.every((q) => q.short_stay === 1))
+  })
+
+  test("a walk-in says it too and is sent as a short stay", async () => {
+    const page = await short()
+    await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+    await notice(page).waitFor()
+    await page.getByRole("button", { name: /continue to check-in/i }).and(page.locator(":enabled")).click()
+    for (let i = 0; i < 20 && !page.server.created.length; i++) await page.waitForTimeout(50)
+    assert.deepEqual([page.server.created[0].method, page.server.created[0].short_stay], [WALK_IN, 1])
+  })
 })

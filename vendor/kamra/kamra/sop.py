@@ -676,6 +676,7 @@ def evaluate_checkin_step(step: dict, context: dict) -> dict:
 
 	elif key == "registration_card":
 		grc = context.get("grc") or {}
+		facts = not grc.get("again")
 		if grc.get("signed"):
 			tip = _("The card is signed.")
 		else:

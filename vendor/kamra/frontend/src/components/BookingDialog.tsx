@@ -91,6 +91,24 @@ function Field(props: { label: string; children: React.ReactNode }) {
   )
 }
 
+/** The stay is below the season's minimum: scrolls into sight when it appears or its number changes.
+ *  The focus stays in the date being typed. */
+function MinimumNotice({ nights }: { nights: number }) {
+  const box = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    box.current?.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" })
+  }, [nights])
+  return (
+    <p
+      ref={box}
+      role="status"
+      className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800"
+    >
+      {translate("This season requires a minimum of {n} nights. You can still create the booking.", { n: nights })}
+    </p>
+  )
+}
 
 interface FreeRoom {
   name: string
@@ -807,6 +825,7 @@ export function BookingDialog(props: {
           short_stay: 1,
           ...nightPricesParam,
           ...slotArgs,
+          ...viaArgs,
           blacklist_override_reason: blacklistOverride,
         })
         setDone({ ref: res.reservation, room: null, waitlist: true })
@@ -1912,16 +1931,7 @@ export function BookingDialog(props: {
                     </Field>
                   )}
                 </div>
-                {belowMinimum && (
-                  <p
-                    role="status"
-                    className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800"
-                  >
-                    {t("This season requires a minimum of {n} nights. You can still create the booking.", {
-                      n: minimumNights,
-                    })}
-                  </p>
-                )}
+                {belowMinimum && <MinimumNotice nights={minimumNights} />}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {!dayUse && (
                     <Field label={t("Nights")}>

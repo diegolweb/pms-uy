@@ -654,6 +654,12 @@ def registration_card_required(pack) -> bool:
 	return bool(getattr(pack, "REGISTRATION_CARD_REQUIRED", False))
 
 
+def card_declaration(pack) -> bool:
+	"""Does the guest who paid with a card of their own declare it on the registration card they sign
+	(kamra.guest_card)? Only where the pack asks for it (CARD_DECLARATION)."""
+	return bool(getattr(pack, "CARD_DECLARATION", False))
+
+
 def fiscal_doctypes(pack) -> tuple[str, ...]:
 	"""The pack's own tax and cash documents (an e-invoice, a receipt, a cash
 	movement) - records the law keeps, so a booking one of them names is never

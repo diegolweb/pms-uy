@@ -15,6 +15,7 @@ import { otaPlatform } from "../lib/otaPlatform"
 import { listDate, listStamp } from "../lib/localDates"
 import RoomChangeDialog from "../components/RoomChangeDialog"
 import CameraCapture from "../components/CameraCapture"
+import GuestCardDigits, { type GuestCard } from "../components/GuestCardDigits"
 import { useDeskCamera } from "../lib/deskCamera"
 
 
@@ -60,6 +61,8 @@ interface Grc {
   signature?: string | null
   /** signed on the desk's screen at check-in, not online */
   signed_at_desk?: boolean
+  /** the card of their own the guest paid with, which they declare above their signature */
+  guest_card?: GuestCard | null
   tax_label?: string
   reservation: {
     name: string
@@ -122,6 +125,9 @@ function Row(props: { label: string; value?: string | null }) {
 }
 
 const sectionCls = "mb-1 text-xs font-semibold uppercase tracking-wider text-zinc-400"
+
+const DECLARATION =
+  "I declare under oath that the purchase made with the card ending in {last4} was made with my consent and with express authorization to pay for this booking at {hotel} in {city}."
 
 const STATUS_TONE: Record<string, string> = {
   Confirmed: "bg-sky-50 text-sky-700",
@@ -587,6 +593,7 @@ export default function RegistrationCard() {
   const loc = useLocale()
   const [d, setD] = useState<Grc | null>(null)
   const { t: g, tn: gn, lang, ready } = useTIn(d?.language) // the card's
+  const [savingDigits, setSavingDigits] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [changingRoom, setChangingRoom] = useState(false)
   const [uploading, setUploading] = useState<string | null>(null)
@@ -597,7 +604,7 @@ export default function RegistrationCard() {
 
   const load = useCallback(() => {
     if (name)
-      call<Grc>("kamra.api.registration_card", { reservation: name })
+      return call<Grc>("kamra.api.registration_card", { reservation: name })
         .then((g) => {
           setD(g)
           setError(null)
@@ -605,7 +612,7 @@ export default function RegistrationCard() {
         .catch((e) => setError(serverError(e)))
   }, [name])
 
-  useEffect(load, [load])
+  useEffect(() => { void load() }, [load])
 
   if (error && !d)
     return (
@@ -616,6 +623,10 @@ export default function RegistrationCard() {
   if (!d || !ready) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
 
   const r = d.reservation
+  const paidCard = d.guest_card ?? null
+  // printed all the same (Ctrl+P), the declaration leaves room to write them by hand
+  const declared = paidCard ? [...paidCard.cards, ...(paidCard.ask ? ["____"] : [])] : []
+  const declaration = { hotel: d.property.property_name, city: paidCard?.city ?? "" }
   const roomLabel = r.room_number
     ? `${r.room_number} · ${r.room_type_name ?? r.room_type}`
     : g("Unassigned")
@@ -636,6 +647,20 @@ export default function RegistrationCard() {
         },
       ]
     : []
+
+  async function saveDigits(last4: string[]) {
+    setSavingDigits(true)
+    try {
+      await call("kamra.guest_card.save_guest_card", { reservation: r.name, last4 })
+      await load()
+      return true
+    } catch (e) {
+      setError(serverError(e))
+      return false
+    } finally {
+      setSavingDigits(false)
+    }
+  }
 
   /** A document from a file or from the camera: the same endpoint. */
   async function upload(kind: "id" | "address", read: () => Promise<string>) {
@@ -686,7 +711,7 @@ export default function RegistrationCard() {
               <Receipt className="size-4" aria-hidden /> {t("Open bill")}
             </Link>
           )}
-          <Button onClick={() => window.print()}>
+          <Button disabled={!!paidCard?.ask && paidCard.can_save !== false} onClick={() => window.print()}>
             <Printer className="size-4" aria-hidden /> {t("Print GRC")}
           </Button>
         </div>
@@ -698,9 +723,16 @@ export default function RegistrationCard() {
         </div>
       )}
 
+      {paidCard && (
+        <div className="mb-4 print:hidden">
+          <GuestCardDigits card={paidCard} busy={savingDigits} onSave={saveDigits} />
+        </div>
+      )}
+
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
         {/* ── the printable card ─────────────────────────────── */}
-        <div lang={lang} className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none">
+        <div lang={lang} className={cn("rounded-xl border border-zinc-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none",
+          declared.length > 0 && "card-declares")}>
           <div className="mb-5 flex items-start justify-between gap-4 border-b border-zinc-300 pb-4">
             <div className="flex items-start gap-3">
               {d.property.logo_url && (
@@ -861,7 +893,17 @@ export default function RegistrationCard() {
             {g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.")}
           </p>
 
-          <div className="mt-8 grid grid-cols-2 gap-8">
+          {/* what they declare and their signature never go on different pages */}
+          <div className={declared.length ? "break-inside-avoid" : undefined}>
+          {declared.length > 0 && (
+            <div data-testid="card-declaration" className="mt-4 space-y-2 text-zinc-900 print:text-black">
+              {declared.map((last4) => (
+                <p key={last4} className="text-[13px] leading-snug">{g(DECLARATION, { ...declaration, last4 })}</p>
+              ))}
+            </div>
+          )}
+
+          <div className={cn("grid grid-cols-2 gap-8", declared.length ? "mt-4" : "mt-8")}>
             <div className="text-center text-xs text-zinc-500">
               <div className="flex h-16 items-end justify-center">
                 {d.signature && (
@@ -877,6 +919,7 @@ export default function RegistrationCard() {
               <div className="h-16" />
               <div className="border-t border-zinc-400 pt-1">{g("Front desk (name & sign)")}</div>
             </div>
+          </div>
           </div>
         </div>
 

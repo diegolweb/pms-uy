@@ -73,6 +73,7 @@
   "key_cards",
   "room_charges_allowed",
   "checkin_steps",
+  "guest_card_last4",
   "sb_money",
   "amount_before_tax",
   "tax_amount",
@@ -470,6 +471,15 @@
    "hidden": 1,
    "read_only": 1,
    "description": "Who did each guided check-in step and when (JSON)."
+  },
+  {
+   "fieldname": "guest_card_last4",
+   "fieldtype": "Data",
+   "label": "Guest's Card (last 4)",
+   "description": "Last 4 digits of the card of their own the guest paid with at the desk, as they said them (two cards, with a comma).",
+   "length": 9,
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "sb_money",
@@ -1121,7 +1131,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-28 14:10:00.000000",
+ "modified": "2026-12-28 14:30:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

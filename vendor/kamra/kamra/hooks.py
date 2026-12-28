@@ -613,6 +613,11 @@ override_whitelisted_methods = {
 # costs now: the Today board works them out besides its candidates, as their bills may be at zero
 # (reservation_state.paid_outside_to_give_back), and says only those with something left.
 # kamra_paid_outside_to_give_back = ["acme_kamra.cash.to_give_back"]
+# Whether the guest of a stay (called with its name and with what its bills have from cards whose digits are
+# known, in the property's currency) paid it, outside Kamra's bills, with another card of their own - never the
+# platform's virtual card, nor that same money recorded again - and still has not had it all back: the
+# registration card then declares it (kamra.guest_card).
+# kamra_guest_card_outside = ["acme_kamra.cash.guests_card"]
 # An app that knows where the rates Kamra fetched come from (kamra.ledger.rate_origin):
 # each is called with the property and {"currency", "rate", "rate_date"} of today's
 # rate, once per answer of rate_to_show and folio_in_currency (a typed one is never

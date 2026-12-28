@@ -12,6 +12,7 @@ PAYMENT_METHODS = ("Tarjeta", "Efectivo", "Transferencia", "Saldo MP", "Otro")
 RESIDENT = ("Sí", "No")
 YES, NO = INCLUDES_PAID = ("Sí", "No")  # si el monto ya incluye lo que se cobró antes en Kamra (HR-512)
 FROM_KAMRA = "Saldo MP"  # el medio de un movimiento que documenta lo ya cobrado en Kamra
+CARD = PAYMENT_METHODS[0]  # «Tarjeta»
 GUESTS_OWN = ("Efectivo", "Transferencia", FROM_KAMRA)  # dinero del huésped: nunca la tarjeta virtual (D-HR-170)
 VIRTUAL_CARD_ANSWERS = (YES, NO)  # si «Tarjeta» u «Otro» fue la tarjeta virtual de la plataforma (HR-559, D-HR-169)
 

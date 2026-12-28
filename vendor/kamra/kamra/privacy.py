@@ -114,7 +114,7 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 			f"UPDATE `tab{doctype}` SET guest_name = %s WHERE guest = %s", (alias, guest))
 	for r in reservations:
 		res = frappe.get_doc("Reservation", r)
-		changes = {"booked_by_phone": "", "precheckin_signature": None, GUEST_EMAIL_FIELD: None}
+		changes = {"booked_by_phone": "", "precheckin_signature": None, "guest_card_last4": None, GUEST_EMAIL_FIELD: None}
 		if res.get("booked_by_name") and res.booked_by_name in secrets:
 			changes["booked_by_name"] = alias
 		frappe.db.set_value("Reservation", r, {k: v for k, v in changes.items() if res.meta.has_field(k)},

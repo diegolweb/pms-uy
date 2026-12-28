@@ -711,10 +711,14 @@ def registration_card(reservation: str):
 	from kamra.channel_manager import printable_requests
 	from kamra.channel_payments import paid_at_booking
 	from kamra.checkin import _records
+	from kamra.guest_card import for_printing, look, signed
 	from kamra.guest_contact import _language
 	res = frappe.get_doc("Reservation", reservation)
 	guest = frappe.get_doc("Guest", res.guest)
 	prop = frappe.get_doc("Property", res.property)
+	look(res)
+	card = for_printing(res)
+	is_signed = signed(res, card)  # what was signed before the guest's own card was on it leaves the line empty
 	return {
 		"language": _language(res, prop.get("booking_language")),
 		"property": {
@@ -736,9 +740,11 @@ def registration_card(reservation: str):
 			"occupants": len(res.get("occupants") or []),
 			"pax": int(res.adults or 0) + int(res.children or 0),
 			"precheckin_status": res.get("precheckin_status") or "Not sent",
-			"signed": bool(res.get("precheckin_signature")),
+			"signed": is_signed,
 		},
-		"signature": res.get("precheckin_signature") or None,
+		"signature": res.get("precheckin_signature") if is_signed else None,
+		# the card of their own the guest paid with, declared above the signature (kamra.guest_card)
+		"guest_card": card,
 		# signed on the desk's screen at check-in (kamra.checkin.sign_registration_card), not online
 		"signed_at_desk": (_records(res).get("registration_card") or {}).get("method") == "screen",
 		"tax_label": _pack_tax_label(res.property),
@@ -4936,6 +4942,7 @@ def clear_old_guest_checkin(res) -> tuple[bool, list]:
 		            "precheckin_signature": None, "precheckin_consent": 0,
 		            "precheckin_verified_by": None, "precheckin_verified_on": None})
 	res.precheckin_link_sent = None
+	res.guest_card_last4 = None  # the old guest's card (kamra.guest_card)
 	# the people the old guest listed in online check-in leave with them, unless
 	# the desk has since confirmed one at the counter (an age, an ID scan or a
 	# photo): that person is here, and an age also decides who stays free

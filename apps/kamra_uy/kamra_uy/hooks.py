@@ -33,6 +33,8 @@ kamra_paid_outside_bills = ["kamra_uy.caja.saldo.paid_outside"]
 kamra_paid_outside_bills_of = ["kamra_uy.caja.saldo.paid_outside_of"]
 # HR-553b: las de tarjeta virtual con dinero del huésped por devolver, para «Hoy» aunque su cuenta esté en cero
 kamra_paid_outside_to_give_back = ["kamra_uy.caja.saldo.to_give_back"]
+# D-HR-203: el huésped que pagó en Caja Mayor con su tarjeta lo declara en la hoja del check-in (kamra.guest_card)
+kamra_guest_card_outside = ["kamra_uy.caja.saldo.guests_card"]
 kamra_after_no_show = ["kamra_uy.caja.saldo.after_no_show"]
 
 # HR-332: la reserva que toma recepción sin pagar queda en «Pago pendiente» y vence sola como la de la web

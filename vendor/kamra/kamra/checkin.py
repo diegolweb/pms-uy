@@ -380,7 +380,7 @@ def build_context(res, room_override: str | None = None) -> dict:
 		"billing": billing,
 		"room": room,
 		"deposit": deposit,
-		"grc": {"signed": bool(res.get("precheckin_signature"))},
+		"grc": _grc(res, records),
 		"keys": _keys(res),
 		"stay_info": stay_info(res.property),
 		"special_requests": res.get("special_requests") or "",
@@ -391,6 +391,17 @@ def build_context(res, room_override: str | None = None) -> dict:
 		},
 		"_guest": guest,
 	}
+
+
+def _grc(res, records: dict) -> dict:
+	"""The registration card: signed as it prints now, and the guest's own card it declares (kamra.guest_card).
+	`again`: what was signed before arriving did not have it."""
+	from kamra.guest_card import covers, declared, signed
+	card = declared(res)
+	done = (records.get("registration_card") or {}).get("state") == "done"
+	return {"signed": signed(res, card, records), "card": card,
+	        # one already in the house and signed is not asked again for what was paid since
+	        "again": bool(card) and not covers(res, card, records) and (res.status == "Confirmed" or not done)}
 
 
 def evaluate(res, room_override: str | None = None) -> tuple[list[dict], dict]:
@@ -878,6 +889,10 @@ def sign_registration_card(reservation: str, signature: str | None = None,
 	signed = bool(signature and str(signature).startswith("data:image"))
 	if not signed and not cint(on_paper):
 		frappe.throw(_("Have the guest sign on screen, or tick that they signed the printed card."))
+	from kamra.guest_card import declared
+	card = declared(res)
+	if card and card["ask"]:  # what they sign names the card they paid with
+		frappe.throw(_("Type the 4 numbers."))
 	if signed:
 		if len(signature) > 400_000:
 			frappe.throw(_("That signature image is too large."))
@@ -887,7 +902,7 @@ def sign_registration_card(reservation: str, signature: str | None = None,
 		res.precheckin_signature = signature
 	record_step(res, "registration_card", "done",
 	            note=_("Signed on screen", lang=kept_lang()) if signed else _("Signed on paper", lang=kept_lang()),
-	            method="screen" if signed else "paper")
+	            method="screen" if signed else "paper", **({"cards": card["cards"]} if card and card["cards"] else {}))
 	return checkin_flow(reservation)
 
 

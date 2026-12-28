@@ -8327,5 +8327,11 @@
   "{n} infant": "{n} bebé",
   "{n} infants": "{n} bebés",
   "MP balance": "Saldo MP",
-  "This season requires a minimum of {n} nights. You can still create the booking.": "Esta temporada requiere un mínimo de {n} noches. Igualmente puede crear la reserva."
+  "This season requires a minimum of {n} nights. You can still create the booking.": "Esta temporada requiere un mínimo de {n} noches. Igualmente puede crear la reserva.",
+  "I declare under oath that the purchase made with the card ending in {last4} was made with my consent and with express authorization to pay for this booking at {hotel} in {city}.": "Declaro bajo juramento que la compra realizada con la tarjeta terminada en {last4}, se hizo bajo mi consentimiento y con la expresa autorización para pagar la presente reserva en el {hotel} en {city}.",
+  "The guest paid with their own card. Ask them for its last 4 numbers: they go on the card they sign.": "El huésped pagó con su tarjeta. Pídale los últimos 4 números: van en la hoja que firma.",
+  "Last 4 numbers of the card": "Últimos 4 números de la tarjeta",
+  "Paid with another card too": "Pagó con otra tarjeta más",
+  "Type the 4 numbers.": "Escriba los 4 números.",
+  "The card carries the declaration for the payment card ending in {last4}.": "La hoja lleva la declaración de la tarjeta terminada en {last4}."
 }
