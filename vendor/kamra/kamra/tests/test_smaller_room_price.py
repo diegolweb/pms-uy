@@ -228,4 +228,6 @@ class TestSmallerRoomPrice(AuditTestCase):
 			self.assertEqual((self.saved(out["created"], "room_type"), out["master_reservation"]), (types, out["created"][0]))
 			self.assertEqual(sorted(shown), [180, 260])
 			self.assertEqual(self.saved(out["created"]), shown)
+			told = api.group_quotation(out["group_booking"])["prices"]
+			self.assertEqual(([r["total"] for r in told["rows"]], told["total"]), (shown, 440))
 			frappe.db.rollback(save_point="ut_block")

@@ -139,7 +139,7 @@ export default function Billing() {
           <div>
             <CardTitle>{t("Cashier till")}</CardTitle>
             <p className="mt-0.5 text-xs text-zinc-400">
-              {t("Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.")}
+              {t("Open your till, reconcile cash and close the session under “Accounts” → “My Till”. Collections live there now.")}
             </p>
           </div>
           <Button variant="outline" onClick={() => navigate("/cashier")}>

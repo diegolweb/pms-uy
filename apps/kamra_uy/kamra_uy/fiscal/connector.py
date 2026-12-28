@@ -68,6 +68,7 @@ RATE_ADJUSTMENT = "Rate Adjustment"
 # las tareas que facturan la estancia entera, con el huésped en casa; las demás, lo que dicen las cuentas
 STAY_TASKS = ("Check-in", "Document")
 AT_HOME = ("Checked In", "Checked Out")  # ya manda el documento, no lo declarado al reservar
+PHOTO_DELETED = "uy_photo_deleted"  # Reservation: un administrador eliminó la foto con el check-in ya hecho
 # core no deja usar la clave (sin el permiso, o revocada): es la configuración, no el comprobante, y se reintenta
 KEY_REFUSED = (401, 403)
 
@@ -211,6 +212,12 @@ def document_copy(res, guest_file: str | None) -> str | None:
 	return next((r.document_copy for r in _invoiced(res.get("name"), "document_copy") if r.document_copy), None)
 
 
+def has_copy(res, guest_file: str | None) -> bool:
+	"""Si el huésped dio la copia de su documento: está, o la eliminó un administrador con el check-in ya hecho
+	(booking.residence.photo_deleted). Quitarla no cambia lo cobrado ni lo facturado."""
+	return bool(document_copy(res, guest_file) or (res.get("status") in AT_HOME and res.get(PHOTO_DELETED)))
+
+
 def _full_number(number: str | None, reservation: str | None) -> str | None:
 	"""El número del documento. Uno tapado («•••••3456», lo que deja «Verify & Discard» a la salida) no es un documento:
 	el entero es el que ya llevó una factura de la reserva; sin ella, None."""
@@ -241,7 +248,8 @@ def guest_inputs(res) -> dict:
 	if not doc_country:
 		raise ResidenceMissingError(texts.RESIDENCE_MISSING)
 	copy_url = document_copy(res, g.id_file)
-	facts = model.guest_facts(doc_country, g.id_type, bool(copy_url), residence=_iso(g.residence_country))
+	copied = has_copy(res, g.id_file)
+	facts = model.guest_facts(doc_country, g.id_type, copied, residence=_iso(g.residence_country))
 	doc = model.document(g.id_type, _full_number(g.id_number, res.get("name")), doc_country)
 	rut, name = None, g.full_name or res.get("guest_name")
 	if res.get("company"):
@@ -251,7 +259,7 @@ def guest_inputs(res) -> dict:
 	buyer = model.buyer(name, doc, rut=rut)
 	annex = guests_annex(res, {"name": g.full_name or res.get("guest_name"), "doc": doc,
 	                           "nationality": _nationality(g.nationality)}) if buyer["type"] == "rut" else []
-	return {"guest": facts, "copy_on_file": bool(copy_url), "copy_url": copy_url, "document_country": doc_country,
+	return {"guest": facts, "copy_on_file": copied, "copy_url": copy_url, "document_country": doc_country,
 	        "buyer": buyer, "annex": annex,
 	        "mintur_agency_until": agency.constancia_until(res.get("company")) if buyer["type"] == "rut" else None}
 

@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Camera, FileX2, ImageOff, Loader2, ScanLine, ShieldCheck, Trash2, Upload, UserRound } from "lucide-react"
 import { guestFile, idDocumentImage, removeGuestFile, saveGuestFile, saveGuestProfile, type GuestFileKind } from "../lib/api"
-import { copyNotice, scanFailure, scanLabel, useDeskScanner, type Scan, type ScanKind } from "../lib/deskScanner"
+import { copyNotice, printScan, scanFailure, scanLabel, useDeskScanner, type Scan, type ScanKind } from "../lib/deskScanner"
 import { serverError } from "../lib/resource"
 import { findCountry, useCountries } from "../lib/countries"
 import { useT, t as translate } from "../lib/i18n"
@@ -43,6 +43,8 @@ export interface GuestDocs {
   }
   address_proof: { on_file: boolean }
   photo: boolean
+  /** which picture each document is, to delete that one */
+  pictures?: { id: string | null; address: string | null; scan: string | null }
   used: { count: number; last_on: string | null; last_reservation: string | null }
   retention: "Store" | "Verify & Discard" | null
 }
@@ -184,7 +186,9 @@ export default function GuestDocuments({ guestId, guestName, docs, onSaved }: {
             onChanged={onSaved} />
           {!docs.id.file && id.scan_reservation ? (
             scan ? (
-              <DocumentImage src={scan} alt={t("ID scan")} className="h-28 rounded-lg border border-zinc-200 object-cover" />
+              <DocumentImage src={scan} alt={t("ID scan")} className="h-28 rounded-lg border border-zinc-200 object-cover"
+                kept={{ kind: "id", person: guestName, reservation: id.scan_reservation, file: docs.pictures?.scan }}
+                onDeleted={() => { setScan(null); onSaved() }} />
             ) : (
               <button type="button" onClick={viewScan} disabled={scanBusy}
                 className="flex h-28 w-44 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-brand-400 bg-brand-50/40 text-xs font-medium text-brand-700 hover:bg-brand-50">
@@ -194,11 +198,11 @@ export default function GuestDocuments({ guestId, guestName, docs, onSaved }: {
               </button>
             )
           ) : (
-            <ImageTile guestId={guestId} kind="id" has={docs.id.file} facing="environment" scans={{ nombre: guestName, tipo: "documento" }} canStore={keepsIds}
+            <ImageTile guestId={guestId} kind="id" has={docs.id.file} file={docs.pictures?.id} facing="environment" scans={{ nombre: guestName, tipo: "documento" }} canStore={keepsIds}
               label={t("ID proof")} empty={<><ImageOff className="size-6" aria-hidden />{t("No ID proof")}</>}
               onChanged={onSaved} />
           )}
-          <ImageTile guestId={guestId} kind="address" has={docs.address_proof.on_file} facing="environment" scans={{ nombre: guestName, tipo: "domicilio" }} canStore={keepsIds}
+          <ImageTile guestId={guestId} kind="address" has={docs.address_proof.on_file} file={docs.pictures?.address} facing="environment" scans={{ nombre: guestName, tipo: "domicilio" }} canStore={keepsIds}
             label={t("Address proof")} empty={<><FileX2 className="size-6" aria-hidden />{t("No address proof")}</>}
             onChanged={onSaved} />
         </div>
@@ -219,11 +223,13 @@ export default function GuestDocuments({ guestId, guestName, docs, onSaved }: {
 
 /** One picture slot on the card: shows what is on file, and lets the desk
  *  scan a new document (on a phone or a tablet, take it with the camera; a
- *  person's photo, always with the camera), upload one, or remove it. */
-function ImageTile({ guestId, kind, has, label, empty, facing, scans, canStore = true, onChanged }: {
+ *  person's photo, always with the camera), or upload one. The photo is removed
+ *  here; a document, by an admin and from its picture in large. */
+function ImageTile({ guestId, kind, has, file, label, empty, facing, scans, canStore = true, onChanged }: {
   guestId: string
   kind: GuestFileKind
   has: boolean
+  file?: string | null
   label: string
   empty: React.ReactNode
   facing: "user" | "environment"
@@ -253,6 +259,7 @@ function ImageTile({ guestId, kind, has, label, empty, facing, scans, canStore =
     setBusy(true)
     try {
       await saveGuestFile(guestId, kind, data)
+      if (scan) printScan(scan)
       setSrc(data); setErr(null); setCamera(false); setNotice(scan ? copyNotice(scan) : null)
       onChanged()
     } catch (e) { setErr(serverError(e)) } finally { setBusy(false) }
@@ -288,7 +295,9 @@ function ImageTile({ guestId, kind, has, label, empty, facing, scans, canStore =
     <div className="w-44">
       <div className="mb-1 text-xs font-medium uppercase tracking-wider text-zinc-400">{translate(label)}</div>
       {src ? (
-        <DocumentImage src={src} alt={translate(label)} className="h-28 w-44 rounded-lg border border-zinc-200 object-cover" />
+        <DocumentImage src={src} alt={translate(label)} className="h-28 w-44 rounded-lg border border-zinc-200 object-cover"
+          kept={scans && kind !== "photo" ? { kind, person: scans.nombre, guest: guestId, file } : undefined}
+          onDeleted={() => { setSrc(null); setErr(null); setNotice(null); onChanged() }} />
       ) : (
         <div className={cn("flex h-28 w-44 flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-xs",
           has ? "border-emerald-300 bg-emerald-50/50 text-emerald-700" : "border-zinc-300 bg-zinc-50 text-zinc-400")}>
@@ -314,7 +323,7 @@ function ImageTile({ guestId, kind, has, label, empty, facing, scans, canStore =
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40">
             <Upload className="size-3.5" />{t("Upload")}
           </button>
-          {has && (
+          {has && kind === "photo" && (
             <button type="button" disabled={busy || scanning} onClick={remove} aria-label={t("Remove")} title={t("Remove")}
               className="ms-auto rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40">
               <Trash2 className="size-3.5" />

@@ -115,6 +115,15 @@ def till_state(property: str) -> dict[str, Any]:
 	}
 
 
+class NoOpenTill(frappe.ValidationError):
+	"""The caller has no open till: what a screen or a test tells it by, not its words."""
+
+
+def refuse_without_a_till():
+	# the way the hotel's menu names it (kamra_uy.panel), in the panel's language
+	frappe.throw(frappe._("Your till is closed. Open it first under “Accounts” → “My Till”."), NoOpenTill)
+
+
 def require_open_session(property: str, outlet: str | None = None,
                          till_only: bool = False) -> str | None:
 	"""Return open session name, or None when agents bypass. Throws otherwise.
@@ -138,9 +147,7 @@ def require_open_session(property: str, outlet: str | None = None,
 	if not sess:
 		if not till_only and not tills_required(property):
 			return None
-		frappe.throw(
-			"NO_OPEN_SESSION: " + frappe._("open your till under Finance → Cashier first."),
-		)
+		refuse_without_a_till()
 	return sess
 
 
@@ -527,18 +534,25 @@ def cash_count_rows(property: str, raw) -> list[dict]:
 	        for v, c in sorted(counts.items(), reverse=True) if c]
 
 
+AUTO_HANDOVER = "Auto from cashier session "
+
+
 def _sync_shift_handover(sess) -> None:
+	"""The closed till's own Shift Handover row. The one somebody opened by hand for the shift is
+	completed with the first till that closes in it; a till never writes over another till's row."""
 	from frappe.utils import getdate
 	shift_date = getdate(sess.business_date)
 	# Map time-of-day roughly: Morning / Evening / Night by hour
 	hour = (sess.closed_at or now_datetime()).hour
 	slot = "Morning" if hour < 14 else ("Evening" if hour < 22 else "Night")
-	# Prefer property-scoped uniqueness via filters if autoname collides
-	existing = frappe.db.get_value(
+	rows = frappe.get_all(
 		"Shift Handover",
-		{"property": sess.property, "shift_date": shift_date, "shift": slot},
-		"name",
+		filters={"property": sess.property, "shift_date": shift_date, "shift": slot},
+		fields=["name", "handover_notes"], order_by="creation asc",
 	)
+	mine = next((r.name for r in rows if (r.handover_notes or "").startswith(f"{AUTO_HANDOVER}{sess.name};")), None)
+	by_hand = next((r.name for r in rows if AUTO_HANDOVER not in (r.handover_notes or "")), None)
+	existing = mine or by_hand
 	payload = {
 		"opening_cash": float(sess.opening_float or 0),
 		"cash_collected": float(sess.system_cash or 0),
@@ -547,23 +561,30 @@ def _sync_shift_handover(sess) -> None:
 		"status": "Closed",
 		"handed_over_to": sess.user,
 		"handover_notes": (
-			f"Auto from cashier session {sess.name}; variance "
+			f"{AUTO_HANDOVER}{sess.name}; variance "
 			f"{float(sess.variance or 0):,.2f}"
 			+ (f"; {sess.close_notes}" if sess.close_notes else "")
 		)[:500],
 	}
-	if existing:
-		doc = frappe.get_doc("Shift Handover", existing)
-		doc.update(payload)
-		doc.save(ignore_permissions=True)
-	else:
-		frappe.get_doc({
-			"doctype": "Shift Handover",
-			"property": sess.property,
-			"shift": slot,
-			"shift_date": shift_date,
-			**payload,
-		}).insert(ignore_permissions=True)
+	past = frappe.flags.allow_past_transaction
+	frappe.flags.allow_past_transaction = True  # a till left open since another day keeps its own day
+	try:
+		if existing:
+			doc = frappe.get_doc("Shift Handover", existing)
+			doc.update(payload)
+			doc.save(ignore_permissions=True)
+		else:
+			usual = f"SHIFT-{shift_date}-{slot}"  # the table's autoname, one per day and shift
+			frappe.get_doc({
+				"doctype": "Shift Handover",
+				"property": sess.property,
+				"shift": slot,
+				"shift_date": shift_date,
+				**payload,
+			}).insert(ignore_permissions=True, set_name=(
+				f"{usual}-{sess.name}" if frappe.db.exists("Shift Handover", usual) else None))
+	finally:
+		frappe.flags.allow_past_transaction = past
 
 
 @frappe.whitelist(methods=["POST"])

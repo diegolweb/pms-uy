@@ -4232,7 +4232,7 @@
   "Open your till above to issue the invoice.": "请先在上方开班，再开具发票。",
   "Open your till above, then collect or refund.": "请先在上方开班，再收款或退款。",
   "Open your till to take or give back money. Count the cash in the drawer and enter it as the opening float (0 if it is empty).": "开班后方可收款或退款。清点现金抽屉，并将实点金额录为开班备用金（空钱箱填 0）。",
-  "Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.": "请在财务 → 收银中打开钱箱、核对现金并关闭班次。收款现已移至该处。",
+  "Open your till, reconcile cash and close the session under “Accounts” → “My Till”. Collections live there now.": "请在财务 → 收银中打开钱箱、核对现金并关闭班次。收款现已移至该处。",
   "Open, not sent to kitchen": "未结，未发至厨房",
   "Open, overdue and finished room tasks.": "未结、逾期与已完成的客房任务。",
   "Opened": "已打开",

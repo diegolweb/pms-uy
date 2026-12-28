@@ -3,7 +3,9 @@
     A web page cannot drive a scanner, so a small program on that computer does
     (deploy/recepcion/escaner in the hotel's repository). It listens on that
     computer alone; this asks it for the scan and hands back the picture, which
-    each screen keeps through the same endpoint as an uploaded file.
+    each screen keeps through the same endpoint as an uploaded file. Once kept,
+    the program prints it (printScan): it is told which of its own scans, never
+    what to print. An older program gives no code for that and nothing is said.
 
     Which computer has one: the browser that opened the desk once with
     ?escaner=1 (the installer does; ?escaner=0 undoes it), or one already
@@ -21,6 +23,9 @@ import { t as translate } from "./i18n"
 const PROGRAM = "http://127.0.0.1:47931"
 const MARK = "kamra.deskScanner"
 const LONGEST_SCAN = 150_000
+// it lets a scan under way finish first, then waits for the sheet
+const LONGEST_PRINT = 270_000
+const SENT_SHOWN = 60_000
 
 export type ScanKind = "documento" | "domicilio" | "visado"
 export interface ScanRequest {
@@ -33,6 +38,9 @@ export interface Scan {
   data: string
   /** false: the computer could not keep its own copy */
   copied: boolean
+  /** what to call it by to have it printed; null: that program does not print */
+  code: string | null
+  nombre: string
 }
 
 /** A scan that failed, already in words for the desk. */
@@ -88,7 +96,7 @@ async function permission(): Promise<PermissionState | null> {
   }
 }
 
-function ask(path: string, wait: number, body?: ScanRequest) {
+function ask(path: string, wait: number, body?: object) {
   return fetch(PROGRAM + path, {
     method: body ? "POST" : "GET",
     headers: { "X-Kamra-Escaner": "1" },
@@ -145,7 +153,8 @@ async function scan(request: ScanRequest): Promise<Scan> {
     if (!r.ok) throw new ScanError(reason((await r.json().catch(() => null))?.motivo))
     const picture = await r.blob()
     if (picture.type !== "image/jpeg") throw new ScanError(reason(null))
-    return { data: await toDataUrl(picture), copied: !!r.headers.get("X-Kamra-Copia") }
+    return { data: await toDataUrl(picture), copied: !!r.headers.get("X-Kamra-Copia"),
+      code: r.headers.get("X-Kamra-Hoja"), nombre: request.nombre }
   } catch (e) {
     if (e instanceof ScanError) throw e
     if ((e as Error)?.name === "TimeoutError") throw new ScanError(reason(null))
@@ -157,6 +166,46 @@ async function scan(request: ScanRequest): Promise<Scan> {
     change({ scanning: false })
   }
 }
+
+/** A scan already kept in Kamra, on its way to paper. */
+export interface Print {
+  code: string
+  nombre: string
+  /** how many times it has been asked for: the program prints each one once */
+  times: number
+  state: "printing" | "sent" | "failed"
+  /** the program's reason, when it failed */
+  motivo?: string
+}
+let prints: Print[] = []
+const put = (code: string, print: Print | null) => {
+  prints = !print ? prints.filter((p) => p.code !== code)
+    : prints.some((p) => p.code === code) ? prints.map((p) => (p.code === code ? print : p)) : [...prints, print]
+  listeners.forEach((tell) => tell())
+}
+
+async function sendToPrinter(print: Print) {
+  put(print.code, print)
+  let end: Partial<Print> = { state: "failed" }
+  try {
+    const r = await ask("/imprimir", LONGEST_PRINT, { codigo: print.code, vez: print.times })
+    end = r.ok ? { state: "sent" } : { state: "failed", motivo: (await r.json().catch(() => null))?.motivo }
+  } catch { /* the program stopped: said as any other failure */ }
+  const ended = { ...print, ...end }
+  // closed meanwhile: it comes back only to say it was not printed
+  if (ended.state === "failed" || prints.includes(print)) put(print.code, ended)
+  if (ended.state === "sent") setTimeout(() => { if (prints.includes(ended)) put(print.code, null) }, SENT_SHOWN)
+}
+
+/** Prints a scan. Only once it is kept in Kamra; nobody waits for it: how it goes is said by PrintNotice. */
+export function printScan(s: Scan) {
+  if (s.code && !prints.some((p) => p.code === s.code)) void sendToPrinter({ code: s.code, nombre: s.nombre, times: 1, state: "printing" })
+}
+export function printAgain(p: Print) {
+  if (prints.includes(p) && p.state !== "printing") void sendToPrinter({ code: p.code, nombre: p.nombre, times: p.times + 1, state: "printing" })
+}
+export const dismissPrint = (p: Print) => put(p.code, null)
+export const usePrints = () => useSyncExternalStore(subscribe, () => prints)
 
 /** The scan button's words. */
 export function scanLabel(scanning: boolean, onFile: boolean): string {

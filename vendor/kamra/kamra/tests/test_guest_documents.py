@@ -141,6 +141,24 @@ class GuestImagesTestCase(_GuestCase):
 		self.assertEqual(self.files(g, "photo"), [])
 		self.assertFalse(guest_documents(g)["photo"])
 
+	def test_a_document_that_reads_as_text_opens(self):
+		"""Frappe hands over a file that decodes as UTF-8 as text: opening it was a 500."""
+		import base64
+
+		from frappe.utils.file_manager import save_file
+
+		from kamra.api import id_document_image
+		from kamra.guest_documents import _field, guest_file
+
+		stored = "Cédula 1.234.567-2".encode()
+		g = make_guest("Plain Text")
+		res = make_reservation(PROP_A, self.rt, d(1), d(2), guest=g)
+		for dt, dn, field, read in (("Guest", g, _field("id"), lambda: guest_file(g, "id")),
+		                            ("Reservation", res.name, "id_document", lambda: id_document_image(res.name))):
+			f = save_file("id-85c.txt", stored, dt, dn, df=field, is_private=1)
+			frappe.db.set_value(dt, dn, field, f.file_url)
+			self.assertEqual(base64.b64decode(read()["data"].partition("base64,")[2]), stored)
+
 	def test_verify_and_discard_keeps_no_id_image_but_takes_a_photo(self):
 		from kamra.guest_documents import save_guest_file
 

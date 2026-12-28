@@ -440,7 +440,9 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
 
       {img ? (
         <DocumentImage src={img} alt={translate("Guest ID document")}
-          className="max-h-56 w-auto rounded-lg border border-zinc-200" />
+          className="max-h-56 w-auto rounded-lg border border-zinc-200"
+          kept={{ kind: "id", person: d.guest?.full_name ?? "", reservation: d.name, file: own?.file }}
+          onDeleted={() => { setImg(null); reload() }} />
       ) : d.id_document ? (
         <p className="text-sm text-zinc-400">{translate("Loading the document…")}</p>
       ) : d.id_document_discarded ? (
@@ -465,7 +467,7 @@ function IdentityCard({ d, reload }: { d: Detail; reload: () => void }) {
       )}
       {others.length > 0 && (
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          {others.map((x) => <StoredDocument key={`${x.kind} ${x.row ?? ""}`} reservation={d.name} doc={x} />)}
+          {others.map((x) => <StoredDocument key={`${x.kind} ${x.row ?? ""}`} reservation={d.name} doc={x} onDeleted={reload} />)}
         </div>
       )}
 

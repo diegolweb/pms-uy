@@ -35,6 +35,11 @@ import io
 
 import frappe
 from frappe import _
+from frappe.utils import escape_html
+
+from kamra.authz import ADMIN, require_perm, role_names
+from kamra.lost_race import retry_lost_race
+from kamra.panel_language import kept_lang
 
 # The client downscales to ~400KB before sending; this is the ceiling for a
 # hostile caller, not a target. Capped BEFORE decode - a 500MB base64 string
@@ -222,3 +227,74 @@ def discard_id_document(reservation: str) -> int:
 		frappe.log_error(title=f"ID document discard failed: {reservation}",
 		                 message=guest_traceback(("Reservation", reservation)))
 	return gone
+
+
+# ── an admin deletes a document ───────────────────────────────────────────
+
+def admin_only() -> None:
+	"""The rule of the room swap (kamra.room_swap): the desk replaces a document, only the hotel's admin deletes it."""
+	from kamra.api import _is_admin
+	if not _is_admin():
+		frappe.throw(_("Not permitted - needs one of: {0}.").format(role_names(ADMIN)), frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("Reservation", "handle_stays")
+@retry_lost_race
+def remove_stay_document(reservation: str, row: str | None = None, file: str | None = None) -> dict:
+	"""Delete for good the ID handed in for this stay or, with `row`, that occupant's: one that is not theirs. Not
+	"verified and discarded": check-in asks for it again. What was typed (number, country) stays, and so does the
+	price of a stay that already checked in. `file`: the one on the screen (see remove_picture)."""
+	admin_only()
+	frappe.db.get_value("Reservation", reservation, "name", for_update=True)
+	res = frappe.get_doc("Reservation", reservation)
+	pictures = [(None, DOC_FIELD, res.get(DOC_FIELD))]
+	for o in res.get("occupants") or []:
+		pictures += [(o.name, None, o.get("id_file")), (None, None, o.get("photo"))]
+	mine = next((p for p in pictures if p[0] == row and (row or p[1])), None)
+	if not (mine and mine[2]):
+		frappe.throw(_("No ID document on this booking."))
+	if not row:
+		from kamra.localization import guest_document_deleted
+		guest_document_deleted(reservation=res.name)
+	remove_picture("Reservation", res.name, mine[1], mine[2], [p[1:] for p in pictures if p is not mine], file)
+	if row:
+		frappe.db.set_value("Stay Occupant", row, "id_file", None, update_modified=False)
+	else:
+		frappe.db.set_value("Reservation", res.name, {
+			DOC_FIELD: None, "id_document_source": None, "id_document_on": None}, update_modified=False)
+	what = _("ID document of another guest deleted: it cannot be recovered.", lang=kept_lang()) if row \
+		else _("ID document deleted: it cannot be recovered.", lang=kept_lang())
+	res.add_comment("Comment", what)
+	from kamra.savings import log_action
+	log_action("id_document_delete", "Reservation", res.name, res.property,
+	           rationale="Occupant's ID document deleted" if row else "ID document deleted")
+	return {"ok": True}
+
+
+def remove_picture(doctype: str, name: str, field: str | None, url: str, others: list, seen: str | None = None) -> None:
+	"""Delete the File of one picture of a stay or a profile. Another booking's or profile's with the same picture is
+	another File over the same bytes, and Frappe keeps those while anyone has them (see discard_id_document).
+
+	`others`: (field, address) of the other pictures of this same record: two equal ones have one address, and an
+	occupant's File names no field, so one is left for each that needs it. `seen`: the File, or the address, of the
+	picture the admin was looking at: another one in its place by now is not deleted."""
+	if seen and seen != url and frappe.db.get_value(
+			"File", seen, ["attached_to_doctype", "attached_to_name", "file_url"]) != (doctype, name, url):
+		frappe.throw(_("This document was changed while you were looking at it. Check it and try again."))
+	rows = [f for f in frappe.get_all("File", filters={"attached_to_doctype": doctype, "attached_to_name": name},
+		fields=["name", "file_name", "file_url", "attached_to_field"], order_by="creation asc, name asc")
+		if f.file_url == url or field and f.attached_to_field == field]
+	named = {f.attached_to_field for f in rows if f.attached_to_field}
+	gone = [f for f in rows if field and f.attached_to_field == field]
+	loose = [f for f in rows if not f.attached_to_field]
+	needed = sum(1 for of, address in others if address == url and of not in named)
+	gone += loose[:max(0, len(loose) - needed)]
+	for f in gone:
+		frappe.delete_doc("File", f.name, force=True, ignore_permissions=True, delete_permanently=True)
+	# Frappe writes the file's name in the record's history, when it comes and when it goes
+	names = {n for f in gone if f.file_name for n in (f.file_name, escape_html(f.file_name))}
+	for c in frappe.get_all("Comment", filters={"reference_doctype": doctype, "reference_name": name,
+			"comment_type": ("in", ("Attachment", "Attachment Removed"))}, fields=["name", "content"]):
+		if any(n in (c.content or "") for n in names):
+			frappe.db.delete("Comment", {"name": c.name})

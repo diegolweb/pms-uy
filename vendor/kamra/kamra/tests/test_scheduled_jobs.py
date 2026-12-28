@@ -112,6 +112,46 @@ class CashierCloseTestCase(AuditTestCase):
 		self.assertAlmostEqual(float(handover[0].closing_cash), 1100, places=2)
 		self.assertAlmostEqual(float(handover[0].cash_collected), 450, places=2)
 
+	def close_at_four(self, sess, counted):
+		with patch("kamra.cashier.now_datetime", return_value=get_datetime(f"{TODAY} 16:47:00")):
+			cashier.close_session(sess, counted_cash=counted)
+
+	def handovers(self):
+		return {h.name: float(h.closing_cash) for h in frappe.get_all(
+			"Shift Handover", filters={"property": PROP_A}, fields=["name", "closing_cash"])}
+
+	def test_a_till_left_open_since_another_day_leaves_its_handover(self):
+		sess = self.open(100)
+		frappe.db.set_value("Property", PROP_A, "business_date", d(2))
+		self.close_at_four(sess, 100)
+		self.assertEqual(self.handovers(), {f"SHIFT-{TODAY}-Evening": 100})
+		# by hand, the desk still can't write on a past day, nor after a sync that failed
+		self.assertFalse(frappe.flags.allow_past_transaction)
+		with patch("frappe.model.document.Document.save", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+			cashier._sync_shift_handover(frappe.get_doc("Cashier Session", sess))
+		self.assertFalse(frappe.flags.allow_past_transaction)
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({"doctype": "Shift Handover", "property": PROP_A, "shift": "Night",
+			                "shift_date": TODAY, "status": "Open"}).insert(ignore_permissions=True)
+
+	def test_two_tills_closed_in_one_shift_leave_one_handover_each(self):
+		first = self.open(100)
+		self.close_at_four(first, 100)
+		second = self.open(200)
+		self.close_at_four(second, 200)
+		usual = f"SHIFT-{TODAY}-Evening"
+		self.assertEqual(self.handovers(), {usual: 100, f"{usual}-{second}": 200})
+
+	def test_the_handover_opened_by_hand_is_completed_by_the_first_till(self):
+		usual = frappe.get_doc({"doctype": "Shift Handover", "property": PROP_A, "shift": "Evening", "shift_date": TODAY,
+		                        "status": "Open", "handover_notes": "UT by hand"}).insert(ignore_permissions=True).name
+		self.close_at_four(self.open(100), 100)
+		self.assertEqual(self.handovers(), {usual: 100})
+		self.assertEqual(frappe.db.get_value("Shift Handover", usual, "status"), "Closed")
+		second = self.open(200)
+		self.close_at_four(second, 200)
+		self.assertEqual(self.handovers(), {usual: 100, f"{usual}-{second}": 200})
+
 	def test_empty_shift_closes_level(self):
 		sess = self.open(750)
 		out = cashier.close_session(sess, counted_cash=750)
@@ -143,7 +183,7 @@ class CashierCloseTestCase(AuditTestCase):
 		self.assertEqual(cashier.close_session(sess, 1000)["status"], "Closed")
 
 	def test_cash_movements_need_an_open_till(self):
-		with self.assertRaisesRegex(frappe.ValidationError, "NO_OPEN_SESSION"):
+		with self.assertRaisesRegex(cashier.NoOpenTill, "“Accounts” → “My Till”"):
 			cashier.post_paid_out(PROP_A, 100, "UT courier")
 		with self.assertRaises(frappe.ValidationError):
 			cashier.cash_drop(PROP_A, 0)

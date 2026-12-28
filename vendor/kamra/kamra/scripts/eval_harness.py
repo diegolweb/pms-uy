@@ -10614,7 +10614,7 @@ def t380():
 		b = next(b for b in s["blockers"] if b["code"] == "till_closed")
 		assert b["step"] == "settle" and "Open it here" in b["message"], b
 		# the money call itself still refuses without a till: the server agrees
-		_refused(api.add_folio_payment, folio, "Cash", 100, contains="NO_OPEN_SESSION")
+		_refused(api.add_folio_payment, folio, "Cash", 100, contains="Your till is closed")
 		# the same open_session the Cashier screen uses, from the sheet
 		open_session(P, 500)
 		s = api.checkout_context(res.name)
@@ -10652,11 +10652,11 @@ def t381():
 				api.add_folio_payment(c["folio"], "Card", c["amount"])
 			assert api.checkout_context(res.name)["settled"]
 			# a paid-out is a drawer movement: it still needs a till
-			_refused(cashier.post_paid_out, P, 50, "Eval courier", contains="NO_OPEN_SESSION")
+			_refused(cashier.post_paid_out, P, 50, "Eval courier", contains="Your till is closed")
 	finally:
 		st.save_settings(P, "finance", {"use_cashier_tills": 1})
 	with _as_user("frontdesk@kamra.local"):
-		_refused(cashier.require_open_session, P, contains="NO_OPEN_SESSION")
+		_refused(cashier.require_open_session, P, contains="Your till is closed")
 
 
 @check("open bills at check-out: laundry still at the laundry blocks check-out, says why, moves to Ready, hands back and bills")

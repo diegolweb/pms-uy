@@ -3749,7 +3749,7 @@
   "Open your till above to issue the invoice.": "இன்வாய்ஸ் வழங்க மேலே உங்கள் பணப்பெட்டியைத் திறக்கவும்.",
   "Open your till above, then collect or refund.": "மேலே உங்கள் பணப்பெட்டியைத் திறந்து, பின் வசூலிக்கவும் அல்லது பணத்திருப்பம் செய்யவும்.",
   "Open your till to take or give back money. Count the cash in the drawer and enter it as the opening float (0 if it is empty).": "பணம் பெற அல்லது திருப்பித் தர உங்கள் பணப்பெட்டியைத் திறக்கவும். டிராயரில் உள்ள பணத்தை எண்ணி தொடக்க இருப்பாக உள்ளிடவும் (காலியாக இருந்தால் 0).",
-  "Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.": "Finance → காசாளர் என்பதில் உங்கள் பணப்பெட்டியைத் திறந்து, பணத்தைச் சரிபார்த்து அமர்வை மூடவும். வசூல்கள் இப்போது அங்கே உள்ளன.",
+  "Open your till, reconcile cash and close the session under “Accounts” → “My Till”. Collections live there now.": "Finance → காசாளர் என்பதில் உங்கள் பணப்பெட்டியைத் திறந்து, பணத்தைச் சரிபார்த்து அமர்வை மூடவும். வசூல்கள் இப்போது அங்கே உள்ளன.",
   "Open {ref} to change dates, take an advance or cancel this stay": "தேதிகளை மாற்ற, முன்பணம் பெற அல்லது இந்தத் தங்குதலை ரத்துசெய்ய {ref} திறக்கவும்",
   "Open, not sent to kitchen": "திறந்துள்ளது, சமையலறைக்கு அனுப்பப்படவில்லை",
   "Open, overdue and finished room tasks.": "திறந்த, காலாவதியான மற்றும் முடிந்த அறைப் பணிகள்.",

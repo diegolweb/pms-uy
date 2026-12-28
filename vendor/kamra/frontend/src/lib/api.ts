@@ -2304,6 +2304,16 @@ export interface StayDocument {
 export const stayDocument = (reservation: string, d: StayDocument): Promise<{ data: string }> =>
   d.guest ? guestFile(d.guest, d.kind) : idDocumentImage(reservation, d.row ?? undefined)
 
+/** What says which document to delete: `file`, the one on the screen, so that another put in its place is not. */
+export type KeptDocument = Pick<StayDocument, "kind" | "person"> & Partial<Pick<StayDocument, "row" | "guest">> & {
+  reservation?: string
+  file?: string | null
+}
+/** Delete a document for good. The hotel's admin only (kamra.id_documents.admin_only). */
+export const removeDocument = (d: KeptDocument) => d.guest
+  ? call<{ ok: boolean }>("kamra.guest_documents.remove_guest_file", { guest: d.guest, kind: d.kind, file: d.file })
+  : call<{ ok: boolean }>("kamra.id_documents.remove_stay_document", { reservation: d.reservation, row: d.row, file: d.file })
+
 /** Images kept on the guest profile: an optional photo, the ID, the address proof. */
 export type GuestFileKind = "photo" | "id" | "address" | "visa"
 export const guestFile = (guest: string, kind: GuestFileKind) =>

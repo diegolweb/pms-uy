@@ -3749,7 +3749,7 @@
   "Open your till above to issue the invoice.": "इनवॉइस जारी करने के लिए ऊपर अपना कैश काउंटर खोलें।",
   "Open your till above, then collect or refund.": "ऊपर अपना कैश काउंटर खोलें, फिर राशि लें या रिफ़ंड करें।",
   "Open your till to take or give back money. Count the cash in the drawer and enter it as the opening float (0 if it is empty).": "पैसे लेने या लौटाने के लिए अपना कैश काउंटर खोलें। ड्रॉअर का कैश गिनें और उसे ओपनिंग फ़्लोट के रूप में दर्ज करें (खाली हो तो 0)।",
-  "Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.": "फ़ाइनेंस → कैशियर में अपना कैश काउंटर खोलें, कैश मिलाएँ और सेशन बंद करें। कलेक्शन अब वहीं हैं।",
+  "Open your till, reconcile cash and close the session under “Accounts” → “My Till”. Collections live there now.": "फ़ाइनेंस → कैशियर में अपना कैश काउंटर खोलें, कैश मिलाएँ और सेशन बंद करें। कलेक्शन अब वहीं हैं।",
   "Open {ref} to change dates, take an advance or cancel this stay": "तारीखें बदलने, एडवांस लेने या यह स्टे रद्द करने के लिए {ref} खोलें",
   "Open, not sent to kitchen": "खुला, किचन को नहीं भेजा गया",
   "Open, overdue and finished room tasks.": "खुले, ओवरड्यू और पूरे हुए कमरे के टास्क।",

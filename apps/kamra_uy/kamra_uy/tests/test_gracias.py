@@ -274,11 +274,17 @@ class TestGracias(_ChannexConnectionMixin, IntegrationTestCase):
 			if method == "GET":
 				return {"meta": {"page": 1, "limit": 100, "total": 0}, "data": []}
 			llamadas.append(path)
-			raise channex.ChannexError("500")
+			raise channex.ChannexError(500, "Internal Server Error")
 
-		with patch.object(frappe.local.db, "rollback"):  # aquí el commit no es de verdad: sin deshacer lo marcado
+		with patch.object(frappe.local.db, "rollback"), \
+				patch.object(gracias, "_apunta", wraps=gracias._apunta) as apunta:
+			# aquí el commit no es de verdad: sin deshacer lo marcado
 			self.pasa(cae_con_calls(cae))
 		self.assertEqual(len(llamadas), 1)
+		# el fallo es el 500 de Channex, que Kamra dice con sus palabras; no uno de esta prueba
+		fallo = apunta.call_args.args[1]
+		self.assertIsInstance(fallo, frappe.ValidationError)
+		self.assertEqual(getattr(fallo.__context__, "status", None), 500)
 		self.assertEqual(self.pasa(), [])
 		self.assertEqual(self.como(res), gracias.FALLO_CHAT)
 		self.assertEqual(self.motivo(res), "fallo_chat")

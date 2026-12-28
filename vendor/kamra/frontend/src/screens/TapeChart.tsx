@@ -160,6 +160,8 @@ interface AllocData {
 }
 
 const DAYS = 14
+const CELL = 64
+const CELL_MIN = 52
 const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm " +
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
@@ -364,7 +366,20 @@ export default function TapeChart() {
     }
   }
 
-  const cellW = 64 // px per day
+  /* px per day: 64, or a little less when that is what the 14 days lack to be
+     seen whole beside the menu; on a narrower screen they scroll at 64 */
+  const [cellW, setCellW] = useState(CELL)
+  const fitDays = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    const fit = () => {
+      const each = Math.floor((el.clientWidth - 130) / DAYS)
+      setCellW(each >= CELL_MIN ? Math.min(CELL, each) : CELL)
+    }
+    fit()
+    const watch = new ResizeObserver(fit)
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [])
 
   /* Drag (mouse / pen only; a tap or click opens the panel). Dropping on
      another room's row opens the room move dialog with that room picked;
@@ -523,7 +538,7 @@ export default function TapeChart() {
       )}
 
       {mode === "day" && (
-      <div className="overflow-x-auto rounded-xl border border-zinc-200 bg-white shadow-sm">
+      <div ref={fitDays} className="overflow-x-auto rounded-xl border border-zinc-200 bg-white shadow-sm">
         <div style={{ minWidth: 130 + DAYS * cellW }}>
           {/* header row */}
           <div className="flex border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
@@ -533,7 +548,7 @@ export default function TapeChart() {
               const weekend = day.getDay() === 0 || day.getDay() === 6
               return (
                 <div key={d} style={{ width: cellW }}
-                  className={cn("shrink-0 border-l border-zinc-100 px-1 py-2 text-center",
+                  className={cn("shrink-0 border-l border-zinc-100 px-0.5 py-2 text-center",
                     weekend && "bg-brand-50 text-brand-700")}>
                   {day.toLocaleDateString(uiDateLocale(moneyLocale()), { weekday: "short" })}{" "}
                   <span className="font-semibold">{day.getDate()}</span>

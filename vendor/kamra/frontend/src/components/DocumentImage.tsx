@@ -2,16 +2,22 @@
     in large over the screen on a press: as large as fits, and at its real size
     on another one (or closer, with the wheel or two fingers), moved by dragging.
     Escape, the close button or a press outside close it and nothing under it.
-    A PDF opens in another tab. */
+    A PDF opens in another tab. The hotel's admin can delete a document from here
+    for good (`kept`); nobody else is shown how, and the server refuses them. */
 
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Press } from "react"
 import { createPortal } from "react-dom"
-import { FileText, X } from "lucide-react"
-import { stayDocument, type StayDocument } from "../lib/api"
+import { FileText, Loader2, Trash2, X } from "lucide-react"
+import { removeDocument, stayDocument, type KeptDocument, type StayDocument } from "../lib/api"
+import { useAuth } from "../lib/auth"
 import { useEscapeLayer } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { useT } from "../lib/i18n"
 import { cn } from "../lib/utils"
+import { Button } from "./ui/button"
+
+const ADMIN_ROLES = ["Hotel Admin", "System Manager", "Administrator"]
+const NAMES = { id: "ID document", visa: "Visa", address: "Address proof" } as const
 
 const PDF = "data:application/pdf"
 export const isPdf = (src: string) => src.startsWith(PDF) || /\.pdf(\?|$)/i.test(src)
@@ -26,9 +32,17 @@ function openPdf(src: string) {
 }
 
 /** The picture in small, as `className` says; pressed, it opens in large. */
-export default function DocumentImage({ src, alt, className }: { src: string; alt: string; className?: string }) {
+export default function DocumentImage({ src, alt, className, kept, onDeleted }: {
+  src: string
+  alt: string
+  className?: string
+  /** a document on the server: which one, for the admin to delete it */
+  kept?: KeptDocument
+  onDeleted?: () => void
+}) {
   const { t } = useT()
   const [big, setBig] = useState(false)
+  const [asking, setAsking] = useState(false)
   const pdf = isPdf(src)
   return (
     <>
@@ -40,8 +54,87 @@ export default function DocumentImage({ src, alt, className }: { src: string; al
           </span>
         ) : <img src={src} alt={alt} className={className} />}
       </button>
-      {big && <Viewer src={src} alt={alt} onClose={() => setBig(false)} />}
+      {pdf && kept && <DeleteButton onClick={() => setAsking(true)}
+        className="mt-1 text-xs font-medium text-rose-700 hover:underline focus-visible:outline-2 focus-visible:outline-rose-600 print:hidden" />}
+      {big && <Viewer src={src} alt={alt} onClose={() => setBig(false)} onDelete={kept && (() => setAsking(true))} />}
+      {asking && kept && <ConfirmDelete kept={kept} onClose={() => setAsking(false)}
+        onDone={() => { setAsking(false); setBig(false); onDeleted?.() }} />}
     </>
+  )
+}
+
+/** Only the hotel's admin sees it (kamra.id_documents.admin_only). */
+function DeleteButton({ onClick, className }: { onClick: () => void; className: string }) {
+  const { t } = useT()
+  const { roles } = useAuth()
+  if (!ADMIN_ROLES.some((r) => roles.includes(r))) return null
+  return (
+    <button type="button" className={cn("flex items-center gap-1.5", className)}
+      onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); onClick() }}>
+      <Trash2 className="size-4 shrink-0" aria-hidden />{t("Delete document")}
+    </button>
+  )
+}
+
+/** Tab goes round the buttons of `box` and never to the page under it. */
+function keepTab(e: React.KeyboardEvent, box: HTMLElement | null) {
+  if (e.key !== "Tab") return
+  e.preventDefault()
+  e.stopPropagation()
+  const all = [...(box?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])]
+  const at = all.indexOf(document.activeElement as HTMLButtonElement)
+  all[(at + (e.shiftKey ? all.length - 1 : 1) + (at < 0 && e.shiftKey ? 1 : 0)) % all.length]?.focus()
+}
+
+/** Which document, whose and where it is kept, before it goes for good. */
+function ConfirmDelete({ kept, onClose, onDone }: { kept: KeptDocument; onClose: () => void; onDone: () => void }) {
+  const { t } = useT()
+  const box = useRef<HTMLDivElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const leave = () => { if (!busy) onClose() }
+  useEscapeLayer(leave)
+  useEffect(() => {
+    const before = document.activeElement
+    box.current?.querySelector("button")?.focus() // "Cancel"
+    return () => { if (before instanceof HTMLElement) before.focus() }
+  }, [])
+
+  async function remove() {
+    setBusy(true)
+    setErr(null)
+    try {
+      await removeDocument(kept)
+    } catch (e) {
+      setErr(serverError(e))
+      setBusy(false)
+      return
+    }
+    onDone()
+  }
+
+  const said = { document: t(NAMES[kept.kind]), person: kept.person }
+  return createPortal(
+    <div ref={box} role="alertdialog" aria-modal="true" aria-label={t("Delete this document?")} data-only-shows=""
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4 print:hidden"
+      onClick={(e) => { e.stopPropagation(); if (e.target === box.current) leave() }} onKeyDown={(e) => keepTab(e, box.current)}>
+      <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+        <h2 className="text-base font-semibold text-zinc-900">{t("Delete this document?")}</h2>
+        <p className="mt-2 text-sm text-zinc-800">
+          {kept.guest ? t("{document} of {person}, on the guest's profile.", said)
+            : t("{document} of {person}, on booking {booking}.", { ...said, booking: (kept.reservation ?? "").replace(/-/g, "\u2011") /* its number, never in two lines */ })}
+        </p>
+        <p className="mt-1 text-sm text-zinc-600">{t("It is deleted for good and cannot be recovered.")}</p>
+        {err && <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</p>}
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" disabled={busy} onClick={leave}>{t("Cancel")}</Button>
+          <Button type="button" disabled={busy} className="bg-rose-600 hover:bg-rose-700 focus-visible:outline-rose-600" onClick={() => void remove()}>
+            {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Trash2 className="size-4" aria-hidden />}{t("Delete document")}
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -52,7 +145,7 @@ const CLOSEST = 4
 interface View { scale: number | null; x: number; y: number }
 const FIT: View = { scale: null, x: 0, y: 0 }
 
-function Viewer({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+function Viewer({ src, alt, onClose, onDelete }: { src: string; alt: string; onClose: () => void; onDelete?: () => void }) {
   const { t } = useT()
   const box = useRef<HTMLDivElement>(null)
   const close = useRef<HTMLButtonElement>(null)
@@ -153,7 +246,7 @@ function Viewer({ src, alt, onClose }: { src: string; alt: string; onClose: () =
     <div ref={box} role="dialog" aria-modal="true" aria-label={alt} data-only-shows=""
       className="fixed inset-0 z-[80] touch-none select-none overflow-hidden bg-black/85 print:hidden"
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onClick={click}
-      onKeyDown={(e) => { if (e.key === "Tab") e.preventDefault() }}>
+      onKeyDown={(e) => keepTab(e, box.current)}>
       <img src={src} alt={alt} draggable={false}
         onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })}
         className={cn("absolute left-1/2 top-1/2 max-w-none bg-white", near ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in", !size && "invisible")}
@@ -166,20 +259,22 @@ function Viewer({ src, alt, onClose }: { src: string; alt: string; onClose: () =
         className="absolute end-3 top-3 flex size-11 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black focus-visible:outline-2 focus-visible:outline-white">
         <X className="size-6" aria-hidden />
       </button>
+      {onDelete && <DeleteButton onClick={onDelete}
+        className="absolute start-3 top-3 h-11 rounded-full bg-black/70 px-4 text-sm font-medium text-white hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-white" />}
     </div>,
     document.body,
   )
 }
 
-const NAMES = { id: "ID document", visa: "Visa", address: "Address proof" } as const
-
 /** One document kept for a stay, read from the server: again only once it is another picture. */
-export function StoredDocument({ reservation, doc, className, named = true }: {
+export function StoredDocument({ reservation, doc, className, named = true, onDeleted }: {
   reservation: string
   doc: StayDocument
   className?: string
   /** says what it is and whose */
   named?: boolean
+  /** an admin deleted it: the caller reads what is left */
+  onDeleted?: () => void
 }) {
   const { t } = useT()
   const [src, setSrc] = useState<string | null>(null)
@@ -200,7 +295,8 @@ export function StoredDocument({ reservation, doc, className, named = true }: {
           {what} · <span className="font-medium text-zinc-700">{doc.person}</span>
         </figcaption>
       )}
-      {src ? <DocumentImage src={src} alt={`${what} · ${doc.person}`} className={className ?? "max-h-40 w-auto rounded-lg border border-zinc-200"} />
+      {src ? <DocumentImage src={src} alt={`${what} · ${doc.person}`} className={className ?? "max-h-40 w-auto rounded-lg border border-zinc-200"}
+        kept={{ ...doc, reservation }} onDeleted={onDeleted} />
         : <p className={cn("text-xs", err ? "text-rose-700" : "text-zinc-400")}>{err ?? t("Loading the document…")}</p>}
     </figure>
   )

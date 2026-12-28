@@ -593,7 +593,12 @@ export default function CheckInDialog(props: {
   /** the main guest's document already on file, to see it again */
   const stored = (kind: StayDocument["kind"]) => {
     const doc = flow?.documents?.find((x) => !x.row && x.kind === kind)
-    return doc && <StoredDocument reservation={props.reservation} doc={doc} named={false} className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+    return doc && {
+      stored: <StoredDocument reservation={props.reservation} doc={doc} named={false} onDeleted={load}
+        className="max-h-44 w-auto rounded-lg border border-zinc-200" />,
+      kept: { ...doc, reservation: props.reservation },
+      onDeleted: load,
+    }
   }
   // a foreign document without its photo: what it costs the guest, said at the
   // ID step and again before the last button
@@ -1194,7 +1199,7 @@ export default function CheckInDialog(props: {
                 onUploaded={load}
                 label={deskPointer() ? t("Guest ID") : t("Photograph the guest's ID")}
                 scan={{ nombre: flow.guest.full_name, tipo: "documento" }}
-                stored={stored("id")}
+                {...stored("id")}
               />
               {(isForeign(details.nationality, flow.guest.home_nationality) || !!flow.guest.visa_type) && (
                 <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
@@ -1275,7 +1280,7 @@ export default function CheckInDialog(props: {
                       onUploaded={load}
                       label={deskPointer() ? t(flow.vocabulary.visa_section) : t(flow.vocabulary.visa_photo_label)}
                       scan={{ nombre: flow.guest.full_name, tipo: "visado" }}
-                      stored={stored("visa")}
+                      {...stored("visa")}
                     />
                   )}
                 </div>
@@ -1294,7 +1299,7 @@ export default function CheckInDialog(props: {
                 occupants={flow.ids.occupants}
                 scans={scans}
                 documents={flow.documents}
-                onScan={(row, scan) => setScans((all) => ({ ...all, [row]: scan }))}
+                onScan={(row, scan) => setScans(({ [row]: _, ...rest }) => (scan ? { ...rest, [row]: scan } : rest))}
                 idTypes={flow.vocabulary.id_types}
                 onChanged={load}
                 onMainRead={(read) => {

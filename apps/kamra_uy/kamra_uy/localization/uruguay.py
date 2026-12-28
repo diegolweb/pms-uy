@@ -312,6 +312,12 @@ def guest_document_changed(reservation: str) -> None:
 	events.on_document_changed(reservation)
 
 
+def guest_document_deleted(reservation: str) -> None:
+	from kamra_uy.booking import residence
+
+	residence.photo_deleted(reservation)
+
+
 def arriving_document_changed(reservation: str) -> None:
 	from kamra_uy.fiscal import events
 

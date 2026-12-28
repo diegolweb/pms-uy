@@ -462,7 +462,7 @@ def valida_ajustes(doc) -> None:
 		if (f.review_url or "").strip() and not _web(f.review_url):
 			frappe.throw(_("The review link must start with https://"))
 		if (f.review_url or "").strip() and not _suyo(f.channel, f.review_url):
-			frappe.throw(_("{0} does not allow sending it that way.").format(f.channel))
+			frappe.throw(_("The review link for {0} must be a page of its own site.").format(f.channel))
 	if (doc.suggestions_email or "").strip() and not validate_email_address(doc.suggestions_email):
 		frappe.throw(_("Enter a valid email address."))
 	doc.voucher_code = (doc.voucher_code or "").strip().upper()

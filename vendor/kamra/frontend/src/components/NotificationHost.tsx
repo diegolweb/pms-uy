@@ -13,12 +13,16 @@ import { useAuth } from "../lib/auth"
 import { subscribeRealtime, type ChangeEvent } from "../lib/realtime"
 import { dismissAlert, getPref, pushAlert, useAlerts, who } from "../lib/notifications"
 import { playAlert, unlockSound } from "../lib/sound"
+import { usePrints } from "../lib/deskScanner"
+import PrintNotice from "./PrintNotice"
 import { useT } from "../lib/i18n"
 
 export default function NotificationHost() {
   const { user } = useAuth()
   const { t } = useT()
   const alerts = useAlerts()
+  // what the desk's scanner is printing: said here, so it outlives the screen that scanned it
+  const prints = usePrints()
 
   useEffect(() => {
     unlockSound()
@@ -44,9 +48,15 @@ export default function NotificationHost() {
     return subscribeRealtime(() => {}, { filter: (e) => { say(e); return false }, fallbackMs: 3_600_000 })
   }, [user, t])
 
-  if (alerts.length === 0) return null
-  return (
-    <div className="pointer-events-none fixed bottom-4 end-4 z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite">
+  if (alerts.length + prints.length === 0) return null
+  return (<>
+    {/* at the start: the other corner has the check-in's own buttons */}
+    {prints.length > 0 && (
+      <div className="pointer-events-none fixed bottom-4 start-4 z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 print:hidden" aria-live="polite">
+        {prints.map((p) => <PrintNotice key={p.code} print={p} />)}
+      </div>
+    )}
+    {alerts.length > 0 && <div className="pointer-events-none fixed bottom-4 end-4 z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2" aria-live="polite">
       {alerts.map((a) => (
         <div key={a.id} role="status"
           className="pointer-events-auto flex items-start gap-2 rounded-xl border border-brand-200 bg-white px-3 py-2.5 text-sm text-zinc-800 shadow-lg">
@@ -58,6 +68,6 @@ export default function NotificationHost() {
           </button>
         </div>
       ))}
-    </div>
-  )
+    </div>}
+  </>)
 }

@@ -10,12 +10,15 @@ import { shownDate, shownDay } from "../lib/shownDates"
 import { masterPaysLabel } from "../components/GroupBookingDialog"
 
 /** Printable group quotation / proforma - what the group's rooms cost per
- *  type and night, the deposit asked, and the terms - to send the client
- *  before they confirm. Nothing is posted. */
+ *  type and night, or room by room at the price saved once they are booked,
+ *  the deposit asked, and the terms. Nothing is posted. */
 
 interface PriceRow {
   room_type: string
   room_type_name: string
+  /** a booked room: its guest and its meals, at the price it was saved for */
+  guest_name?: string | null
+  meal_plan_name?: string | null
   rooms: number
   nightly: Record<string, number>
   room_nights: number
@@ -137,11 +140,14 @@ export default function GroupQuotation() {
             </tr>
           </thead>
           <tbody>
-            {prices.rows.map((r) => (
-              <tr key={r.room_type} className="border-b border-zinc-100 align-top">
+            {prices.rows.map((r, i) => (
+              <tr key={i} className="border-b border-zinc-100 align-top">
                 <td className="py-2 pr-2">
                   {r.room_type_name}
                   {r.group_rate && <span className="ml-1 text-xs text-brand-700">{translate("group rate")}</span>}
+                  {(r.guest_name || r.meal_plan_name) && (
+                    <div className="text-xs text-zinc-500">{[r.guest_name, r.meal_plan_name].filter(Boolean).join(" · ")}</div>
+                  )}
                   {Object.keys(r.nightly).length > 0 && (
                     <div className="text-xs text-zinc-500">
                       {Object.entries(r.nightly).map(([date, n]) => `${shownDay(date)}: ${n}`).join(" · ")}

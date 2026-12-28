@@ -3657,7 +3657,7 @@
   "Open your till above, then collect or refund.": "Oben die Kasse öffnen, dann kassieren oder erstatten.",
   "Open your till to take or give back money. Count the cash in the drawer and enter it as the opening float (0 if it is empty).": "Die Kasse öffnen, um Geld anzunehmen oder zurückzugeben. Das Bargeld in der Lade zählen und als Anfangsbestand eingeben (0, wenn sie leer ist).",
   "Open your till {purpose}. Count the cash in the drawer and enter it as the opening float (0 if it is empty).": "Die Kasse öffnen {purpose}. Das Bargeld in der Lade zählen und als Anfangsbestand eingeben (0, wenn sie leer ist).",
-  "Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.": "Die Kasse öffnen, Bargeld abstimmen und die Sitzung unter Finanzen → Kassierer schließen. Einnahmen werden jetzt dort geführt.",
+  "Open your till, reconcile cash and close the session under “Accounts” → “My Till”. Collections live there now.": "Die Kasse öffnen, Bargeld abstimmen und die Sitzung unter Finanzen → Kassierer schließen. Einnahmen werden jetzt dort geführt.",
   "Open {ref} to change dates, take an advance or cancel this stay": "{ref} öffnen, um Daten zu ändern, eine Anzahlung zu nehmen oder diesen Aufenthalt zu stornieren",
   "Open {v0}": "{v0} öffnen",
   "Open, not sent to kitchen": "Offen, nicht an die Küche gesendet",

@@ -223,11 +223,11 @@ def _approve(property: str, supervisor: str | None, pin) -> str:
 def _own_till(property: str, outlet: str) -> str | None:
 	"""The caller's own open till, never anyone else's - not even for
 	Administrator. None only where the property doesn't use tills."""
-	from kamra.cashier import _open_session_names, _pick_session, tills_required
+	from kamra.cashier import _open_session_names, _pick_session, refuse_without_a_till, tills_required
 
 	session = _pick_session(_open_session_names(property, frappe.session.user), outlet)
 	if not session and tills_required(property):
-		frappe.throw("NO_OPEN_SESSION: " + _("open your till under Finance → Cashier first."))
+		refuse_without_a_till()
 	return session
 
 

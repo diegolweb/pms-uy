@@ -569,7 +569,7 @@ class TestTheTill(Refunding):
 	def test_only_your_own_open_till(self):
 		self.open_till(SUPERVISOR)
 		order = self.paid_bill()
-		with self.assertRaisesRegex(frappe.ValidationError, "NO_OPEN_SESSION"):
+		with self.assertRaisesRegex(cashier.NoOpenTill, "“Accounts” → “My Till”"):
 			self.refund(order)
 		mine = self.open_till()
 		self.refund(order, "amount", amount=500)

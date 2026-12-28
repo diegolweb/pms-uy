@@ -1,0 +1,236 @@
+"""An admin deletes a guest's document (85D): who may, what goes for good, and what another booking or profile keeps."""
+
+import frappe
+
+from kamra import api, checkin
+from kamra.guest_documents import guest_documents, guest_file, remove_guest_file, save_guest_file
+from kamra.id_documents import remove_stay_document
+from kamra.tests.audit_fixtures import (
+	PROP_A,
+	AuditTestCase,
+	d,
+	ensure_user,
+	make_guest,
+	make_property,
+	make_reservation,
+	make_room,
+	make_room_type,
+)
+
+GONE = "it cannot be recovered"
+
+
+def photo(shade: int = 90) -> str:
+	import base64
+	import io
+
+	from PIL import Image
+
+	buf = io.BytesIO()
+	Image.new("RGB", (24, 16), (shade, 120, 90)).save(buf, format="PNG")
+	return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+class DocumentDeletedTestCase(AuditTestCase):
+	def setUp(self):
+		super().setUp()
+		make_property(PROP_A, id_retention="Store")
+		self.rt = make_room_type(PROP_A, "UTDD")
+		self.guest, self.other = make_guest("UT Mine", id_number="AB123456"), make_guest("UT Theirs")
+		self.res, self.theirs = (make_reservation(PROP_A, self.rt, d(0), d(2), guest=g,
+			room=make_room(PROP_A, self.rt, f"UTDD{n}")).name for n, g in enumerate((self.guest, self.other)))
+
+	def person(self, role: str) -> str:
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- to make the account
+		user = ensure_user(f"ut-dd-{role.lower().replace(' ', '-')}@example.com", [role])
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- the role under test
+		return user
+
+	def files(self, doctype, name):
+		return frappe.get_all("File", {"attached_to_doctype": doctype, "attached_to_name": name},
+			["name", "file_name", "file_url", "attached_to_field"])
+
+	def on_disk(self, url: str) -> bool:
+		import os
+		return os.path.exists(frappe.get_site_path(url.lstrip("/")))
+
+	def committed(self):
+		"""What the end of a request does with the files (File._delete_file_on_disk runs after the commit)."""
+		frappe.db.after_commit.run()
+
+	def refused(self, fn, *args):
+		with self.assertRaises(frappe.PermissionError):
+			fn(*args)
+		frappe.clear_messages()
+
+	def test_the_picture_another_booking_also_has_stays_and_opens(self):
+		"""The desk had put the ID of the guest of one booking on another: one file, two File rows."""
+		api.upload_id_document(self.theirs, photo())
+		api.upload_id_document(self.res, photo())
+		save_guest_file(self.other, "id", frappe.call(api.id_document_image, reservation=self.theirs)["data"])
+		url = frappe.db.get_value("Reservation", self.res, "id_document")
+		self.assertEqual(url, frappe.db.get_value("Reservation", self.theirs, "id_document"))
+		before = api.id_document_image(self.theirs)["data"], guest_file(self.other, "id")["data"]
+		self.addCleanup(lambda: [frappe.get_doc("File", f.name).delete_file_from_filesystem()
+			for f in self.files("Reservation", self.theirs)])
+
+		self.person("Hotel Admin")
+		remove_stay_document(self.res)
+		self.committed()
+		self.assertTrue(self.on_disk(url))
+		self.assertEqual((api.id_document_image(self.theirs)["data"], guest_file(self.other, "id")["data"]), before)
+		self.assertEqual(self.files("Reservation", self.res), [])
+		self.assertEqual(frappe.db.get_value("Reservation", self.res, ["id_document", "id_document_discarded"]), (None, 0))
+		remove_stay_document(self.theirs)
+		remove_guest_file(self.other, "id")
+		self.committed()
+		self.assertFalse(self.on_disk(url))  # nobody has it any more
+
+	def test_only_the_admin(self):
+		row = api.update_occupants(self.res, [{"full_name": "UT Third", "age": 40}])["rows"][0]["row"]
+		api.upload_id_document(self.res, photo())
+		api.upload_occupant_id(self.res, row, photo(10))
+		for kind in ("id", "visa", "address", "photo"):
+			save_guest_file(self.guest, kind, photo(30))
+		had = len(self.files("Reservation", self.res)), len(self.files("Guest", self.guest))
+		self.assertEqual(had, (2, 4))
+		for role in ("Front Desk", "Housekeeping", "Housekeeping Supervisor", "Finance", "Revenue Manager", "Kamra Agent"):
+			with self.subTest(role):
+				self.person(role)
+				self.refused(remove_stay_document, self.res)
+				self.refused(remove_stay_document, self.res, row)
+				for kind in ("id", "visa", "address"):
+					self.refused(remove_guest_file, self.guest, kind)
+				self.assertEqual((len(self.files("Reservation", self.res)), len(self.files("Guest", self.guest))), had)
+		self.person("Front Desk")
+		api.upload_id_document(self.res, photo(60))  # another one over it, as always
+		remove_guest_file(self.guest, "photo")  # not a document
+		self.person("Hotel Admin")
+		remove_stay_document(self.res)
+		remove_stay_document(self.res, row)
+		for kind in ("id", "visa", "address"):
+			remove_guest_file(self.guest, kind)
+		self.assertEqual(self.files("Reservation", self.res) + self.files("Guest", self.guest), [])
+		self.assertEqual(api.reservation_detail(self.res)["documents"], [])
+
+	def test_equal_pictures_of_one_stay_or_profile_go_one_at_a_time(self):
+		one, two = (r["row"] for r in api.update_occupants(self.res, [
+			{"full_name": "UT Third", "age": 40}, {"full_name": "UT Fourth", "age": 41}])["rows"])
+		api.upload_id_document(self.res, photo())
+		for row in (one, two):  # as it is kept, so that the three are the same bytes
+			api.upload_occupant_id(self.res, row, photo())
+		self.person("Hotel Admin")
+		for row, left in ((one, (None, two)), (None, (two,))):
+			remove_stay_document(self.res, row)
+			self.committed()
+			self.assertEqual(len(self.files("Reservation", self.res)), len(left))
+			for other in left:
+				self.assertTrue(api.id_document_image(self.res, other)["data"])
+			with self.assertRaises(frappe.ValidationError):
+				api.id_document_image(self.res, row)
+		remove_stay_document(self.res, two)
+		self.assertEqual(self.files("Reservation", self.res), [])
+
+		for kind in ("id", "visa", "address"):
+			save_guest_file(self.guest, kind, photo())
+		remove_guest_file(self.guest, "visa")
+		self.committed()
+		for kind in ("id", "address"):
+			self.assertTrue(guest_file(self.guest, kind)["data"])
+		with self.assertRaises(frappe.ValidationError):
+			guest_file(self.guest, "visa")
+		self.assertEqual(len(self.files("Guest", self.guest)), 2)
+
+	def test_it_is_written_down_without_the_picture_the_number_or_the_file(self):
+		row = api.update_occupants(self.res, [{"full_name": "UT Third", "age": 40}])["rows"][0]["row"]
+		api.upload_id_document(self.res, photo())
+		api.upload_occupant_id(self.res, row, photo(10))
+		save_guest_file(self.guest, "visa", photo(30))
+		names = [f.file_name for f in self.files("Reservation", self.res) + self.files("Guest", self.guest)]
+		self.assertEqual(len(names), 3)
+		admin = self.person("Hotel Admin")
+		remove_stay_document(self.res)
+		remove_stay_document(self.res, row)
+		remove_guest_file(self.guest, "visa")
+		for doctype, name, said in (("Reservation", self.res, 2), ("Guest", self.guest, 1)):
+			written = frappe.get_all("Comment", {"reference_doctype": doctype, "reference_name": name},
+				["content", "owner", "creation"])
+			mine = [c for c in written if GONE in c.content]
+			self.assertEqual([c.owner for c in mine], [admin] * said)
+			logged = frappe.get_all("Agent Action Log", {"reference_doctype": doctype, "reference_name": name}, pluck="rationale")
+			for text in [*(c.content or "" for c in written), *(x or "" for x in logged)]:
+				self.assertFalse([n for n in (*names, "AB123456") if n in text], text)
+		self.assertFalse(frappe.db.exists("Deleted Document", {"deleted_doctype": "File", "deleted_name": ("in", names)}))
+
+	def test_check_in_asks_for_it_again_and_takes_the_right_one(self):
+		frappe.db.set_value("Guest", self.guest, "id_number", None)
+
+		def asked():
+			return checkin.checkin_flow(self.res)["ids"]["missing"]
+		api.upload_id_document(self.res, photo())
+		self.assertNotIn("UT Mine", asked())
+		self.person("Hotel Admin")
+		remove_stay_document(self.res)
+		self.assertIn("UT Mine", asked())
+		self.assertTrue(api.reservation_detail(self.res)["warnings"]["id_document_missing"])
+		self.person("Front Desk")
+		api.upload_id_document(self.res, photo(200))
+		self.assertNotIn("UT Mine", asked())
+		self.assertTrue(api.id_document_image(self.res)["data"])
+
+	def test_the_one_that_replaced_it_is_not_deleted(self):
+		"""The admin looks at the wrong one while the desk puts the right one in its place."""
+		api.upload_id_document(self.res, photo())
+		save_guest_file(self.guest, "address", photo())
+		seen = next(x["file"] for x in api.reservation_detail(self.res)["documents"] if not x["guest"])
+		shown = guest_documents(self.guest)["pictures"]["address"]
+		api.upload_id_document(self.res, photo(200))
+		save_guest_file(self.guest, "address", photo(200))
+		self.person("Hotel Admin")
+		with self.assertRaises(frappe.ValidationError):
+			remove_stay_document(self.res, None, seen)
+		with self.assertRaises(frappe.ValidationError):
+			remove_guest_file(self.guest, "address", shown)
+		self.assertTrue(api.id_document_image(self.res)["data"] and guest_file(self.guest, "address")["data"])
+		docs = {x["kind"]: x["file"] for x in api.reservation_detail(self.res)["documents"]}
+		remove_stay_document(self.res, None, docs["id"])
+		remove_guest_file(self.guest, "address", docs["address"])
+		self.assertEqual(api.reservation_detail(self.res)["documents"], [])
+
+	def test_the_register_saved_from_an_older_screen_does_not_bring_it_back(self):
+		row = api.update_occupants(self.res, [{"full_name": "UT Third", "age": 40}])["rows"][0]["row"]
+		url = api.upload_occupant_id(self.res, row, photo())["file"]
+		person = {"row": row, "full_name": "UT Third", "age": 41}
+		self.assertEqual(api.update_occupants(self.res, [{**person, "id_file": None}])["rows"][0]["id_file"], url)
+		row = person["row"] = frappe.get_doc("Reservation", self.res).occupants[0].name
+		self.person("Hotel Admin")
+		remove_stay_document(self.res, row)
+		self.assertIsNone(api.update_occupants(self.res, [{**person, "id_file": url}])["rows"][0]["id_file"])
+
+	def test_a_filter_in_place_of_the_guest_empties_no_profile(self):
+		for guest in (self.guest, self.other):
+			save_guest_file(guest, "photo", photo())
+		self.person("Front Desk")
+		with self.assertRaises(frappe.ValidationError):
+			remove_guest_file({"name": ["in", [self.guest, self.other]]}, "photo")
+		self.assertTrue(all(frappe.db.get_value("Guest", g, "photo") for g in (self.guest, self.other)))
+
+	def test_a_list_opened_before_the_id_was_replaced_is_not_saved_over_it(self):
+		guest = {"full_name": "UT Third", "age": 40}
+		row = api.update_occupants(self.res, [guest])["rows"][0]["row"]
+		first = {**guest, "row": row, "id_file": api.upload_occupant_id(self.res, row, photo())["file"]}
+		now = api.update_occupants(self.res, [first])["rows"][0]["row"]  # another screen saved the list
+		new = api.upload_occupant_id(self.res, now, photo(200))["file"]
+		with self.assertRaises(frappe.ValidationError):
+			api.update_occupants(self.res, [first])
+		self.assertEqual(frappe.db.get_value("Stay Occupant", {"parent": self.res}, "id_file"), new)
+		self.assertTrue(self.on_disk(new))
+
+	def test_a_row_of_another_stay_deletes_nothing(self):
+		row = api.update_occupants(self.theirs, [{"full_name": "UT Third", "age": 40}])["rows"][0]["row"]
+		api.upload_occupant_id(self.theirs, row, photo())
+		self.person("Hotel Admin")
+		with self.assertRaises(frappe.ValidationError):
+			remove_stay_document(self.res, row)
+		self.assertEqual(len(self.files("Reservation", self.theirs)), 1)

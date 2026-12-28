@@ -3141,6 +3141,9 @@ def update_occupants(reservation: str, occupants):
 		# number when the client only has the masked one (check-in shows it so)
 		prev = existing_rows.get(o.get("row")) or {}
 		o = {**prev, **{k: v for k, v in o.items() if v is not None}}
+		if not prev and o.get("id_file") and o["id_file"] not in existing_scans.values():
+			# an ID replaced or deleted since: saving it would leave the row pointing at nothing, and drop the new one
+			frappe.throw(_("The guest list changed since you opened it. Reload and save again."))
 		stored = store_id_number(pack, o.get("id_type"), o.get("id_number"))
 		if stored is not None:
 			o["id_number"] = stored
@@ -3160,9 +3163,8 @@ def update_occupants(reservation: str, occupants):
 			"id_type": o.get("id_type") or "",
 			"id_number": (o.get("id_number") or "").strip(),
 			"phone": o.get("phone") or "",
-			# an uploaded ID survives a register edit
-			"id_file": o.get("id_file")
-			           or existing_scans.get(o.get("row")) or None,
+			# an uploaded ID survives a register edit, and one deleted meanwhile does not come back with it
+			"id_file": (existing_scans[o["row"]] if o.get("row") in existing_scans else o.get("id_file")) or None,
 			"guest_stated_age": stated_ages.get(o.get("row")) or None,
 			"photo": existing_photos.get(o.get("row")) or None,
 			"from_precheckin": listed_online[o["row"]] if o.get("row") in listed_online
@@ -6236,7 +6238,7 @@ def id_document_image(reservation: str, row: str | None = None):
 	})
 	if not name:
 		frappe.throw(_("That ID document is no longer stored."))
-	content = frappe.get_doc("File", name).get_content()
+	content = frappe.get_doc("File", name).get_content(encodings=[])  # its bytes, also when it reads as text
 	return {
 		"data": "data:image/jpeg;base64," + base64.b64encode(content).decode(),
 		"captured_on": str(frappe.db.get_value("Reservation", reservation,
@@ -6664,6 +6666,7 @@ def upload_occupant_id(reservation: str, row: str, image: str, kind: str = "id")
 		           rationale=f"Photo taken for occupant {occ.full_name}")
 		return {"ok": True, "file": fdoc.file_url, "row": occ.name}
 	content = _sanitise(_decode(image))
+	old = occ.get("id_file")
 	fdoc = frappe.get_doc({
 		"doctype": "File",
 		"file_name": f"occupant-id-{res.name}-{occ.idx}.jpg",
@@ -6674,6 +6677,11 @@ def upload_occupant_id(reservation: str, row: str, image: str, kind: str = "id")
 	}).insert(ignore_permissions=True)
 	frappe.db.set_value("Stay Occupant", occ.name, "id_file", fdoc.file_url,
 	                    update_modified=False)
+	if old:  # the one it replaces goes, only once the new one is safely stored: no screen shows it any more
+		from kamra.id_documents import DOC_FIELD, remove_picture
+		occ.id_file = fdoc.file_url
+		remove_picture("Reservation", res.name, None, old, [(DOC_FIELD, res.get(DOC_FIELD)), *(
+			(None, url) for o in res.occupants for url in (o.get("id_file"), o.get("photo")))])
 	from kamra.savings import log_action
 	log_action("occupant_id_capture", "Reservation", res.name, res.property,
 	           rationale=f"ID captured for occupant {occ.full_name}")
@@ -11885,6 +11893,57 @@ def _block_prices(property: str, check_in_date: str, check_out_date: str,
 	        "total": round(before + tax + levy, 2)}
 
 
+def _group_prices(gb) -> dict:
+	"""_block_prices of a saved group: each booked room on its own row at the
+	price it was saved for, never priced again (the free rooms, the season or
+	the group's own block may give another price by now), then the rooms the
+	block still holds with no guest named, at today's. A room given back at the
+	cutoff is no longer the group's. With no room booked, the block alone."""
+	from kamra.folio import _stay_parts
+	from kamra.group_blocks import effective_cutoff, group_nights, unpicked_by_night
+	from kamra.reservation_state import LIVE_STATUSES
+	nights = group_nights(gb.check_in_date, gb.check_out_date)
+	# the ones unpicked_by_night takes off the block, so no room is told twice nor left out
+	booked = frappe.get_all("Reservation", filters={
+		"group_booking": gb.name, "status": ("in", [*LIVE_STATUSES, "Checked Out"])},
+		pluck="name", order_by="creation asc, name asc")
+	released = bool(booked) and (bool(gb.get("released_on")) or
+	                             effective_cutoff(gb.cutoff_date, gb.check_in_date) < getdate(nowdate()))
+	left = _block_prices(gb.property, str(gb.check_in_date), str(gb.check_out_date), [
+		{"room_type": b.room_type, "rooms_blocked": b.rooms_blocked, "block_rate": b.block_rate,
+		 "nightly_counts": unpicked_by_night(gb.name, b.room_type) if booked else b.get("nightly_counts")}
+		for b in gb.blocks if not released])
+	if not booked:
+		return left
+	rows = []
+	for name in booked:
+		res = frappe.get_doc("Reservation", name)
+		stay = group_nights(res.check_in_date, res.check_out_date)
+		total, tax = flt(res.amount_after_tax), flt(res.tax_amount)
+		if not flt(res.amount_before_tax):
+			# sold as a whole (a platform's total): the tax its nights hold
+			parts = _stay_parts(res)
+			gross = sum(base * (1 + gst / 100) for gst, base in parts.items())
+			tax = total * (1 - sum(parts.values()) / gross) if gross else 0.0
+		total, tax = round(total, 2), round(tax, 2)
+		rows.append({
+			"room_type": res.room_type,
+			"room_type_name": frappe.get_cached_value("Room Type", res.room_type, "room_type_name"),
+			"guest_name": res.guest_name,
+			"meal_plan_name": res.meal_plan and frappe.db.get_value("Meal Plan", res.meal_plan, "label"),
+			"rooms": 1, "nightly": {} if stay == nights else dict.fromkeys(stay, 1),
+			"room_nights": len(stay), "group_rate": flt(res.get("agreed_rate")) > 0, "no_price": False,
+			"rate": round((total - tax) / len(stay), 2),
+			"before_tax": round(total - tax, 2), "tax": tax, "levy": 0.0, "total": total,
+		})
+	# an even block left is told as a flat count, as before booking
+	for r in left["rows"]:
+		if len(set(r["nightly"].values())) == 1:
+			r["nightly"] = {}
+	return {**left, "rows": rows + left["rows"],
+	        **{k: round(left[k] + sum(r[k] for r in rows), 2) for k in ("before_tax", "tax", "levy", "total")}}
+
+
 @frappe.whitelist()
 @require_perm("Group Booking", "manage_group")
 def group_price_preview(property: str, check_in_date: str, check_out_date: str,
@@ -11901,9 +11960,10 @@ def group_price_preview(property: str, check_in_date: str, check_out_date: str,
 @frappe.whitelist()
 @require_perm("Group Booking", "manage_group")
 def group_quotation(group_booking: str):
-	"""The group's quotation / proforma: the hotel, the group, its rooms per
-	type and night with the rate and tax, the total, the deposit asked and
-	the terms (cutoff, allowed shortfall, who pays). Nothing is posted."""
+	"""The group's quotation / proforma: the hotel, the group, its rooms (per
+	type and night before they are booked, each at what it was saved for
+	after) with the rate and tax, the total, the deposit asked and the terms
+	(cutoff, allowed shortfall, who pays). Nothing is posted."""
 	from kamra.crs import assert_property_access
 	from kamra.group_blocks import effective_cutoff
 	gb = frappe.get_doc("Group Booking", group_booking)
@@ -11911,10 +11971,7 @@ def group_quotation(group_booking: str):
 	prop = frappe.get_doc("Property", gb.property)
 	from kamra.localization import pack_for
 	ctx = pack_for(gb.property).invoice_context(prop) or {}
-	prices = _block_prices(gb.property, str(gb.check_in_date), str(gb.check_out_date), [
-		{"room_type": b.room_type, "rooms_blocked": b.rooms_blocked,
-		 "block_rate": b.block_rate, "nightly_counts": b.get("nightly_counts")}
-		for b in gb.blocks])
+	prices = _group_prices(gb)
 	if any(r["no_price"] for r in prices["rows"]):
 		# a quotation is never handed out with a room type left out of its total
 		frappe.throw(" ".join(prices["notes"]), title=_("Night without a price"))
@@ -11971,8 +12028,8 @@ def _on_company_credit(folios: list) -> dict:
 	        "owed": [r for r in owed if r["amount"] >= 0.01]}
 
 
-def _group_money(gb, prices: dict, rooming: list) -> dict:
-	"""The group's room money: what the block is worth, what the named
+def _group_money(gb, rooming: list) -> dict:
+	"""The group's room money: what its rooms are worth (its quotation's total), what the named
 	rooms are booked at, the advance on the group bill, everything paid so
 	far on the group's bills (`on_credit` apart: what was sent to a company's
 	account), and what is still to pay - the open balances on those bills,
@@ -12000,7 +12057,7 @@ def _group_money(gb, prices: dict, rooming: list) -> dict:
 	# what a bill sent to a company's account holds as paid is owed until the company pays it
 	credit = _on_company_credit(folios)
 	paid = sum(flt(f.payments_total) for f in group_folios + member_folios) - credit["taken"] + credit["cleared"]
-	return {"block_value": prices["total"], "booked": round(booked, 2),
+	return {"block_value": _group_prices(gb)["total"], "booked": round(booked, 2),
 	        "deposits": round(deposits, 2), "paid": round(paid, 2), "on_credit": credit["owed"],
 	        "deposit_due": flt(gb.get("deposit_due")),
 	        "due": round(max(0.0, open_balances + max(0.0, booked - posted)), 2)}
@@ -12135,7 +12192,7 @@ def group_detail(group_booking: str):
 			"deposit_due": flt(gb.get("deposit_due")),
 		},
 		"pickup": pickup,
-		"money": _group_money(gb, prices, rooming),
+		"money": _group_money(gb, rooming),
 		"attrition": _group_attrition(gb, prices),
 		"room_types": [{"name": k, "room_type_name": v} for k, v in type_names.items()],
 		"can_set_rate": _can_set_rate(),

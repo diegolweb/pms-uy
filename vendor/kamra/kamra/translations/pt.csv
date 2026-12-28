@@ -649,6 +649,11 @@ The primary guest folio can't be deleted.,O fólio principal do hóspede não po
 This folio has charges or payments - move them to another folio first.,Este fólio tem cobranças ou pagamentos: passe-os antes para outro fólio.
 Pick two different profiles to merge.,Escolha dois perfis diferentes para unir.
 No ID document on this booking.,Esta reserva não tem documento de identidade.
+ID document deleted: it cannot be recovered.,Documento de identidade excluído: não pode ser recuperado.
+ID document of another guest deleted: it cannot be recovered.,Documento de identidade de um acompanhante excluído: não pode ser recuperado.
+Visa deleted: it cannot be recovered.,Visto excluído: não pode ser recuperado.
+Address proof deleted: it cannot be recovered.,Comprovante de endereço excluído: não pode ser recuperado.
+This document was changed while you were looking at it. Check it and try again.,Este documento mudou enquanto você o via. Confira e tente de novo.
 That ID document is no longer stored.,Esse documento de identidade não está mais armazenado.
 Only a submitted pre-check-in can be verified.,Só é possível verificar um pré-check-in já enviado.
 No such occupant row on this stay.,Esse ocupante não consta nesta estadia.
@@ -1358,7 +1363,7 @@ Wrong cashier PIN.,O PIN de caixa está incorreto.
 Needs a System / site administrator (IT).,Isto precisa ser feito por um administrador do sistema (TI).
 Listing not found.,Acomodação não encontrada.
 Pick a range of {0} days or less.,Escolha um período de {0} dias ou menos.
-open your till under Finance → Cashier first.,abra primeiro seu caixa em Finanças → Caixa.
+Your till is closed. Open it first under “Accounts” → “My Till”.,Sua caixa está fechada. Abra-a primeiro em «Contas» → «Minha caixa».
 That terminal is not at this property.,Esse terminal não é desta propriedade.
 That terminal is switched off.,Esse terminal está desativado.
 {0} is already open under {1}. Ask them (or a manager) to close it first.,{0} já está aberto em nome de {1}. Peça a essa pessoa (ou a um gerente) que o feche primeiro.
@@ -1586,3 +1591,6 @@ Room {0} is not free every night of {1}'s stay: {2} has it from {3} to {4}.,O qu
 Rooms swapped with {0} ({1}): from room {2} to {3}. The price did not change.,Quartos trocados com {0} ({1}): do {2} para o {3}. O preço não mudou.
 "{0} moves from {1} to {2} and keeps the price: {3}. {4} collects it: if it should be different, charge the difference separately at the hotel.","{0} passa de {1} para {2} e mantém o preço: {3}. Quem cobra é {4}: se for outro, cobre a diferença à parte no hotel."
 The stay cannot be longer than {0} nights. Check the dates.,A estadia não pode ter mais de {0} noites. Verifique as datas.
+{0} does not allow sending it that way.,{0} não permite enviar dessa forma. Escolha outra.
+The review link must start with https://,O link da avaliação tem que começar com https://
+The review link for {0} must be a page of its own site.,O link da avaliação de {0} tem que ser do próprio site.

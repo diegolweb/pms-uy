@@ -16,7 +16,7 @@ import { otaPlatform } from "../lib/otaPlatform"
 import { listDate, listStamp } from "../lib/localDates"
 import RoomChangeDialog from "../components/RoomChangeDialog"
 import GuestCardDigits, { type GuestCard } from "../components/GuestCardDigits"
-import { copyNotice, scanFailure, scanLabel, useDeskScanner } from "../lib/deskScanner"
+import { copyNotice, printScan, scanFailure, scanLabel, useDeskScanner } from "../lib/deskScanner"
 
 
 /** Printable Guest Registration Card (GRC) - sign at check-in. The card, in the
@@ -126,6 +126,8 @@ function Row(props: { label: string; value?: string | null }) {
 }
 
 const sectionCls = "mb-1 text-xs font-semibold uppercase tracking-wider text-zinc-400"
+/** What the guest signs under: every paragraph the same, on screen and on paper. */
+const smallPrintCls = "text-[11px] leading-relaxed text-zinc-500"
 
 const DECLARATION =
   "I declare under oath that the purchase made with the card ending in {last4} was made with my consent and with express authorization to pay for this booking at {hotel} in {city}."
@@ -230,6 +232,14 @@ function OccupantsEditor(props: {
     }
   }
 
+  /** An admin deleted an occupant's ID: what is typed in the register stays. */
+  function idDeleted(row: string) {
+    setRows((all) => all.map((o) => (o.row === row ? { ...o, id_file: null } : o)))
+    setScans(({ [row]: _, ...rest }) => rest)
+    setNotice(null)
+    props.onSaved()
+  }
+
   async function scanOccupantId(row: string, nombre: string) {
     setScanning(row)
     setIdErr(null)
@@ -238,6 +248,7 @@ function OccupantsEditor(props: {
       const s = await scanner.scan({ nombre, tipo: "documento" })
       setScanning(null)
       if (!await uploadOccupantId(row, async () => s.data)) return
+      printScan(s)
       setScans((all) => ({ ...all, [row]: s.data }))
       setNotice(copyNotice(s))
     } catch (e) {
@@ -371,10 +382,11 @@ function OccupantsEditor(props: {
                 </label>
               )}
               {scans[o.row] ? (
-                <DocumentImage src={scans[o.row]} alt={translate("Picture of the ID")} className="h-20 w-auto rounded border border-zinc-200" />
+                <DocumentImage src={scans[o.row]} alt={translate("Picture of the ID")} className="h-20 w-auto rounded border border-zinc-200"
+                  kept={{ kind: "id", person: o.full_name, reservation: props.reservation, row: o.row, file: o.id_file }} onDeleted={() => idDeleted(o.row!)} />
               ) : o.id_file && (
                 <StoredDocument reservation={props.reservation} named={false} className="h-20 w-auto rounded border border-zinc-200"
-                  doc={{ kind: "id", person: o.full_name, row: o.row, guest: null, file: o.id_file }} />
+                  doc={{ kind: "id", person: o.full_name, row: o.row, guest: null, file: o.id_file }} onDeleted={() => idDeleted(o.row!)} />
               )}
             </>) : (
               <span className="text-xs text-zinc-400" title={translate("Save the register first, then capture this occupant's ID")}>{translate("save row → ID")}</span>
@@ -713,6 +725,16 @@ export default function RegistrationCard() {
     }
   }
 
+  /** A document of the guest's profile, for an admin to delete it. */
+  const onProfile = (kind: "id" | "address", file?: string | null) => ({
+    kept: d.guest.guest_id ? { kind, person: d.guest.full_name ?? "", guest: d.guest.guest_id, file } : undefined,
+    onDeleted: () => {
+      setScans(({ [kind]: _, ...rest }) => rest)
+      setNotice(null)
+      void load()
+    },
+  })
+
   async function scanDocument(kind: "id" | "address") {
     if (!d?.guest.guest_id) return
     setScanning(kind)
@@ -722,6 +744,7 @@ export default function RegistrationCard() {
       const s = await scanner.scan({ nombre: d.guest.full_name ?? "", tipo: kind === "id" ? "documento" : "domicilio" })
       setScanning(null)
       if (!await upload(kind, async () => s.data) || shown.current !== name) return
+      printScan(s)
       setScans((all) => ({ ...all, [kind]: s.data }))
       setNotice(copyNotice(s))
     } catch (e) {
@@ -780,7 +803,7 @@ export default function RegistrationCard() {
         </div>
       )}
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_17rem]">
+      <div className="grid items-start gap-4 max-sm:grid-cols-1 lg:grid-cols-[minmax(0,1fr)_17rem]">
         {/* ── the printable card ─────────────────────────────── */}
         <div lang={lang} className={cn("rounded-xl border border-zinc-200 bg-white p-6 shadow-sm print:border-0 print:p-0 print:shadow-none",
           declared.length > 0 && "card-declares")}>
@@ -808,7 +831,7 @@ export default function RegistrationCard() {
             </div>
           </div>
 
-          <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
+          <div className="grid gap-x-8 gap-y-5 max-sm:grid-cols-1 sm:grid-cols-2">
             <section>
               <h2 className={sectionCls}>{g("Guest")}</h2>
               <Row label={g("Name")} value={d.guest.full_name} />
@@ -894,7 +917,7 @@ export default function RegistrationCard() {
                 url ? (
                   <figure key={kind}>
                     <figcaption className={sectionCls}>{label}</figcaption>
-                    <DocumentImage src={url} alt={label} className="max-h-32 rounded-lg border border-zinc-200 object-contain" />
+                    <DocumentImage src={url} alt={label} className="max-h-32 rounded-lg border border-zinc-200 object-contain" {...onProfile(kind, url)} />
                   </figure>
                 ) : null,
               )}
@@ -903,6 +926,8 @@ export default function RegistrationCard() {
 
           <section className="mt-5">
             <h2 className={sectionCls}>{g("Occupants")}</h2>
+            {/* on a phone the table scrolls by itself, not the whole page */}
+            <div className="max-sm:overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-zinc-300 text-left text-[11px] uppercase tracking-wider text-zinc-400">
@@ -936,18 +961,19 @@ export default function RegistrationCard() {
                   ))}
               </tbody>
             </table>
+            </div>
           </section>
 
-          <p className="mt-6 text-[11px] leading-relaxed text-zinc-500">
+          <p className={cn("mt-6", smallPrintCls)}>
             {g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.")}
           </p>
 
           {/* what they declare and their signature never go on different pages */}
           <div className={declared.length ? "break-inside-avoid" : undefined}>
           {declared.length > 0 && (
-            <div data-testid="card-declaration" className="mt-4 space-y-2 text-zinc-900 print:text-black">
+            <div data-testid="card-declaration" className="mt-2 space-y-2">
               {declared.map((last4) => (
-                <p key={last4} className="text-[13px] leading-snug">{g(DECLARATION, { ...declaration, last4 })}</p>
+                <p key={last4} className={smallPrintCls}>{g(DECLARATION, { ...declaration, last4 })}</p>
               ))}
             </div>
           )}
@@ -1058,7 +1084,7 @@ export default function RegistrationCard() {
                       </span>
                     )}
                     {scans[kind] && (
-                      <DocumentImage src={scans[kind]} alt={translate(label)} className="max-h-40 w-auto rounded-lg border border-zinc-200" />
+                      <DocumentImage src={scans[kind]} alt={translate(label)} className="max-h-40 w-auto rounded-lg border border-zinc-200" {...onProfile(kind, url)} />
                     )}
                   </div>
                 ) : (
@@ -1076,7 +1102,7 @@ export default function RegistrationCard() {
               })}
               {/* the profile's ID and address proof are on the card itself, the occupants' in their register */}
               {d.documents?.filter((x) => !x.row && (x.kind === "visa" || (!x.guest && !d.guest.id_file && !scans.id))).map((x) => (
-                <StoredDocument key={x.kind} reservation={d.reservation.name} doc={x} />
+                <StoredDocument key={x.kind} reservation={d.reservation.name} doc={x} onDeleted={load} />
               ))}
               {notice && <p className="text-xs font-medium text-amber-800">{notice}</p>}
               {d.guest.id_file && d.guest.guest_id && loc.integrations.verify_guest_id && (

@@ -109,6 +109,9 @@ def guest_documents(guest: str, scope=None) -> dict:
 		},
 		"address_proof": {"on_file": bool(g.get("address_proof_file"))},
 		"photo": bool(g.get("photo")),
+		# which picture each one is, to delete that one and not the one that replaced it (remove_guest_file)
+		"pictures": {"id": g.get("id_file"), "address": g.get("address_proof_file"),
+		             "scan": held[0].id_document if held else None},
 		"used": {
 			"count": len(used),
 			"last_on": str(last_used) if last_used else None,
@@ -233,15 +236,39 @@ def guest_file(guest: str, kind: str) -> dict:
 		frappe.throw(_("That file is no longer stored."))
 	doc = frappe.get_doc("File", name)
 	mime = mimetypes.guess_type(doc.file_name or url)[0] or "image/jpeg"
-	return {"data": f"data:{mime};base64," + base64.b64encode(doc.get_content()).decode(),
+	return {"data": f"data:{mime};base64," + base64.b64encode(doc.get_content(encodings=[])).decode(),
 	        "is_image": mime.startswith("image/")}
 
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Guest", "handle_guests", scope={"guest": "Guest"})
-def remove_guest_file(guest: str, kind: str) -> dict:
-	_drop(guest, _field(kind))
-	frappe.db.set_value("Guest", guest, _field(kind), None)
+def remove_guest_file(guest: str, kind: str, file: str | None = None) -> dict:
+	"""Take a picture off the profile, for good. A document, only the hotel's admin (id_documents.remove_stay_document,
+	with what it leaves as it was); the photo, whoever looks after the guests."""
+	from kamra.id_documents import admin_only, remove_picture
+
+	if not isinstance(guest, str):  # a filter would empty every profile it matches (Frappe checks no types in this module)
+		frappe.throw(_("Guest not found."))
+	field = _field(kind)
+	if kind != "photo":
+		admin_only()
+	frappe.db.get_value("Guest", guest, "name", for_update=True)
+	held = frappe.db.get_value("Guest", guest, list(GUEST_FILES.values()), as_dict=True)
+	if not held or not held[field]:
+		frappe.throw(_("Nothing on file."))
+	if kind == "id":
+		from kamra.localization import guest_document_deleted
+		guest_document_deleted(guest=guest)
+	remove_picture("Guest", guest, field, held[field], [(f, url) for f, url in held.items() if f != field], file)
+	frappe.db.set_value("Guest", guest, field, None)
+	if kind != "photo":
+		said = {"id": _("ID document deleted: it cannot be recovered.", lang=kept_lang()),
+		        "visa": _("Visa deleted: it cannot be recovered.", lang=kept_lang()),
+		        "address": _("Address proof deleted: it cannot be recovered.", lang=kept_lang())}[kind]
+		# "Info": a comment of a person's keeps a profile nobody uses (_drop_if_unused)
+		frappe.get_doc("Guest", guest).add_comment("Info", said)
+		from kamra.savings import log_action
+		log_action("guest_document_delete", "Guest", guest, rationale=f"Guest document deleted ({kind})")
 	return {"ok": True}
 
 

@@ -61,6 +61,11 @@ FIELDS = {
 		                "cada noche (10 % con documento uruguayo del 16 de noviembre al domingo de Pascua; 0 con documento "
 		                "extranjero). En el check-in manda el documento: si no coincide, se cobra o se devuelve la "
 		                "diferencia."},
+		{"fieldname": connector.PHOTO_DELETED, "label": "Un administrador eliminó la foto del documento",
+		 "fieldtype": "Check", "hidden": 1, "read_only": 1, "no_copy": 1, "print_hide": 1, "insert_after": FIELD,
+		 "module": MODULE,
+		 "description": "Con el check-in ya hecho: la foto estaba cuando se decidió el IVA, así que quitarla no cambia "
+		                "ningún importe (fiscal.connector.has_copy)."},
 	],
 }
 
@@ -267,6 +272,10 @@ def apply(res) -> bool:
 
 def on_reservation_validate(doc, method=None) -> None:
 	"""validate de Reservation (antes que fiscal.events): el IVA de lo declarado, desde que se crea."""
+	if doc.get(connector.PHOTO_DELETED):
+		before = doc.get_doc_before_save()
+		if doc.status not in AT_HOME or (before and before.guest != doc.guest):
+			doc.set(connector.PHOTO_DELETED, 0)  # el check-in se deshizo, o es otra persona: la foto se pide otra vez
 	if doc.get(FIELD):
 		apply(doc)
 
@@ -477,12 +486,27 @@ def _home_nationality(doc) -> None:
 
 def drop_photo_note(reservation: str) -> None:
 	"""Quita de la cuenta la nota de la foto que faltaba (NOTE_COPY) en cuanto ya no falta: la foto llegó o el documento
-	resultó uruguayo (HR-447)."""
+	resultó uruguayo (HR-447). Con el uruguayo se olvida también la que eliminó un administrador (photo_deleted): si vuelve
+	a ser extranjero, su foto hace falta."""
 	res = frappe.get_doc("Reservation", reservation)
 	country = document_country(res)
+	if country == model.HOME_COUNTRY and res.get(connector.PHOTO_DELETED):
+		res.db_set(connector.PHOTO_DELETED, 0, update_modified=False)
 	if not country or _copy_missing(res, country):
 		return
 	_drop_notes(reservation, NOTE_COPY)
+
+
+def photo_deleted(reservation: str) -> None:
+	"""Un administrador va a eliminar la foto del documento de un huésped que ya entró (kamra.localization.
+	guest_document_deleted): si la tenía, la reserva lo recuerda, y sus noches, su cuenta y su factura siguen
+	como se decidieron con ella, también al guardarla después. La foto que se suba luego manda sobre esto. La de un
+	documento uruguayo no decidió nada: si luego se corrige a uno extranjero, su foto hace falta como siempre."""
+	res = frappe.get_doc("Reservation", reservation)
+	if res.status in AT_HOME and res.meta.has_field(connector.PHOTO_DELETED) \
+			and document_country(res) != model.HOME_COUNTRY \
+			and connector.has_copy(res, frappe.db.get_value("Guest", res.guest, "id_file")):
+		res.db_set(connector.PHOTO_DELETED, 1, update_modified=False)
 
 
 def _drop_notes(reservation: str, note: str) -> int:
@@ -538,7 +562,7 @@ def _copy_missing(res, country: str | None) -> bool:
 	"""Si el documento es extranjero y su foto no está: sin ella core factura como al residente (D-HR-74)."""
 	if not country or country == model.HOME_COUNTRY:
 		return False
-	return not connector.document_copy(res, frappe.db.get_value("Guest", res.guest, "id_file") if res.get("guest") else None)
+	return not connector.has_copy(res, frappe.db.get_value("Guest", res.guest, "id_file") if res.get("guest") else None)
 
 
 def iva_rates_in_house(res) -> dict[str, Decimal] | None:
@@ -663,7 +687,7 @@ def _document_taxed_as(res) -> str | None:
 	country = document_country(res)
 	if country is None:
 		return None
-	copy = connector.document_copy(res, frappe.db.get_value("Guest", res.guest, "id_file"))
+	copy = connector.has_copy(res, frappe.db.get_value("Guest", res.guest, "id_file"))
 	return uy_tax.NON_RESIDENT if country != model.HOME_COUNTRY and copy else uy_tax.RESIDENT
 
 

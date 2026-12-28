@@ -10,7 +10,7 @@
 import { useImperativeHandle, useRef, useState, type Ref } from "react"
 import { Camera, Check, IdCard, Loader2, ScanLine, Upload, UserRound } from "lucide-react"
 import { call, type StayDocument } from "../lib/api"
-import { copyNotice, scanFailure, scanLabel, useDeskScanner } from "../lib/deskScanner"
+import { copyNotice, printScan, scanFailure, scanLabel, useDeskScanner } from "../lib/deskScanner"
 import { serverError } from "../lib/resource"
 import { useLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
@@ -98,7 +98,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
   scans: Record<string, ShownScan>
   /** the ones already on file */
   documents?: StayDocument[]
-  onScan: (row: string, scan: ShownScan) => void
+  onScan: (row: string, scan: ShownScan | null) => void
   idTypes: string[]
   onChanged: () => void
   /** a scan of the main guest's ID fills the details form; it saves with it */
@@ -225,6 +225,13 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
     onChanged()
   }
 
+  /** An admin deleted an extra guest's ID: what is typed in the cards stays. */
+  function idDeleted(row: string) {
+    setRows((r) => r.map((d) => (d.row === row ? { ...d, has_id: false } : d)))
+    onScan(row, null)
+    onChanged()
+  }
+
   // a scan takes a while and the desk goes on typing: it is kept with the cards as they are when it ends
   const latest = useRef(keep)
   latest.current = keep
@@ -235,6 +242,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
       const s = await scanner.scan({ nombre: rows[i].full_name.trim(), tipo: "documento" })
       setScanningId(null)
       await latest.current({ who: i, kind: "id" }, s.data, copyNotice(s))
+      printScan(s)
     } finally {
       setScanningId(null)
     }
@@ -329,12 +337,15 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
           {d.row && scans[d.row] ? (
             <div className="mb-2">
               <DocumentImage src={scans[d.row].data} alt={t("Picture of the ID")}
-                className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+                className="max-h-44 w-auto rounded-lg border border-zinc-200"
+                kept={{ kind: "id", person: d.full_name, reservation, row: d.row, file: documents?.find((x) => x.row === d.row)?.file }}
+                onDeleted={() => idDeleted(d.row!)} />
               {scans[d.row].notice && <p className="mt-1 text-xs font-medium text-amber-800">{scans[d.row].notice}</p>}
             </div>
           ) : documents?.filter((x) => d.row && x.row === d.row).map((x) => (
             <div key={x.file} className="mb-2">
-              <StoredDocument reservation={reservation} doc={x} named={false} className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+              <StoredDocument reservation={reservation} doc={x} named={false} className="max-h-44 w-auto rounded-lg border border-zinc-200"
+                onDeleted={() => idDeleted(d.row!)} />
             </div>
           ))}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

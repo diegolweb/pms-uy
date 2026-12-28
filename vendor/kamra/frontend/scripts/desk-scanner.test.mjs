@@ -33,17 +33,20 @@ import GuestDocuments from "./components/GuestDocuments"
 import { IdDocumentField } from "./components/IdDocumentField"
 import RegistrationCard from "./screens/RegistrationCard"
 import ReservationDetail from "./screens/ReservationDetail"
+import NotificationHost from "./components/NotificationHost"
 import { initLang } from "./lib/dir"
 
 const docs = { id: { type: null, number: null, place_of_issue: null, issue_date: null, expiry_date: null, status: "none",
   on_file: false, scan_reservation: null, scan_on: null, file: false }, address_proof: { on_file: false }, photo: false,
   used: { count: 0, last_on: null, last_reservation: null }, retention: "Store" }
+const kept = { ...docs, id: { ...docs.id, on_file: true, file: true }, address_proof: { on_file: true },
+  pictures: { id: "/private/files/id.jpg", address: "/private/files/address.pdf", scan: null } }
 const none = () => {}
 function Go() { const go = useNavigate(); Object.assign(window, { go: (to: string) => go(to) }); return null }
 const SCREENS = {
   checkin: <CheckInDialog reservation="${RES}" onClose={none} onDone={none} />,
   card: <Routes><Route path="/grc/:name" element={<RegistrationCard />} /></Routes>,
-  guest: <GuestDocuments guestId="G-1" guestName="José Muñoz" docs={docs as never} onSaved={none} />,
+  guest: <GuestDocuments guestId="G-1" guestName="José Muñoz" docs={(location.hash ? kept : docs) as never} onSaved={none} />,
   booking: <ReservationDetail row={{ name: "${RES}" }} reload={none} onClose={none} />,
   online: <IdDocumentField method="kamra.public_api.precheckin_upload_id" params={{ token: "t" }} uploaded={false} onUploaded={none} />,
 }
@@ -54,6 +57,8 @@ initLang().then(() => {
     <MemoryRouter initialEntries={["/grc/${RES}"]}>
       <Go /><AuthProvider>{SCREENS[location.search.slice(1) as keyof typeof SCREENS]}</AuthProvider>
     </MemoryRouter>)
+  // the app's shell: it stays when a screen closes
+  createRoot(document.body.appendChild(document.createElement("div"))).render(<MemoryRouter><AuthProvider><NotificationHost /></AuthProvider></MemoryRouter>)
 })
 `
 
@@ -135,8 +140,8 @@ const booking = (server) => ({
 })
 
 /** A screen. `mark`: this browser is the desk's scanner's. `permission`: on reaching this computer's programs ("none": a
- *  browser without it). `signIn`: the whole app at that address, with nobody signed in. `program`: what it answers to a scan, or "off". `touch`: a phone. */
-async function show(screen, { mark = true, permission = "prompt", program = {}, touch = false, occupants, documents = [], signIn, width = 1280, height = 900 } = {}) {
+ *  browser without it). `signIn`: the whole app at that address, with nobody signed in. `program`: what it answers to a scan, or "off"; `prints`: it also prints. `touch`: a phone. */
+async function show(screen, { mark = true, permission = "prompt", program = {}, touch = false, occupants, documents = [], roles = ["Front Desk"], signIn, width = 1280, height = 900 } = {}) {
   const context = await browser.newContext({ viewport: { width: touch ? 390 : width, height }, hasTouch: touch, isMobile: touch })
   await context.addInitScript(({ mark, permission }) => {
     localStorage.setItem("kamra-lang", "es")
@@ -153,7 +158,7 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
   const page = await context.newPage()
   open.push(page)
   page.setDefaultTimeout(5000)
-  Object.assign(page, { errors: [], saved: [], calls: [], program, documents, occupants: occupants ?? [
+  Object.assign(page, { errors: [], saved: [], removed: [], calls: [], prints: [], program, documents, occupants: occupants ?? [
     { ...PERSON, row: "ROW-1", full_name: "Ana Díaz", has_id: false, exempt: false, id_file: null }] })
   page.on("pageerror", (e) => page.errors.push(String(e)))
 
@@ -162,11 +167,17 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
     const r = route.request()
     page.calls.push({ to: r.method() + " " + new URL(r.url()).pathname, own: r.headers()["x-kamra-escaner"], body: r.postDataJSON() })
     if (page.program === "off") return route.abort("connectionrefused")
-    const headers = { "Access-Control-Allow-Origin": ORIGIN, "Access-Control-Expose-Headers": "X-Kamra-Copia" }
+    const headers = { "Access-Control-Allow-Origin": ORIGIN, "Access-Control-Expose-Headers": "X-Kamra-Copia, X-Kamra-Hoja" }
+    if (r.url().endsWith("/imprimir")) {
+      page.prints.push({ ...r.postDataJSON(), saved: page.saved.length })
+      await page.program.paper
+      return page.program.jam ? route.fulfill({ status: 409, headers, json: { motivo: page.program.jam } }) : route.fulfill({ headers, json: { impresa: true } })
+    }
     if (r.method() === "GET") return route.fulfill({ headers, json: { escaner: 1 } })
     await page.program.wait
     if (page.program.motivo) return route.fulfill({ status: 409, headers, json: { motivo: page.program.motivo } })
-    return route.fulfill({ headers: { ...headers, "X-Kamra-Copia": page.program.copy ?? "jose-munoz.jpg" }, contentType: "image/jpeg",
+    const code = page.program.prints && { "X-Kamra-Hoja": `H-${page.calls.length}` } // the first program gives none
+    return route.fulfill({ headers: { ...headers, "X-Kamra-Copia": page.program.copy ?? "jose-munoz.jpg", ...code }, contentType: "image/jpeg",
       body: page.program.picture ?? JPG })
   })
   await page.route(`${ORIGIN}/**`, async (route) => {
@@ -181,7 +192,7 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
     const sent = () => route.request().postDataJSON()
     switch (method) {
       case "kamra.api.whoami": return signIn ? reply({ user: "Guest", full_name: "Guest", roles: [] })
-        : reply({ user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] })
+        : reply({ user: "desk@example.com", full_name: "Desk", roles })
       case "kamra.api.property_locale": return reply(LOCALE)
       case "kamra.checkin.checkin_flow": return reply(flow(page))
       case "kamra.api.registration_card": return reply(sheet({ ...page, card: sent().reservation }))
@@ -190,6 +201,14 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
       case "kamra.guest_documents.guest_file": return reply(sent().kind === "address"
         ? { data: `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`, is_image: false }
         : { data: paper(sent().kind), is_image: true })
+      case "kamra.id_documents.remove_stay_document":
+      case "kamra.guest_documents.remove_guest_file": {
+        const which = sent()
+        page.removed.push(which)
+        page.documents = page.documents.filter((d) => (which.guest ? d.guest !== which.guest || d.kind !== which.kind
+          : !!d.guest || d.row !== (which.row ?? null)))
+        return reply({ ok: true })
+      }
       case "kamra.api.update_occupants": {
         page.occupants = sent().occupants.map((o, i) => ({ ...o, row: o.row ?? `ROW-${i + 1}`, has_id: false, exempt: false }))
         return reply({ rows: page.occupants })
@@ -408,6 +427,100 @@ test("closed while it scans: no errors, and nothing is saved", async () => {
   }
 })
 
+// "Scan" also prints: only what is already kept, once, and nobody waits for the printer.
+const NOTICE = { printing: "Guardado. Se está imprimiendo.", sent: "Guardado y enviado a la impresora.", failed: "Guardado, pero no se imprimió." }
+
+for (const screen of Object.keys(KEPT)) {
+  test(`${screen}: each scan is printed once, after it is kept; an upload is not`, async () => {
+    const page = await show(screen, { program: { prints: true } })
+    await ready(page, screen)
+    for (const i of KEPT[screen].keys()) {
+      await button(page, "Escanear").first().click()
+      await page.waitForFunction((n) => document.querySelectorAll('[role="status"]').length === n, i + 1)
+      await button(page, "Volver a escanear").nth(i).waitFor()
+    }
+    await page.waitForTimeout(300)
+    assert.deepEqual(page.prints.map(({ vez, saved }) => [vez, saved]), KEPT[screen].map((_, i) => [1, i + 1]))
+    assert.equal(new Set(page.prints.map((p) => p.codigo)).size, KEPT[screen].length)
+    await page.locator('input[type="file"]').first().setInputFiles({ name: "x.jpg", mimeType: "image/jpeg", buffer: JPG })
+    await page.waitForTimeout(600)
+    assert.equal(page.saved.length, KEPT[screen].length + 1)
+    assert.equal(page.prints.length, KEPT[screen].length)
+    assert.deepEqual(page.errors, [])
+  })
+
+  test(`${screen}: a scan that is not kept, or whose screen closed, is not printed`, async () => {
+    const page = await show(screen, { program: { prints: true } })
+    await ready(page, screen)
+    page.refuse = "Sin sitio"
+    await button(page, "Escanear").first().click()
+    await page.getByText("Sin sitio").first().waitFor()
+    await page.waitForTimeout(200)
+    let done
+    const closed = await show(screen, { program: { prints: true, wait: new Promise((r) => { done = r }) } })
+    await ready(closed, screen)
+    await button(closed, "Escanear").first().click()
+    await button(closed, SCANNING).waitFor()
+    await closed.evaluate(() => window.leave())
+    done()
+    await closed.waitForTimeout(400)
+    for (const p of [page, closed]) assert.deepEqual([p.prints, p.saved, await p.getByText(/^Guardad/).count()], [[], [], 0])
+  })
+}
+
+test("another stay opened while it scans: the sheet does not come out", async () => {
+  let done
+  const page = await show("card", { program: { prints: true, wait: new Promise((r) => { done = r }) } })
+  await ready(page, "card")
+  await button(page, "Escanear").first().click()
+  await button(page, SCANNING).waitFor()
+  await page.evaluate(() => window.go("/grc/RES-T-0002"))
+  await page.getByText("RES-T-0002").first().waitFor()
+  done()
+  await page.waitForTimeout(500)
+  assert.deepEqual(page.prints, [])
+})
+
+test("the first version of the program: everything as before, and no word of printing", async () => {
+  const page = await show("guest")
+  await ready(page, "guest")
+  await button(page, "Escanear").first().click()
+  await button(page, "Volver a escanear").waitFor()
+  await page.waitForTimeout(300)
+  assert.deepEqual(page.calls.map((c) => c.to), ["POST /escanear"])
+  assert.equal(await page.getByText(/impri/i).count(), 0)
+  assert.deepEqual(page.errors, [])
+})
+
+test("printing: it says so without holding the desk, prints again when asked, and says what is wrong", async () => {
+  let paper
+  const page = await show("guest", { program: { prints: true, paper: new Promise((r) => { paper = r }) } })
+  await ready(page, "guest")
+  await button(page, "Escanear").first().click()
+  await page.getByText(NOTICE.printing).waitFor()
+  assert.equal(await button(page, "Imprimir otra vez").count(), 0)
+  assert.equal(await button(page, "Escanear").isEnabled(), true) // the next one can be scanned meanwhile
+  await page.evaluate(() => window.leave()) // and the screen closed
+  paper()
+  await page.getByText(NOTICE.sent).waitFor()
+  for (const [jam, said] of [["sin_papel", "La impresora no tiene papel."], ["apagada", "Revise que la impresora esté encendida y conectada."],
+    ["parada", "La impresora está en pausa en esta computadora: reanúdela en los ajustes de impresoras."],
+    ["sin_impresora", "Esta computadora no tiene ninguna impresora instalada."],
+    ["varias_impresoras", "Esta computadora tiene varias impresoras: elija una como predeterminada en los ajustes de impresoras."],
+    ["fallo_impresion", "Revise la impresora y vuelva a imprimir."],
+    ["caducado", "Pasó demasiado tiempo: para imprimirlo, vuelva a escanearlo."]]) {
+    page.program = { prints: true, jam }
+    await button(page, "Imprimir otra vez").click()
+    await page.getByText(said).waitFor()
+    await page.getByText(NOTICE.failed).waitFor()
+  }
+  assert.equal(await button(page, "Imprimir otra vez").count(), 0) // too late: scan it again
+  assert.deepEqual(page.prints.map((p) => [p.codigo, p.vez]), [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ["H-1", n]))
+  await button(page, "Descartar").click()
+  assert.equal(await page.getByRole("status").count(), 0)
+  assert.deepEqual(page.errors, [])
+})
+
 test("while it scans, the step and the form that would drop it wait", async () => {
   for (const [screen, names] of [["checkin", ["Listo, continuar", "Saltar", "Ir al check-in"]], ["guest", ["Guardar documentos"]]]) {
     let done
@@ -556,4 +669,66 @@ test("registration card: the visa, and the ID handed in at the check-in, open fr
     await page.getByRole("dialog", { name, exact: true }).waitFor({ state: "detached" })
   }
   assert.deepEqual(page.errors, [])
+})
+
+const DELETE = "Eliminar documento"
+/** Each document a screen opens in large, and what deleting it asks of the server. */
+const DELETED = {
+  checkin: [
+    ["Documento de identidad · José Muñoz", { reservation: RES, file: "f1" }, "en la reserva " + RES],
+    ["Visado · José Muñoz", { guest: "G-1", kind: "visa", file: "f2" }, "en la ficha del huésped"],
+    ["Documento de identidad · Ana Díaz", { reservation: RES, row: "ROW-1", file: "f4" }, "en la reserva " + RES],
+  ],
+  booking: [
+    ["Documento de identidad del huésped", { reservation: RES, file: "f1" }, "en la reserva " + RES],
+    ["Visado · José Muñoz", { guest: "G-1", kind: "visa", file: "f2" }, "en la ficha del huésped"],
+    ["Documento de identidad · Ana Díaz", { reservation: RES, row: "ROW-1", file: "f4" }, "en la reserva " + RES],
+  ],
+  card: [["Visado · José Muñoz", { guest: "G-1", kind: "visa", file: "f2" }, "en la ficha del huésped"]],
+  "guest#kept": [["Documento de identidad", { guest: "G-1", kind: "id", file: "/private/files/id.jpg" }, "en la ficha del huésped"]],
+}
+
+test("only the admin can delete a document; Escape and Cancel delete nothing; what is typed stays", async () => {
+  for (const [screen, all] of Object.entries(DELETED)) {
+    const desk = await show(screen, { mark: false, documents: FILED })
+    for (const [name] of all) {
+      await desk.getByRole("button", { name, exact: true }).click()
+      await desk.getByRole("dialog", { name, exact: true }).waitFor()
+      assert.equal(await button(desk, DELETE).count(), 0, `${screen}: ${name}`)
+      await desk.keyboard.press("Escape")
+    }
+    assert.equal(await button(desk, DELETE).count(), 0, screen) // nor next to a PDF
+
+    const page = await show(screen, { mark: false, documents: FILED, roles: ["Hotel Admin"] })
+    const typed = screen === "checkin" ? page.locator('input[type="tel"], input[inputmode="tel"]').first() : null
+    await typed?.fill("99123456")
+    for (const [name, asked, where] of all) {
+      const large = page.getByRole("dialog", { name, exact: true })
+      const ask = page.getByRole("alertdialog", { name: "¿Eliminar este documento?" })
+      await page.getByRole("button", { name, exact: true }).click()
+      for (const leave of [() => page.keyboard.press("Escape"), () => ask.getByRole("button", { name: "Cancelar" }).click(),
+        () => page.keyboard.press("Enter")]) { // Enter: the one it opens on is Cancel
+        await large.getByRole("button", { name: DELETE }).dispatchEvent("click")
+        await ask.waitFor()
+        assert.match((await ask.innerText()).replaceAll("\u2011", "-"), new RegExp(`de (José Muñoz|Ana Díaz), ${where}`))
+        await leave()
+        await ask.waitFor({ state: "detached" })
+        assert.equal(await large.count(), 1)
+      }
+      assert.deepEqual(page.removed, [])
+      await large.getByRole("button", { name: DELETE }).dispatchEvent("click")
+      await ask.getByRole("button", { name: DELETE }).click()
+      await large.waitFor({ state: "detached" })
+      assert.deepEqual(Object.fromEntries(Object.entries(page.removed.pop()).filter(([k, v]) => v != null && (k !== "kind" || asked.kind))), asked)
+      await page.getByRole("button", { name, exact: true }).waitFor({ state: "detached" })
+    }
+    if (typed) assert.equal(await typed.inputValue(), "99123456")
+    assert.deepEqual([...desk.errors, ...page.errors], [])
+  }
+  // a PDF opens in another tab: its button is beside it
+  const page = await show("booking", { mark: false, documents: FILED, roles: ["Hotel Admin"] })
+  await page.getByRole("button", { name: DELETE }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: DELETE }).click()
+  await page.getByRole("button", { name: /PDF/ }).waitFor({ state: "detached" })
+  assert.deepEqual(page.removed.map((r) => [r.guest, r.kind]), [["G-1", "address"]])
 })

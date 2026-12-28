@@ -4298,7 +4298,7 @@
   "Open your till above to issue the invoice.": "Mở quầy thu ngân ở trên để xuất hóa đơn.",
   "Open your till above, then collect or refund.": "Mở quầy thu ngân ở trên, rồi thu hoặc hoàn tiền.",
   "Open your till to take or give back money. Count the cash in the drawer and enter it as the opening float (0 if it is empty).": "Mở quầy thu ngân để thu hoặc trả tiền. Đếm tiền mặt trong ngăn kéo và nhập làm quỹ đầu ca (0 nếu ngăn trống).",
-  "Open your till, reconcile cash and close the session under Finance → Cashier. Collections live there now.": "Mở quầy thu ngân, đối chiếu tiền mặt và đóng phiên trong Tài chính → Thu ngân. Khoản thu hiện nằm ở đó.",
+  "Open your till, reconcile cash and close the session under “Accounts” → “My Till”. Collections live there now.": "Mở quầy thu ngân, đối chiếu tiền mặt và đóng phiên trong Tài chính → Thu ngân. Khoản thu hiện nằm ở đó.",
   "Open, not sent to kitchen": "Đang mở, chưa gửi xuống bếp",
   "Open, overdue and finished room tasks.": "Công việc phòng đang mở, quá hạn và đã hoàn tất.",
   "Opened": "Đã mở",

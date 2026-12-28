@@ -241,6 +241,55 @@ class GroupContractTestCase(IntegrationTestCase):
 		self.assertEqual(q["group"]["deposit_due"], 5000)
 		self.assertGreater(q["prices"]["total"], 0)
 
+	def test_after_booking_the_quotation_says_what_each_room_was_saved_for(self):
+		"""Room by room and in the total, whatever the price is by then; the rooms of the
+		block with no guest named stay at today's, and go once the block is given back."""
+		from kamra.api import cancel_reservation, create_group_booking, set_stay_total
+		out = self.make([{"room_type": self.room_type, "rooms_blocked": 3}],
+		                [{"room_type": self.room_type, "guest_name": "Lead"},
+		                 {"room_type": self.room_type, "guest_name": "Two"}],
+		                master_index=0, master_pays="Room only")
+		lead, two = out["created"]
+
+		def total(name):
+			return frappe.db.get_value("Reservation", name, "amount_after_tax")
+
+		def told(group=out["group_booking"]):
+			prices = group_quotation(group)["prices"]
+			for k in ("before_tax", "tax", "total"):
+				self.assertAlmostEqual(prices[k], sum(r[k] for r in prices["rows"]), 2)
+			self.assertAlmostEqual(prices["before_tax"] + prices["tax"], prices["total"], 2)
+			return [(r.get("guest_name"), r["room_nights"], r["total"]) for r in prices["rows"]]
+
+		was = total(lead)
+		self.assertEqual(told(), [("Lead", 2, was), ("Two", 2, was), (None, 2, was)])
+		frappe.db.set_value("Room Type", self.room_type, "base_price", 500)
+		frappe.clear_document_cache("Room Type", self.room_type)
+		self.assertEqual(told(), [("Lead", 2, was), ("Two", 2, was), (None, 2, was / 2)])
+		self.assertEqual(group_detail(out["group_booking"])["money"]["block_value"], was * 2.5)
+		# a price typed by hand
+		set_stay_total(two, 1234, seen_total=was)
+		self.assertEqual(told(), [("Lead", 2, was), ("Two", 2, 1234), (None, 2, was / 2)])
+		# cancelled: the block keeps the room, now with no guest, until its cutoff
+		cancel_reservation(two, reason="Guest request")
+		self.assertEqual(told(), [("Lead", 2, was), (None, 4, was)])
+		frappe.db.set_value("Group Booking", out["group_booking"], "cutoff_date", add_days(nowdate(), -1))
+		self.assertEqual(told(), [("Lead", 2, was)])
+
+		# a group made room by room has no block: its rooms, a coupon's discount and a platform's total included
+		rooms = [{"room_type": self.room_type, "count": 1, "adults": 2}] * 2
+		sold = create_group_booking(self.property, "Site", self.ci, self.co, rooms, "Site", phone="+59899000851",
+		                            booked_via="Booking.com", ota_ref="UT85C", ota_total=333.33)
+		self.assertEqual([t for *_, t in told(sold["group_booking"])], [total(n) for n in sold["created"]])
+		frappe.get_doc({"doctype": "Discount Voucher", "property": self.property, "voucher_code": "UT85C",
+			"discount_type": "Percent", "value": 10}).insert(ignore_permissions=True)
+		plain = create_group_booking(self.property, "Coupon", self.ci, self.co, rooms, "Coupon", phone="+59899000852")
+		first = frappe.get_doc("Reservation", plain["created"][0])
+		first.voucher = frappe.db.get_value("Discount Voucher", {"property": self.property, "voucher_code": "UT85C"})
+		first.save(ignore_permissions=True)
+		self.assertEqual([t for *_, t in told(plain["group_booking"])], [total(n) for n in plain["created"]])
+		self.assertLess(total(plain["created"][0]), total(plain["created"][1]))
+
 	def test_money_and_attrition_add_up(self):
 		out = self.make([{"room_type": self.room_type, "rooms_blocked": 4, "block_rate": 1000}],
 		                [{"room_type": self.room_type, "guest_name": "Lead"},

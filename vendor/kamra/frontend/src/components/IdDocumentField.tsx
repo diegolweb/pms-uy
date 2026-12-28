@@ -1,9 +1,10 @@
-import { useCallback, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Camera, Check, IdCard, Loader2, RefreshCw, ScanLine, TriangleAlert, Upload } from "lucide-react"
 import { call } from "../lib/api"
-import { copyNotice, scanFailure, scanLabel, useDeskScanner, type ScanRequest } from "../lib/deskScanner"
+import { copyNotice, printScan, scanFailure, scanLabel, useDeskScanner, type ScanRequest } from "../lib/deskScanner"
 import { Button } from "./ui/button"
 import DocumentImage from "./DocumentImage"
+import type { KeptDocument } from "../lib/api"
 import { cn } from "../lib/utils"
 import { t as translate, useUILanguage } from "../lib/i18n"
 
@@ -46,7 +47,7 @@ export async function toDownscaledDataUrl(file: File): Promise<string> {
 }
 
 export function IdDocumentField({
-  method, params, uploaded, onUploaded, label = "Add a photo of your ID", hint, scan, preview: shows = true, stored,
+  method, params, uploaded, onUploaded, label = "Add a photo of your ID", hint, scan, preview: shows = true, stored, kept, onDeleted,
 }: {
   /** Whitelisted method: the guest's token endpoint or the desk's. */
   method: string
@@ -64,6 +65,9 @@ export function IdDocumentField({
   preview?: boolean
   /** The one already on file, shown until another is taken here. */
   stored?: ReactNode
+  /** The desk's own screens: which document the one just taken is, for the admin to delete it. */
+  kept?: KeptDocument
+  onDeleted?: () => void
 }) {
   useUILanguage()
   const scanner = useDeskScanner()
@@ -87,8 +91,10 @@ export function IdDocumentField({
       // file, so after a reload the guest sees "received", never the image.
       setPreview(data)
       onUploaded(data)
+      return true
     } catch (e) {
       setErr(e instanceof Error ? translate(e.message) : String(e))
+      return false
     } finally {
       setBusy(false)
       if (fileRef.current) fileRef.current.value = ""
@@ -106,7 +112,7 @@ export function IdDocumentField({
     try {
       const s = await scanner.scan(request)
       setScanning(false)
-      await send(async () => s.data)
+      if (await send(async () => s.data)) printScan(s)
       setNotice(copyNotice(s))
     } catch (e) {
       setErr(scanFailure(e))
@@ -114,6 +120,9 @@ export function IdDocumentField({
       setScanning(false)
     }
   }
+
+  // deleted from the caller's own picture: the one taken here is not there either
+  useEffect(() => { if (!uploaded) setPreview(null) }, [uploaded])
 
   const have = uploaded || !!preview
 
@@ -131,7 +140,8 @@ export function IdDocumentField({
       {shows && preview && (
         <div className="mb-2">
           <DocumentImage src={preview} alt={translate("Your ID")}
-            className="max-h-44 w-auto rounded-lg border border-zinc-200" />
+            className="max-h-44 w-auto rounded-lg border border-zinc-200"
+            kept={kept} onDeleted={() => { setPreview(null); setNotice(null); onDeleted?.() }} />
         </div>
       )}
       {shows && !preview && stored && <div className="mb-2">{stored}</div>}

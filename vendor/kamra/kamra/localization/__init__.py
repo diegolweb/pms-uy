@@ -566,6 +566,21 @@ def guest_document_changed(guest: str | None = None, reservation: str | None = N
 			tell(stay.name)
 
 
+def guest_document_deleted(guest: str | None = None, reservation: str | None = None) -> None:
+	"""An admin is about to delete the photo of the guest's ID, still in its place: the stay's, or the profile's. Tell
+	the pack of each stay that already checked in. A pack whose tax went by that photo implements
+	guest_document_deleted(reservation) and remembers it was there, so that nothing already charged or invoiced
+	changes, now or on the next save. If it raises, nothing is deleted."""
+	if not (reservation or guest):
+		return
+	filters = {"name": reservation} if reservation else {"guest": guest}
+	for stay in frappe.get_all("Reservation", filters={**filters, "status": ("in", ("Checked In", "Checked Out"))},
+	                           fields=["name", "property"]):
+		tell = getattr(pack_for(stay.property), "guest_document_deleted", None)
+		if callable(tell):
+			tell(stay.name)
+
+
 def stay_company_changed(reservation: str) -> None:
 	"""The company a stay bills to was just changed (api.change_stay_company, a
 	plain write: no document event runs). A pack that has already invoiced the
