@@ -8327,5 +8327,6 @@
   "Search in all statuses": "Buscar em todos os estados",
   "{n} infant": "{n} bebê",
   "{n} infants": "{n} bebês",
-  "MP balance": "Saldo MP"
+  "MP balance": "Saldo MP",
+  "This season requires a minimum of {n} nights. You can still create the booking.": "Esta temporada exige um mínimo de {n} noites. Mesmo assim, você pode criar a reserva."
 }

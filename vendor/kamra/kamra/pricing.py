@@ -880,8 +880,10 @@ def _day_said(value) -> str:
 
 
 def stay_restriction_error(property: str, room_type: str, rate_plan: str | None,
-                           check_in, check_out) -> str | None:
-	"""Why this stay breaks a restriction, or None when it doesn't."""
+                           check_in, check_out, short_stay: bool = False) -> str | None:
+	"""Why this stay breaks a restriction, or None when it doesn't.
+	short_stay: the desk agreed fewer nights than the minimum (D-HR-202), so only
+	the minimum is let through."""
 	nights = date_diff(check_out, check_in)
 	if nights <= 0:
 		return None  # ponytail: day use is not restricted; add when a property asks
@@ -896,7 +898,7 @@ def stay_restriction_error(property: str, room_type: str, rate_plan: str | None,
 	arrival = day_restrictions(rules, check_in)
 	if arrival["closed_to_arrival"]:
 		return _("Arrivals are closed on {0}.").format(_day_said(check_in))
-	if arrival["min_nights"] > nights:
+	if arrival["min_nights"] > nights and not short_stay:
 		return _("A stay arriving on {0} needs at least {1} nights.").format(
 			_day_said(check_in), arrival["min_nights"])
 	if arrival["max_nights"] and nights > arrival["max_nights"]:
@@ -908,10 +910,43 @@ def stay_restriction_error(property: str, room_type: str, rate_plan: str | None,
 
 
 def assert_stay_restrictions(property: str, room_type: str, rate_plan: str | None,
-                             check_in, check_out) -> None:
-	why = stay_restriction_error(property, room_type, rate_plan, check_in, check_out)
+                             check_in, check_out, short_stay: bool = False) -> None:
+	why = stay_restriction_error(property, room_type, rate_plan, check_in, check_out, short_stay)
 	if why:
 		frappe.throw(why, title=_("Stay restriction"))
+
+
+def stay_minimum(property: str, room_type: str, rate_plan: str | None, check_in, check_out,
+                 company: str | None = None) -> int:
+	"""The fewest nights these dates are sold for: the highest of the minimums that
+	refuse a booking (the property's own, a season's or a Channel Restriction's, a
+	Rate Restriction's). 0 for a day use, which has none. A company with no plan named
+	is also held to the plan it negotiated, the one its booking is saved on."""
+	if date_diff(check_out, check_in) <= 0:
+		return 0
+	plans = [rate_plan or None]
+	if not rate_plan and company:
+		plans.append(negotiated_rate_plan(property, company) or None)
+	need = cint(frappe.db.get_value("Property", property, "minimum_nights")) or 1
+	for plan in dict.fromkeys(plans):
+		rules = restriction_rules(property, room_type, plan, check_in, check_in)
+		need = max(need, day_restrictions(rules, check_in)["min_nights"],
+		           stay_season_rules(property, check_in, check_out, room_type, plan)["minimum_nights"])
+	return need
+
+
+def is_short_stay(property: str, room_type: str, rate_plan: str | None, check_in, check_out,
+                  company: str | None = None) -> bool:
+	"""Whether the stay is shorter than a minimum that would refuse it, or that would
+	change its price: a smaller room type's own, which would take that room out of
+	priced_party (HR-483) and sell the bigger one for less than it was quoted at."""
+	nights = date_diff(check_out, check_in)
+	if nights <= 0:
+		return False
+	if nights < stay_minimum(property, room_type, rate_plan, check_in, check_out, company):
+		return True
+	return any(nights < stay_minimum(property, smaller, None, check_in, check_out)
+	           for smaller in smaller_room_types(property, frappe.get_cached_doc("Room Type", room_type)))
 
 
 def advance_percent(property: str, stay_rules: dict) -> tuple[float, str | None]:
@@ -1198,12 +1233,14 @@ def smaller_room_types(property: str, rt) -> list[str]:
 	return out
 
 
-def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date) -> tuple[str | None, int | None]:
+def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date,
+                       short_stay: bool = False) -> tuple[str | None, int | None]:
 	"""Why the stay rules of these dates (a quote's "stay_rules": seasons and
 	stay restrictions, the ones a channel manager is sent) refuse the stay -
 	closed to new bookings, arrival or departure closed, too short, too long -
 	as the booking page says it; (None, None) when they allow it. The second
-	value is the nights the stay needs, only when it is too short."""
+	value is the nights the stay needs, only when it is too short. short_stay: a
+	stay of fewer nights the desk agreed; the minimum does not refuse it."""
 	nights = date_diff(check_out_date, check_in_date)
 	need = max(int(rules.get("minimum_nights") or 0),
 	           int(prop.get("minimum_nights") or 1))
@@ -1215,7 +1252,7 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date) -> tupl
 		return _("Arrivals are not possible on {0}.").format(ci_date), None
 	if rules.get("closed_to_departure"):
 		return _("Departures are not possible on {0}.").format(co_date), None
-	if nights < need:
+	if nights < need and not (short_stay and nights > 0):
 		return (_("These dates need a stay of at least {0} nights ({1}).").format(need, season)
 		        if season else
 		        _("These dates need a stay of at least {0} nights.").format(need)), need
@@ -1227,24 +1264,26 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date) -> tupl
 
 
 def room_type_sellable(property: str, room_type: str, check_in_date, check_out_date,
-                       adults: int, children: int, exclude: str | list | None = None) -> bool:
+                       adults: int, children: int, exclude: str | list | None = None,
+                       short_stay: bool = False) -> bool:
 	"""Whether the booking page would offer `room_type` for this stay and party:
 	a stay left (`exclude`'s hold not counted), the party within what it sleeps,
 	no stay restriction, a price on every night and the stay rules of the dates
-	met (HR-483)."""
+	met (HR-483). short_stay: the desk sells it below the minimum, so it would sell
+	this room below it too."""
 	from kamra.siu.availability import stays_left
 	if stays_left(property, room_type, check_in_date, check_out_date, exclude=exclude) <= 0:
 		return False
 	rtd = frappe.get_cached_doc("Room Type", room_type)
 	if capacity_overflow(rtd, adults, children)[0] != 0:
 		return False
-	if stay_restriction_error(property, room_type, None, check_in_date, check_out_date):
+	if stay_restriction_error(property, room_type, None, check_in_date, check_out_date, short_stay):
 		return False
 	log = frappe.local.message_log if hasattr(frappe.local, "message_log") else None
 	said = len(log) if log is not None else 0
 	try:
 		q = quote(property, room_type, check_in_date, check_out_date, adults, children,
-		          smaller_room_rule=False)
+		          smaller_room_rule=False, short_stay=short_stay)
 	except (NightWithoutPrice, frappe.ValidationError):
 		# a refusal: not a room the page would sell, and its reason is not for
 		# whoever asked about the other room type. Anything else (a database
@@ -1253,11 +1292,11 @@ def room_type_sellable(property: str, room_type: str, check_in_date, check_out_d
 			del log[said:]
 		return False
 	prop = frappe.get_cached_doc("Property", property)
-	return stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date)[0] is None
+	return stay_rules_refusal(prop, q.get("stay_rules") or {}, check_in_date, check_out_date, short_stay)[0] is None
 
 
 def priced_party(property: str, rt, adults: int, children: int, check_in_date, check_out_date,
-                 exclude: str | list | None = None) -> tuple[int, int]:
+                 exclude: str | list | None = None, short_stay: bool = False) -> tuple[int, int]:
 	"""The (adults, children) the room nights of `rt` are priced for (HR-483):
 	a type marked full_price_while_smaller_free prices a party smaller than it
 	sleeps as the full room, (full occupancy, 0), while a smaller room type
@@ -1270,7 +1309,7 @@ def priced_party(property: str, rt, adults: int, children: int, check_in_date, c
 		return adults, children
 	for smaller in smaller_room_types(property, rt):
 		if room_type_sellable(property, smaller, check_in_date, check_out_date,
-		                      adults, children, exclude):
+		                      adults, children, exclude, short_stay):
 			return full, 0
 	return adults, children
 
@@ -1315,10 +1354,15 @@ def quote(
 	smaller_room_rule: bool = True,
 	smaller_room_exclude: str | list | None = None,
 	voucher_amount: float | None = None,
+	short_stay: bool = False,
 ) -> dict:
 	"""`voucher_amount`: with a voucher of a fixed amount, the part of it this
 	room takes off when one booking of several rooms uses it once (its share,
 	never more than the voucher's value); None for the whole value.
+
+	`short_stay`: the desk agreed fewer nights than the minimum (D-HR-202): no
+	minimum of nights refuses the stay, nor takes a smaller room out of the rule
+	below. Every other restriction holds.
 
 	`require_price`: refuse a stay with a night whose price is 0 or less
 	before any discount (NightWithoutPrice). A voucher or a rate plan may still
@@ -1346,14 +1390,15 @@ def quote(
 	# sync and stays already on the books pass False
 	if check_restrictions:
 		assert_stay_restrictions(property, room_type, rate_plan,
-		                         check_in_date, check_out_date)
+		                         check_in_date, check_out_date, short_stay)
 
 	rt = frappe.get_doc("Room Type", room_type)
 	# the party the room nights are priced for (HR-483); meals, the levy, the
 	# guests above capacity and the capacity itself go by the real party
 	if smaller_room_rule:
 		pa, pc = priced_party(property, rt, adults, children, check_in_date,
-		                      check_out_date, exclude=smaller_room_exclude or exclude_reservation)
+		                      check_out_date, exclude=smaller_room_exclude or exclude_reservation,
+		                      short_stay=short_stay)
 	else:
 		pa, pc = adults, children
 	inclusive = rates_include_tax(property)

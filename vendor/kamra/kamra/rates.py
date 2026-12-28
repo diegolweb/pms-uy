@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, date_diff, getdate
+from frappe.utils import add_days, cint, date_diff, getdate
 
 from kamra.authz import assert_property_access, require_perm
 
@@ -160,10 +160,12 @@ def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
 @require_perm("Rate Plan", "view_rates")
 def rate_options(property: str, room_type: str, check_in_date: str, check_out_date: str,
                  adults: int = 2, children: int = 0, meal_plan: str | None = None,
-                 voucher_code: str | None = None):
+                 voucher_code: str | None = None, short_stay: int = 0,
+                 booked_via: str | None = None):
 	"""For the booking dialog: this stay night by night (BAR, season,
 	demand), the whole stay under each active rate plan against the plain
-	rate, and what the voucher would do. Each total is a real quote."""
+	rate, and what the voucher would do. Each total is a real quote.
+	short_stay, booked_via: as in get_quote."""
 	assert_property_access(property)
 	from kamra.pricing import priced_party, quote, small_group_allows_stay, validate_voucher
 	rt = frappe.get_doc("Room Type", room_type)
@@ -172,24 +174,27 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 	nights = date_diff(check_out_date, check_in_date)
 	if nights < 0:
 		frappe.throw(_("Check-out cannot be before check-in."))
+	short = bool(cint(short_stay))
 	small_ok = small_group_allows_stay(rt, check_in_date, check_out_date)
 	# each night at the party the stay is priced for, as quote() below prices
 	# it: the full room while a smaller room is free (HR-483)
-	pa, pc = priced_party(property, rt, int(adults), int(children), check_in_date, check_out_date)
+	smaller_rule = not (booked_via or "").strip()
+	pa, pc = priced_party(property, rt, int(adults), int(children), check_in_date, check_out_date,
+	                      short_stay=short) if smaller_rule else (int(adults), int(children))
 	night_rows = [explain_night(property, rt, add_days(check_in_date, i), pa, pc,
 	                            small_ok=small_ok) for i in range(max(nights, 1))]
 
 	def total(rate_plan=None, voucher=None):
 		q = quote(property, room_type, check_in_date, check_out_date, int(adults), int(children),
 		          meal_plan or None, rate_plan, voucher, check_voucher_limits=False,
-		          check_restrictions=False)
+		          check_restrictions=False, short_stay=short, smaller_room_rule=smaller_rule)
 		return {"room_total": q["room_total"], "amount_after_tax": q["amount_after_tax"],
 		        "discount": q.get("discount", 0)}
 
 	from kamra.pricing import stay_restriction_error
 	plain = total()
 	plain["restriction"] = stay_restriction_error(property, room_type, None,
-	                                              check_in_date, check_out_date)
+	                                              check_in_date, check_out_date, short)
 	plans = []
 	for rp in frappe.get_all("Rate Plan", filters={"property": property, "disabled": 0},
 	                         fields=["name", "rate_plan_name", "code", "modifier_type",
@@ -202,7 +207,7 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 			"vs_plain": round(t["room_total"] - plain["room_total"], 2),
 			# a plan whose stay restrictions this stay breaks: the booking refuses it
 			"restriction": stay_restriction_error(property, room_type, rp.name,
-			                                      check_in_date, check_out_date),
+			                                      check_in_date, check_out_date, short),
 		})
 	voucher = None
 	if (voucher_code or "").strip():

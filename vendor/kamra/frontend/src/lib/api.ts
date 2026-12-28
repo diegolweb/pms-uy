@@ -591,6 +591,8 @@ export interface BookingOptions {
 
 export interface Quote {
   nights: number
+  /** the fewest nights these dates are sold for; 0 on a day use (an older server does not send it) */
+  minimum_nights?: number
   /** same-day stay: nights is 0 and one date is billed */
   day_use?: boolean
   nightly: { date: string; rate: number; gst_rate?: number; hand_set?: boolean }[]
@@ -716,6 +718,10 @@ export interface QuoteParams {
   levy_exempt?: number
   /** nights the desk priced by hand; the rest are priced by Kamra */
   night_prices?: NightPrice[]
+  /** 1 = the desk books it below the minimum of nights: no minimum refuses it nor changes its price */
+  short_stay?: number
+  /** the site it was sold on: priced as a site's booking is saved */
+  booked_via?: string
 }
 
 export const getQuote = (params: QuoteParams) =>

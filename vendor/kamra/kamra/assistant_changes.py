@@ -340,6 +340,7 @@ def _dates_preview(reservation: str, check_in: str, check_out: str, window: int)
 	from kamra.api import _reprice_preview
 	pv = _reprice_preview(res, check_in_date=check_in, check_out_date=check_out)
 	res._doc_before_save = before
+	res.flags.guest_asks_dates = True  # the minimum holds for the guest, also on a stay the desk agreed below it
 	if _must_leave_room(reservation, check_in, check_out):
 		res.room = None
 	for check in (res.validate_dates, res.validate_minimum_nights, res.validate_no_overlap,

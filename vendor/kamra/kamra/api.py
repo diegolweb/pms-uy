@@ -6452,7 +6452,8 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
             pets: int = 0,
             levy_exempt: int = 0,
             email: str | None = None,
-            tax_resident: str | None = None):
+            tax_resident: str | None = None,
+            short_stay: int = 0):
 	"""Walk-in in one step: book, register the ID, check into the chosen
 	room and take the money - the counter flow that used to be four screens.
 
@@ -6476,7 +6477,7 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 	the extra guests by arrangement (over_capacity_*), pets and an exempt
 	stay (levy_exempt): the stay saved is the one the desk was quoted. email
 	goes on the guest's profile and tax_resident prices the nights, as in
-	create_booking."""
+	create_booking; short_stay books below the minimum of nights, as there."""
 	from kamra.crs import assert_property_access
 	from kamra.localization import pack_for, payment_modes, validate_id_type
 	assert_property_access(property)
@@ -6529,7 +6530,8 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 		over_capacity_reason=over_capacity_reason,
 		over_capacity_guests=over_capacity_guests,
 		over_capacity_charge=over_capacity_charge, pets=pets,
-		levy_exempt=levy_exempt, email=email, tax_resident=tax_resident)
+		levy_exempt=levy_exempt, email=email, tax_resident=tax_resident,
+		short_stay=short_stay)
 	reservation = booked["reservation"]
 	folio_filter = {"reservation": reservation, "folio_type": "Guest"}
 
@@ -8645,7 +8647,8 @@ def stay_rates(reservation: str) -> dict:
 		from kamra.rates import rate_options
 		opts = rate_options(res.property, res.room_type, str(res.check_in_date),
 		                    str(res.check_out_date), adults=res.adults,
-		                    children=res.billable_children(), meal_plan=res.get("meal_plan"))
+		                    children=res.billable_children(), meal_plan=res.get("meal_plan"),
+		                    short_stay=cint(res.get("short_stay")))
 		card = {str(n["date"]): n["rate"] for n in opts.get("nights") or []}
 	except frappe.ValidationError:
 		# rate card is optional chrome next to each night; keep the booking's
@@ -9941,7 +9944,8 @@ def get_quote(property: str, room_type: str, check_in_date: str,
               company: str | None = None,
               check_in_time: str | None = None,
               check_out_time: str | None = None,
-              night_prices=None, levy_exempt: int = 0, tax_resident=None):
+              night_prices=None, levy_exempt: int = 0, tax_resident=None,
+              short_stay: int = 0, booked_via: str | None = None):
 	"""Price a stay. With a company and no rate plan, the company's
 	negotiated plan applies - the same plan create_booking stores.
 	check_in_time / check_out_time price an hourly or block day-use plan.
@@ -9952,11 +9956,19 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 	rate plan, long-stay discount or holiday package with typed nights is
 	refused.
 
+	short_stay=1: the desk books fewer nights than the minimum (D-HR-202), so no
+	minimum refuses the stay nor changes its price; not for an agent. The answer's
+	`minimum_nights` is what the dates ask for (pricing.stay_minimum).
+
+	booked_via: the site a stay keyed in from an OTA was sold on, as in
+	create_booking: it is priced for its own party, as it is saved, whatever
+	smaller rooms are free.
+
 	tax_resident ("1" / "0"): where the guest lives, where the country
 	taxes by it (kamra.localization.quote_residence)."""
 	from kamra.booking_refs import (resolve_meal_plan, resolve_rate_plan,
 	                                resolve_room_type)
-	from kamra.pricing import quote
+	from kamra.pricing import quote, stay_minimum
 
 	# agents name things the way staff do ("Deluxe", "breakfast"); resolve
 	# to IDs at this property or refuse with the valid options
@@ -9974,8 +9986,12 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 	          check_in_time=check_in_time or None,
 	          check_out_time=check_out_time or None,
 	          night_prices=[{"date": d, "price": str(p)} for d, p in typed.items()],
-	          levy_exempt=bool(int(levy_exempt or 0)))
+	          levy_exempt=bool(int(levy_exempt or 0)),
+	          short_stay=bool(cint(short_stay)) and not agent_channel(),
+	          smaller_room_rule=not (booked_via or "").strip())
 	if isinstance(q, dict):
+		q["minimum_nights"] = stay_minimum(
+			property, room_type, rate_plan or None, check_in_date, check_out_date, company or None)
 		q["cancellation"] = cancellation_outlook(
 			property, room_type, check_in_date, check_out_date, rate_plan or None)
 		from kamra import localization as loc
@@ -10496,7 +10512,8 @@ def create_booking(property: str, room_type: str, check_in_date: str,
                    marketing_consent: int = 0,
                    market_segment: str | None = None,
                    night_prices=None, tax_resident=None,
-                   email: str | None = None, voucher_share: float = 0):
+                   email: str | None = None, voucher_share: float = 0,
+                   short_stay: int = 0):
 	"""One-call booking: attach to an existing guest profile when given,
 	else reuse a profile whose phone and full name both match (a
 	blacklisted phone always resolves to its profile) / create one.
@@ -10536,6 +10553,10 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 	tax_resident ("1" / "0"): where the guest lives, asked on the phone
 	where the country taxes by it; the booking is priced with it
 	(kamra.localization.residence_on_new_booking).
+
+	short_stay=1: the desk books fewer nights than the minimum (D-HR-202): no
+	minimum of nights refuses the booking, today nor when it is changed later
+	(Reservation.short_stay). Not for an agent: its booking keeps the minimum.
 
 	email: the guest's, kept on their profile before the stay is saved (a
 	confirmation goes out with it). One the desk typed replaces the profile's;
@@ -10700,6 +10721,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 		"children": int(children),
 		"pets": max(0, int(pets or 0)),
 		"levy_exempt": 1 if int(levy_exempt or 0) else 0,
+		"short_stay": 1 if cint(short_stay) and not by_agent else 0,
 		"meal_plan": meal_plan or None,
 		"rate_plan": rate_plan or None,
 		"voucher": voucher,
@@ -10991,12 +11013,12 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
                          master_pays: str | None = None,
                          stay_details=None,
                          email: str | None = None,
-                         tax_resident=None):
+                         tax_resident=None, short_stay: int = 0):
 	"""Create a Group Booking plus one reservation per requested room.
 	`stay_details` (as in create_booking, e.g. needs_connecting) goes on
 	every room. `email` (as in create_booking) is `guest_name`'s: a room with
 	another guest's name does not take it. `tax_resident` (as in
-	create_booking) is one answer for every room.
+	create_booking) is one answer for every room, and so is `short_stay`.
 	`rooms` = [{"room_type": <name>, "count": 2, "room": <optional>,
 	"guest_name": <optional>, "night_prices": <optional>}, ...] (JSON string
 	ok). A row's `night_prices` ([{date, price}], as in create_booking) price
@@ -11034,7 +11056,7 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 			adults=int(spec.get("adults", 2)),
 			children=int(spec.get("children", 0)),
 			meal_plan=spec.get("meal_plan") or meal_plan, rate_plan=rate_plan,
-			company=company).get("amount_after_tax") or 0) for spec in lines]
+			company=company, short_stay=short_stay, booked_via=booked_via).get("amount_after_tax") or 0) for spec in lines]
 		if not sum(weights):
 			weights = [1.0] * len(lines)
 		for i, w in enumerate(weights):
@@ -11055,7 +11077,7 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 				ota_total=total)
 			price_quote(property, rt, check_in_date, check_out_date,
 			            int(spec.get("adults", 2)), int(spec.get("children", 0)),
-			            company=company or None, night_prices=[
+			            company=company or None, short_stay=bool(cint(short_stay)), night_prices=[
 			                {"date": d, "price": str(p)} for d, p in typed.items()])
 
 	group = frappe.get_doc({
@@ -11097,6 +11119,7 @@ def create_group_booking(property: str, group_name: str, check_in_date: str,
 				night_prices=spec.get("night_prices"),
 				stay_details=stay_details,
 				tax_resident=tax_resident,
+				short_stay=short_stay,
 			)
 			created.append(res["reservation"])
 			if main is None and i >= int(master_index or 0):

@@ -248,6 +248,9 @@ export function BookingDialog(props: {
   const [pricesOpen, setPricesOpen] = useState<number[]>([])
   const [groupName, setGroupName] = useState("")
   const [moreQuotes, setMoreQuotes] = useState<(Quote | null)[]>([])
+  // the fewest nights the main room and the added ones are sold for, with the dates they were asked for
+  const [mainMinimum, setMainMinimum] = useState({ dates: "", nights: 0 })
+  const [moreMinimum, setMoreMinimum] = useState({ dates: "", nights: 0 })
   const [addonQty, setAddonQty] = useState<Record<string, number>>({})
   const addons = several ? {} : addonQty
   const [extra, setExtra] = useState({
@@ -481,6 +484,14 @@ export function BookingDialog(props: {
     : dayUse
       ? form.check_in_date
       : shiftDate(form.check_in_date, Math.max(1, form.nights))
+  // New booking may book below the minimum of nights: the desk is told, never stopped. Only what was
+  // answered for these dates counts
+  const askedDates = `${form.check_in_date} ${checkOut}`
+  const minimumNights = Math.max(
+    mainMinimum.dates === askedDates ? mainMinimum.nights : 0,
+    several && moreMinimum.dates === askedDates ? moreMinimum.nights : 0,
+  )
+  const belowMinimum = !badDate && !dayUse && outDraft === null && Math.max(1, form.nights) < minimumNights
 
   // Nights the desk priced by hand (date -> price, in the basis the rates
   // screen shows). The server says who may; an OTA total
@@ -564,13 +575,17 @@ export function BookingDialog(props: {
   const badEmail = !isEmailComplete(form.email)
 
   useEffect(() => {
-    if (!form.room_type) return
+    if (!form.room_type) {
+      setQuoting(false)
+      return
+    }
     if (badDate) {
       setQuote(null)
       setQuoting(false)
       return
     }
     setQuoting(true)
+    let live = true // an answer for what the form no longer says is dropped
     const t = setTimeout(() => {
       getQuote({
         room_type: form.room_type,
@@ -586,19 +601,28 @@ export function BookingDialog(props: {
         pets: pets || undefined,
         tax_resident: form.tax_resident || undefined,
         levy_exempt: levyExempt ? 1 : undefined,
+        short_stay: 1,
+        booked_via: viaName || undefined,
         ...nightPricesParam,
       })
         .then((q) => {
+          if (!live) return
           setQuote(q)
+          setMainMinimum({ dates: askedDates, nights: q.minimum_nights ?? 0 })
           setError(null)
         })
         .catch((e) => {
+          if (!live) return
           setQuote(null)
+          setMainMinimum({ dates: "", nights: 0 })
           setError(shortErr(e))
         })
-        .finally(() => setQuoting(false))
+        .finally(() => live && setQuoting(false))
     }, 300)
-    return () => clearTimeout(t)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
   }, [
     form.room_type,
     form.check_in_date,
@@ -617,6 +641,7 @@ export function BookingDialog(props: {
     pets,
     form.tax_resident,
     levyExempt,
+    viaName,
     checkOut,
     // a typed price re-quotes: the totals, tax and advance follow it
     JSON.stringify(nightPricesArg),
@@ -628,6 +653,7 @@ export function BookingDialog(props: {
       setMoreQuotes([])
       return
     }
+    let live = true
     const t = setTimeout(() => {
       Promise.all(
         moreRooms.map((r) =>
@@ -642,14 +668,23 @@ export function BookingDialog(props: {
                 rate_plan: form.rate_plan || undefined,
                 company: form.company || undefined,
                 tax_resident: form.tax_resident || undefined,
+                short_stay: 1,
+                booked_via: viaName || undefined,
                 ...(r.night_prices?.length && canSetPrice ? { night_prices: r.night_prices } : {}),
               }).catch(() => null)
             : Promise.resolve(null),
         ),
-      ).then(setMoreQuotes)
+      ).then((quotes) => {
+        if (!live) return
+        setMoreQuotes(quotes)
+        setMoreMinimum({ dates: askedDates, nights: Math.max(0, ...quotes.map((q) => q?.minimum_nights ?? 0)) })
+      })
     }, 300)
-    return () => clearTimeout(t)
-  }, [moreRooms, form.check_in_date, checkOut, form.rate_plan, form.company, form.tax_resident, canSetPrice])
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [moreRooms, form.check_in_date, checkOut, form.rate_plan, form.company, form.tax_resident, viaName, canSetPrice])
 
   // walk-in: the actual rooms free tonight, clean ones first
   useEffect(() => {
@@ -769,6 +804,7 @@ export function BookingDialog(props: {
           levy_exempt: levyExempt ? 1 : undefined,
           company: form.company || undefined,
           waitlist: 1,
+          short_stay: 1,
           ...nightPricesParam,
           ...slotArgs,
           blacklist_override_reason: blacklistOverride,
@@ -817,6 +853,7 @@ export function BookingDialog(props: {
           company: form.company || undefined,
           rate_plan: form.rate_plan || undefined,
           tax_resident: form.tax_resident || undefined,
+          short_stay: 1,
           stay_details: {
             needs_accessible: extra.needs_accessible ? 1 : undefined,
             needs_connecting: extra.needs_connecting ? 1 : undefined,
@@ -861,6 +898,7 @@ export function BookingDialog(props: {
         pets: pets || undefined,
         tax_resident: form.tax_resident || undefined,
         levy_exempt: levyExempt ? 1 : undefined,
+        short_stay: 1,
         company: form.company || undefined,
         travel_agent: form.travel_agent || undefined,
         booking_type: form.company ? "Corporate" : undefined,
@@ -953,6 +991,7 @@ export function BookingDialog(props: {
         over_capacity_charge: extraCharge || undefined,
         pets: pets || undefined,
         levy_exempt: levyExempt ? 1 : undefined,
+        short_stay: 1,
         meal_plan: form.meal_plan || undefined,
         rate_plan: form.rate_plan || undefined,
         company: form.company || undefined,
@@ -1873,6 +1912,16 @@ export function BookingDialog(props: {
                     </Field>
                   )}
                 </div>
+                {belowMinimum && (
+                  <p
+                    role="status"
+                    className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800"
+                  >
+                    {t("This season requires a minimum of {n} nights. You can still create the booking.", {
+                      n: minimumNights,
+                    })}
+                  </p>
+                )}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {!dayUse && (
                     <Field label={t("Nights")}>
@@ -2104,6 +2153,7 @@ export function BookingDialog(props: {
                     children={form.children}
                     mealPlan={form.meal_plan || undefined}
                     voucher={voucher || undefined}
+                    bookedVia={viaName || undefined}
                     ratePlan={form.rate_plan}
                     onPickPlan={(p) => set("rate_plan", p)}
                     nightPrices={nightPrices}
@@ -2342,6 +2392,7 @@ export function BookingDialog(props: {
                               adults={r.adults}
                               children={r.children}
                               mealPlan={r.meal_plan || undefined}
+                              bookedVia={viaName || undefined}
                               ratePlan=""
                               onPickPlan={() => {}}
                               showPlans={false}

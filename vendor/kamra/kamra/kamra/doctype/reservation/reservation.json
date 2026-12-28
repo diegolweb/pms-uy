@@ -152,6 +152,7 @@
   "quote_snapshot",
   "night_rates",
   "rate_lock_key",
+  "short_stay",
   "access_released",
   "access_released_on"
  ],
@@ -937,6 +938,15 @@
   },
   {
    "default": "0",
+   "description": "The front desk agreed this stay below the minimum nights of its dates. No minimum refuses it when it is changed later.",
+   "fieldname": "short_stay",
+   "fieldtype": "Check",
+   "label": "Agreed below the minimum stay",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "default": "0",
    "fieldname": "access_released",
    "fieldtype": "Check",
    "label": "Access Released",
@@ -1111,7 +1121,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-19 22:30:00.000000",
+ "modified": "2026-12-28 14:10:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

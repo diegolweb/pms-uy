@@ -537,7 +537,11 @@ class Reservation(Document):
 		top. A platform booking is never refused: the platform already sold
 		it, so a new one that breaks a rule says so in its notes. The booking
 		page is refused on any rule; the front desk on the minimum stay, and
-		only warned on the others (it can book over them)."""
+		only warned on the others (it can book over them). A stay the desk
+		agreed below the minimum in New booking (`short_stay`, D-HR-202) is never
+		refused on it, that day nor when it is changed later; it is when the guest
+		is the one asking for the dates (flags.guest_asks_dates)."""
+		self._settle_short_stay()
 		if self.status in ("Cancelled", "No Show", "Checked Out", "Inquiry", "Quoted"):
 			return
 		# day-use is nights == 0; min nights applies to overnight only
@@ -559,7 +563,8 @@ class Reservation(Document):
 			return
 		if self._in_house_not_longer():
 			return  # the rules are for selling nights, not for letting a guest leave
-		if min_n > 1 and nights < min_n:
+		short = bool(cint(self.get("short_stay")) and not self.flags.get("guest_asks_dates"))
+		if min_n > 1 and nights < min_n and not short:
 			frappe.throw(
 				_("This property requires a stay of at least {0} nights.").format(
 					min_n),
@@ -575,7 +580,7 @@ class Reservation(Document):
 		# Peak dates can ask for longer than the property's own floor - a
 		# two-night minimum over New Year, say - and the rule lives on the
 		# Season that already prices those nights.
-		if rules["minimum_nights"] > nights:
+		if rules["minimum_nights"] > nights and not short:
 			named = rules.get("minimum_rule") == rules["season"] and rules["season"]
 			frappe.throw(
 				_("{0} needs a stay of at least {1} nights.").format(
@@ -588,7 +593,7 @@ class Reservation(Document):
 		# new dates). Upstream's own rules refuse the desk too (HR-319).
 		from kamra.pricing import assert_stay_restrictions
 		assert_stay_restrictions(self.property, self.room_type, self.rate_plan,
-		                         self.check_in_date, self.check_out_date)
+		                         self.check_in_date, self.check_out_date, short)
 		broken = _closed_stay_rules(rules, nights, self.check_in_date, self.check_out_date)
 		if not broken:
 			return
@@ -597,6 +602,18 @@ class Reservation(Document):
 		frappe.msgprint(
 			_("These dates break a stay restriction: {0} Saved anyway.").format(" ".join(broken)),
 			title=_("Stay restrictions"), indicator="orange")
+
+	def _settle_short_stay(self):
+		"""`short_stay` on a new booking is the desk's word that fewer nights than
+		the minimum are fine: it stays only where a minimum is really in the way
+		(pricing.is_short_stay), so any other booking is held to it later, as always.
+		A platform's booking needs none: it is never refused."""
+		if not self.is_new() or not cint(self.get("short_stay")):
+			return
+		from kamra.pricing import is_short_stay
+		self.short_stay = cint(self.source != "OTA" and bool(self.room_type) and is_short_stay(
+			self.property, self.room_type, self.get("rate_plan"), self.check_in_date,
+			self.check_out_date, self.get("company")))
 
 	def _in_house_not_longer(self) -> bool:
 		"""A guest in house whose stay ends when it did or before, and is sold as
@@ -870,6 +887,9 @@ class Reservation(Document):
 			inputs["agreed_rate"] = flt(self.get("agreed_rate"))
 		if cint(self.get("levy_exempt")):
 			inputs["levy_exempt"] = True
+		# same rule: only a stay the desk agreed below the minimum (D-HR-202)
+		if cint(self.get("short_stay")):
+			inputs["short_stay"] = True
 		# same rule: only when a child is exempt by age
 		if self.levy_free_children():
 			inputs["levy_free_children"] = self.levy_free_children()
