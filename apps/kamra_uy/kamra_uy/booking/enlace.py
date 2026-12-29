@@ -40,7 +40,7 @@ def _origenes():
 
 
 @frappe.whitelist(methods=["GET"])
-@require_roles("Revenue Manager", "Hotel Admin")
+@require_roles("Front Desk", "Revenue Manager", "Hotel Admin")
 def contexto(property: str) -> dict:
 	"""«Enlaces de reserva» (HR-474): las páginas de reserva de la web por idioma y los cupones vigentes de la
 	propiedad. {"paginas": {"es","pt","en"} | None, "cupones": [...]}"""
@@ -53,7 +53,7 @@ def contexto(property: str) -> dict:
 
 
 @frappe.whitelist(methods=["GET"])
-@require_roles("Revenue Manager", "Hotel Admin")
+@require_roles("Front Desk", "Revenue Manager", "Hotel Admin")
 def importe(property: str, check_in_date: str, check_out_date: str, adults: int = 2, room_type: str = "",
             voucher_code: str = "", rooms: str = "", price: str = "", short_stay: int = 0) -> dict:
 	"""HR-529: lo que pagará al reservar quien abra un enlace con esos datos. No es otro cálculo: la búsqueda de la web
@@ -267,7 +267,7 @@ def _importe_a_medida(property: str, check_in_date: str, check_out_date: str, ro
 
 
 @frappe.whitelist(methods=["GET"])
-@require_roles("Revenue Manager", "Hotel Admin")
+@require_roles("Front Desk", "Revenue Manager", "Hotel Admin")
 def habitaciones(property: str, check_in_date: str, check_out_date: str, adults: int = 2, voucher_code: str = "",
                  short_stay: int = 0) -> dict:
 	"""HR-560: lo que da la búsqueda de varias habitaciones de la web (`kamra.public_api.search_rooms`) para esas fechas y
@@ -535,7 +535,7 @@ def cobro_noches(property: str, lineas_: list[tuple[str, int]], check_in_date: s
 
 
 @frappe.whitelist(methods=["POST"])
-@require_roles("Revenue Manager", "Hotel Admin")
+@require_roles("Front Desk", "Revenue Manager", "Hotel Admin")
 def fija_precio(property: str, check_in_date: str, check_out_date: str, adults: int, rooms: str, total,
                 source_tag: str = "", short_stay: int = 0) -> dict:
 	"""HR-561: el enlace con un precio a medida. `rooms`, la opción elegida en el generador, `[{room_type, guests}, …]`
@@ -547,10 +547,14 @@ def fija_precio(property: str, check_in_date: str, check_out_date: str, adults: 
 	web; `expires_at`, «AAAA-MM-DD HH:MM:SS» en la hora del sitio, o None si no caduca.
 
 	`short_stay` (82B, «Permitir de todas formas»): el enlace puede ser por menos noches que el mínimo. Si lo es, caduca
-	(`_vence`) y es siempre uno nuevo, con sus horas enteras. Un agente de IA no puede."""
-	from kamra.api import agent_channel
+	(`_vence`) y es siempre uno nuevo, con sus horas enteras. Un agente de IA no puede.
+
+	Quién (87A): quien puede poner el precio de una reserva (`_can_price_booking`), recepción incluida; un agente de IA
+	que actúa por recepción, no."""
+	from kamra.api import _require_booking_price_right, agent_channel
 
 	assert_property_access(property)
+	_require_booking_price_right()
 	if cint(short_stay) and agent_channel():
 		frappe.throw("Un agente no puede crear enlaces por menos noches que el mínimo.", frappe.PermissionError)
 	with menos_noches(short_stay):

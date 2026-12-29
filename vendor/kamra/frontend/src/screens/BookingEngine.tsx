@@ -8,6 +8,9 @@ import {
 } from "../lib/api"
 import ImageField from "../components/ImageField"
 import HotelBookingLinks from "../components/HotelBookingLinks"
+import { BOOKING_LINK_ROLES, appPerm } from "../lib/apps"
+import { useAuth } from "../lib/auth"
+import { hasPerm } from "../lib/can"
 import { PRESETS, accentHex } from "../lib/accents"
 import { serverError, updateResource } from "../lib/resource"
 import { Button } from "../components/ui/button"
@@ -42,7 +45,34 @@ function withoutBlanks(doc: Doc): Doc {
   return out
 }
 
+/** The front desk makes booking links (87A) and nothing else here: without the
+ *  Booking Engine app, that section alone, without the console's switch or its
+ *  save bar; any other address of the console, closed. */
 export default function BookingEngine() {
+  useUILanguage()
+  const { roles, can } = useAuth()
+  const { section } = useParams()
+  if (hasPerm(can, roles, "Property", appPerm("booking-engine"), ["Revenue Manager", "Hotel Admin", "System Manager", "Administrator"]))
+    return <BookingEngineConsole />
+  if (section !== "links" || !BOOKING_LINK_ROLES.some((r) => roles.includes(r)))
+    return (
+      <p className="py-16 text-center text-sm text-zinc-600" role="status">
+        {translate("This page is not in this hotel's menu.")}
+      </p>
+    )
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{translate("Booking links")}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <HotelBookingLinks property={getCurrentProperty()} />
+      </CardContent>
+    </Card>
+  )
+}
+
+function BookingEngineConsole() {
   useUILanguage()
   const offered = useOfferedLanguages()
   const property = getCurrentProperty()

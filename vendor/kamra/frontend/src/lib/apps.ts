@@ -129,6 +129,13 @@ export interface AppDef {
   always?: boolean
 }
 
+/** Who may make a «Booking link» (HR-480; the front desk since 87A): the roles
+ *  kamra_uy.booking.enlace's require_roles takes plus the admins it lets
+ *  through (authz.ADMIN) - fixed roles, not a permission a hotel can grant,
+ *  so neither the button nor the page ends in a 403. */
+export const BOOKING_LINK_ROLES = ["Front Desk", "Revenue Manager", "Hotel Admin", "System Manager", "Administrator"]
+export const BOOKING_LINK_PAGE = "/booking-settings/links"
+
 const DESK = import.meta.env.PROD ? "" : "http://localhost:8000"
 
 export const APPS: AppDef[] = [
@@ -149,6 +156,8 @@ export const APPS: AppDef[] = [
       { to: "/ota-messages", label: "OTA Messages", icon: MessagesSquare,
         perm: ["Channel Message Thread", "reply_messages"],
         keywords: ["Booking", "Expedia", "Messages", "Inbox", "Chat"] },
+      // also in Booking Engine, the only page of it that is the front desk's (87A)
+      { to: BOOKING_LINK_PAGE, label: "Booking links", icon: Link2, roles: ["Front Desk"] },
       { to: "/tape", label: "Tape Chart", icon: LayoutGrid, perm: ["Room", "view_tape"] },
       { to: "/room-board", label: "Room Board", icon: DoorOpen,
         keywords: ["Rooms", "Room status", "Out of order", "Room history"] },
@@ -401,7 +410,7 @@ export const APPS: AppDef[] = [
       { to: "/booking-settings/payments", label: "Payments", icon: Receipt },
       { to: "/booking-settings/faq", label: "FAQ", icon: HelpCircle },
       { to: "/booking-settings/seo", label: "SEO", icon: Search },
-      { to: "/booking-settings/links", label: "Booking links", icon: Link2 },
+      { to: BOOKING_LINK_PAGE, label: "Booking links", icon: Link2 },
       { to: "/settings/booking-engine", label: "Settings", icon: SettingsIcon,
         roles: ["Revenue Manager", "Hotel Admin", "System Manager", "Administrator"] },
     ],
@@ -561,6 +570,21 @@ export function usePathShown(): (to: string) => boolean {
     /* outside AuthProvider */
   }
   return (to) => !pathHidden(to, roles, withDeskPages(APPS, locale().desk_pages))
+}
+
+/** For a link inside a screen to another menu page: is that page in a menu of
+ *  this user? Stricter than usePathShown, which without a profile lets
+ *  through what any profile lists, with or without the role. */
+export function useInMenu(): (to: string) => boolean {
+  let roles: string[] = []
+  let can: Can = null
+  try {
+    ;({ roles, can } = useAuth())
+  } catch {
+    /* outside AuthProvider */
+  }
+  return (to) =>
+    visibleApps(roles, undefined, can).some((a) => a.items.some((i) => i.to === to && itemVisible(i, roles, can)))
 }
 
 /** For the bell: the addresses the property's desk panel leaves out of this

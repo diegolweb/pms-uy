@@ -103,7 +103,7 @@ DESK_PANEL = {
 			"also": ["/settings"],  # todas las secciones de Configuración siguen abiertas desde su menú
 			"home": None,  # su «Hoy» de siempre: con las cifras de dinero y «Personalizar»
 		},
-		# recepción: Front Desk y Auditoría nocturna (la hace alguien de recepción). Un solo menú de 14 entradas, sin
+		# recepción: Front Desk y Auditoría nocturna (la hace alguien de recepción). Un solo menú de 15 entradas, sin
 		# selector de apps; Mi caja (de Finanzas), WhatsApp y Solicitudes (de Operaciones) se traen aquí. Solicitudes:
 		# lo que el conserje de WhatsApp pasa a recepción (create_request); su campana lleva a /tickets.
 		{
@@ -113,7 +113,7 @@ DESK_PANEL = {
 			"apps": [
 				{"app": "front-desk", "groups": [
 					{"title": "", "paths": ["/", "/reservations", "/in-house", "/tape", "/room-board"]},
-					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/tickets"]},
+					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/booking-settings/links", "/tickets"]},  # los enlaces, para atender WhatsApp (87A)
 					{"title": "Guests", "paths": ["/guests", "/companies", "/groups"]},
 					{"title": "Accounts", "paths": ["/billing", "/cashier", "/end-of-day"]},  # /facturas, fuera (D-HR-153)
 				]},

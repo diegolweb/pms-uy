@@ -3,6 +3,7 @@ garantía en el servidor (residence.book y book_rooms con `precio`): el huésped
 una habitación y con varias; el residente suma su IVA (C2, D-HR-173); otras fechas, personas, habitaciones, otra
 propiedad, un token cambiado o un cupón no reservan nada; y el enlace sirve para UNA reserva viva (C1).
 82B: el enlace por menos noches que el mínimo («Permitir de todas formas»): solo con él se reserva por debajo, y caduca.
+87A: recepción usa el generador entero; un agente de IA que actúa por ella no pone precios; Limpieza y Kamra Agent, nada.
 
 Lo corre `bench run-tests --module kamra_uy.booking.tests.test_precio_enlace`.
 """
@@ -18,7 +19,7 @@ import frappe
 from frappe.utils import add_to_date, get_datetime, getdate, now_datetime, nowdate
 from kamra import public_api
 from kamra.reservation_state import expire_holds
-from kamra.tests.audit_fixtures import AuditTestCase, make_property, make_room, make_room_type
+from kamra.tests.audit_fixtures import AuditTestCase, ensure_user, make_property, make_room, make_room_type
 
 from kamra_uy.booking import enlace, residence
 
@@ -339,6 +340,50 @@ class TestEnlaceCorto(TestPrecioEnlace):
 		self.no_reserva(self.book, "")
 		self.assertEqual(enlace.precio(token)["state"], "ok")
 		self.assertEqual(self.book(token)["amount_after_tax"], 330.0)
+
+	# --- quién (87A) ---
+
+	def como(self, papel: str) -> None:
+		usuario = f"ut-enlace-{papel.lower().replace(' ', '-')}@example.com"
+		ensure_user(usuario, [papel])
+		frappe.set_user(usuario)  # nosemgrep: frappe-setuser -- el papel que se prueba; vuelve a Administrator
+		self.addCleanup(frappe.set_user, "Administrator")
+
+	def test_p6_recepcion_usa_el_generador_entero(self):
+		self.como("Front Desk")
+		self.assertIn("PRECIO10", [c["code"] for c in enlace.contexto(PROP)["cupones"]])
+		fechas = (PROP, str(self.ci), str(self.co))
+		self.assertEqual(enlace.habitaciones(*fechas, short_stay=1)["minimum_nights"], 5)
+		self.assertIsNone(enlace.importe(*fechas, short_stay=1)["reason"])
+		self.assertEqual(enlace.precio(self.corto([(self.doble, 2)], 330))["state"], "ok")  # por menos noches
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- cambia la temporada
+		self.temporada.db_set("minimum_nights", 0)
+		frappe.clear_cache()
+		self.como("Front Desk")
+		token = self.fija([(self.doble, 2)], 300)  # con precio a medida
+		self.assertEqual(frappe.db.get_value(enlace.OFERTA, {"token": token}, ["total", "owner"]),
+		                 (300, "ut-enlace-front-desk@example.com"))
+		self.assertEqual(self.book(token)["amount_after_tax"], 300.0)
+
+	def test_p7_un_agente_por_recepcion_no_pone_precios(self):
+		self.temporada.db_set("minimum_nights", 0)
+		frappe.clear_cache()
+		self.como("Front Desk")
+		frappe.flags.kamra_agent_call = "MCP"
+		self.addCleanup(frappe.flags.pop, "kamra_agent_call", None)
+		with self.assertRaises(frappe.PermissionError):
+			self.fija([(self.doble, 2)], 300)
+		self.assertEqual(frappe.db.count(enlace.OFERTA, {"property": PROP}), 0)
+
+	def test_p8_limpieza_y_kamra_agent_no_entran(self):
+		fechas = (PROP, str(self.ci), str(self.co))
+		for papel in ("Housekeeping", "Kamra Agent"):
+			self.como(papel)
+			for fn, a in ((enlace.contexto, (PROP,)), (enlace.importe, fechas), (enlace.habitaciones, fechas),
+			              (self.fija, ([(self.doble, 2)], 300))):
+				with self.subTest(papel=papel, fn=fn.__name__), self.assertRaises(frappe.PermissionError):
+					fn(*a)
+		self.assertEqual(frappe.db.count(enlace.OFERTA, {"property": PROP}), 0)
 
 
 for _n in [n for n in dir(TestPrecioEnlace) if n.startswith("test_")]:

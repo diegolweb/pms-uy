@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import { callGuest, call, frappeFetch } from "../lib/api"
+import { useInMenu } from "../lib/apps"
 import { serverError } from "../lib/resource"
 import { fmtMoney } from "../lib/money"
 import { momentParts } from "../lib/localDates"
@@ -75,6 +76,7 @@ function limitsOf(c: Cupon): string {
 /** `sources={false}`: without the bookings-by-tag table (the header's «Booking link» dialog, HR-480). */
 export default function HotelBookingLinks({ property, sources: withSources = true }: { property: string; sources?: boolean }) {
   const lang = useUILanguage()
+  const inMenu = useInMenu()
   const [ctx, setCtx] = useState<Contexto | null>(null)
   const [ctxErr, setCtxErr] = useState<string | null>(null)
   const [show, setShow] = useState<Showcase | null>(null)
@@ -300,8 +302,8 @@ export default function HotelBookingLinks({ property, sources: withSources = tru
           </label>
           {ctx && !ctx.cupones.length ? (
             <p className="mt-1 text-sm text-zinc-500">
-              {translate("No vouchers in force.")}{" "}
-              <Link to="/vouchers" className="text-brand-700 underline">{translate("Vouchers")}</Link>
+              {translate("No vouchers in force.")}
+              {inMenu("/vouchers") ? <>{" "}<Link to="/vouchers" className="text-brand-700 underline">{translate("Vouchers")}</Link></> : null}
             </p>
           ) : null}
           {coded ? (

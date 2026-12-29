@@ -26,6 +26,8 @@ import { Button } from "./components/ui/button"
 import { Sheet } from "./components/ui/sheet"
 import {
   appForPath,
+  BOOKING_LINK_PAGE,
+  BOOKING_LINK_ROLES,
   useConnectedApps,
   itemVisible,
   usePathShown,
@@ -106,12 +108,6 @@ const BOOKING_ROLES = [
   "System Manager",
   "Administrator",
 ]
-
-// who may open «Booking link» (HR-480): kamra_uy.booking.enlace.contexto's
-// require_roles plus the admins it lets through (authz.ADMIN) - fixed roles,
-// not a permission a hotel can grant, so the button never ends in a 403
-const BOOKING_LINK_ROLES = ["Revenue Manager", "Hotel Admin", "System Manager", "Administrator"]
-const BOOKING_LINK_PAGE = "/booking-settings/links"
 
 function SearchShortcut() {
   const { t } = useT()
@@ -578,8 +574,8 @@ export default function AppShell() {
   const floor = location.pathname === "/pos" || location.pathname === "/kitchen"
   const { on: kiosk } = useKiosk()
   const canBook = allowed("Reservation", "handle_stays", BOOKING_ROLES)
-  // D-HR-141: whoever sees Booking Engine → Booking links in their menu (roles,
-  // modules and the property's desk panel), and only with the roles its API takes
+  // D-HR-141: whoever has Booking links in their menu (roles, modules and the
+  // property's desk panel), and only with the roles its API takes
   const canLink =
     !!property &&
     roles.some((r) => BOOKING_LINK_ROLES.includes(r)) &&
