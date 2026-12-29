@@ -1792,7 +1792,6 @@
   "Days ahead": "आगे के दिन",
   "days before": "दिन पहले",
   "Deposit": "जमा राशि",
-  "Delete this webhook and its delivery log?": "यह webhook और इसका डिलीवरी लॉग डिलीट करें?",
   "Deliver & bill ": "डिलीवर करें और बिल बनाएँ ",
   "Deliver & bill {total}{short}": "डिलीवर करें और बिल बनाएँ {total}{short}",
   "Deliver & post to Room {n}": "डिलीवर करें और कमरा {n} में पोस्ट करें",

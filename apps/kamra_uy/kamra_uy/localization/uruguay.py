@@ -193,8 +193,10 @@ def locale(prop_doc) -> dict:
 		"tax_rates": tax_rate_options(prop_doc.get("name")),
 		# HR-490: el diálogo de check-out de Kamra pide primero a Caja Mayor que salde el folio (kamra_uy.caja.saldo)
 		"caja_settles": True,
-		# 86C: «Descargar CSV para Mintur» en Alojados (kamra_uy.guest_register)
+		# 86C: «Descargar CSV para el Ministerio del Interior» en Alojados (kamra_uy.guest_register)
 		"guest_register": True,
+		# 88F: el portal no admite a nadie sin fecha de nacimiento; el check-in lo avisa, sin bloquear
+		"guest_register_birth": bool(prop_doc.get("uy_register_birth_required")),
 	}
 
 

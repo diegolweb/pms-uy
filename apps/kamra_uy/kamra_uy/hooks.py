@@ -240,6 +240,7 @@ extend_bootinfo = ["kamra_uy.health.sentry.extend_bootinfo"]
 # sesión abierta y ningún texto que cuelgue el saneado. La entrada ocurre antes que los auth_hooks: por eso va aparte.
 auth_hooks = ["kamra_uy.puerta.guard"]
 before_login = ["kamra_uy.puerta.login"]
+on_login = ["kamra_uy.puerta.take_turn"]
 
 # Los campos de la Reservation del correo de confirmación (HR-227): el idioma de la reserva web y cuándo salió el correo.
 # Y la residencia declarada al reservar (HR-266, `uy_declared_residence`). Van por código y no en
@@ -310,6 +311,16 @@ override_whitelisted_methods = {
 # HR-430: el idioma de una reserva para Kamra (la plantilla de WhatsApp con que se inicia una conversación): el de la
 # página con que se reservó (uy_booking_language)
 kamra_reservation_language = ["kamra_uy.notifications.contacto.reservation_language"]
+
+# 88G: el recibo del huésped en una dirección sin signos, /recibo/<recibo>/<clave> (www/recibo.py); y el paso a la web de
+# los enlaces de pago y de un cambio que salen por Expedia, /pagar/<idioma>#<token> y /cambio/<idioma>#<token> (www/pagar.py)
+website_route_rules = [
+	{"from_route": "/recibo/<path:dato>", "to_route": "recibo"},
+	{"from_route": "/pagar/<idioma>", "to_route": "pagar"},
+	{"from_route": "/cambio/<idioma>", "to_route": "pagar"},
+]
+# 88G: lo que sale por el chat hacia Expedia, sin los signos que Expedia estropea (kamra_uy/notifications/expedia.py)
+kamra_platform_message_text = ["kamra_uy.notifications.expedia.message_text"]
 
 # HR-349: los recibos de la reserva, en sus conexiones del escritorio (kamra_uy/receipts/issue.py)
 # 86C: al borrar los datos de un huésped, lo que guarda de él el registro del Ministerio del Interior

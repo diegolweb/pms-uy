@@ -159,6 +159,29 @@ class SubscriptionTestCase(_WebhookCase):
 		with self.assertRaisesRegex(frappe.ValidationError, "private"):
 			wh.save_webhook(PROP_A, "https://127.0.0.1/hook", ["folio.posted"])
 
+	def test_deleted_it_keeps_the_log_of_what_was_sent(self):
+		"""The action log names it, and Frappe refused to delete it (417)."""
+		hook = self.subscribe(events=("folio.posted",))["name"]
+		sent, waiting = (wh.emit("folio.posted", PROP_A, {"folio": f})[0] for f in ("F-1", "F-2"))
+		with patch("kamra.webhooks.safe_post", return_value=_resp(200)):
+			self.assertEqual(wh.deliver(sent)["status"], "Delivered")
+		named = {"reference_doctype": wh.WEBHOOK, "reference_name": hook}
+		before = frappe.get_all("Agent Action Log", filters=named, pluck="name")
+		self.assertTrue(before)
+
+		wh.delete_webhook(hook, PROP_A)
+		self.assertEqual(wh.list_webhooks(PROP_A), [])
+		self.assertEqual({r.name: (r.status, r.removed) for r in wh.webhook_deliveries(PROP_A)},
+		                 {sent: ("Delivered", "UT receiver"), waiting: ("Failed", "UT receiver")})
+		self.assertIn("F-1", wh.delivery_detail(sent)["payload"])
+		self.assertLess(set(before), set(frappe.get_all("Agent Action Log", filters=named, pluck="name")))
+		# nothing goes out any more: not the job already queued, nor by hand
+		with patch("kamra.webhooks.safe_post") as post:
+			self.assertEqual(wh.deliver(waiting)["status"], "Failed")
+			with self.assertRaisesRegex(frappe.ValidationError, "was removed"):
+				wh.resend_delivery(sent)
+		post.assert_not_called()
+
 
 class DeliveryTestCase(_WebhookCase):
 	def test_emit_signs_and_delivers(self):

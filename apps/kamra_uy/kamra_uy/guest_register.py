@@ -1,4 +1,4 @@
-"""«Descargar CSV para Mintur» (86C; el fundador, 28-12): los huéspedes que entraron, listos para el Registro Informático de
+"""«Descargar CSV para el Ministerio del Interior» (86C; el fundador, 28-12): los huéspedes que entraron, listos para el Registro Informático de
 Huéspedes y Pasajeros del Ministerio del Interior (decreto 390/013: cada huésped, en las 12 horas desde que entra).
 
 Quién sale (`_people`): toda persona que ya entró (Checked In o Checked Out) —el titular, sus acompañantes y los niños— con
@@ -13,11 +13,13 @@ línea). El portal rechaza el archivo ENTERO si alguien se repite: `active_key` 
 espera su turno en el hotel.
 
 Una persona registrada se reconoce en su estadía por lo más seguro que quede (`_rank`): su fila, su documento (una huella, no
-el número) y su nombre. La fila sola no basta: kamra.api.update_occupants borra y rehace las de los acompañantes cada vez que se
-guarda la lista. La línea recuerda también quiénes eran los demás (`others`): ninguno de ellos puede quedarse con ella.
+el número) y su nombre; con OTRO número ya no es ella (`_another`), y vuelve a la lista. La fila sola no basta:
+kamra.api.update_occupants borra y rehace las de los acompañantes cada vez que se guarda la lista. La línea recuerda también
+quiénes eran los demás (`others`): ninguno de ellos puede quedarse con ella.
 
 Lo que está en el portal es un documento: una línea que lo lleva es de quien lo tenga, aunque esté en otra habitación (`_assign`).
-En un grupo con un solo titular, la línea de «Pablo, 114» es de Pablo cuando en la 114 se escribe quién está de verdad.
+En un grupo con un solo titular, la línea de «Pablo, 114» es de Pablo cuando en la 114 se escribe quién está de verdad. Y si
+su reserva se canceló y tiene otra con la misma entrada, sigue en el portal.
 
 El dinero no se mueve desde aquí. El IVA sale del documento del titular: lo que ya está puesto solo se lee, y se rellena lo
 que falta (`_fill_document`); si eso cambia el total, antes de guardar se dice con el importe, y con la factura emitida no se
@@ -43,12 +45,14 @@ from kamra_uy.pure import guest_register as rihp
 
 FILE = "UY Guest Register File"
 ENTRY = "UY Guest Register Entry"
-BIRTH_REQUIRED = "uy_register_birth_required"  # Property: el hub o administración lo enciende si el portal exige la fecha
+BIRTH_REQUIRED = "uy_register_birth_required"  # Property: nace encendido, el portal exige la fecha (88F)
 NAMES_OK = "uy_last_names"  # Guest: los apellidos que confirmó recepción; si el apellido cambia después, deja de valer
 
 DAYS = 60
 ADULT = 18
-TWIN = "="  # en `others`: había otra persona con el mismo nombre y el mismo documento, o los dos sin él
+# en `others`, con las huellas de los demás y las de cómo acaba el número de esta (`_tails`): había otra persona con el mismo
+# nombre y el mismo documento, o los dos sin él
+TWIN = "="
 HOURS = 12
 IN = ("Checked In", "Checked Out")
 DOWNLOADED, REGISTERED, RETURNED = "Downloaded", "Registered", "Returned"
@@ -84,6 +88,44 @@ def _alike(a, b) -> bool:
 def _who(p: dict) -> str:
 	"""Una persona por todo lo apuntado, su nombre y su documento, en una huella."""
 	return _mark(f"{p['name']} {p['mark']}")
+
+
+def _fits(hidden: str, number) -> bool:
+	"""Si un número tapado a la salida («•••••3456») puede ser ese: acaba igual y no es más largo."""
+	number, tail = rihp.document_number(number).casefold(), rihp.document_number(hidden.lstrip("•")).casefold()
+	return bool(number and tail) and number.endswith(tail) and len(number) <= len(hidden)
+
+
+def _tails(number) -> set[str]:
+	"""Las huellas de cómo acaba el documento: lo único que queda de él cuando se tapa a la salida."""
+	number = rihp.document_number(number)
+	return {f"~{_mark(number[-n:])}" for n in (2, 3, 4) if len(number) >= n}
+
+
+def _corrected(mark: str, number) -> bool:
+	"""Si `mark` es la huella de ese número con una letra mal: una cambiada, de más, de menos o dos vecinas cruzadas."""
+	number, signs = rihp.document_number(number).casefold(), "0123456789abcdefghijklmnopqrstuvwxyz"
+	cuts = [(number[:i], number[i:]) for i in range(len(number) + 1)]
+	return any(_mark(near) == mark for a, b in cuts for near in (
+		a + b[1:], *(a + c + b for c in signs), *(a + c + b[1:] for c in signs if b), a + b[1:2] + b[:1] + b[2:]))
+
+
+def _another(e, p: dict) -> bool:
+	"""Si la persona lleva ya OTRO número que el de su línea: quien está en el portal no es ella. Corregir una letra no la
+	cambia; una ficha nueva, sí."""
+	if not e.mark or e.mark == p["mark"]:
+		return False
+	others = (e.others or "").split()
+	if p["mark"]:
+		return p["mark"] not in others and not ((p["row"] or p["guest"] == e.row) and _corrected(e.mark, p["document"]))
+	tails = {x for x in others if x.startswith("~")}
+	return bool(p["hidden"] and tails) and f"~{_mark(p['hidden'].lstrip('•'))}" not in tails
+
+
+def _document(number, stay) -> dict:
+	"""El documento, y el número tapado cuando ya no se sabe cuál era."""
+	full = connector._full_number(number, stay.name, stay.get("invoices"))
+	return {"document": full, "hidden": number if not full and "•" in (number or "") else ""}
 
 
 class _Countries:
@@ -145,7 +187,7 @@ def _main(stay, guest, c: _Countries) -> dict:
 	lived = c.iso(guest.residence_country)
 	return {"row": None, "guest": stay.guest, "name": rihp.clean(full), "gender": guest.gender, "birth": guest.date_of_birth,
 	        **_names(guest.first_name, guest.last_name, full, bool(guest.last_name and guest.get(NAMES_OK) == guest.last_name)),
-	        "document": connector._full_number(guest.id_number, stay.name), "document_type": guest.id_type,
+	        **_document(guest.id_number, stay), "document_type": guest.id_type,
 	        "document_country": country, "nationality": nationality, "residence": lived or country,
 	        "residence_proposed": not lived and bool(country), "arrived": _entered(stay), "left": None}
 
@@ -158,7 +200,7 @@ def _companion(stay, o, c: _Countries) -> dict:
 	confirmed = bool(o.uy_first_names and o.uy_last_names) and _same_name(f"{o.uy_first_names} {o.uy_last_names}", o.full_name)
 	return {"row": o.name, "guest": None, "name": rihp.clean(o.full_name), "gender": o.gender, "birth": o.date_of_birth,
 	        **_names(o.uy_first_names, o.uy_last_names, o.full_name, confirmed),
-	        "document": connector._full_number(o.id_number, stay.name), "document_type": o.id_type,
+	        **_document(o.id_number, stay), "document_type": o.id_type,
 	        "document_country": country, "nationality": nationality, "residence": lived or country,
 	        "residence_proposed": not lived and bool(country),
 	        "arrived": max(entered, arrived) if arrived else entered, "left": o.left_at}
@@ -221,10 +263,10 @@ def _other_age(main: dict, person: dict, age) -> bool:
 	return 0 < age < ADULT
 
 
-def _rank(e, p: dict) -> int | None:
-	"""Cuánto se parece la línea `e` a esa persona: 0, lo más seguro; None, no es suya."""
+def _rank(e, p: dict, kept: bool = False) -> int | None:
+	"""Cuánto se parece la línea `e` a esa persona: 0, lo más seguro; None, no es suya. `kept`: aunque lleve otro número."""
 	name, document = _same_name(e.person_name, p["name"]), bool(e.mark) and e.mark == p["mark"]
-	if not (name or document):
+	if not (name or document) or (not kept and _another(e, p)):
 		return None
 	if e.row and e.row == (p["row"] or p["guest"]):
 		return 0
@@ -242,12 +284,27 @@ def _rank(e, p: dict) -> int | None:
 
 def _match(entries: list, people: list[dict], to: str = "entry") -> None:
 	"""Pone en cada persona (`entry`) la línea que ya es suya: cada una, a quien mejor encaja (si dos encajan igual,
-	al que está en el mismo puesto de la lista), y de una sola persona."""
-	pairs = [(rank, e.place != p["place"], i, j) for i, e in enumerate(entries) if e.source != NOBODY
-	         for j, p in enumerate(people) if (rank := _rank(e, p)) is not None]
+	al que está en el mismo puesto de la lista), y de una sola persona. Si quien encajaba lleva ya otro número, la línea no es
+	de nadie, salvo que alguien tenga el suyo; si ese ya tiene la suya, le sobra (`spare`)."""
+	pairs, void = [], set()
+	for i, e in enumerate(entries):
+		for j, p in enumerate(people) if e.source != NOBODY else ():
+			rank = _rank(e, p, kept=True)
+			if rank is not None and _another(e, p):
+				rank = 2.5  # detrás de quien lleva el documento, delante de quien solo se llama igual
+				void.add((i, j))
+			if rank is not None:
+				pairs.append((rank, e.place != p["place"], i, j))
 	given = set()
 	for _best, _moved, i, j in sorted(pairs):
-		if i not in given and not people[j].get(to):
+		if i in given:
+			continue
+		if (i, j) in void:
+			given.add(i)
+			held = [p for p in people if p.get(to) and p["mark"] == entries[i].mark]
+			if held:
+				min(held, key=lambda p: not _same_name(entries[i].person_name, p["name"])).setdefault("spare", []).append(entries[i])
+		elif not people[j].get(to):
 			given.add(i)
 			people[j][to] = entries[i]
 	for p in people:
@@ -281,42 +338,88 @@ def _coming(property: str, lines: list, names: list | None = None) -> list[dict]
 	for o in frappe.get_all("Stay Occupant", filters={"parenttype": "Reservation", "parent": ["in", [s.name for s in stays] or [""]]},
 	                        fields=["parent", "id_number"]):
 		listed[o.parent].append(o.id_number)
-	return [{"mark": _mark(connector._full_number(number, s.name)), "check_in": s.check_in, "check_out": s.check_out,
+	invoices = _invoices((s.name, [numbers.get(s.guest), *listed[s.name]]) for s in stays)
+	return [{"mark": _mark(full), "document": full, "check_in": s.check_in, "check_out": s.check_out,
 	         "row": n or None, "guest": s.guest, "name": "" if n else rihp.clean(s.guest_name)}
-	        for s in stays for n, number in enumerate((numbers.get(s.guest), *listed[s.name]))]
+	        for s in stays for n, number in enumerate((numbers.get(s.guest), *listed[s.name]))
+	        for full in [connector._full_number(number, s.name, invoices.get(s.name, []))]]
 
 
-def _assign(property: str, entries: dict, parties: dict, to: str = "entry") -> None:
+def _invoices(numbers) -> dict[str, list]:
+	"""Las facturas de las reservas con algún número tapado (el entero sale de ellas), en una consulta. `numbers`: (reserva,
+	sus números)."""
+	hidden = [name for name, said in numbers if any("•" in (n or "") for n in said)]
+	return connector._invoiced_each(hidden, "request_json") if hidden else {}
+
+
+def _elsewhere(e, party: list[dict], bearers: list[dict]) -> list[dict]:
+	"""De `bearers`, quienes llevan el documento de la línea sin ser alguien de su estadía con el número ya tapado: quien se
+	fue antes de lo previsto y volvió con otra ficha es la misma persona, y su estadía nueva no está en el portal."""
+	same = [p for p in party if p["hidden"] and _rank(e, p) is not None]
+	return [b for b in bearers if _together(e, b)
+	        and not any(_fits(p["hidden"], b["document"]) and not _together(p, b) for p in same)]
+
+
+def _assign(property: str, entries: dict, parties: dict, to: str = "entry", undone: list | tuple = ()) -> None:
 	"""Las líneas de cada estadía, a sus personas (`_match`). Si en ella ya nadie lleva el documento de una línea y en otra que
 	coincide en fechas sí, la línea es de esa persona; si ya tiene la suya, esta le sobra (`spare`). Quien quedó en la primera no
-	está en el portal."""
-	bearers, away = defaultdict(list), []
+	está en el portal, salvo que recepción marcara a mano las dos habitaciones: eran dos personas, y cada una sigue (`kept`).
+	Con el número ya tapado, quien tiene la ficha de la línea. `undone`: las de reservas canceladas, para quien tiene otra con
+	la misma entrada."""
+	bearers, hidden, away = defaultdict(list), defaultdict(list), []
 	for party in parties.values():
 		for p in party:
 			if p["mark"]:
 				bearers[p["mark"]].append(p)
+			elif p["hidden"] and not p["row"]:
+				hidden[p["guest"]].append(p)
 	for reservation, lines in entries.items():
 		here = {p["mark"] for p in parties.get(reservation, ())}
 		away += [e for e in lines if e.source != NOBODY and e.mark and e.mark not in here]
-	there = {e.name: [p for p in bearers[e.mark] if _together(e, p)] for e in away}
+	there = {}
+	for e in away:
+		party = parties.get(e.reservation, ())
+		there[e.name] = _elsewhere(e, party, bearers[e.mark])
+		if not there[e.name] and e.main and not any(p["guest"] == e.row for p in party):
+			there[e.name] = [p for p in hidden[e.row] if _together(e, p) and _alike(e.person_name, p["name"])]
 	unseen = [e for e in away if not there[e.name]]
-	coming = _coming(property, unseen) if unseen else []
-	gone = {e.name for e in away if there[e.name] or any(c["mark"] == e.mark and _together(e, c) for c in coming)}
+	coming = defaultdict(list)
+	for c in _coming(property, unseen) if unseen else ():
+		coming[c["mark"]].append(c)
+	gone = {e.name for e in away if there[e.name] or _elsewhere(e, parties.get(e.reservation, ()), coming[e.mark])}
 	for reservation, party in parties.items():
 		_match([e for e in entries.get(reservation, ()) if e.name not in gone], party, to)
-	for e in away:
+	for e in undone:
+		there[e.name] = [p for p in bearers[e.mark] if p["check_in"] == str(e.check_in) and _alike(e.person_name, p["name"])]
+	for e in [*undone, *away]:
 		if not there[e.name]:
 			continue
 		best = min(there[e.name], key=lambda p: (not p[to], p["check_in"] != str(e.check_in), (p["row"] or p["guest"]) != e.row,
 		                                         not _same_name(e.person_name, p["name"])))
-		if best[to]:
-			best.setdefault("spare", []).append(e)
-		else:
+		if not best[to]:
 			best[to] = e
+			continue
+		main = next((p for p in parties.get(e.reservation, ()) if not p["row"]), None)
+		if (e.source == BY_HAND and e.main and best[to].reservation == best["reservation"] and main and not main[to]
+		        and _rank(e, main, kept=True) is not None):
+			main.update({to: e, "kept": True})
+		else:
+			best.setdefault("spare", []).append(e)
 
 
 _KNOWN = ("name", "reservation", "main", "row", "place", "others", "mark", "person_name", "source", "line_no",
           "creation", "check_in", "check_out")  # lo que mira `_match`
+_LINE = (*_KNOWN, "file", "status", "answered_on", "answered_by")
+
+
+def _undone(property: str, since) -> list:
+	"""Las líneas que valen de reservas canceladas: a alguien se le deshizo el check-in y puede tener otra reserva."""
+	entry, stay = frappe.qb.DocType(ENTRY), frappe.qb.DocType("Reservation")
+	return (frappe.qb.from_(entry).join(stay).on(stay.name == entry.reservation)
+	        .select(*(entry[f] for f in _LINE))
+	        .where((entry.property == property) & entry.status.isin(ACTIVE) & (entry.check_in >= since) & (entry.mark != "")
+	               & stay.status.isin(("Cancelled", "No Show")))
+	        .orderby(entry.creation)).run(as_dict=True)
 
 
 def _people(property: str, reservation: str | None = None) -> dict:
@@ -342,16 +445,18 @@ def _people(property: str, reservation: str | None = None) -> dict:
 			        "age", "date_of_birth", "uy_first_names", "uy_last_names", "uy_document_country", "uy_residence_country"]):
 		occupants[o.parent].append(o)
 	for e in frappe.get_all(ENTRY, filters={"reservation": ["in", names], "status": ["in", ACTIVE]}, order_by="creation asc",
-	                        fields=[*_KNOWN, "file", "status", "answered_on", "answered_by"]):
+	                        fields=list(_LINE)):
 		entries[e.reservation].append(e)
 	need_birth = cint(frappe.db.get_value("Property", property, BIRTH_REQUIRED))
+	invoices = _invoices((s.name, [(guests.get(s.guest) or {}).get("id_number"), *(o.id_number for o in occupants[s.name])])
+	                     for s in stays)
 	now, people, nameless, nobody, sizes = now_datetime(), [], [], [], {}
 	parties, lack = {}, {}
 	stays.sort(key=lambda s: (not s.room_number, str(s.room_number or "").zfill(12), str(_entered(s)), s.name))
 	for s in stays:
-		s.update({k: v for k, v in (types.get(s.room_type) or {}).items() if k != "name"})
+		s.update({k: v for k, v in (types.get(s.room_type) or {}).items() if k != "name"}, invoices=invoices.get(s.name, []))
 		parties[s.name], lack[s.name] = _party_of(s, guests.get(s.guest), occupants[s.name], c)
-	_assign(property, entries, parties)
+	_assign(property, entries, parties, undone=_undone(property, floor))
 	for s in stays:
 		for p in parties[s.name]:
 			if p["arrived"] > now or getdate(p["check_in"]) < floor:
@@ -505,6 +610,7 @@ def _entry(p: dict, **values) -> None:
 	others = {x for o in rest for x in (o["mark"], _who(o)) if x} - mine
 	if any(_who(o) in mine for o in rest):
 		others.add(TWIN)
+	others |= _tails(p["document"])
 	frappe.get_doc({"doctype": ENTRY, "reservation": p["reservation"], "main": int(not p["row"]), "person_name": p["name"][:140],
 	                "mark": p["mark"], "row": p["row"] or p["guest"], "place": p["place"], "others": " ".join(sorted(others)),
 	                "active_key": key, "check_in": p["check_in"], "check_out": p["check_out"],
@@ -512,7 +618,7 @@ def _entry(p: dict, **values) -> None:
 
 
 def _csv(name: str, people: list[dict]) -> dict:
-	return {"file": name, "filename": f"mintur-{now_datetime():%Y-%m-%d-%H%M}.csv", "content": rihp.content(people)}
+	return {"file": name, "filename": f"ministerio-del-interior-{now_datetime():%Y-%m-%d-%H%M}.csv", "content": rihp.content(people)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -571,6 +677,11 @@ def answer(file: str, accepted: int) -> dict:
 	return _state(doc.property)
 
 
+def _hand_over(entry: str, mark: str | None, row: str, name: str) -> None:
+	"""La línea, con el documento y el nombre de quien la tiene."""
+	frappe.db.set_value(ENTRY, entry, {"mark": mark or None, "row": row, "person_name": name[:140]}, update_modified=False)
+
+
 def _answer_entry(name: str, status: str) -> None:
 	values = {"status": status, "answered_on": now_datetime(), "answered_by": frappe.session.user}
 	if status == RETURNED:
@@ -606,6 +717,8 @@ def back_to_list(property: str, entries) -> dict:
 	for p in _people(property)["people"]:  # la que le sobra, también: si no, seguiría registrada
 		if p["entry"] and p["entry"].name in names:
 			names += [e.name for e in p.get("spare", ())]
+		elif p.get("kept"):  # ya es de esta persona, aunque la otra vuelva a la lista
+			_hand_over(p["entry"].name, p["mark"], p["row"] or p["guest"], p["name"])
 	for name in frappe.get_all(ENTRY, filters={"name": ["in", names or [""]], "property": property, "status": REGISTERED},
 	                           pluck="name"):
 		_answer_entry(name, RETURNED)
@@ -732,6 +845,8 @@ def _checked(values: dict, p: dict) -> dict:
 			out[k] = rihp.clean(out[k])[:70]
 	if ("first_names" in out) != ("last_names" in out) or not all(out.get(k, "-") for k in ("first_names", "last_names")):
 		frappe.throw(_("Escriba los nombres y los apellidos, cada uno en su casilla."))
+	if not all(rihp.latin(out.get(k)) for k in ("first_names", "last_names")):
+		frappe.throw(_("Escriba el nombre con letras latinas, como figura en el documento."))
 	if out.get("gender", GENDERS[0]) not in GENDERS:
 		frappe.throw(_("El sexo es F o M, como en el documento."))
 	if "birth" in out:
@@ -825,7 +940,9 @@ def _rename(p: dict, name: str, again: bool = False) -> None:
 	"""La línea que la persona ya tenga la sigue reconociendo con el nombre corregido. `again`: su documento acaba de cambiar."""
 	if again:
 		p = _person(p["reservation"], p["row"])
-	if p["entry"]:
+	if p.get("kept"):  # la otra persona ya no hace falta para saber de quién es
+		_hand_over(p["entry"].name, p["mark"], p["row"] or p["guest"], name)
+	elif p["entry"]:
 		frappe.db.set_value(ENTRY, p["entry"].name, "person_name", name[:140])
 
 
@@ -891,22 +1008,51 @@ def _tax_moves(reservation: str, guest: str, given: dict) -> float:
 
 
 # ── borrar los datos de un huésped ───────────────────────────────────────────────────────────────────────────────
-def on_guest_erased(guest: str, alias: str, reservations: list[str]) -> None:
+def on_guest_erased(guest: str, alias: str, reservations: list[str], was=None) -> None:
 	"""kamra.privacy.erase_guest: sus apellidos confirmados, los nombres de sus acompañantes y lo que dicen sus líneas del
-	registro. Queda que hubo una persona, cuándo entró y cuándo salió."""
+	registro. Queda que hubo una persona, cuándo entró y cuándo salió. `was`: su ficha como estaba. En un grupo con un solo
+	titular, de quién es cada línea lo dice el documento, no la habitación en que nació (`_assign`)."""
 	frappe.db.set_value("Guest", guest, NAMES_OK, None, update_modified=False)
 	if not reservations:
 		return
 	frappe.db.set_value("Stay Occupant", {"parenttype": "Reservation", "parent": ["in", reservations]},
 	                    {"uy_first_names": None, "uy_last_names": None}, update_modified=False)
-	theirs = frappe.get_all(ENTRY, filters={"reservation": ["in", reservations]}, fields=["name", "main", "row", "mark"])
-	# la línea que nació en su habitación y es de quien reservó las dos (`_assign`) no es suya
-	theirs = [e for e in theirs if not (e.main and e.mark and e.row and e.row != guest and e.mark == _mark(
-		frappe.db.get_value("Guest", e.row, "id_number")))]
-	# y la que nació con su ficha en otra habitación, que ya es de otra persona, sí
-	theirs += [e for e in frappe.get_all(ENTRY, filters={"row": guest, "reservation": ["not in", reservations], "mark": ["is", "set"]},
-	                                     fields=["name", "main", "reservation", "person_name"])
-	           if not _same_name(e.person_name, frappe.db.get_value("Reservation", e.reservation, "guest_name"))]
+	was = was or frappe._dict()
+	number, mine = was.get("id_number") or "", _mark(was.get("id_number"))
+	fields = ["name", "reservation", "main", "row", "mark", "person_name", "source", "status", "check_in", "check_out"]
+
+	def profile(name) -> dict:
+		return frappe.db.get_value("Guest", name, ["id_number", "full_name"], as_dict=True) or frappe._dict()
+
+	def of_who_booked(e) -> bool:
+		"""Nació en su habitación, y es de quien reservó las dos."""
+		if not (e.main and e.mark and e.row and e.row != guest) or e.mark == mine:
+			return False
+		booker = profile(e.row)
+		return _mark(booker.id_number) == e.mark or ("•" in (booker.id_number or "") and _alike(e.person_name, booker.full_name))
+
+	here = frappe.get_all(ENTRY, filters={"reservation": ["in", reservations]}, fields=fields)
+	theirs = [e for e in here if not of_who_booked(e)]
+	stays = frappe.get_all("Reservation", filters={"name": ["in", reservations], "status": ["not in", ["Cancelled", "No Show"]]},
+	                       fields=["name", "check_in_date as check_in", "check_out_date as check_out"])
+	lined = {e.reservation: e for e in theirs if e.main and e.status in ACTIVE}
+	# las que nacieron con su ficha en otra habitación, que ya es de otra persona
+	away = {"row": guest, "reservation": ["not in", reservations], "mark": ["is", "set"]}
+	for e in frappe.get_all(ENTRY, filters=away, fields=fields):
+		now = frappe.db.get_value("Reservation", e.reservation, ["guest", "guest_name"], as_dict=True) or frappe._dict()
+		mark = _mark(profile(now.guest).id_number) if now.guest else ""
+		if e.mark == mark or (e.mark != mine and _same_name(e.person_name, now.guest_name)
+		                      and not ("•" in number and _same_name(e.person_name, was.get("full_name")))):
+			continue  # es de quien está ahí
+		near = [s for s in stays if e.check_in and _together(e, s)]
+		if e.source == BY_HAND and now.guest and any(s.name in lined and lined[s.name].mark == e.mark for s in near):
+			_hand_over(e.name, mark, now.guest, now.guest_name or "")  # marcadas a mano las dos (`_assign`)
+			continue
+		theirs.append(e)
+		stay = next((s for s in near if s.name not in lined), None)
+		if stay and e.status in ACTIVE:  # sin su documento, solo su estadía dice que ya está en el portal
+			lined[stay.name] = e
+			frappe.db.set_value(ENTRY, e.name, "reservation", stay.name, update_modified=False)
 	frappe.db.set_value(ENTRY, {"name": ["in", [e.name for e in theirs] or [""]]}, {"mark": None, "others": None},
 	                    update_modified=False)
 	frappe.db.set_value(ENTRY, {"name": ["in", [e.name for e in theirs if e.main] or [""]]}, "person_name", alias,

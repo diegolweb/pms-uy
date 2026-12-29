@@ -1595,3 +1595,4 @@ The stay cannot be longer than {0} nights. Check the dates.,A estadia não pode 
 The review link must start with https://,O link da avaliação tem que começar com https://
 The review link for {0} must be a page of its own site.,O link da avaliação de {0} tem que ser do próprio site.
 The request could not be read. Reload the page and try again.,Não foi possível ler a solicitação. Recarregue a página e tente de novo.
+Webhook is inactive or was removed.,O webhook está inativo ou foi excluído.

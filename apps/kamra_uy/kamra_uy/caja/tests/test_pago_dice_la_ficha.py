@@ -8,7 +8,9 @@ paga la principal (`covered`), y la principal y ella sumaban más que la reserva
 lo que paga la principal, aparte (`covered`, `covered_by`); `due` (lo que la asegura y su enlace) no cambia.
 (69B) Con anticipo, la principal pide todo lo que pidió la web (su limpieza, ya cargada y sin pagar, contaba como dinero
 suyo: 451,70 de 495,70); y en casa con tarjeta virtual «Pago» dice lo que falta de la estancia con cualquier anticipo
-(decía 0 con el del 0 %) y sin contar como pagado lo que la tarjeta trajo de más (decía 0 donde la salida cobra 40)."""
+(decía 0 con el del 0 %) y sin contar como pagado lo que la tarjeta trajo de más (decía 0 donde la salida cobra 40).
+(89A) Lo que se pinta es `guest_pays` (kamra.guest_pays): lo que paga el huésped, igual en todos los canales y nunca sin la
+comisión de la plataforma (Despegar decía 1.168 de 1.460); lo que se cobra a la tarjeta, aparte. `deposit_state` no cambia."""
 
 from __future__ import annotations
 
@@ -182,6 +184,104 @@ class TestPagoDiceLaFichaConTarjeta(ta.TestTarjetaAcortada):
 				frappe.clear_document_cache("Property", ta.PROP)
 
 
+class TestPagoDiceLoQuePagaElHuesped(ta.TestTarjetaAcortada):
+	"""(89A) RES-2026-00091, 00061, 00052 y las de Airbnb, con sus cifras: total, pagado y pendiente del huésped."""
+
+	def make(self, channel: str | None = None, total: float = 0, who: str = "", fee: float = 0, net: float = 0,
+	         resident: bool = False, **more) -> str:
+		if channel:
+			more.update(booked_via=channel, ota_ref=f"UT89A-{frappe.generate_hash(length=8)}", ota_total=total,
+			            ota_commission_pct=0)
+		x = api.create_booking(**{"property": ta.PROP, "room_type": self.rt, "check_in_date": d(0), "check_out_date": d(2),
+		                          "guest_name": "UT 89A", "phone": "+59899640089", "adults": 2, "assign_room": 0,
+		                          "tax_resident": "1" if resident else "0", **more})["reservation"]
+		frappe.db.set_value("Guest", frappe.db.get_value("Reservation", x, "guest"), {
+			"uy_document_country": "Uruguay" if resident else "Argentina", "id_type": "Passport", "id_number": "UT89A",
+			"id_file": "/private/files/ut.png"})
+		if channel:
+			sent = {"total": total, "currency": "USD", "who": who, "check_in": str(d(0)), "check_out": str(d(2)),
+			        **({"net": net, "taken_first": who == "Hotel", "fee_pct": fee * 100 / total} if net else {})}
+			frappe.db.set_value("Reservation", x, {"ota_collect": who, "is_pay_at_hotel": int(who == "Hotel"),
+			                                       "commission_amount": fee, "ota_sent": json.dumps(sent)})
+		return x
+
+	def says(self, x: str, total: float, paid: float, left: float, card: float | None = None,
+	         platform: float | None = None) -> dict:
+		frappe.local.document_cache = {}
+		page = api.reservation_detail(x)["deposit"]["guest_pays"]
+		self.assertEqual((page["total"], page["paid"], page["left"]), (total, paid, left))
+		self.assertEqual((page["card"] or {}).get("amount"), card)
+		self.assertEqual((page["platform"] or {}).get("amount"), platform)
+		# lo mismo que recibe la tarjeta tras cobrar o anular algo en ella; en casa, la ficha se vuelve a leer
+		res = frappe.get_doc("Reservation", x)
+		if res.status != "Checked In":
+			self.assertEqual(api._desk_deposit_state(res)["guest_pays"], page)
+		return page
+
+	def test_the_card_says_what_the_guest_pays_whoever_collects_it(self):
+		self.full_advance()
+		for n in range(2, 7):
+			make_room(ta.PROP, self.rt, f"TA{n}")
+		x = self.make()  # a mano
+		api.set_stay_total(x, 630, 200)
+		self.says(x, 630, 0, 630)
+		x = self.make("Despegar", 1460, "Virtual card", 292, 1168)  # 00061
+		self.says(x, 1460, 1460, 0, card=1168, platform=1460)
+		x = self.make("Despegar", 1460, "Virtual card", 292, 1168, resident=True)
+		self.says(x, 1606, 1460, 146, card=1168, platform=1460)
+		api.check_in(x, room=self.room)
+		self.says(x, 1606, 1460, 146, card=1168, platform=1460)
+		with self.assertRaises(frappe.ValidationError):  # nunca 1.460 a la tarjeta, que trae 1.168
+			api.add_folio_payment(open_folio(frappe.get_doc("Reservation", x)), "Card", 1460, kind="Payment",
+			                      idempotency_key=f"virtual-card:{frappe.generate_hash(length=8)}")
+		x = self.make("Despegar", 1250, "Hotel", 200, 1050)  # 00052
+		self.says(x, 1250, 200, 1050, platform=200)
+		x = self.make("Airbnb", 630, "OTA", 119, resident=True)
+		self.says(x, 693, 630, 63, platform=630)
+
+	def test_a_web_booking_made_longer_says_all_the_stay_and_its_voucher(self):
+		"""00091: una noche con cupón, y otra que se añade en el hotel; `advance_due` se queda en la primera."""
+		self.full_advance()
+		frappe.get_doc({"doctype": "Discount Voucher", "property": ta.PROP, "voucher_code": "UT89A", "discount_type": "Percent",
+		                "value": 10}).insert(ignore_permissions=True)
+		x = self.make(check_out_date=d(1), voucher_code="UT89A")
+		frappe.db.set_value("Reservation", x, {"source": "Website", "payment_policy": "First night", "advance_due": 90})
+		api.record_advance(x, 90, "Cash")
+		api.amend_stay(x, d(0), d(2), confirm_price=1)
+		self.says(x, 180, 90, 90)
+		api.record_advance(x, 90, "Cash")
+		self.says(x, 180, 180, 0)
+		voucher = api.reservation_detail(x)["voucher"]
+		self.assertEqual((voucher["code"], voucher["percent"], round(voucher["share"], 4)), ("UT89A", 10, 0.1))
+
+	def test_what_the_hotel_changed_by_hand_is_not_said_as_paid_to_the_platform(self):
+		"""Acortada en el hotel: lo que se le pagó a la plataforma es lo que ella mandó; sin guardarlo, no se dice cuánto."""
+		self.full_advance()
+		x = self.make("Despegar", 1460, "Virtual card", 292, 1168)
+		api.amend_stay(x, d(0), d(1), confirm_price=1)
+		self.says(x, 730, 730, 0, card=584, platform=1460)
+		frappe.db.set_value("Reservation", x, "ota_sent", json.dumps({"check_in": str(d(0)), "check_out": str(d(2))}))
+		page = api.reservation_detail(x)["deposit"]["guest_pays"]
+		self.assertEqual((page["total"], page["paid"], page["platform"]), (730, 730, {"channel": "Despegar", "amount": None}))
+
+	def test_what_the_groups_company_takes_on_credit_is_not_said_twice_nor_as_paid(self):
+		"""En casa: la habitación de 200 decía 400, y 200 pagados que nadie pagó."""
+		co = frappe.get_doc({"doctype": "Corporate Account", "company_name": f"UT 89A {frappe.generate_hash(length=6)}",
+		                     "credit_allowed": 1}).insert(ignore_permissions=True).name
+		make_room(ta.PROP, self.rt, "TA8")
+		rooms = api.create_group_booking(ta.PROP, "UT 89A", d(0), d(2), [{"room_type": self.rt, "count": 2}], "UT 89A",
+		                                 phone="+59899640089", tax_resident="0", company=co)["created"]
+		api.record_advance(rooms[0], 50, "Cash")
+		for x, room in zip(rooms, (self.room, frappe.db.get_value("Room", {"property": ta.PROP, "room_number": "TA8"})), strict=True):
+			frappe.db.set_value("Guest", frappe.db.get_value("Reservation", x, "guest"), {
+				"uy_document_country": "Argentina", "id_type": "Passport", "id_number": "UT89A", "id_file": "/private/files/ut.png"})
+			api.check_in(x, room=room)
+		price = flt(frappe.db.get_value("Reservation", rooms[0], "amount_after_tax"))
+		for x, paid in zip(rooms, (50, 0), strict=True):
+			page = self.says(x, price, paid, 0)
+			self.assertEqual((page["covered"], page["covered_by"]), (price - paid, {"company": co}))
+
+
 class TestPagoDiceLaFichaEnGrupo(hr524.TestVariasHabitaciones):
 	"""(68N-11 §5) Las ayudas de HR-524B (reservar por la web, pagar por el aviso); sus pruebas, en su módulo."""
 
@@ -305,6 +405,7 @@ class TestPagoDiceLaFichaEnGrupo(hr524.TestVariasHabitaciones):
 
 
 for _cls, _base in ((TestPagoDiceLaFichaConTarjeta, ta.TestTarjetaAcortada),
+                    (TestPagoDiceLoQuePagaElHuesped, ta.TestTarjetaAcortada),
                     (TestPagoDiceLaFichaEnGrupo, hr524.TestVariasHabitaciones)):
 	for _name in [n for n in vars(_base) if n.startswith("test")]:
 		setattr(_cls, _name, None)  # las de su clase, en su módulo y no otra vez aquí

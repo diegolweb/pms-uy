@@ -998,8 +998,12 @@ def _desk_deposit_state(res) -> dict:
 	the reservation's page (group_deposit.deposit_state), so a room whose
 	group's bill pays it is not asked for its own advance again."""
 	from kamra.group_deposit import deposit_state
+	from kamra.guest_pays import with_guest_pays
 
-	return deposit_state(res)
+	state = deposit_state(res)
+	# in house its bill is worked out by posting and undoing it (_checkout_projection): not after an action that has already
+	# written, or called the gateway. The booking's page, the only one that shows it then, reads it again (reservation_detail)
+	return state if res.status == "Checked In" else with_guest_pays(res, state)
 
 
 def _security_deposit_state(res) -> dict | None:
@@ -1065,9 +1069,8 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
 		assert_property_access(res.property)
 		folio = _paid_with_key(key, reservation=res.name)
 		if folio:
-			from kamra.group_deposit import deposit_state
 			return {"folio": folio, "status": res.status,
-			        "deposit": deposit_state(res), "idempotent_replay": 1}
+			        "deposit": _desk_deposit_state(res), "idempotent_replay": 1}
 	res = _deposit_reservation(reservation)
 	amount = float(amount or 0)
 	if amount <= 0:
@@ -1100,9 +1103,8 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
 	from kamra.savings import log_action
 	log_action("record_advance", "Folio", folio, res.property,
 	           rationale=f"{mode} deposit {amount:,.0f} on {res.name}")
-	from kamra.group_deposit import deposit_state
 	return {"folio": folio, "status": res.status,
-	        "deposit": deposit_state(res)}
+	        "deposit": _desk_deposit_state(res)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1138,7 +1140,7 @@ def deposit_payment_link(reservation: str, amount: float | None = None):
 		                    checkin=guest_date(res.check_in_date, lang), checkout=guest_date(res.check_out_date, lang)),
 		link["url"],
 		_("The link is valid for {0} hours.", lang=lang).format(minutes // 60) if minutes >= 60 else None)
-	link["deposit"] = deposit_state(res)
+	link["deposit"] = _desk_deposit_state(res)
 	return link
 
 
@@ -1161,9 +1163,8 @@ def simulate_payment_link(reservation: str):
 	posted = settle_payment_link(f.name, f.payment_link_id,
 	                             float(f.payment_link_amount or 0))
 	res.reload()
-	from kamra.group_deposit import deposit_state
 	return {"posted": posted, "status": res.status,
-	        "deposit": deposit_state(res)}
+	        "deposit": _desk_deposit_state(res)}
 
 
 @frappe.whitelist()
@@ -6020,6 +6021,7 @@ def reservation_detail(reservation: str):
 	from kamra.channel_payments import collection, over_on_card, paid_outside_shown
 	from kamra.group_deposit import deposit_state as group_deposit_state
 	from kamra.group_deposit import money_on_bill
+	from kamra.guest_pays import guest_pays, voucher_of
 	# «Pago» first: it asks for what it needs that is not at hand (the exchange rate of the guest's money in Caja, as the
 	# check-out does), and the page's other figures then find it, the same from the first look (HR-553n)
 	deposit = group_deposit_state(res)
@@ -6028,6 +6030,8 @@ def reservation_detail(reservation: str):
 	# the notice works it out from the bill's own figures (collection)
 	shown = paid_outside_shown({res.name: money})[res.name]
 	over, owes = over_on_card(res, shown)
+	page_money = {**shown, "due": max(0.0, owes if over else shown["due"])}
+	collected = collection(res, money)
 	# the drawer's "Open folio" link - the newest guest folio (a
 	# part-settled stay has several; the fresh one is the open one)
 	folio = frappe.db.get_value(
@@ -6111,6 +6115,8 @@ def reservation_detail(reservation: str):
 			{"date": str(n.stay_date), "rate": float(n.rate or 0),
 			 "demand_premium_pct": float(n.demand_premium_pct or 0)}
 			for n in res.stay_night_rows()],  # see Reservation.whole_price_change
+		# what a voucher takes off them: the rates above are without it
+		"voucher": voucher_of(res),
 		"precheckin_status": res.precheckin_status,
 		"precheckin_token": res.get("precheckin_token") if _sends_precheckin_link() else None,
 		# when an unpaid hold lapses (reservation_state.expire_holds)
@@ -6138,11 +6144,11 @@ def reservation_detail(reservation: str):
 		"travel_agent": res.travel_agent,
 		"folio_name": folio.name if folio else None,
 		# what the guest is owed is the notice's (collection), never a due below 0
-		"money": {**shown, "due": max(0.0, owes if over else shown["due"])},
+		"money": page_money,
 		# who collects a channel booking and what is left to take or give
 		# back (HR-380); None for any other booking
-		"collection": collection(res, money),
-		"deposit": deposit,
+		"collection": collected,
+		"deposit": {**deposit, "guest_pays": guest_pays(res, page_money, collected, deposit)},
 		"security_deposit": _security_deposit_state(res),
 		"guest": guest,
 		"booker": booker,

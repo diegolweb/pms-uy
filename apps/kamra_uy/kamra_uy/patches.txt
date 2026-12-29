@@ -22,3 +22,4 @@ kamra_uy.patches.v1_0.caja_lo_que_debia_al_cobrar
 kamra_uy.patches.v1_0.caja_lo_que_debia_al_cobrar_en_grupo
 kamra_uy.patches.v1_0.caja_lo_que_falto_en_una_habitacion
 kamra_uy.patches.v1_0.iva_del_asistente_en_el_check_in
+kamra_uy.patches.v1_0.nacimiento_obligatorio

@@ -668,6 +668,12 @@ def _stay(property: str, reservation: str | None) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
+def _as_sent(facts, text: str) -> str:
+	"""The text as the conversation's channel gets it (channel_messages.outgoing)."""
+	from kamra import channel_messages as cmsg
+	return cmsg.outgoing(facts.property, facts.provider, facts.reservation, text) if facts.channel == "ota" else text
+
+
 def _deliver(facts, text: str, answers: datetime | None = None) -> tuple[str, datetime]:
 	"""Send through the conversation's channel as the desk's reply box does:
 	(message id, when). 502 if the channel does not take it. In OTA the
@@ -683,7 +689,7 @@ def _deliver(facts, text: str, answers: datetime | None = None) -> tuple[str, da
 			frappe.throw(_("{0} did not accept the message: {1}").format(platform, "no Channex connection"),
 			             AssistantChannelError)
 		try:
-			created = channex.send_thread_message(conn, facts.conversation, text)
+			created = channex.send_thread_message(conn, facts.conversation, _as_sent(facts, text))
 		except channex.ChannexError as exc:
 			detail = getattr(exc, "detail", "") or str(getattr(exc, "status", "")) or type(exc).__name__
 			frappe.throw(_("{0} did not accept the message: {1}").format(platform, str(detail)[:200]),
@@ -1195,7 +1201,7 @@ def send_draft(property: str, channel: str, conversation: str, draft_id: str, te
 	answered = _staff_answer(row, source="kamra", at=at, text=text, now=now_datetime())
 	frappe.db.set_value(DT, row.name, {**_remember(row, message_id), **_DRAFT_CLEARED,
 	                                   **_PENDING_CLEARED, **answered})
-	out = {"message_id": message_id, "sender": "property", "by": "assistant", "text": text,
+	out = {"message_id": message_id, "sender": "property", "by": "assistant", "text": _as_sent(facts, text),
 	       "at": _iso_local(at)}
 	if change:
 		out["change"] = change

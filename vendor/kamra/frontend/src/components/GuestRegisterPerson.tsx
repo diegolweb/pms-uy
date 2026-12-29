@@ -132,6 +132,7 @@ export default function GuestRegisterPerson({ person, onCancel, onSaved }: {
         <label className="block">
           <span className={label}>{t("Date of birth")}</span>
           <input type="date" className={input} value={form.birth} onChange={(e) => set({ birth: e.target.value })} />
+          {loc.guest_register_birth && !form.birth && <span className="mt-1 block text-xs text-amber-800">{t("Needed for the Ministry of the Interior.")}</span>}
         </label>
         {locked("document_type") ? read(t("Type of document"), t(was.document_type)) : (
           <label className="block">

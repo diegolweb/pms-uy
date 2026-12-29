@@ -8,7 +8,7 @@ import email
 from contextlib import contextmanager
 from email import policy
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import frappe
 from frappe.utils import add_to_date, now_datetime
@@ -19,6 +19,7 @@ from kamra.tests.audit_fixtures import SAVEPOINT, d, make_guest, make_reservatio
 from kamra_uy.payments import webhook
 from kamra_uy.payments.tests.fixtures import OTHER, PROP, CobrosCase, event, make_uy_property, signed
 from kamra_uy.receipts import issue, model
+from kamra_uy.receipts.texts import TEXTOS
 
 PAY_2 = "7a2b0c11-1111-4222-8333-999999999999"
 # HR-359: una Property CONFIRMADA en la base, para que otra conexión pueda bloquear su fila o cobrar en su serie
@@ -348,12 +349,36 @@ class TestReceipts(CobrosCase):
 		self.assertIn("data-recibo", html)
 		self.assertIn(r.receipt_no, html)
 		link = urlparse(r.receipt_url)
-		self.assertEqual(link.path, "/recibo")
-		self.assertIn(link.geturl().replace("&", "&amp;"), html)
-		q = parse_qs(link.query)
-		self.assertEqual(issue.by_key(q["n"][0], q["k"][0]).name, r.name)
+		self.assertEqual((link.path, link.query), (f"/recibo/{r.name}/{r.access_key}", ""))  # 88G: sin signos
+		self.assertIn(link.geturl(), html)
+		self.assertEqual(issue.by_key(r.name, r.access_key).name, r.name)
 		self.assertIsNone(issue.by_key(r.name, "0" * 32))
 		self.assertIsNone(issue.by_key(r.name, None))
+
+	def test_the_page_opens_by_its_new_address_and_by_the_old_one_and_says_nothing_without_the_key(self):
+		"""88G: `/recibo/<receipt>/<key>`, and `/recibo?n=…&k=…`, which guests already have."""
+		from frappe.utils import get_html_for_route
+
+		res, folio = self.held()
+		self.receive(event("payment.approved", folio, amount="110.00"))
+		(r,) = self.receipts(reservation=res)
+		for name in ("form_dict", "request"):
+			self.addCleanup(setattr, frappe.local, name, getattr(frappe.local, name, None))
+
+		def page(path: str, **query) -> str:
+			frappe.local.form_dict = frappe._dict(query)
+			return get_html_for_route(path)
+
+		for html in (page(f"recibo/{r.name}/{r.access_key}"), page("recibo", n=r.name, k=r.access_key)):
+			self.assertIn(r.receipt_no, html)
+			self.assertIn(res, html)
+		bad = "0" * 32
+		missing = [page(f"recibo/{r.name}/{bad}"), page(f"recibo/{r.name}"), page(f"recibo/UT-NO-EXISTE/{bad}"),
+		           page(f"recibo/{r.name}/{r.access_key}/x"), page("recibo"), page("recibo", n=r.name),
+		           page("recibo", n=r.name, k=bad)]
+		self.assertEqual(len(set(missing)), 1)  # the same page, whether the receipt exists or not
+		self.assertNotIn(res, missing[0])
+		self.assertIn(TEXTOS["es"]["no_encontrado"], missing[0])
 
 	def test_the_reservation_shows_its_receipts(self):
 		data = frappe.get_meta("Reservation").get_dashboard_data()

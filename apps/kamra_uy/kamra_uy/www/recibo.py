@@ -1,7 +1,8 @@
 """/recibo: el recibo del hotel de un cobro de la reserva (HR-349), para el huésped y para imprimir.
 
-Lo enlaza el correo de confirmación (kamra_uy.receipts.issue.url): `?n=<recibo>&k=<clave>`. Sin la clave del recibo,
-la página no dice nada de él (ni si existe). En el idioma con que se reservó. Sin JavaScript ni recursos externos.
+Lo enlaza el correo de confirmación (kamra_uy.receipts.issue.url): `/recibo/<recibo>/<clave>` (88G: sin signos, que
+Expedia los estropea; la regla está en hooks.py, website_route_rules). La dirección de antes, `/recibo?n=<recibo>&k=<clave>`,
+vale siempre: ya la tienen huéspedes. Sin la clave del recibo, la página no dice nada de él (ni si existe). En el idioma con que se reservó. Sin JavaScript ni recursos externos.
 
 Los textos están aprobados (D-HR-48, 22-11) y viven en kamra_uy/receipts/texts.py. HR-415: con la marca aplicada, la
 página lleva el marco de los correos (el logo arriba y el pie, en el idioma de la página: kamra_uy/branding/pagina.py).
@@ -27,6 +28,14 @@ def enteros(body: str, row: dict) -> str:
     return re.sub(patron, lambda m: f'<span class="entero">{m.group(0)}</span>', body)
 
 
+def de_la_direccion(params) -> tuple[str | None, str | None]:
+    """(recibo, clave) de la dirección, la nueva (`dato`, lo que sigue a /recibo/) o la de antes (`n` y `k`)."""
+    if dato := params.get("dato"):
+        recibo, _, clave = str(dato).partition("/")
+        return recibo, clave
+    return params.get("n"), params.get("k")
+
+
 def get_context(context):
     import frappe
 
@@ -34,8 +43,7 @@ def get_context(context):
     from kamra_uy.receipts import issue, model
     from kamra_uy.receipts.texts import TEXTOS
 
-    params = frappe.form_dict or {}
-    row = issue.by_key(params.get("n"), params.get("k"))
+    row = issue.by_key(*de_la_direccion(frappe.form_dict or {}))
     context.no_cache = 1
     if not row:
         accept = frappe.request.headers.get("Accept-Language") if getattr(frappe, "request", None) else None

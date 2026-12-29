@@ -70,6 +70,8 @@ class TestHuespedCompartido(AuditTestCase):
 		gateway_settings(PROP, CODE, SECRET)
 		self._stack.enter_context(patch.object(connector, "_session", return_value=KeyedCore()))
 		self._stack.enter_context(patch.object(connector, "core_base_url", return_value=CORE))
+		# la cotización, fija: la del BCU de verdad no está hasta que la publica, y la factura se quedaba esperándola
+		self._stack.enter_context(patch("kamra_uy.fiscal.fx.quote", return_value=("40.0000", None)))
 		form = frappe.local.form_dict
 		self.addCleanup(setattr, frappe.local, "form_dict", form)
 		frappe.local.form_dict = frappe._dict()
@@ -423,6 +425,217 @@ class TestHuespedCompartido(AuditTestCase):
 		self.assertEqual((self.fichas(), self.ficha(one)), (1, self.ficha(two)))
 		self.telefono(two)
 		self.assertEqual((self.fichas(), self.total(one), self.total(two)), (1, ABROAD, ABROAD))
+
+	# --- (87B) la otra estadía ya salió, o quien reservó no se aloja ---
+
+	OTRO = {"AR": {**DOCS["AR"], "id_number": "UTAR55432"}, "letra": {**DOCS["AR"], "id_number": "UTAR70007"}, "UY": DOCS["UY"]}
+	MINE = ["id_type", "id_number", "gender", "date_of_birth", "nationality", "uy_document_country", "id_file"]
+
+	def suyo(self, x: str) -> tuple:
+		return self.ficha(x), frappe.db.get_value("Guest", self.ficha(x), self.MINE)
+
+	def con_su_foto(self, names: list[str]) -> None:
+		"""Todas con el documento del mismo extranjero, su sexo, su nacimiento y su foto en la ficha."""
+		for x in names:
+			self.documento(x, "AR", gender="Male", date_of_birth="1971-07-07")
+		guest_documents.save_guest_file(self.ficha(names[0]), "id", photo())
+		self.assertEqual(len({self.ficha(x) for x in names}), 1)
+
+	def sale(self, x: str) -> None:
+		frappe.db.set_value("Reservation", x, "status", "Checked Out")
+
+	def cobrada_como(self, x: str) -> str:
+		return residence.charged_as(frappe.get_doc("Reservation", x))
+
+	def test_la_que_ya_salio_conserva_su_documento_su_iva_y_su_factura(self):
+		for born in (self.grupo, self.directas):
+			for doc in self.OTRO:
+				for inside in (False, True):
+					with self.subTest(born=born.__name__, doc=doc, inside=inside):
+						self.deshecho(self.ya_salio, born, doc, inside)
+
+	def ya_salio(self, born, doc: str, inside: bool) -> None:
+		one, two = born()
+		self.con_su_foto([one, two])
+		self.entran([one, two] if inside else [one])
+		self.sale(one)
+		was = self.suyo(one)
+		given = self.OTRO[doc]
+		checkin.save_guest_details(two, **given)
+		if not inside:
+			api.check_in(two, room=self.rooms[1])
+		self.assertEqual(self.suyo(one), was)
+		self.assertEqual((self.total(one), self.total(two)), (ABROAD, HOME if doc == "UY" else ABROAD))
+		self.assertEqual((self.factura(one), self.cobrada_como(one)), (("UTAR70001", "AR"), "No reside en Uruguay"))
+		self.assertEqual(self.factura(two), (given["id_number"], "UY" if doc == "UY" else "AR"))
+		self.assertNotEqual(self.ficha(two), was[0])
+		self.assertFalse(any(frappe.db.get_value("Guest", self.ficha(two), ["gender", "date_of_birth"])))
+
+	def test_la_que_salio_sin_numero_no_se_queda_con_el_de_la_otra(self):
+		for where in ("check-in", "en línea"):
+			with self.subTest(where=where):
+				self.deshecho(self.salio_sin_numero, where)
+
+	def salio_sin_numero(self, where: str) -> None:
+		one, two = self.grupo()
+		shared = {"id_type": "Passport", "nationality": "Argentine", "uy_document_country": "Argentina", "gender": "Male"}
+		frappe.db.set_value("Guest", self.ficha(one), shared)
+		self.entran([one])
+		self.sale(one)
+		if where == "check-in":
+			self.documento(two, "AR")
+		else:
+			self.en_linea(two, "AR", 90)
+		self.assertNotEqual(self.ficha(one), self.ficha(two))
+		self.assertEqual([frappe.db.get_value("Guest", self.ficha(x), "id_number") for x in (one, two)], [None, "UTAR70001"])
+		self.assertFalse(any(frappe.db.get_value("Guest", self.ficha(x), "gender") for x in (one, two)))
+		self.assertEqual((self.total(one), self.total(two)), (HOME, ABROAD if where == "check-in" else HOME))
+
+	def test_con_la_factura_de_la_que_salio_ya_emitida_no_se_mueve_nada(self):
+		"""Ni la factura ni su importe; su nota de crédito va contra ella, y la que se haga después sigue a su nombre."""
+		for doc in self.OTRO:
+			with self.subTest(doc=doc):
+				self.deshecho(self.ya_facturada, doc)
+
+	def ya_facturada(self, doc: str) -> None:
+		one, two = self.grupo()
+		self.con_su_foto([one, two])
+		self.entran([one, two])
+		mov = caja.save_movement(json.dumps({"reservation": one, "amount": "480.00", "currency": "USD", "resident": "No",
+		                                     "payment_method": "Efectivo", "virtual_card": "No"}))["name"]
+		factura.generate(mov, json.dumps({"address": "UT Calle 1", "city": "UT", "state": "UT", "address_country": "AR"}))
+		self.sale(one)
+
+		def issued():
+			return frappe.get_all("UY CFE", {"movement": mov}, ["name", "core_cfe_id", "status", "total", "lines_json", "request_json",
+			                                                    "document_copy"], order_by="creation asc")
+		was = issued(), self.suyo(one), self.total(one), frappe.db.get_value("UY Cash Movement", mov, ["amount", "invoice_state"])
+		self.assertIn("UTAR70001", was[0][0].request_json)
+		checkin.save_guest_details(two, **self.OTRO[doc])
+		self.assertEqual((issued(), self.suyo(one), self.total(one),
+		                  frappe.db.get_value("UY Cash Movement", mov, ["amount", "invoice_state"])), was)
+		self.assertEqual(self.total(two), HOME if doc == "UY" else ABROAD)
+		out = factura.credit_note(mov, "480.00", "UT anulada", "0")
+		self.assertEqual([n["amount"] for n in out["credit_notes"]], ["480.00"])
+		self.assertEqual(frappe.db.get_value("UY CFE", {"movement": mov, "kind": "Credit note"}, "references_cfe"), was[0][0].name)
+		buyer = factura.preview(mov)["buyer"]
+		self.assertEqual((buyer["doc"], buyer["country"]), ("UTAR70001", "AR"))
+
+	def test_quien_se_va_antes_y_vuelve_dentro_de_aquellas_noches(self):
+		"""La reserva que dejó conserva su salida, así que comparten noche: con su número, la misma ficha con todo; con una letra
+		corregida u otro pasaporte, una suya, y ninguna de las dos estadías cambia de IVA ni de factura."""
+		for doc, given in (("mismo", DOCS["AR"]), ("letra", self.OTRO["letra"]), ("otro", self.OTRO["AR"])):
+			with self.subTest(doc=doc):
+				self.deshecho(self.vuelve_antes, doc, given)
+
+	def vuelve_antes(self, doc: str, given: dict) -> None:
+		phone = self.phone()
+		one = self.directa(phone)
+		self.con_su_foto([one])
+		self.entran([one])
+		self.sale(one)
+		was = self.suyo(one)
+		two = self.directa(phone, start=1, nights=2)
+		self.assertEqual(self.ficha(two), was[0])
+		checkin.save_guest_details(two, **given)
+		self.at(d(1), "kamra.folio", "kamra.business_date", "kamra.api", "kamra.ledger", "kamra.checkin")
+		frappe.db.set_value("Property", PROP, "business_date", d(1))
+		api.check_in(two, room=self.rooms[1])
+		self.assertEqual(self.suyo(one), was)
+		self.assertEqual((self.total(one), self.total(two)), (ABROAD, 320.0))
+		self.assertEqual((self.factura(one), self.factura(two)), (("UTAR70001", "AR"), (given["id_number"], "AR")))
+		self.assertEqual(self.ficha(two) == was[0], doc == "mismo")
+
+	def test_el_cambio_de_habitacion_con_otra_reserva_no_separa(self):
+		"""Una acaba el día en que empieza la otra: no comparten noche. Una sola ficha, y el IVA de las dos, el mismo."""
+		for doc, given in (("mismo", DOCS["AR"]), ("letra", self.OTRO["letra"]), ("otro", self.OTRO["AR"])):
+			with self.subTest(doc=doc):
+				self.deshecho(self.cambia_de_habitacion, doc, given)
+
+	def cambia_de_habitacion(self, doc: str, given: dict) -> None:
+		phone = self.phone()
+		one, two = self.directa(phone, nights=1), self.directa(phone, start=1, nights=2)
+		self.con_su_foto([one, two])
+		self.entran([one])
+		self.sale(one)
+		checkin.save_guest_details(two, **given)
+		self.assertEqual((self.fichas(), self.ficha(one)), (1, self.ficha(two)))
+		self.assertEqual((self.total(one), self.total(two)), (160.0, 320.0))
+		self.assertEqual(frappe.db.get_value("Guest", self.ficha(two), "gender"), None if doc == "otro" else "Male")
+		self.assertEqual((self.factura(two), self.cobrada_como(one)), ((given["id_number"], "AR"), "No reside en Uruguay"))
+
+	def test_quien_reservo_y_no_se_aloja_no_deja_su_sexo_ni_su_nacimiento(self):
+		for doc in ("AR", "UY"):
+			for left in (False, True):
+				with self.subTest(doc=doc, left=left):
+					self.deshecho(self.no_se_aloja, doc, left)
+
+	def no_se_aloja(self, doc: str, left: bool) -> None:
+		one, two = self.grupo()
+		self.con_su_foto([one, two])
+		checkin.save_guest_details(one, **{**DOCS["AR"], "id_number": "UTRITA900"}, gender="Female", date_of_birth="1990-02-03")
+		self.entran([one])
+		if left:
+			self.sale(one)
+		was = self.suyo(one)
+		checkin.save_guest_details(two, **self.OTRO[doc])
+		self.assertEqual(self.suyo(one), was)
+		self.assertEqual(frappe.db.get_value("Guest", self.ficha(two), ["id_number", "gender", "date_of_birth"]),
+		                 (self.OTRO[doc]["id_number"], None, None))
+		self.assertTrue(self.foto(two))
+		self.assertEqual((self.total(one), self.total(two)), (ABROAD, WANT[doc]))
+
+	def test_por_el_enlace_otro_documento_no_hereda_el_pais_del_anterior(self):
+		"""(88E) El enlace no pregunta el país: con el pasaporte argentino en la ficha, una cédula uruguaya entraba a 480 en vez
+		de 528, y al revés. El de antes solo vale para su documento; con otro, el check-in lo pide si el tipo no lo dice."""
+		ar, uy, nobody = DOCS["AR"], DOCS["UY"], {**DOCS["AR"], "id_number": None}
+		other = {**ar, "id_number": "UTAR55432"}
+		# lo que hay en la ficha, lo que escribe, el país de verdad, y si el check-in lo pide (sola, compartida)
+		for case, had, given, country, asked in (
+			("cédula uruguaya", ar, uy, "UY", (False, False)),
+			("cédula uruguaya, con la nacionalidad de antes", ar, {**uy, "nationality": "Argentine"}, "UY", (True, True)),
+			("pasaporte uruguayo, con la nacionalidad de antes", ar, {**other, "id_number": "UTUY31415"}, "UY", (True, True)),
+			("otro pasaporte argentino", ar, other, "AR", (True, True)),
+			("pasaporte argentino por la cédula uruguaya", uy, ar, "AR", (True, True)),
+			("el primer número de la ficha", nobody, uy, "UY", (False, False)),
+			("una letra corregida", ar, {**ar, "id_number": "UTAR70007"}, "AR", (False, True)),
+			("el mismo", ar, ar, "AR", (False, False)),
+		):
+			for shared in (False, True):
+				with self.subTest(case=case, shared=shared):
+					self.deshecho(self.por_el_enlace, had, given, country, asked[shared], shared)
+
+	def por_el_enlace(self, had: dict, given: dict, country: str, asked: bool, shared: bool) -> None:
+		one, two = self.grupo() if shared else (None, self.directa(self.phone()))
+		frappe.db.set_value("Guest", self.ficha(two), {**had, "uy_document_country": had["residence_country"]})
+		was = self.suyo(one) if shared else None
+		with patch.dict(DOCS, X=given):
+			self.en_linea(two, "X", 90)
+		self.assertEqual(self.total(two), HOME)  # lo reservado: el enlace no cambia el importe
+		self.assertEqual(residence.desk_residence(two)["missing"], asked)
+		if asked:
+			with self.assertRaises(residence.ResidenceRequiredError):
+				api.check_in(two, room=self.rooms[1])
+			checkin.save_guest_details(two, residence_country={"AR": "Argentina", "UY": "Uruguay"}[country])
+		api.check_in(two, room=self.rooms[1])
+		self.assertEqual(self.total(two), WANT[country])
+		self.assertEqual(self.factura(two), (given["id_number"], country))
+		if shared:
+			self.assertEqual((self.total(one), frappe.db.get_value("Guest", self.ficha(one), "uy_document_country")), (HOME, was[1][5]))
+
+	def test_quien_vuelve_sin_reserva_con_otro_documento_no_hereda_el_pais(self):
+		"""(88E) La llegada sin reserva tampoco pregunta el país: con la cédula, el check-in que la sigue cobraba 480."""
+		phone = self.phone()
+		one = self.directa(phone)
+		self.con_su_foto([one])
+		frappe.db.set_value("Reservation", one, {"check_in_date": d(-300), "check_out_date": d(-297), "status": "Checked Out"})
+		two = api.walk_in(property=PROP, room_type=self.rt, room=self.rooms[2], check_out_date=d(3), guest_name=NAME, phone=phone,
+		                  guest=self.ficha(one), adults=2, id_type="National ID", id_number="70000702", nationality="Uruguayan",
+		                  tax_resident="1", defer_check_in=1)["reservation"]
+		self.assertEqual(self.ficha(two), self.ficha(one))
+		checkin.price_by_document(two)
+		api.check_in(two, room=self.rooms[2])
+		self.assertEqual((self.total(two), self.factura(two)), (HOME, ("70000702", "UY")))
 
 	def test_solo_el_contacto_no_separa_a_nadie(self):
 		one, two = self.grupo()

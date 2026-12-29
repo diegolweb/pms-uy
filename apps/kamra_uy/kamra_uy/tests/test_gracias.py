@@ -13,9 +13,10 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_days, get_datetime, now_datetime, nowdate
+from frappe.utils import add_days, get_datetime, get_url, now_datetime, nowdate
 from kamra import assistant_conversations as ac
 from kamra import channel_messages as cmsg
+from kamra import guest_contact
 from kamra.channels import channex
 from kamra.guest_email import GUEST_EMAIL_FIELD, RELAY_DOMAINS
 from kamra.tests.test_channex_feed import _ChannexConnectionMixin
@@ -204,6 +205,40 @@ class TestGracias(_ChannexConnectionMixin, IntegrationTestCase):
 						self.assertNotIn(prohibido, texto.lower() if prohibido.islower() else texto)
 					enlaces = [p for p in texto.split() if p.startswith("http")]
 					self.assertEqual(enlaces, [gracias.ENLACES[canal]])
+
+	def test_88g_lo_que_sale_por_el_chat_de_expedia_va_sin_los_signos_que_estropea(self):
+		"""Recepción (en un hilo que ya hay y abriendo uno) y el asistente: lo mismo que se manda es lo que se enseña. A
+		Booking, tal cual."""
+		token = f"0b0c1d2e-1111-4222-8333-777777777777.0.{'ab' * 16}"
+		texto = f"Pague aquí: {WEB}/es/reserva/pagar#t={token}\nWhatsApp: {TELEFONO} & \"gracias\""
+		limpio = f"Pague aquí: {get_url("/pagar/es")}#{token}\nWhatsApp: (598) 4248 0085 y “gracias”"
+		web = patch.dict(frappe.conf, {"hr_payment_page_url": f"{WEB}/{{lang}}/reserva/pagar"})
+		web.start()
+		self.addCleanup(web.stop)
+		for ota, sale in (("Expedia", limpio), ("BookingCom", texto)):
+			with self.subTest(ota=ota):
+				res = self.salida(ota=ota, status="Confirmed")
+				mandados = []
+
+				def channex_dice(conn, method, path, *, params=None, payload=None, tid=f"th-{self.tag}-{ota}", van=mandados):
+					if method == "GET":
+						return {"meta": {"page": 1, "limit": 100, "total": 0}, "data": []}
+					van.append(payload["message"]["message"])
+					return {"data": {"id": f"m{len(van)}", "attributes": {"message": van[-1], "sender": "property"},
+					                 "relationships": {"message_thread": {"data": {"id": tid}}}}}
+
+				with patch.object(channex, "_request", side_effect=channex_dice):
+					guest_contact.start_ota(self.property, res, texto)  # abre el hilo
+					hilo = f"hilo-{self.tag}-{ota}"
+					frappe.get_doc({"doctype": cmsg.DT, "thread_id": hilo, "property": self.property, "provider": ota,
+					                "connection": self.conn.name, "reservation": res, "message_count": 1,
+					                "notified_count": 1, "last_sender": "guest"}).insert(ignore_permissions=True)
+					out = cmsg.reply(self.property, hilo, texto)
+					facts = ac._conversation(self.property, "ota", hilo)
+					ac._deliver(facts, texto)
+				self.assertEqual(out["text"], sale)
+				self.assertEqual(ac._as_sent(facts, texto), sale)
+				self.assertEqual(mandados, [sale] * 3)
 
 	def test_la_ia_queda_en_pausa_y_un_mensaje_sin_contestar_espera(self):
 		res = self.salida(ota="BookingCom")

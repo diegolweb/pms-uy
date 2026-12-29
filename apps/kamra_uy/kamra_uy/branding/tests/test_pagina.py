@@ -8,13 +8,14 @@ Lo corre `bench run-tests --app kamra_uy`.
 from __future__ import annotations
 
 import os
+from unittest.mock import patch
 
 import frappe
 
 from kamra_uy.branding import correo, pagina
 from kamra_uy.branding.tests.fixtures import MARCA
 from kamra_uy.branding.tests.test_correo import CorreoTestCase
-from kamra_uy.www import pago, recibo
+from kamra_uy.www import pagar, pago, recibo
 
 WWW = os.path.dirname(recibo.__file__)
 
@@ -78,3 +79,24 @@ class TestPaginaConMarca(PaginaTestCase):
 		self.assertIn(".con-marca .marco-pie p { font-size: inherit; line-height: inherit; }", estilo)
 		self.assertIn(".con-marca .marco-pie p a { display: inline-block; }", estilo)
 		self.assertNotIn("nowrap", estilo)
+
+
+class TestPasoALaWeb(PaginaTestCase):
+	"""88G: /pagar/<idioma> y /cambio/<idioma>, por donde pasa el enlace que sale por Expedia."""
+
+	def test_los_destinos_salen_de_la_configuracion_y_de_nada_de_la_direccion(self):
+		web = {"hr_payment_page_url": "https://web.example.com/{lang}/reserva/pagar",
+		       "kamra_change_page_url": "https://web.example.com/{lang}/reserva/cambio"}
+		ajeno = {"reserva": "https://malo.example", "targets": "https://malo.example", "t": "https://malo.example"}
+		with patch.dict(frappe.conf, web):
+			for idioma, sale in (("es", "es"), ("pt", "pt"), ("en", "en"), ("https://malo.example", "es"), ('"><script>', "es")):
+				html = pinta(pagar, {"idioma": idioma, **ajeno})
+				for cual, ruta in (("reserva", "reserva/pagar"), ("suelto", "pago"), ("cambio", "reserva/cambio")):
+					self.assertIn(f'data-{cual}="https://web.example.com/{sale}/{ruta}"', html)
+				self.assertNotIn("malo", html)
+				self.assertEqual(html.count("<script>"), 1)
+				self.assertIn('content="noindex"', html)
+				self.assertIn(pagar.TEXTS[sale]["message"], html)
+		for mala in (None, "http://web.example.com/{lang}/reserva/pagar", "javascript:alert(1)"):
+			with patch.dict(frappe.conf, {"hr_payment_page_url": mala, "kamra_change_page_url": mala}):
+				self.assertIn('data-reserva="" data-suelto="" data-cambio=""', pinta(pagar, {"idioma": "es"}))

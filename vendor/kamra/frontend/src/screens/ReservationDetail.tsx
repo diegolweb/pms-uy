@@ -96,6 +96,17 @@ function nightRateLabel(rates: number[], inr: (n: number) => string): string {
   return inr(most)
 }
 
+/** That rate and, when the booking has a voucher, what it takes off it: without it, the nights did not add up to the
+    stay's total and nothing said why (89A). */
+function confirmedRate(rates: number[], voucher: Detail["voucher"], inr: (n: number) => string): string {
+  const rate = nightRateLabel(rates, inr)
+  if (!voucher) return rate
+  if (voucher.percent === null)
+    return translate("{rate} less {amount} of voucher {code} on the whole stay", { rate, amount: inr(voucher.amount), code: voucher.code })
+  return translate("{rate} less {percent}% of {code} = {net}", {
+    rate, percent: String(voucher.percent), code: voucher.code, net: nightRateLabel(rates.map((r) => r * (1 - voucher.share)), inr) })
+}
+
 /* HR-553b (D-HR-170): the virtual card was charged and the guest's own money paid outside Kamra's bills (Caja Mayor)
    goes back to them. Nothing gives it back by itself: it is said here until the desk records it was given back. */
 export function OutsideBackNotice({ back, left, card, onChanged }: {
@@ -838,12 +849,11 @@ export default function ReservationDetail({
   // any of its bills, and with the group's bill's (Waiting for payment)
   const heldBy = Number(d.paid_on_bills ?? 0)
   const lang = uiLang
-  // the booking's payment card («Pago de la reserva»): not on a stay the
-  // platform collected, nor on one that takes no advance and has none
-  const payDeposit =
-    d.deposit && (d.deposit.can_take || d.deposit.paid > 0) && d.collection?.state !== "ota_paid" ? d.deposit : null
-  // the cash buttons always go on that card: where it has no advance to show
-  // (in house, checked out, collected by the platform) the card carries them alone
+  // the booking's payment card («Pago de la reserva»): on every stay with something to pay, with the same figures. Its
+  // forms and links, not on one the platform collected, nor on one that takes no advance and has none (89A)
+  const takesHere = (d.deposit?.can_take || (d.deposit?.paid ?? 0) > 0) && d.collection?.state !== "ota_paid"
+  const payDeposit = d.deposit && (takesHere || (d.deposit.guest_pays?.total ?? 0) > 0) ? d.deposit : null
+  // the cash buttons always go on that card: where it has nothing to show, the card carries them alone
   const cashDesk = isCashDesk(roles)
 
   return (
@@ -991,6 +1001,7 @@ export default function ReservationDetail({
           virtualCard={d.collection?.collector === "Virtual card" ? d.collection.channel || translate("The OTA") : null}
           settled={["Checked Out", "Cancelled", "No Show"].includes(d.status) && payDeposit.paid > 0 && Number(money.due ?? 0) <= 0
             && !(Number(money.group_owes ?? 0) > 0) && !money.covered_by?.reservation}
+          figuresOnly={!takesHere}
           paymentReceipt
           actions={cashDesk ? <CashMovementButtons reservation={name} onChanged={() => { refresh(); reload() }} /> : undefined}
           onChanged={() => {
@@ -1120,10 +1131,12 @@ export default function ReservationDetail({
             />
             {d.eta && <Field label={translate("ETA")} value={d.eta} />}
             {d.night_rates && d.night_rates.length > 0 && (
-              <Field
-                label={translate("Confirmed rate / night")}
-                value={nightRateLabel(d.night_rates.map((n) => n.rate), inr)}
-              />
+              <div className={d.voucher ? "col-span-2" : undefined}>
+                <Field
+                  label={translate("Confirmed rate / night")}
+                  value={confirmedRate(d.night_rates.map((n) => n.rate), d.voucher, inr)}
+                />
+              </div>
             )}
             {d.precheckin_status && d.precheckin_status !== "Not Started" && (
               <Field label={translate("Pre-check-in")} value={d.precheckin_status && translate(d.precheckin_status)} />

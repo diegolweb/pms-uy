@@ -38,7 +38,7 @@ def reg():
     frappe = MagicMock(_dict=Row)
     utils = MagicMock(cint=lambda v: int(v or 0), get_datetime=lambda v: v, getdate=lambda v: v.date() if isinstance(v, datetime)
                       else v if isinstance(v, date) else date.fromisoformat(str(v)))
-    connector = SimpleNamespace(_full_number=lambda number, _stay: number)
+    connector = SimpleNamespace(_full_number=lambda number, *_: None if "•" in (number or "") else number)
     fakes = {"frappe": frappe, "frappe.utils": utils, "kamra": MagicMock(), "kamra.authz": MagicMock(),
              "kamra.lost_race": MagicMock(), "kamra.reads": MagicMock(),
              "kamra_uy.fiscal": SimpleNamespace(connector=connector, model=SimpleNamespace(document_country=lambda *_: "AR"))}
@@ -59,7 +59,7 @@ class Stay:
         self.reg, self.lines, self.serial = reg, [], itertools.count(1)
         self.people = [Row(who=i, name=n, doc=doc, id=self.new()) for i, (n, doc) in enumerate(party)]
         self.like = {p.who: {p.who} for p in self.people}  # con quién fue idéntico en todo lo apuntado
-        self.marked = set()
+        self.marked, self.stale = set(), []
         self.compare()
         reg.frappe.get_doc = self.get_doc
         reg.frappe.db.exists = lambda _doctype, f: any(e.active_key == f["active_key"] for e in self.lines)
@@ -105,7 +105,16 @@ class Stay:
             p.id = self.new()
 
     def write(self, i):
-        self.people[i].doc = f"new{i}"
+        """Otro número: quien estaba en el portal con el suyo deja de estarlo. Si no tenía ninguno, es el que faltaba."""
+        p, entry = self.people[i], self.seen()[0][self.people[i].who].get("entry")
+        twin = next((o.who for o in self.people if o is not p and (o.name, o.doc) == (p.name, p.doc) and o.who not in self.marked), None)
+        p.doc = f"new{i}"
+        if entry and entry.mark not in ("", p.doc):
+            self.marked.discard(p.who if p.who in self.marked else min(self.like[p.who] & self.marked, default=p.who))
+            if twin is None:
+                self.stale.append(entry)
+            else:  # otro igual lleva ese documento, y el documento está en el portal
+                self.marked.add(twin)
 
     def write_and_save(self, i):
         self.write(i)
@@ -131,9 +140,13 @@ class Stay:
 
     def undo(self, i):
         who = self.people[i].who
-        entry = self.seen()[0][who].get("entry")
+        found = self.seen()[0][who]
+        entry = found.get("entry")
         if entry:
             self.lines.remove(entry)
+            for e in found.get("spare", ()):
+                self.lines.remove(e)
+                self.stale.remove(e)
             self.marked.discard(who if who in self.marked else min(self.like[who] & self.marked, default=who))
 
     def tap(self, i):
@@ -141,7 +154,7 @@ class Stay:
         who = self.people[i].who
         if not self.seen()[0][who].get("entry"):
             self.mark(who, self.reg.BY_HAND)
-            if len(self.marked) < len(self.lines):  # figuraba marcado otro idéntico: ahora, los dos
+            if len(self.marked) < len(self.lines) - len(self.stale):  # figuraba marcado otro idéntico: ahora, los dos
                 self.marked.add(min(self.like[who] - self.marked))
 
     def wrong(self):
@@ -149,7 +162,7 @@ class Stay:
         if shown != len(self.people) or len(found) != shown:
             return "alguien falta o sale dos veces"
         got = {w for w, p in found.items() if p.get("entry")}
-        if len(got) != len(self.lines) or len(got) != len(self.marked):
+        if len(got) != len(self.lines) - len(self.stale) or len(got) != len(self.marked):
             return f"no cuadra el número: marcados {self.marked}, figuran {got}"
         for who in got ^ self.marked:
             if not self.like[who] & ((got ^ self.marked) - {who}):
@@ -262,24 +275,27 @@ def test_nobody_else_came_holds_for_how_many_they_were(reg) -> None:
 
 
 # ── dos habitaciones con la ficha de quien reservó (86F, segunda parte) ─────────────────────────────────────────────
-PEOPLE = {"P": ("Pablo", "Gil", "100"), "R": ("Rita", "Sosa", "200"), "S": ("Saúl", "Mora", "300"), "C": ("Carla", "Paz", "400")}
+PEOPLE = {"P": ("Pablo", "Gil", "1111"), "R": ("Rita", "Sosa", "2222"), "S": ("Saúl", "Mora", "3333"), "C": ("Carla", "Paz", "4444")}
 
 
 class Apart(Exception):
-    """`own_profile`, de Kamra, solo separa la ficha si la otra habitación no salió. Si salió, el número de una va también a la
-    otra; y si la otra ya tiene la suya, un número sobre otro es la misma persona con el número corregido. Queda aparte."""
+    """Marcadas a mano, dos líneas con un solo documento son dos personas: lo recorre `Apiece`."""
 
 
 class Hotel:
     """Pablo reservó la 114 y la 115. `real`: quién está de verdad en cada una. En el portal hay documentos: `portal`, de quién
-    son (sin documento, a mano: de quien está en la habitación)."""
+    son (sin documento, a mano: de quien está en la habitación). `before`: una línea se hizo con el documento de quien reservó
+    y después se escribió el de quien está; para `own_profile`, de Kamra, es la misma ficha, y la línea la sigue. Si eso
+    acaba mal, queda aparte."""
+
+    before = False
 
     def __init__(self, reg, real, numbered, second, companion):
         self.reg, self.real, self.lines, self.portal, self.serial = reg, real, [], set(), itertools.count(1)
-        shared = Row(name="G0", first="Pablo", last="Gil", doc="100" if numbered else "", sex="P" if numbered else "", ok="")
+        shared = Row(name="G0", first="Pablo", last="Gil", doc="1111" if numbered else "", sex="P" if numbered else "", ok="")
         self.guest = [shared, shared]
         self.status = ["Checked In", second]
-        self.companion = Row(name=self.new(), id_number="400", full_name="Carla Paz", gender="Female") if companion else None
+        self.companion = Row(name=self.new(), id_number="4444", full_name="Carla Paz", gender="Female") if companion else None
         reg.frappe.get_doc = self.get_doc
         reg.frappe.db.exists = lambda _doctype, f: any(e.active_key == f["active_key"] for e in self.lines)
         reg._coming = self.coming
@@ -335,9 +351,11 @@ class Hotel:
         shared = self.guest[0] is self.guest[1]
         if g.doc == doc:
             return
-        if shared and self.status[1 - i] == "Checked Out" or g.doc and not shared:
-            raise Apart
-        if shared:
+        if g.doc and not shared:  # otro número en la ficha de quien reservó: el sexo se pide otra vez
+            p = self.at(i)
+            self.before |= bool(p and p["entry"] and p["entry"].mark == g.doc)
+            g.update(doc=doc, sex="")
+        elif shared:
             if not g.doc:
                 g.sex = ""
             self.guest[i] = Row(g, name="G1", doc=doc, sex="", ok="")
@@ -362,6 +380,8 @@ class Hotel:
         p = self.at(i)
         if p and not p["entry"]:
             self.reg._entry(p, source=self.reg.BY_HAND, status="Registered")
+            if self.whose(p) in self.portal:  # dos líneas con un documento: `Apiece`
+                raise Apart
             self.portal.add(self.whose(p))
 
     def download(self, _i):
@@ -435,7 +455,139 @@ def test_two_rooms_on_one_profile_whoever_is_in_each(reg, monkeypatch, real) -> 
             except Apart:
                 apart += 1
             except (Taken, AssertionError) as e:
+                if hotel.before:
+                    apart += 1
+                    continue
                 bad.setdefault(str(e).split("\n")[0], []).append((start, then))
     print(count, "combinaciones;", apart, "aparte")
     assert not bad, f"{sum(map(len, bad.values()))} de {count}: " + "\n".join(
         f"{len(v)} {k} {v[0]}" for k, v in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:8])
+
+
+class Apiece(Hotel):
+    """Lo mismo, con la ficha de cada uno (87B): la habitación que ya salió también cuenta como compartida, y otro número en
+    una ficha de uno solo es otra persona, sin su sexo. Al salir, además, el número puede quedar tapado («Verify & Discard»):
+    el código ya no lo ve, y aquí se sabe de quién era. `doubt`: marcados a mano con el documento de quien no se aloja en
+    ninguna; con el suyo pueden volver a la lista."""
+
+    def __init__(self, *start):
+        super().__init__(*start)
+        self.doubt = set()
+
+    def coming(self, _property, _lines, names=None):
+        return [{**c, "document": c["mark"]} if "•" not in c["mark"] else {**c, "mark": "", "document": None}
+                for c in super().coming(_property, _lines, names)]
+
+    def whose(self, p):
+        if p["hidden"]:
+            i = int(p["reservation"][1])
+            who = next(k for k, v in PEOPLE.items() if v[2][-3:] == p["hidden"][-3:])
+            alone = not p["entry"] and self.guest[1 - i].doc == PEOPLE[who][2]  # ese documento, entero, lo lleva la otra
+            return self.real[i] if alone or p["entry"] and not p["entry"].mark else who
+        return super().whose(p)
+
+    def number(self, i):
+        g, doc = self.guest[i], PEOPLE[self.real[i]][2]
+        if g.doc == doc or "•" in g.doc and self.status[i] == "Checked Out":
+            return
+        if g.doc or self.guest[0] is self.guest[1]:
+            g.sex = g.sex if g.doc and self.guest[0] is self.guest[1] else ""
+        if self.guest[0] is self.guest[1]:
+            self.guest[i] = Row(g, name="G1", doc=doc, sex="", ok="")
+        else:
+            g.doc = doc
+
+    def hand(self, i):
+        """Si el documento ya tenía su línea, esta dice que también está quien se aloja aquí; y si aquella fue a mano, quien se
+        aloja allí."""
+        p, other = self.at(i), self.at(1 - i)
+        if not p or p["entry"]:
+            return
+        who, two = self.real[i] if p["hidden"] else self.whose(p), {self.real[i]}
+        if other and other["entry"] and other["entry"].source == self.reg.BY_HAND:
+            two.add(self.real[1 - i])
+        self.reg._entry(p, source=self.reg.BY_HAND, status="Registered")
+        if who in self.portal or p["hidden"] and "P" in self.portal:
+            if "P" in self.real:
+                self.portal |= two
+            else:
+                self.doubt |= two
+        self.portal.add(who)
+
+    def hand_over(self, people, gone=None):
+        for p in people:
+            if p.get("kept") and p["entry"] is not gone:
+                p["entry"].update(mark=p["mark"], row=p["row"] or p["guest"], person_name=p["name"])
+
+    def name(self, i):
+        if self.guest[i].doc == PEOPLE[self.real[i]][2] and self.at(i):  # `_rename`
+            self.hand_over([self.at(i)])
+        super().name(i)
+
+    def undo(self, i):
+        """De dos marcadas a mano queda una: la del documento, salvo que ya se escribiera quién es cada uno."""
+        gone = (self.at(i) or {}).get("entry")
+        self.hand_over(self.seen(), gone)  # `back_to_list`
+        super().undo(i)
+        if gone:
+            self.portal -= {who for j, who in enumerate(self.real) if self.guest[j].doc == "1111"} - {"P"}
+
+    def check(self):
+        shown = {}
+        for p in self.seen():
+            shown.setdefault(self.whose(p), []).append(bool(p["entry"]))
+        for who, entries in shown.items():
+            assert any(entries) == (who in self.portal) or who in self.doubt, \
+                f"{who}: figura {entries}, y en el portal están {self.portal}"
+
+    def hide(self, i):
+        if self.status[i] == "Checked In":
+            self.status[i], g = "Checked Out", self.guest[i]
+            g.doc = g.doc and "•" + g.doc[-3:]
+
+    def finish(self):
+        """Con el número tapado antes de bajar no puede ir en el archivo: sigue en la lista, o recepción dijo que ya estaba. Y si
+        se tapó el de quien reservó sin que nadie escribiera otro, no hay cómo saber que era otra persona."""
+        self.arrive(0)
+        for i in (0, 1):
+            self.both(i)
+        self.check()
+        self.download(0)
+        self.check()
+        inside = {*self.real, *(["C"] if self.companion else [])}
+        inside -= {self.real[i] for i in (0, 1) if (p := self.at(i))["hidden"] and not (
+            p["entry"] and p["entry"].source == self.reg.BY_FILE and PEOPLE[self.real[i]][2].endswith(p["hidden"][-3:]))}
+        inside -= self.doubt
+        assert inside <= self.portal, f"no salen: {inside - self.portal}"
+
+
+@pytest.mark.parametrize("real", [("P", "R"), ("R", "P"), ("R", "S")], ids="".join)
+def test_another_number_is_another_person_also_after_they_left(reg, monkeypatch, real) -> None:
+    monkeypatch.setattr(reg, "_coming", None)
+    steps = [(what, i) for what in ("number", "name", "both", "hand", "undo", "leave", "hide") for i in (0, 1)]
+    steps += [("download", 0), ("arrive", 0), ("save", 0)]
+    size = 3 if os.environ.get("HR_REGISTER_STEPS") == "2" else 2
+    bad, count = {}, 0
+    for start in itertools.product((real,), (True, False), ("Confirmed", "Checked In", "Checked Out"), (False, True)):
+        for then in itertools.product(steps, repeat=size):
+            if not start[3] and ("save", 0) in then:
+                continue
+            hotel, count = Apiece(reg, *start), count + 1
+            try:
+                for what, i in then:
+                    getattr(hotel, what)(i)
+                    hotel.check()
+                hotel.finish()
+            except (Taken, AssertionError) as e:
+                bad.setdefault(str(e).split("\n")[0], []).append((start, then))
+    assert not bad, f"{sum(map(len, bad.values()))} de {count}: " + "\n".join(
+        f"{len(v)} {k} {v[0]}" for k, v in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:12])
+
+
+@pytest.mark.parametrize(("now", "same"), [("30111223", True), ("3011122", True), ("301112222", True), ("30112122", True),
+                                           ("30.111.222", True), ("30555666", False), ("30111333", False), ("222", False)])
+def test_a_letter_corrected_is_the_same_person(reg, now, same) -> None:
+    entry = Row(mark="30111222", row="G1", person_name="Ana Ferro", others="", main=1)
+    ana = {"mark": reg._mark(now), "document": now, "hidden": "", "row": None, "guest": "G1", "name": "Ana Ferro"}
+    assert (reg._rank(entry, ana) == 0) is same
+    assert reg._rank(entry, {**ana, "guest": "G2"}) is None or reg._mark(now) == entry.mark  # otra ficha: otra persona

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>{{ title | e }}</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f6f5f2;
+         color: #1f2328; }
+  main { max-width: 32rem; margin: 1.5rem auto; padding: 2rem; background: #fff; border-radius: 0.75rem;
+         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+  p { margin: 0; font-size: 1.15rem; line-height: 1.5; }
+  .entero { white-space: nowrap; color: inherit; }
+{%- if marco %}{{ marco.estilo }}{% endif %}
+</style>
+</head>
+<body{% if marco %} class="con-marca"{% endif %}>
+{% if marco %}<div class="marco"><header class="marco-cabecera">{{ marco.cabecera }}</header>
+{% endif %}<main id="paso" data-reserva="{{ (targets.reserva or '') | e }}" data-suelto="{{ (targets.suelto or '') | e }}" data-cambio="{{ (targets.cambio or '') | e }}"><p role="status">{{ text.message | e }}{% if phone %} {{ text.phone | e }} <a class="entero" href="tel:{{ tel | e }}">{{ phone | e }}</a>.{% endif %}</p></main>
+<script>
+(function () {
+  var paso = document.getElementById("paso"), a = paso.dataset;
+  // las tres formas de token (kamra_uy/pure/link_page.py y loose_link.py; kamra/assistant_changes.py); el destino, solo
+  // de los data-* de arriba, que salen de la configuracion del sitio
+  function lleva() {
+    var t = location.hash.slice(1).replace(/[.,;:)]+$/, "");
+    var destino = /^[0-9a-f-]{36}\.\d{1,12}\.[0-9a-f]{32}$/.test(t) ? a.reserva
+      : /^[0-9a-f-]{36}\.[0-9a-f]{32}$/.test(t) ? a.suelto
+      : /^[A-Za-z0-9_-]{32,256}$/.test(t) ? a.cambio : "";
+    paso.style.visibility = destino ? "hidden" : "";
+    if (destino) location.replace(destino + "#t=" + t);
+  }
+  window.addEventListener("hashchange", lleva);
+  // al volver atras, el navegador puede ensenar la pagina guardada: que no quede en blanco
+  window.addEventListener("pageshow", function (e) { if (e.persisted) lleva(); });
+  lleva();
+})();
+</script>
+{% if marco %}<footer class="marco-pie">{{ marco.pie }}</footer></div>
+{% endif %}</body>
+</html>

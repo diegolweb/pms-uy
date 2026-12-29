@@ -2040,7 +2040,6 @@
   "Delete FAQ": "Xóa câu hỏi thường gặp",
   "Delete this empty folio": "Xóa folio trống này",
   "Delete this saved report?": "Xóa báo cáo đã lưu này?",
-  "Delete this webhook and its delivery log?": "Xóa webhook này và nhật ký gửi của nó?",
   "Deliver & bill ": "Giao & lập hóa đơn",
   "Deliver & bill {total}{short}": "Giao & lập hóa đơn {total}{short}",
   "Deliver & post to Room {n}": "Giao & ghi vào Phòng {n}",

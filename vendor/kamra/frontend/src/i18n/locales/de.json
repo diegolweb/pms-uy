@@ -1962,7 +1962,6 @@
   "Delete": "Löschen",
   "Delete FAQ": "FAQ löschen",
   "Delete conversation": "Unterhaltung löschen",
-  "Delete this webhook and its delivery log?": "Diesen Webhook und sein Zustellprotokoll löschen?",
   "Delete {v0}": "{v0} löschen",
   "Deliver & bill ": "Liefern & abrechnen ",
   "Deliver & bill {total}{short}": "Liefern & abrechnen {total}{short}",

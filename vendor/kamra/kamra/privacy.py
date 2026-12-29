@@ -26,6 +26,7 @@ register, and one audit line saying the erasure happened (without the name).
 """
 
 
+import json
 import re
 import sys
 import traceback
@@ -74,6 +75,37 @@ def _scrub_text(doctype: str, fields: tuple, secrets: list[str], alias: str, whe
 				f"UPDATE `tab{doctype}` SET `{field}` = REPLACE(`{field}`, %s, %s) "
 				f"WHERE `{field}` LIKE %s {where}",
 				(s, alias, f"%{s}%", *values))
+
+
+# what the change history keeps of a row of the stay's register: that somebody
+# was added, changed or removed and when they came, not who they were
+_ROW_KEEPS = frozenset(("name", "doctype", "parent", "parenttype", "parentfield", "idx", "docstatus", "owner",
+                        "creation", "modified", "modified_by", "arrived_at", "left_at", "from_precheckin"))
+
+
+def _scrub_history(reservations: list[str], secrets: list[str], alias: str) -> None:
+	"""The people on the register of those stays (their names, documents,
+	phones and dates of birth), out of the stays' change history. The JSON
+	keeps an accented name escaped, where _scrub_text does not find it."""
+	for v in frappe.get_all("Version", fields=["name", "data"], filters={
+			"ref_doctype": "Reservation", "docname": ("in", reservations or [""])}):
+		text = v.data or ""
+		for s in secrets:
+			text = text.replace(json.dumps(s)[1:-1], alias)
+		try:
+			data = json.loads(text)
+		except ValueError:
+			continue
+		if not isinstance(data, dict):
+			continue
+		for kind in {"added", "removed"} & set(data):
+			data[kind] = [[table, {k: x for k, x in row.items() if table != "occupants" or k in _ROW_KEEPS}]
+			              for table, row in data.get(kind) or []]
+		if data.get("row_changed"):
+			data["row_changed"] = [
+				[table, i, name, [c if table != "occupants" or c[0] in _ROW_KEEPS else [c[0], "", ""] for c in changed]]
+				for table, i, name, changed in data["row_changed"]]
+		frappe.db.set_value("Version", v.name, "data", frappe.as_json(data, indent=None), update_modified=False)
 
 
 def erase_guest(guest: str, reason: str = "request") -> dict:
@@ -156,10 +188,11 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 	frappe.db.delete("Version", {"ref_doctype": "Guest", "docname": guest})
 	_scrub_text("Version", ("data",), secrets, alias,
 	            "AND ref_doctype IN ('Reservation', 'Folio')", ())
+	_scrub_history(reservations, secrets, alias)
 
 	# 5. what another app keeps of the guest: hooks.kamra_guest_erased
 	for method in frappe.get_hooks("kamra_guest_erased") or []:
-		frappe.call(method, guest=guest, alias=alias, reservations=reservations)
+		frappe.call(method, guest=guest, alias=alias, reservations=reservations, was=g)
 
 	from kamra.savings import log_action
 	log_action("erase_guest", "Guest", guest,

@@ -126,11 +126,12 @@ function RegisterLink({ refreshKey }: { refreshKey: number }) {
     return () => { live = false }
   }, [kept, refreshKey])
   if (!kept || count === null) return null
+  const label = t("Download CSV for the Ministry of the Interior")
   return (
-    <Link to="/in-house/register"
-      className="inline-flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100">
+    <Link to="/in-house/register" aria-label={count > 0 ? `${label} ${count}` : label} title={label}
+      className="inline-flex min-h-8 items-center gap-2 whitespace-nowrap rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100">
       <FileDown className="size-4" aria-hidden />
-      {t("Download CSV for Mintur")}
+      <span className="hidden sm:inline">{label}</span>
       {count > 0 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-900">{count}</span>}
     </Link>
   )

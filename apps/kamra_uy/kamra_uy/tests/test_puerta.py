@@ -8,6 +8,7 @@ from unittest.mock import patch
 import frappe
 from frappe.app import make_form_dict
 from frappe.auth import LoginManager
+from frappe.sessions import update_user_metadata
 from frappe.tests import IntegrationTestCase
 from werkzeug.exceptions import Forbidden, MethodNotAllowed, NotFound, RequestEntityTooLarge
 from werkzeug.test import EnvironBuilder
@@ -48,6 +49,7 @@ class Puerta(IntegrationTestCase):
 	def test_los_ganchos_estan_puestos(self):
 		self.assertIn("kamra_uy.puerta.guard", frappe.get_hooks("auth_hooks", app_name="kamra_uy"))
 		self.assertIn("kamra_uy.puerta.login", frappe.get_hooks("before_login", app_name="kamra_uy"))
+		self.assertIn("kamra_uy.puerta.take_turn", frappe.get_hooks("on_login", app_name="kamra_uy"))
 
 	# --- el cmd ---
 
@@ -227,3 +229,23 @@ class Puerta(IntegrationTestCase):
 	def test_lo_que_se_abre_por_get_existe(self):
 		for name in puerta.READS:
 			self.assertIn(frappe.get_attr(name), frappe.whitelisted, name)
+
+
+class Turno(IntegrationTestCase):
+	def test_dos_entradas_a_la_vez_con_la_misma_cuenta_entran_las_dos(self):
+		"""Otra entrada apunta su hora en el User cuando esta ya ha leído la base: Frappe apunta la suya sin caerse."""
+		own = frappe.local.db
+		self.addCleanup(setattr, frappe.local, "db", own)  # la primera segunda conexión se queda puesta
+		own.commit()  # nosemgrep: frappe-manual-commit -- la foto de esta entrada empieza aquí
+		own.get_value("User", STAFF, "last_active")
+		with self.secondary_connection():
+			update_user_metadata(STAFF, last_active=frappe.utils.now())
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- la otra entrada, ya guardada
+		frappe.local.db = own
+		request = EnvironBuilder(method="POST", path=f"{API}login").get_request()
+		with patch.object(frappe.local, "request", request, create=True):
+			for hook in frappe.get_hooks("on_login", app_name="kamra_uy"):
+				frappe.get_attr(hook)(SimpleNamespace(user=STAFF))
+		now = frappe.utils.now()
+		update_user_metadata(STAFF, last_login=now, last_active=now)
+		self.assertEqual(str(own.get_value("User", STAFF, "last_login")), now)

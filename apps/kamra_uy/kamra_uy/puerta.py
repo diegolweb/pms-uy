@@ -16,6 +16,7 @@ todo lo que escribe: la cookie de la sesión viaja al pulsar un enlace y el cont
      30 ms: su expresión regular es cuadrática con «<x<x<x…».
 - `login` (hooks.before_login: la entrada ocurre dentro de frappe.auth.LoginManager, antes que los auth_hooks): solo desde
   `LOGIN_PATHS`, las direcciones que el borde limita.
+- `take_turn` (hooks.on_login: con la contraseña ya comprobada): dos entradas a la vez con la misma cuenta, de una en una.
 
 El tope de tamaño del cuerpo es de kamra_uy/wsgi.py: Frappe lee el cuerpo entero antes de llamar a ningún gancho.
 """
@@ -66,6 +67,17 @@ def login(login_manager=None) -> None:
 	if request and request.path not in LOGIN_PATHS:
 		_note("entrada por otra dirección")
 		raise Forbidden()
+
+
+def take_turn(login_manager) -> None:
+	"""on_login: espera a que acabe la otra entrada de la misma cuenta. Frappe apunta en la fila del User cuándo entró; si
+	otra la cambió desde la primera lectura de esta petición, MariaDB (innodb_snapshot_isolation) deshace la transacción
+	entera, con la sesión recién creada, y la entrada daba un 500. Con la fila tomada en una transacción nueva no hay
+	choque; la suelta el commit con que Frappe guarda la sesión. Solo en la entrada con contraseña, donde no hay nada a medias."""
+	request = getattr(frappe.local, "request", None)
+	if request and request.path in LOGIN_PATHS:
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- acaba la foto vieja: con ella, tomar la fila ya choca
+		frappe.db.get_value("User", login_manager.user, "name", for_update=True)
 
 
 def guard() -> None:

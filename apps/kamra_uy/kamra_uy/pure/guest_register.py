@@ -1,12 +1,12 @@
-"""La línea del archivo CSV del Registro Informático de Huéspedes y Pasajeros (RIHP, Ministerio del Interior; en recepción
-lo llaman Mintur), por el manual del portal, §7 (2014), y el formulario del portal (28-12-2026). Funciones puras (86C).
+"""La línea del archivo CSV del Registro Informático de Huéspedes y Pasajeros (RIHP, Ministerio del Interior),
+por el manual del portal, §7 (2014), y el formulario del portal (28-12-2026). Funciones puras (86C).
 
 - UTF-8 sin BOM, columnas separadas por «;», sin cabecera, una línea por persona, sin línea vacía al final, en el orden
   de `COLUMNS`. Si una sola línea está mal, el portal no carga ninguna.
 - `COUNTRIES` es la tabla de códigos del manual (242). Kamra conoce 9 países que el portal no tiene (Curazao, Kosovo…):
   esa persona no puede ir en el archivo.
-- La fecha de nacimiento no lleva asterisco en el formulario del portal, y el manual sí la da por obligatoria: va vacía
-  salvo que el hotel la pida (`need_birth`, `Property.uy_register_birth_required`).
+- La fecha de nacimiento es obligatoria: el manual lo dice y el portal la exige (29-12-2026), aunque su formulario no le
+  ponga asterisco. Solo va vacía si el hotel apaga `Property.uy_register_birth_required` (`need_birth`).
 """
 
 from __future__ import annotations
@@ -108,6 +108,13 @@ def propose(full_name) -> tuple[str, str]:
 	return " ".join(parts[:names]), " ".join(parts[names:])
 
 
+def latin(text) -> bool:
+	"""Si está en letras latinas (con tildes, eñes, diéresis…): el portal es para el nombre como figura en la parte latina
+	del documento, no en cirílico, árabe o chino."""
+	return all(unicodedata.name(c, "").startswith("LATIN ") for c in clean(text)
+	           if c.isalpha() and unicodedata.category(c) != "Lm" and c not in "ªº")
+
+
 def doubtful(full_name) -> bool:
 	return words(full_name) > 2
 
@@ -126,7 +133,7 @@ def missing(p: dict, need_birth: bool = False) -> list[str]:
 		out.append("last_name")
 	if not units(p.get("first_names")):
 		out.append("first_name")
-	if not out and not p.get("names_ok"):
+	if not out and not (p.get("names_ok") and latin(p["first_names"]) and latin(p["last_names"])):
 		out.append("names")
 	if not document_number(p.get("document")):
 		out.append("document")

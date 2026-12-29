@@ -322,7 +322,8 @@ def start_ota(property: str, reservation: str, text: str) -> dict:
 		return {"thread": ota["thread"]}
 	conn = ota["_conn"]
 	try:
-		created = channex.send_booking_message(conn, ota["_booking"], text)
+		created = channex.send_booking_message(
+			conn, ota["_booking"], cmsg.outgoing(property, ota["provider"], ctx.reservation.name, text))
 	except channex.ChannexError as exc:
 		if exc.status == 422 and not isinstance(exc, channex.ChannexRateLimited):
 			frappe.throw(_("This platform does not let the hotel write on this booking. Use WhatsApp or email."))

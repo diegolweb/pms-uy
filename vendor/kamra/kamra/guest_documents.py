@@ -209,6 +209,8 @@ def save_guest_file(guest: str, kind: str, data: str) -> dict:
 	from kamra.id_documents import _decode, _sanitise
 
 	field = _field(kind)
+	if not isinstance(guest, str) or not frappe.db.exists("Guest", guest):  # before anything is kept
+		frappe.throw(_("Guest not found."))
 	if kind != "photo" and _retention(guest) == "Verify & Discard":
 		frappe.throw(_("This property does not keep ID images. Verify the ID at check-in instead."))
 	clean = _sanitise(_decode(data))
@@ -306,15 +308,17 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 	country that issued the document, `photo` says a picture of it comes too, and
 	`at_desk` that whoever types it has the profile's country on the screen: a
 	number of the same type of document, or of a guest in house, keeps it.
-	Typed by the guest, it keeps it with the same nationality.
+	Typed by the guest, who is not asked the country, another document leaves
+	it blank: the one there was is of the document it was written for, and the
+	tax may go by it. The check-in asks for it.
 
 	- The document the profile already has: the same profile. Nobody is
 	  duplicated, not even in two rooms at once.
 	- Another document, or the first one: the profile that already has it, if
 	  one of the same person does. If none does, and the profile is shared with
-	  another live stay of the same nights or group, a new one without the other
-	  person's number. A profile nobody else is in is written on, as always:
-	  two stays on different dates are one guest who comes back.
+	  another stay of the same nights or group, also one that left, a new one
+	  without the other person's number. A profile nobody else is in is written
+	  on, as always: two stays on different dates are one guest who comes back.
 
 	Nobody loses anything by it: the pictures of the document on the shared
 	profile served both, so the other profile gets a copy where it has none (the
@@ -323,7 +327,9 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 	another number, nor out of a shared profile: it may be somebody else's
 	document, and nobody would notice they are the first person's. With no
 	number on the shared one nobody knows whose they are: they are asked again
-	on both. A profile left with no stay is removed."""
+	on both. For the same reason another number written on a profile nobody
+	shares clears them (who booked may not be who stays), unless one character
+	of it was corrected. A profile left with no stay is removed."""
 	if not res.get("guest"):
 		return res.get("guest")
 	field = document_country_field(pack_for(res.property))
@@ -347,14 +353,20 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 	else:  # no country written: the profile's stays, unless this looks like another person's document
 		same = not profile.id_number or (at_desk and res.status == "Checked In") or (
 			given.get("id_type") in (None, profile.id_type) and (at_desk or nationality))
+	renumbered = bool(profile.id_number and given.get("id_number")) \
+		and not _same_number(given["id_number"], profile.id_number)
+	retyped = bool(given.get("id_type") and profile.id_type and given["id_type"] != profile.id_type)
+	corrected = not others and renumbered and _one_character(given["id_number"], profile.id_number)
+	ask_country = bool(field and not country and not at_desk and (retyped or (given.get("id_number") and not corrected)))
+	whose = ("gender", "date_of_birth")
 	to = _profile_with(profile, given, country, field, res, bool(others))
 	if not to:
 		if not others:
+			gone = (*(whose if renumbered and not corrected else ()), *((field,) if ask_country else ()))
+			if gone:
+				frappe.db.set_value("Guest", profile.name, dict.fromkeys(gone))
 			return profile.name
-		to = _new_profile(profile, country or (profile.get(field) if field and same else None), field)
-	renumbered = bool(profile.id_number and given.get("id_number")) \
-		and not _same_number(given["id_number"], profile.id_number)
-	whose = ("gender", "date_of_birth")
+		to = _new_profile(profile, country or (profile.get(field) if field and same and not ask_country else None), field)
 	_carry(profile, to, person=same or not profile.id_number, rest=same, but=whose if others or renumbered else ())
 	if others and not profile.id_number:
 		frappe.db.set_value("Guest", profile.name, dict.fromkeys(whose))
@@ -377,15 +389,16 @@ def _country_name(value: str | None) -> str | None:
 
 
 def _sharing(res) -> list:
-	"""The other live stays on this booking's profile that cannot be the same
-	person's next visit: a night in common, or the same group."""
+	"""The other stays on this booking's profile, the ones that left too, that
+	cannot be the same person's next visit: a night in common, or the same group.
+	The one that left keeps its person's document: its invoice may still be due."""
 	def nights(r):
 		first = getdate(r.check_in_date)
 		return first, max(getdate(r.check_out_date), first + timedelta(days=1))  # day use is its day
 	start, end = nights(res)
 	out = []
 	for r in frappe.get_all("Reservation", filters={"guest": res.guest, "name": ("!=", res.name),
-	                                                "status": ("in", _LIVE)},
+	                                                "status": ("in", (*_LIVE, "Checked Out"))},
 	                        fields=["name", "check_in_date", "check_out_date", "group_booking"]):
 		first, last = nights(r)
 		if (first < end and start < last) or (r.group_booking and r.group_booking == res.get("group_booking")):
@@ -408,12 +421,29 @@ def _known_country(profile, field: str | None, stays: list) -> str | None:
 	return None
 
 
+def _plain_number(v: str | None) -> str:
+	return "".join(c for c in str(v or "") if c.isalnum() or c == "•").casefold()
+
+
+def _one_character(new: str, old: str) -> bool:
+	"""Whether `new` is `old` with one character corrected, added or dropped, or
+	two neighbours swapped. Of a masked one, its last characters are compared:
+	what the check-in screen sees (oneCharacter in CheckInDialog.tsx)."""
+	def near(a, b):
+		i = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+		return (a[i + 1:] == b[i + 1:] or a[i + 1:] == b[i:] or a[i:] == b[i + 1:]
+		        or (a[i:i + 2] == b[i:i + 2][::-1] and a[i + 2:] == b[i + 2:]))
+	new, old = _plain_number(new), _plain_number(old)
+	if "•" not in old:
+		return near(new, old)
+	old = old.lstrip("•")
+	return any(near(new[-n:], old) for n in range(max(len(old) - 1, 1), len(old) + 2))
+
+
 def _same_number(a: str | None, b: str | None) -> bool:
 	"""Whether two ID numbers are one, however they were punctuated. One masked
 	at an earlier check-out (its last digits) matches the whole number."""
-	def plain(v):
-		return "".join(c for c in str(v or "") if c.isalnum() or c == "•").casefold()
-	a, b = plain(a), plain(b)
+	a, b = _plain_number(a), _plain_number(b)
 	if not a or not b:
 		return False
 	if "•" in a or "•" in b:

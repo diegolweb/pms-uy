@@ -45,6 +45,8 @@ export interface Locale {
   residence_basis?: "residence" | "document"
   /** The country's guest register is kept from In House (screens/GuestRegister). */
   guest_register?: boolean
+  /** That register takes nobody without the date of birth: the check-in says so, and does not wait for it. */
+  guest_register_birth?: boolean
   /** The country pack's own pages the desk opens from the menu (Uruguay:
    *  the pending invoices, /facturas). Shown at the end of Front Desk. */
   desk_pages?: DeskPage[]

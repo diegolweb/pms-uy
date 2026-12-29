@@ -38,12 +38,32 @@ export interface DepositState {
   /** when the platform's virtual card pays the stay: what may be charged to it now (none before its first day), and the rest of `due`, its guest's */
   card_due?: number
   guest_due?: number
+  /** what the guest pays, paid and still has to pay here: the figures shown (kamra.guest_pays). The ones above are what secures
+   *  the booking: they are what the forms below offer, never shown as the guest's (89A). Null while it cannot be said */
+  guest_pays?: GuestPays | null
   link_url: string | null
   link_amount: number | null
   can_take: boolean
   /** what of `paid` the desk took outside the bills (Caja Mayor, D-HR-172), and where; with nothing left to pay, `can_take` is off */
   /** `written`, the amount the desk wrote on it, in its currency (68N: the line says that, not what it settles now); `beyond`, what it settles beyond that amount (`card`: the virtual card charged there, the platform's sale and the guest's tax on it; else what the stay owed) */
   outside?: { amount: number; by: string | null; over?: { amount: number; by?: string | null }; written?: string; beyond?: { amount: number; card?: boolean } }
+}
+
+export interface GuestPays {
+  total: number
+  paid: number
+  left: number
+  /** what a company on credit, the group's main room or the group's bill still pays of it: nobody paid that yet */
+  covered: number
+  covered_by: { reservation?: string; company?: string; group?: boolean } | null
+  /** the platform the guest paid when booking, and how much, when it said it */
+  platform: { channel: string | null; amount: number | null } | null
+  /** what is left to charge to the platform's virtual card, or to claim from it */
+  card: { channel: string | null; amount: number; declined: boolean } | null
+  /** what is still missing of what secures the booking, when it is not all that is left */
+  advance: number
+  /** cancelled or a no-show: `total` is its fee */
+  ended: boolean
 }
 
 const fmt = (n: number) =>
@@ -62,8 +82,10 @@ export default function DepositPanel(props: {
   guestPhone?: string | null
   /** the channel, when its virtual card pays the stay (HR-461g): a card payment here is the card's unless unticked */
   virtualCard?: string | null
-  /** the stay is over and its guest owes nothing: paid, whatever a company took on credit */
+  /** the stay is over and its guest owes nothing: paid, unless a company took part of it on credit */
   settled?: boolean
+  /** the booking's drawer: nothing to take here, its figures alone (collected by the platform; in house, with nothing paid) */
+  figuresOnly?: boolean
   /** the booking's drawer: "Resend payment confirmation" next to "Send payment link" (HR-476) */
   paymentReceipt?: boolean
   /** the booking's drawer: its cash buttons, after this card's own (Caja Mayor, HR-487) */
@@ -78,7 +100,7 @@ export default function DepositPanel(props: {
   const { allowed } = useAuth()
   const canSeeLinks = allowed("Folio", "view_folio", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent", "Night Auditor"])
   const canBill = allowed("Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"])
-  const receipt = !!props.paymentReceipt && canBill
+  const receipt = !!props.paymentReceipt && canBill && !props.figuresOnly
   const { deposit } = props
   const [mode, setMode] = useState<"record" | "link" | null>(null)
   // what the platform's virtual card is charged now goes first, on its own; the rest is asked of the guest
@@ -123,7 +145,7 @@ export default function DepositPanel(props: {
   }, [mode])
   const fxRate = fxRates.find((r) => r.currency === currency)?.buy_rate
 
-  if (!deposit.can_take && !deposit.paid) return null
+  if (!deposit.can_take && !deposit.paid && !props.figuresOnly) return null
 
   function open(m: "record" | "link") {
     setMode(m)
@@ -235,10 +257,19 @@ export default function DepositPanel(props: {
   const waPhone = (props.guestPhone || "").replace(/[^\d]/g, "")
   // what is still to pay, as the booking's page says it; `due` stays what secures it and what its link asks (68N-12)
   const still = deposit.still_due ?? deposit.due
-  const secured = deposit.expected > 0 && still <= 0 && !(Number(deposit.covered ?? 0) > 0)
+  const canTake = deposit.can_take && !props.figuresOnly
+  const g = deposit.guest_pays
+  const figures = g
+    ? { label: g.ended ? t("Total") : t("Stay total"), total: g.total, paid: g.paid, left: g.left }
+    : { label: t("Expected"), total: deposit.expected, paid: deposit.paid, left: still }
+  const covered = Number((g ? g.covered : deposit.covered) ?? 0)
+  const coveredBy = g ? g.covered_by : deposit.covered_by
+  // all of it is paid, to the platform or to the hotel: what a company takes on credit nobody paid yet
+  const allPaid = figures.total > 0 && figures.left <= 0 && !(covered > 0)
   // all the stay owes was paid outside the bills (Caja Mayor): paid, nothing offered (D-HR-172);
   // with something still due it is not «Pagado»: the label the figures give, as without Caja (68P)
-  const paidOutside = !!deposit.outside && !deposit.can_take && still <= 0
+  const paidOutside = !g && !!deposit.outside && !deposit.can_take && still <= 0
+  const isPaid = allPaid || (!!props.settled && !(covered > 0)) || paidOutside
 
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-4">
@@ -247,57 +278,70 @@ export default function DepositPanel(props: {
         <span
           className={
             "rounded-full px-2 py-0.5 text-xs font-medium " +
-            (secured || props.settled || paidOutside
+            (isPaid
               ? "bg-emerald-50 text-emerald-700"
-              : deposit.paid > 0
+              : figures.paid > 0
                 ? "bg-amber-50 text-amber-700"
                 : "bg-zinc-100 text-zinc-600")
           }
         >
-          {props.settled || paidOutside
-            ? t("Paid")
-            : secured
-            ? t("Secured")
-            : deposit.paid > 0
-              ? t("Part paid")
-              : t("Not paid")}
+          {isPaid ? t("Paid") : figures.paid > 0 ? t("Part paid") : t("Not paid")}
         </span>
       </div>
       {/* columns to their content: three equal ones split «Pendiente de pago» at 390 (HR-564b) */}
       <dl className="mt-2 grid grid-cols-[repeat(3,auto)] gap-2 text-sm">
         <div>
-          <dt className="text-xs text-zinc-400">
-            {deposit.pct > 0 ? t("Expected ({pct}%)", { pct: deposit.pct }) : t("Expected")}
-          </dt>
+          <dt className="text-xs text-zinc-400">{figures.label}</dt>
           <dd className="font-semibold tabular-nums text-zinc-900">
-            {deposit.expected > 0 ? shown(deposit.expected) : "-"}
+            {figures.total > 0 ? shown(figures.total) : "-"}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-zinc-400">{t("Received")}</dt>
-          <dd className="font-semibold tabular-nums text-emerald-700">{shown(deposit.paid)}</dd>
+          <dt className="text-xs text-zinc-400">{t("Paid")}</dt>
+          <dd className="font-semibold tabular-nums text-emerald-700">{shown(figures.paid)}</dd>
         </div>
         <div>
           <dt className="text-xs text-zinc-400">{t("Still due")}</dt>
           <dd
             className={
               "font-semibold tabular-nums " +
-              (still > 0 ? "text-rose-600" : "text-zinc-400")
+              (figures.left > 0 ? "text-rose-600" : "text-zinc-400")
             }
           >
-            {shown(still)}
+            {shown(figures.left)}
           </dd>
         </div>
       </dl>
-      {/* what the group's main room or a company pays of this stay is not this guest's: said apart, as on the page (68N-12) */}
-      {Number(deposit.covered ?? 0) > 0 && deposit.covered_by && (
+      {g?.platform && (
         <p className="mt-2 text-xs text-zinc-500">
-          {deposit.covered_by.company
-            ? t("On credit to {company}: {amount}", { company: deposit.covered_by.company, amount: shown(deposit.covered ?? 0) })
-            : t("Paid by the group's main booking {reservation}: {amount}", { reservation: deposit.covered_by.reservation ?? "", amount: shown(deposit.covered ?? 0) })}
+          {g.platform.amount === null
+            ? t("The guest paid the stay to {channel}.", { channel: g.platform.channel || t("The OTA") })
+            : t("The guest paid {amount} to {channel}.", { amount: shown(g.platform.amount), channel: g.platform.channel || t("The OTA") })}
+          {g.left > 0 && ` ${t("What is still due is paid at the hotel.")}`}
         </p>
       )}
-      <p className="mt-2 text-xs text-zinc-400">
+      {/* what the desk charges is not what the guest pays: apart, with its name */}
+      {g?.card && (
+        <p className="mt-2 text-sm font-medium text-amber-800" data-testid="card-to-charge">
+          {g.card.declined
+            ? t("To claim from {channel}: {amount}", { channel: g.card.channel || t("The OTA"), amount: shown(g.card.amount) })
+            : t("To charge to {channel}'s card: {amount}", { channel: g.card.channel || t("The OTA"), amount: shown(g.card.amount) })}
+        </p>
+      )}
+      {Number(g?.advance ?? 0) > 0 && (
+        <p className="mt-2 text-xs text-zinc-500">{t("To secure the booking, {amount} is still to be paid.", { amount: shown(g?.advance ?? 0) })}</p>
+      )}
+      {/* what the group's main room or a company pays of this stay is not this guest's: said apart, as on the page (68N-12) */}
+      {covered > 0 && coveredBy && (
+        <p className="mt-2 text-xs text-zinc-500">
+          {coveredBy.company
+            ? t("On credit to {company}: {amount}", { company: coveredBy.company, amount: shown(covered) })
+            : coveredBy.reservation
+              ? t("Paid by the group's main booking {reservation}: {amount}", { reservation: coveredBy.reservation, amount: shown(covered) })
+              : t("On the group's bill: {amount}", { amount: shown(covered) })}
+        </p>
+      )}
+      {!props.figuresOnly && <p className="mt-2 text-xs text-zinc-400">
         {deposit.outside
           ? [(deposit.outside.written || Number(deposit.outside.amount) > 0) &&
               // its amount, as written on it, and apart what it settles beyond that, as the booking's page (68N)
@@ -310,9 +354,9 @@ export default function DepositPanel(props: {
               { amount: shown(deposit.outside.over.amount), by: deposit.outside.over.by ?? deposit.outside.by ?? "" }),
             ].filter(Boolean).join(" ")
           : t("Carried to the guest folio - at check-in it counts against the bill.")}
-      </p>
+      </p>}
 
-      {canSeeLinks && (
+      {canSeeLinks && !props.figuresOnly && (
         <PaymentLinks
           reservation={props.reservation}
           refreshKey={linksKey}
@@ -323,9 +367,9 @@ export default function DepositPanel(props: {
         />
       )}
 
-      {((!mode && (deposit.can_take || receipt)) || props.actions) && (
+      {((!mode && (canTake || receipt)) || props.actions) && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {!mode && deposit.can_take && (
+          {!mode && canTake && (
             <>
               <Button variant="outline" onClick={() => open("record")}>
                 {t("Record payment")}

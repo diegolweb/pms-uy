@@ -43,6 +43,8 @@ interface Delivery {
   response_code: number | null
   duration_ms: number | null
   last_error: string | null
+  /** what its webhook was called, once it is deleted */
+  removed: string | null
   next_retry_at: string | null
   creation: string
 }
@@ -349,7 +351,7 @@ export function WebhooksPage({ property }: { property: string }) {
                   <Button
                     variant="ghost"
                     onClick={() => {
-                      if (!confirm(t("Delete this webhook and its delivery log?"))) return
+                      if (!confirm(t("Delete this webhook? Nothing else is sent to it; the log of what was sent is kept."))) return
                       act(() => call(`${M}delete_webhook`, { name: h.name, property }))
                     }}
                   >
@@ -389,7 +391,7 @@ export function WebhooksPage({ property }: { property: string }) {
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <Badge tone={STATUS_TONE[d.status]}>{t(d.status)}</Badge>
                     <code className="font-mono text-xs text-zinc-800">{d.event}</code>
-                    <span className="text-xs text-zinc-500">{hookLabel(d.webhook)}</span>
+                    <span className="text-xs text-zinc-500">{d.removed ? t("{name} (deleted)", { name: d.removed }) : hookLabel(d.webhook)}</span>
                     <span className="ms-auto text-xs text-zinc-400">
                       {shownStamp(d.creation)}
                       {d.response_code ? ` · HTTP ${d.response_code}` : ""}
@@ -397,7 +399,7 @@ export function WebhooksPage({ property }: { property: string }) {
                     </span>
                   </div>
                   {d.last_error && d.status !== "Delivered" && (
-                    <p className="mt-1 truncate text-xs text-rose-600">{d.last_error}</p>
+                    <p className="mt-1 truncate text-xs text-rose-600">{translate(d.last_error)}</p>
                   )}
                   {d.status === "Retrying" && d.next_retry_at && (
                     <p className="mt-1 text-xs text-amber-700">
@@ -421,7 +423,7 @@ export function WebhooksPage({ property }: { property: string }) {
                     >
                       {open === d.name ? t("Hide payload") : t("Payload")}
                     </button>
-                    {d.status !== "Pending" && (
+                    {d.status !== "Pending" && !d.removed && (
                       <button
                         type="button"
                         className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:underline"

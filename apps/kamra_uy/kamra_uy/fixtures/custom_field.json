@@ -116,7 +116,7 @@
   "label": "Registro de huéspedes: exigir la fecha de nacimiento",
   "insert_after": "uy_iva_standard_pct",
   "module": "Kamra UY",
-  "default": "0",
-  "description": "Encender solo si el portal del Ministerio del Interior rechaza el archivo CSV por la fecha de nacimiento (86C)."
+  "default": "1",
+  "description": "El portal del Ministerio del Interior la exige en el archivo CSV: sin ella, nadie sale «Listo». Apagar solo si deja de exigirla."
  }
 ]

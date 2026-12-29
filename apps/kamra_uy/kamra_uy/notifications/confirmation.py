@@ -661,8 +661,14 @@ def texto_si_plataforma(res, html: str, idioma: str) -> str | None:
 	"""HR-425 (el fundador, 04-12): al huésped de una reserva de plataforma (Booking, Expedia, Despegar…: su origen,
 	`de_plataforma`, no el dominio del correo) el correo le llega como mensaje interno de la plataforma, que convierte el
 	HTML en texto y lo descoloca: el suyo va en texto llano, con los mismos textos (correo.texto). None: en HTML, como
-	ahora (las reservas propias; las copias al hotel no pasan por aquí)."""
-	return correo.texto(html, idioma) if de_plataforma(res) else None
+	ahora (las reservas propias; las copias al hotel no pasan por aquí). El de Expedia, además, sin los signos que Expedia
+	estropea (88G)."""
+	from kamra_uy.notifications import expedia
+
+	if not de_plataforma(res):
+		return None
+	texto = correo.texto(html, idioma)
+	return expedia.sin_signos(texto, idioma, res.get("property")) if expedia.es_su_reserva(res) else texto
 
 
 def encolar(mail: dict, res):

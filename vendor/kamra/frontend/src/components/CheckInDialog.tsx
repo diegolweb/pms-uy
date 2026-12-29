@@ -104,6 +104,8 @@ interface Flow {
     id_type: string | null
     id_number: string | null
     id_on_file: boolean
+    /** another stay is on this profile: any other number is another person's */
+    shared?: boolean
     /** the photo itself, not only the number: a foreign document needs it */
     id_photo_on_file: boolean
     /** what the profile already holds: warnings for the desk, never a block */
@@ -407,13 +409,24 @@ function pricedByAnotherDocument(f: Flow) {
     && r.declared !== (r.country === r.home_country ? "resident" : "non_resident")
 }
 
+/** Whether one is the other with one character corrected, added or dropped, or
+ *  two neighbours swapped (_one_character in guest_documents.py). */
+function oneCharacter(a: string, b: string) {
+  let i = 0
+  while (i < Math.min(a.length, b.length) && a[i] === b[i]) i++
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i) || a.slice(i) === b.slice(i + 1)
+    || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2))
+}
+
 /** Another number than the one on file, which comes masked to its last
- *  characters: it may be somebody else's document. */
-function anotherNumber(typed: string, onFile: string | null) {
+ *  characters: it may be somebody else's document. On a profile nobody shares,
+ *  one character corrected is still the same person's. */
+function anotherNumber(typed: string, onFile: string | null, shared: boolean) {
   const plain = (v: string) => v.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
   const now = plain(typed)
   const last = plain(onFile ?? "")
-  return !!now && !!last && !now.endsWith(last)
+  if (!now || !last || now.endsWith(last)) return false
+  return shared || ![-1, 0, 1].some((n) => oneCharacter(now.slice(-Math.max(last.length + n, 1)), last))
 }
 
 type Residence = { where: "" | "home" | "abroad"; country: string }
@@ -441,11 +454,11 @@ export default function CheckInDialog(props: {
   // the sex and the date of birth written here or read off the document: with
   // another ID number, what the profile had may be another person's
   const [written, setWritten] = useState({ gender: false, date_of_birth: false })
-  const newNumber = anotherNumber(details.id_number, flow?.guest.id_number ?? null)
+  const newNumber = anotherNumber(details.id_number, flow?.guest.id_number ?? null, !!flow?.guest.shared)
   const gender = newNumber && !written.gender ? "" : details.gender
   const birth = newNumber && !written.date_of_birth ? "" : details.date_of_birth
   // the country's register asks for the sex and the date of birth: here the document is at hand
-  const guestRegister = !!useLocale().guest_register
+  const { guest_register: guestRegister, guest_register_birth: needsBirth } = useLocale()
   const guests = useRef<GuestsDraft>(null)
   // where the guest lives: "home" (the property's country) or "abroad" + country
   const [residence, setResidence] = useState<Residence>({
@@ -1247,6 +1260,7 @@ export default function CheckInDialog(props: {
                           setDetailsDirty(true)
                         }}
                       />
+                      {needsBirth && !birth && <span className="mt-1 block text-xs text-amber-800">{t("Needed for the Ministry of the Interior.")}</span>}
                     </label>
                   </div>
                 )}

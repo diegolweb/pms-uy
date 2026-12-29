@@ -3702,7 +3702,6 @@
   "Delete {v0}": "حذف {v0}",
   "Delete conversation": "حذف المحادثة",
   "Delete FAQ": "حذف السؤال الشائع",
-  "Delete this webhook and its delivery log?": "حذف هذا الـ Webhook وسجل التسليم الخاص به؟",
   "Deliver & bill ": "تسليم وفوترة ",
   "Delivered": "تم التسليم",
   "DELIVERY": "توصيل",

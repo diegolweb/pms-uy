@@ -902,6 +902,7 @@ Webhooks can't be sent to internal hosts.,No se pueden enviar webhooks a hosts i
 Pick at least one event.,Elija al menos un evento.
 That webhook belongs to another property.,Ese webhook pertenece a otra propiedad.
 Switch the webhook on first.,Active primero el webhook.
+Webhook is inactive or was removed.,El webhook está inactivo o se eliminó.
 That is not a valid URL.,No es una URL válida.
 The host {0} can't be resolved.,No se puede resolver el host {0}.
 Unknown event {0}. Use one of: {1}.,Evento desconocido {0}. Use uno de: {1}.

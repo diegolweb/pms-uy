@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import re
 from contextlib import contextmanager
-from urllib.parse import urlencode
+from urllib.parse import quote
 
 import frappe
 from frappe.utils import add_to_date, get_datetime, get_url, getdate, nowdate
@@ -326,8 +326,9 @@ def _resolve(log, note: str) -> str:
 
 
 def url(doc) -> str:
-	"""La página del recibo para el huésped (www/recibo.py): el nombre y su clave, que no se adivina."""
-	return get_url("/recibo?" + urlencode({"n": doc.name, "k": doc.access_key}))
+	"""La página del recibo para el huésped (www/recibo.py): el nombre y su clave, que no se adivina. Sin `?`, `=` ni `&`
+	(88G): Expedia los estropea en sus mensajes y el enlace no se abría. La de antes (`/recibo?n=…&k=…`) sigue valiendo."""
+	return get_url(f"/recibo/{quote(doc.name, safe='')}/{quote(doc.access_key, safe='')}")
 
 
 def for_reservation(reservation: str) -> dict | None:

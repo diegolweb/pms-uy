@@ -196,6 +196,39 @@ class DocumentDeletedTestCase(AuditTestCase):
 		erase_guest(self.guest)
 		self.assertEqual(self.files("Guest", self.guest), [])
 
+	def test_erasing_a_guest_clears_the_companions_from_the_history_of_the_stay(self):
+		from frappe.core.doctype.version.version import get_diff
+
+		from kamra.privacy import erase_guest
+		mine = make_guest("José Muñoz")
+		frappe.db.set_value("Reservation", self.res, "guest", mine)
+		stay = lambda: frappe.get_doc("Reservation", self.res)  # noqa: E731
+		steps = [stay()]
+		for rows in ([{"full_name": "Zoë Companion", "age": 40, "id_type": "Passport", "id_number": "ZC998877"}],
+		             [{"full_name": "Zoë Renamed", "age": 40, "id_type": "Passport", "id_number": "ZC998866", "phone": "+59899112233"}], []):
+			held = [r.name for r in stay().occupants]
+			api.update_occupants(self.res, [{**r, **({"row": held[0]} if held else {})} for r in rows])
+			steps.append(stay())
+		steps[1].occupants[0].name = steps[2].occupants[0].name  # the same row changed, as the form saves it
+		steps[1].guest_name, steps[2].guest_name = "José Muñoz", "Other"
+		kept = []
+		for doc in (self.res, self.theirs):
+			for old, new in zip(steps, steps[1:], strict=False):
+				kept.append(frappe.get_doc({"doctype": "Version", "ref_doctype": "Reservation", "docname": doc,
+					"data": frappe.as_json(get_diff(old, new), indent=None)}).insert(ignore_permissions=True).name)
+		data = lambda name: frappe.db.get_value("Version", name, "data")  # noqa: E731
+		before = [data(v) for v in kept]
+		private = ("Companion", "Renamed", "ZC9988", "99112233", "Mu\\u00f1oz")
+		for word in private:
+			self.assertIn(word, "".join(before[:3]))
+		erase_guest(mine)
+		after = [frappe.parse_json(data(v)) for v in kept[:3]]
+		for word in private:
+			self.assertNotIn(word, "".join(data(v) for v in kept[:3]))
+		self.assertEqual([after[0]["added"][0][0], after[2]["removed"][0][0]], ["occupants", "occupants"])  # what happened stays
+		self.assertIn("id_number", [c[0] for c in after[1]["row_changed"][0][3]])
+		self.assertEqual([data(v) for v in kept[3:]], before[3:])  # and another guest's stay is not touched
+
 	def test_equal_pictures_of_one_stay_or_profile_go_one_at_a_time(self):
 		one, two = (r["row"] for r in api.update_occupants(self.res, [
 			{"full_name": "UT Third", "age": 40}, {"full_name": "UT Fourth", "age": 41}])["rows"])

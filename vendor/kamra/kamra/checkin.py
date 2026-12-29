@@ -28,7 +28,7 @@ from frappe import _
 from frappe.utils import cint, flt, now_datetime, nowdate
 
 from kamra.authz import require_perm
-from kamra.guest_documents import id_status, used_stays_count
+from kamra.guest_documents import _sharing, id_status, used_stays_count
 from kamra.lost_race import ONLY_KEYS, once, retry_lost_race, stay_property
 from kamra.panel_language import kept_lang
 from kamra.reads import reads_only
@@ -328,6 +328,9 @@ def _deposit(res) -> dict:
 	sec_applies = flt(sec.get("required")) > 0 and sec.get("status") != "None"
 	# not what the main room of its group still pays for it: that is asked of the main room
 	adv_due = flt(adv.get("own_due", adv.get("due"))) if adv.get("can_take") else 0.0
+	if adv_due > 0.009:  # the only time its card is shown (CheckInDialog)
+		from kamra.guest_pays import with_guest_pays
+		adv = with_guest_pays(res, adv)
 	return {
 		"applies": bool(sec_applies or adv_due > 0.009),
 		# done when nothing is left to take: an advance still owed is money too
@@ -592,6 +595,8 @@ def _flow_payload(res, steps, ctx, guest) -> dict:
 			"id_type": guest.get("id_type") if guest else None,
 			"id_number": _mask(guest.get("id_number")) if guest else None,
 			"id_on_file": id_on_file,
+			# another stay is on this profile: any other number is another person's
+			"shared": bool(guest and _sharing(res)),
 			"id_photo_on_file": id_photo,
 			# what the profile already holds, so the desk can reuse it instead
 			# of asking again; warnings only, never a reason to stop a check-in

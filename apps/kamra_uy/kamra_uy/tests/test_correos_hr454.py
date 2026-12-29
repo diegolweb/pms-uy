@@ -6,15 +6,18 @@ Lo corre `bench run-tests --module kamra_uy.tests.test_correos_hr454`. Nada se e
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import add_to_date, now_datetime, nowdate
+from frappe.utils import add_to_date, get_url, now_datetime, nowdate
 from kamra.guest_email import GUEST_EMAIL_FIELD, RELAY_DOMAINS
-from kamra.tests.audit_fixtures import make_guest
+from kamra.tests.audit_fixtures import make_guest, make_property
 
+from kamra_uy.branding import aplica, marca
+from kamra_uy.branding.tests.fixtures import paquete_de_prueba
 from kamra_uy.contact import form
-from kamra_uy.notifications import cola, confirmation, pago, texts
+from kamra_uy.notifications import cambio, cola, confirmation, contacto, enlace, pago, resumen, soltada, texts
 from kamra_uy.patches.v1_0 import correos_viejos_en_error
 from kamra_uy.payments.tests.fixtures import PROP
-from kamra_uy.tests.test_pago_a_mano import ES, GUEST_MAIL, CasoDeCorreos
+from kamra_uy.pure.expedia import SIGNOS
+from kamra_uy.tests.test_pago_a_mano import ES, GUEST_MAIL, HOTEL_MAIL, CasoDeCorreos
 
 
 class TestLaCola(CasoDeCorreos):
@@ -192,3 +195,77 @@ class TestAQuienYQueDice(CasoDeCorreos):
 		self.assertTrue(frappe.db.exists("Kamra Notification", {
 			"reference_name": res.name,
 			"subject": texts.BELL_CORREO_NO_VALIDO.format(huesped=res.guest_name)}))
+
+
+class TestExpedia(CasoDeCorreos):
+	"""88G: Expedia cambia `=`, `&`, `+`, las comillas y la `@` de cada correo por su código: ninguno los lleva."""
+
+	RELEVO = f"ut88g.abc@m.{RELAY_DOMAINS[3]}"  # el de Expedia
+	TOKEN = f"0b0c1d2e-1111-4222-8333-777777777777.0.{'ab' * 16}"
+
+	def setUp(self):
+		super().setUp()
+		make_property(PROP, phone="+598 4248 3344")
+		aplica.aplicar(paquete=paquete_de_prueba(contacto=[
+			{"texto": "hola-ut@example.com", "href": "mailto:hola-ut@example.com"},
+			{"texto": "+598 4248 3344", "href": "tel:+59842483344"},
+			{"texto": "+598 99 000 001", "href": "https://wa.me/59899000001?text=Hola"}]))
+		self.addCleanup(marca.olvidar)
+		web = patch.dict(frappe.conf, {"hr_payment_page_url": "https://web.example.com/{lang}/reserva/pagar",
+		                               "kamra_change_page_url": "https://web.example.com/{lang}/reserva/cambio"})
+		web.start()
+		self.addCleanup(web.stop)
+
+	def todos(self, canal: str, idioma: str) -> dict[str, dict]:
+		"""Cada correo que puede ir al huésped de una reserva de `canal`, compuesto: {cuál: {subject, texto}}."""
+		res = self.plataforma("Hotel", channel=canal)
+		frappe.db.set_value("Reservation", res.name, confirmation.LANGUAGE_FIELD, idioma, update_modified=False)
+		pago.record_advance(res.name, 300, mode="Cash", idempotency_key=f"ut-88g-{res.name}")
+		fila = self.ultima_fila(res.name)
+		res = frappe.get_doc("Reservation", res.name)
+		self.recibo = f"/recibo/{frappe.db.get_value('UY Receipt', {'payment_row': fila}, 'name')}/{self.clave_del_recibo(fila)}"
+		prop = confirmation._property(res)
+		ctx = frappe._dict(property=PROP, reservation=res, guest=frappe.get_doc("Guest", res.guest))
+		datos = cambio._datos(res, prop, idioma)
+		fechas = {"nueva_llegada": res.check_in_date, "nueva_salida": res.check_out_date}
+		pagina = f"https://web.example.com/{idioma}/reserva"
+		out = {
+			"pago": confirmation.compose_pago(res, fila), "confirmación": confirmation.compose(res, por_pago=fila),
+			"enlace": enlace.compose(res, {"amount": 300, "currency": "USD", "email": GUEST_MAIL, "link_id": "x",
+			                               "url": f"{pagina}/pagar#t={self.TOKEN}", "vence": now_datetime()}),
+			"resumen": resumen.compose(res, {"total": 1650, "paid": 300, "due": 1350}, None),
+			"contacto": contacto.compose(ctx, "We've \"reserved\" it & it's +598 99 123 456 = ok", GUEST_MAIL),
+			"soltada": soltada.compose(res, GUEST_MAIL),
+		}
+		for kind in ("dates", "cancel"):
+			asunto, html = cambio.render_link(datos | fechas, kind, f"{pagina}/cambio#t={'t' * 43}", idioma)
+			out[f"cambio {kind}"] = {"subject": asunto, "texto": confirmation.texto_si_plataforma(res, html, idioma)}
+		return out
+
+	def test_ningun_correo_a_un_huesped_de_expedia_lleva_esos_signos(self):
+		for canal in ("Expedia", "Hotels.com"):
+			for idioma in ("es", "pt", "en"):
+				correos = self.todos(canal, idioma)
+				for cual, mail in correos.items():
+					with self.subTest(canal=canal, idioma=idioma, correo=cual):
+						for parte in ("subject", "texto"):
+							malos = [x for x in mail[parte].splitlines() if set(SIGNOS) & set(x)]
+							self.assertEqual(malos, [], parte)
+						self.assertIn("(598) 4248 3344", mail["texto"])
+				for cual in ("pago", "confirmación"):
+					self.assertRegex(correos[cual]["texto"], rf"(?m)^https?://\S+{self.recibo}$")
+				self.assertIn(get_url(f"/pagar/{idioma}#{self.TOKEN}\n"), correos["enlace"]["texto"])
+				for kind in ("dates", "cancel"):
+					self.assertIn(get_url(f"/cambio/{idioma}#{'t' * 43}\n"), correos[f"cambio {kind}"]["texto"])
+
+	def test_booking_y_las_directas_como_antes_y_el_relevo_de_expedia_sin_canal_tambien_limpio(self):
+		correos = self.todos("Booking.com", "en")
+		self.assertIn(f"/en/reserva/pagar#t={self.TOKEN}\n", correos["enlace"]["texto"])
+		self.assertIn(self.recibo, correos["pago"]["texto"])
+		self.assertIn("+598 4248 3344", correos["pago"]["texto"].splitlines())
+		self.assertIn(HOTEL_MAIL, correos["pago"]["texto"].splitlines())
+		self.assertIn("We've \"reserved\" it & it's +598 99 123 456 = ok", correos["contacto"]["texto"])
+
+		self.assertIsNone(confirmation.compose(self.reserva(status="Confirmed"))["texto"])
+		sin_canal = self.reserva(status="Confirmed", source="OTA", ota_ref="UT-88G", mail=self.RELEVO)
+		self.assertIn("(598) 4248 3344", confirmation.compose(sin_canal)["texto"])

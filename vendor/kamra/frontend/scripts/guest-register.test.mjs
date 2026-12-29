@@ -129,7 +129,7 @@ async function opened(server = {}, lang = "en") {
       s.people = s.people.filter((p) => !p.ready)
       s.ever = true
       s.files.push({ name: "F1", at: "2026-12-28 19:05:00", by: "Rita", people })
-      return { file: "F1", filename: "mintur-2026-12-28-1905.csv", content: people.map((p) => `1;UY;CI;Núñez;;${p.first_names}`).join("\n") }
+      return { file: "F1", filename: "ministerio-del-interior-2026-12-28-1905.csv", content: people.map((p) => `1;UY;CI;Núñez;;${p.first_names}`).join("\n") }
     },
     answer: ({ accepted }) => {
       const [f] = s.files.splice(0, 1)
@@ -159,7 +159,7 @@ async function opened(server = {}, lang = "en") {
     if (url.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle })
     const body = JSON.parse(route.request().postData() || "{}")
     if (url.pathname.endsWith("property_locale"))
-      return json({ currency_symbol: "US$", currency: "USD", locale: "es-UY", guest_register: s.kept ?? true, id_types: ["National ID", "RG", "Passport"] })
+      return json({ currency_symbol: "US$", currency: "USD", locale: "es-UY", guest_register: s.kept ?? true, guest_register_birth: true, id_types: ["National ID", "RG", "Passport"] })
     if (url.pathname.endsWith("front_desk_snapshot"))
       return json({ date: "2026-12-28", today: "2026-12-28", arrivals: [], departures: [], in_house: [], rooms: [] })
     if (url.pathname.endsWith("people_in_house")) return json({ date: "2026-12-28", people: [], adults: 0, children: 0, infants: 0 })
@@ -186,7 +186,7 @@ const line = (page, name) => page.getByRole("listitem").filter({ hasText: name }
 
 test("In House says how many are left, and leads there; without the permission or the country, no button", async () => {
   let page = await opened()
-  await page.getByRole("link", { name: /Download CSV for Mintur\s*4/ }).click()
+  await page.getByRole("link", { name: /Download CSV for the Ministry of the Interior\s*4/ }).click()
   await page.getByRole("heading", { name: "Guest register of the Ministry of the Interior" }).waitFor()
   await context.close()
   for (const server of [{ refused: true }, { kept: false }]) {
@@ -227,7 +227,7 @@ test("the sex and the names, on the line; then the file, and what the portal ans
   await line(page, "María Fernanda").getByRole("button", { name: "That is right" }).click()
   assert.deepEqual(JSON.parse(server.calls.filter(([m]) => m === "save_person").at(-1)[1].values), { first_names: "María Fernanda", last_names: "Rodríguez" })
   const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download CSV (3)" }).click()])
-  assert.equal(file.suggestedFilename(), "mintur-2026-12-28-1905.csv")
+  assert.equal(file.suggestedFilename(), "ministerio-del-interior-2026-12-28-1905.csv")
   const bytes = await readFile(await file.path())
   assert.equal(bytes.toString("utf8"), ["Ana", "Bruno", "María Fernanda"].map((n) => `1;UY;CI;Núñez;;${n}`).join("\n"))
   assert.notEqual(bytes[0], 0xef)
@@ -264,6 +264,17 @@ test("completing: the main guest's document is read, and a change in the tax is 
   await form.getByRole("button", { name: "Yes, save it" }).click()
   await page.getByRole("button", { name: "Download CSV (2)" }).waitFor()
   assert.equal(server.calls.filter(([m]) => m === "save_person").at(-1)[1].agreed, 20)
+})
+
+test("without the date of birth the list says who, and where to put it", async () => {
+  const page = await register({ people: [guest("R1", "101", "Ana Ferro", { missing: ["birth"], ready: false }), guest("R2", "102", "Luis Paz", { has_birth: true })] })
+  await line(page, "Ana Ferro").getByText('Missing: date of birth. Put the date in "Complete".').waitFor()
+  assert.equal(await line(page, "Luis Paz").getByText(/Missing/).count(), 0)
+  await line(page, "Ana Ferro").getByRole("button", { name: "Complete" }).click()
+  const form = page.getByRole("form", { name: "Details of Ana Ferro" })
+  await form.getByText("Needed for the Ministry of the Interior.").waitFor()
+  await form.getByLabel("Date of birth").fill("1985-09-25")
+  await form.getByText("Needed for the Ministry of the Interior.").waitFor({ state: "detached" })
 })
 
 test("a check-out that changed, and somebody nobody wrote down", async () => {
@@ -341,7 +352,7 @@ async function checkingIn(kept, guest) {
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><body><div id="root"></div><script type="module" src="/app.js"></script></body>' })
     if (pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: checkIn })
     if (pathname.endsWith("property_locale"))
-      return json({ currency_symbol: "US$", currency: "USD", locale: "es-UY", default_nationality: "Uruguayan", adult_age: 18, ...(kept ? { guest_register: true, minor_ids: "optional" } : {}) })
+      return json({ currency_symbol: "US$", currency: "USD", locale: "es-UY", default_nationality: "Uruguayan", adult_age: 18, ...(kept ? { guest_register: true, guest_register_birth: true, minor_ids: "optional" } : {}) })
     if (/save_guest_details|update_occupants/.test(pathname)) saved.push(JSON.parse(route.request().postData()))
     if (pathname.endsWith("update_occupants")) return json({ rows: [{ row: "o2" }] })
     if (/checkin_flow|save_guest_details/.test(pathname)) return json(flow(guest))
@@ -356,7 +367,10 @@ const sexOf = (page) => page.locator("label", { hasText: /^Sex/ }).locator("sele
 
 test("the check-in takes the sex and the dates of birth; a child's gives the age, and their document is not waited for", async () => {
   const { page, saved } = await checkingIn(true)
+  const needed = page.getByText("Needed for the Ministry of the Interior.")
+  assert.equal(await needed.count(), 2)
   await page.getByLabel("Date of birth").nth(1).fill("2019-03-04")
+  assert.equal(await needed.count(), 1)
   assert.equal(await page.getByPlaceholder("Age").inputValue(), "7")
   await page.getByText("Child: the check-in does not wait for the ID.").waitFor()
   await page.getByPlaceholder("ID number").fill("5.111.222-3")
@@ -404,6 +418,23 @@ test("another ID number with nothing else written sends neither the sex nor the 
   await page.getByRole("button", { name: "Done, continue" }).click()
   for (let i = 0; i < 50 && !saved.length; i++) await page.waitForTimeout(50)
   assert.deepEqual([saved[0].id_number, saved[0].gender, saved[0].date_of_birth], ["22222222", undefined, undefined])
+})
+
+test("one character corrected keeps the sex and the birth, unless another stay is on the profile", async () => {
+  const guest = { id_type: "National ID", id_number: "••••1099", gender: "Male", date_of_birth: "1971-07-07" }
+  // corrected, dropped, added, swapped, corrected before what is seen; then two characters, and another number
+  const typed = ["30111098", "3011109", "301110999", "30110199", "30211099", "30111088", "22222222"]
+  for (const [shared, kept] of [[false, [1, 1, 1, 1, 1, 0, 0]], [true, [0, 0, 0, 0, 1, 0, 0]]]) {
+    const { page } = await checkingIn(true, { ...guest, shared })
+    const shown = []
+    for (const number of typed) {
+      await page.getByLabel("New ID number (leave empty to keep)").fill(number)
+      const now = [await sexOf(page).inputValue(), await page.getByLabel("Date of birth").first().inputValue()]
+      assert.ok(["Male,1971-07-07", ","].includes(String(now)))
+      shown.push(now[0] ? 1 : 0)
+    }
+    assert.deepEqual(shown, kept)
+  }
 })
 
 test("where the country keeps no such register, the check-in asks for what it always did", async () => {

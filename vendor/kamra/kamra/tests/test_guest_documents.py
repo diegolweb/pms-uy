@@ -4,6 +4,8 @@ nothing here may stop an arrival."""
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import frappe
 
 from kamra import api, checkin
@@ -92,6 +94,64 @@ class SharedProfileTestCase(_GuestCase):
 		self.assertEqual(self.seen(two), before)
 		self.assertEqual(frappe.db.get_value("Guest", shared, "id_number"), "UTA30111098")
 
+	@contextmanager
+	def undone(self):
+		"""The next case starts without this one's profiles: one of the same name and phone that has the number is taken."""
+		frappe.db.savepoint("ut_87b")
+		try:
+			yield
+		finally:
+			frappe.db.rollback(save_point="ut_87b")
+			frappe.local.document_cache = {}
+
+	def test_a_stay_that_left_keeps_its_document(self):
+		"""Its number whole or masked at its check-out, and the same nights or the same group: what is written for the other
+		room is that person's, with neither the sex nor the birth of the first. The same number is the same person."""
+		for number in ("UTA30111099", "•••••••1099"):
+			for typed in ("UTA22222222", "UTA30111098", "UTA30111099"):
+				with self.subTest(number=number, typed=typed), self.undone():
+					shared, (one, two) = self.two_rooms(id_number=number)
+					frappe.db.set_value("Reservation", one, "status", "Checked Out")
+					first = self.seen(one)
+					self.assertTrue(checkin.checkin_flow(two)["guest"]["shared"])
+					checkin.save_guest_details(two, id_type="Passport", id_number=typed, nationality="Argentine")
+					self.assertEqual(self.seen(one), first)
+					guest, seen = self.seen(two)
+					if typed == "UTA30111099":
+						self.assertEqual((guest, seen), first)
+					else:
+						self.assertNotEqual(guest, shared)
+						self.assertEqual(seen, [None, None, "Argentine", "UT City", "+59899000111"])
+						self.assertEqual(frappe.db.get_value("Guest", shared, "id_number"), number)
+
+	def alone(self, **fields):
+		shared, (one, two) = self.two_rooms(**fields)
+		frappe.db.set_value("Reservation", one, "status", "Cancelled")
+		self.assertFalse(checkin.checkin_flow(two)["guest"]["shared"])
+		return shared, two
+
+	def test_another_number_on_a_profile_nobody_shares_asks_the_sex_and_the_birth_again(self):
+		"""Who booked may not be who stays. The rest stays on the profile, and what is written with the number is kept."""
+		for written, want in (({}, [None, None]), ({"gender": "Male"}, ["Male", None]),
+		                      ({"gender": "Male", "date_of_birth": "1971-07-07"}, ["Male", "1971-07-07"])):
+			with self.subTest(written=written), self.undone():
+				shared, two = self.alone()
+				checkin.save_guest_details(two, id_type="Passport", id_number="UTA22222222", nationality="Argentine", **written)
+				self.assertEqual(self.seen(two), (shared, [*want, "Argentine", "UT City", "+59899000111"]))
+				self.assertEqual(frappe.db.get_value("Guest", shared, "id_number"), "UTA22222222")
+
+	def test_one_character_corrected_is_the_same_person(self):
+		"""One changed, dropped, added or swapped with its neighbour, also against a number masked at an earlier check-out;
+		two are another number."""
+		for number in ("UTA30111099", "•••••••1099"):
+			for typed, kept in (("UTA30111098", True), ("UTA3011109", True), ("UTA301110999", True), ("UTA30110199", True),
+			                    ("UTA30111088", False), ("UTA30119011", False)):
+				with self.subTest(number=number, typed=typed), self.undone():
+					shared, two = self.alone(id_number=number)
+					checkin.save_guest_details(two, id_type="Passport", id_number=typed, nationality="Argentine")
+					self.assertEqual((self.seen(two)[0], self.seen(two)[1][:2]),
+					                 (shared, ["Male", "1971-07-07"] if kept else [None, None]))
+	
 	def test_with_no_number_on_the_shared_profile_they_stay_with_neither(self):
 		"""Already there, or the sex written at one room's check-in before its document: whichever room gives its number
 		first, nobody has the other's."""
@@ -298,6 +358,15 @@ class GuestImagesTestCase(_GuestCase):
 		erase_guest(g)
 		self.assertEqual(self.files(g, "id_file") + self.files(g, "photo"), [])
 		self.assertFalse(frappe.db.get_value("Guest", g, "photo"))
+
+	def test_a_guest_that_does_not_exist_keeps_no_picture(self):
+		"""It said "ok" and left the picture attached to nobody."""
+		from kamra.guest_documents import save_guest_file
+
+		for kind in ("photo", "id", "visa", "address"):
+			with self.assertRaisesRegex(frappe.ValidationError, "Guest not found"):
+				save_guest_file("GUEST-NOBODY", kind, _png())
+		self.assertFalse(frappe.db.exists("File", {"attached_to_doctype": "Guest", "attached_to_name": "GUEST-NOBODY"}))
 
 	def test_an_unknown_kind_is_refused(self):
 		from kamra.guest_documents import save_guest_file

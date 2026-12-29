@@ -87,3 +87,12 @@ def test_a_country_the_portal_does_not_have() -> None:
     curacao = {**ANA, "nationality": "CW"}
     assert rihp.missing(curacao) == ["country"]
     assert rihp.unknown_countries(curacao) == ["CW"]
+
+
+@pytest.mark.parametrize(("name", "goes"), [
+    ("Núñez de la Peña", True), ("Müller-Straße", True), ("D’Angelo", True), ("Łukasz Çelik", True), ("Nguyễn", True), ("Mª José", True),  # noqa: RUF001
+    ("Иванов", False), ("王伟", False), ("محمد", False), ("Παπαδόπουλος", False), ("Ivаnov", False),  # noqa: RUF001 (la última lleva una а cirílica)
+])
+def test_the_portal_takes_the_latin_part_of_the_document(name: str, goes: bool) -> None:
+    assert rihp.missing({**ANA, "last_names": name}) == ([] if goes else ["names"])
+    assert rihp.missing({**ANA, "first_names": name}) == ([] if goes else ["names"])

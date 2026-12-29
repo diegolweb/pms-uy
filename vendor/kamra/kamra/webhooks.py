@@ -534,6 +534,7 @@ def deliver(delivery: str) -> dict:
 	import requests
 
 	d = frappe.get_doc(DELIVERY, delivery)
+	d.flags.ignore_links = True  # the log outlives its webhook (delete_webhook)
 	if d.status == "Delivered":
 		return {"status": d.status, "response_code": d.response_code}
 	hook = frappe.db.get_value(WEBHOOK, d.webhook,
@@ -702,29 +703,53 @@ def rotate_webhook_secret(name: str, property: str | None = None) -> dict:
 @frappe.whitelist(methods=["POST"])
 @require_perm("Outbound Webhook", "configure", scope=_SCOPE)
 def delete_webhook(name: str, property: str | None = None) -> dict:
-	"""Remove a subscription and its delivery log."""
+	"""Remove a subscription. The log of what it was sent stays; what was still
+	waiting to be sent is given up, and the log says so."""
 	doc = _own(WEBHOOK, name, property)
-	frappe.db.delete(DELIVERY, {"webhook": doc.name})
-	frappe.delete_doc(WEBHOOK, doc.name, ignore_permissions=True)
-	_log("webhook_deleted", doc.name, doc.property, f"Webhook to {doc.url} removed")
+	# the row's own time does not move: a send under way still writes how it ended
+	frappe.db.set_value(DELIVERY, {"webhook": doc.name, "status": ("in", ("Pending", "Retrying"))}, {
+		"status": "Failed", "next_retry_at": None, "last_error": "Webhook is inactive or was removed.",
+	}, update_modified=False)
+	from kamra.savings import log_action
+	# said while it exists: a log row naming a record that is gone loses its name
+	log_action("webhook_deleted", WEBHOOK, doc.name, doc.property, rationale=f"Webhook to {doc.url} removed",
+	           before_snapshot={"label": doc.label, "url": doc.url})
+	# force: only the two logs name a webhook, the deliveries and the actions, and
+	# Frappe's own check would let either of them hold it for good
+	frappe.delete_doc(WEBHOOK, doc.name, ignore_permissions=True, force=True)
 	return {"ok": True}
+
+
+def _removed(names: set) -> dict:
+	"""{webhook: what it was called} of those of `names` that were removed."""
+	gone = names - set(frappe.get_all(WEBHOOK, filters={"name": ("in", list(names))}, pluck="name")) if names else set()
+	was = {r.reference_name: frappe.parse_json(r.before_snapshot or "{}") for r in frappe.get_all(
+		"Agent Action Log", filters={"action_type": "webhook_deleted", "reference_doctype": WEBHOOK,
+		                             "reference_name": ("in", list(gone))},
+		fields=["reference_name", "before_snapshot"])} if gone else {}
+	return {n: (was.get(n) or {}).get("label") or (was.get(n) or {}).get("url") or n for n in gone}
 
 
 @frappe.whitelist()
 @require_perm("Outbound Webhook", "configure", scope=_SCOPE)
 def webhook_deliveries(property: str, webhook: str | None = None,
                        status: str | None = None, limit: int = 50) -> list:
-	"""The delivery log, newest first."""
+	"""The delivery log, newest first. A delivery whose webhook was deleted says
+	what it was called in `removed`."""
 	filters = {"property": property}
 	if webhook:
 		filters["webhook"] = webhook
 	if status:
 		filters["status"] = status
-	return frappe.get_all(DELIVERY, filters=filters, fields=[
+	rows = frappe.get_all(DELIVERY, filters=filters, fields=[
 		"name", "webhook", "event", "event_id", "status", "attempts",
 		"response_code", "duration_ms", "last_error", "next_retry_at",
 		"delivered_at", "creation"],
 		order_by="creation desc", limit=max(1, min(cint(limit) or 50, 200)))
+	removed = _removed({r.webhook for r in rows})
+	for r in rows:
+		r.removed = removed.get(r.webhook)
+	return rows
 
 
 @frappe.whitelist()
@@ -744,6 +769,8 @@ def resend_delivery(delivery: str) -> dict:
 	"""Send a delivery again now - same event id, so the receiver can tell
 	it is the same event."""
 	d = frappe.get_doc(DELIVERY, delivery)
+	if not frappe.db.exists(WEBHOOK, d.webhook):
+		frappe.throw(_("Webhook is inactive or was removed."))
 	d.status = "Pending"
 	d.next_retry_at = None
 	d.save(ignore_permissions=True)

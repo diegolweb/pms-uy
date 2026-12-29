@@ -45,6 +45,9 @@ sin ese, español.
 
 - El enlace al recibo del hotel de ese pago (HR-349, D-HR-74: «El recibo de tu pago es el R-n.»), a la página
   `/recibo` (`kamra_uy/receipts/README.md`).
+- A un huésped de Expedia (Hoteles.com también), el mismo texto sin `=`, `&`, `+`, comillas rectas ni `@`, que Expedia
+  cambia por códigos: `expedia.py`, también para lo que se escribe en su chat (88G). Los enlaces de pago y de un cambio
+  pasan por `/pagar/<idioma>#<token>` y `/cambio/<idioma>#<token>` (`www/pagar.py`), que llevan a la web.
 
 Nunca lleva un dato del pago: ni el modo, ni la referencia, ni la tarjeta. La identidad (logo, letra, colores y pie) se
 la pone HR-32 con `kamra_uy.branding.correo.envolver`; sin marca aplicada, el cuerpo sale tal cual.

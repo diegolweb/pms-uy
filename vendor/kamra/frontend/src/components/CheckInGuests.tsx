@@ -389,6 +389,9 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
                   onChange={(e) => set(i, { birth: e.target.value, ...(ageOn(e.target.value) ? { age: ageOn(e.target.value) } : {}) })} />
               </label>
             )}
+            {loc.guest_register && loc.guest_register_birth && !d.birth && (
+              <p className="col-span-2 self-center text-xs text-amber-800">{t("Needed for the Ministry of the Interior.")}</p>
+            )}
             {loc.minor_ids === "optional" && homeChild(d) && (
               <p className="col-span-2 self-center text-xs text-zinc-500">{t("Child: the check-in does not wait for the ID.")}</p>
             )}

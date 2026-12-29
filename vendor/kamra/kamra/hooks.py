@@ -631,7 +631,8 @@ override_whitelisted_methods = {
 # kamra_after_no_show = ["acme_kamra.cash.settle_no_show"]
 # An app that keeps something of a guest outside Kamra's own records
 # (kamra.privacy.erase_guest): each is called with guest, the alias that
-# replaces their name and the list of their reservations, once Kamra erased its own.
+# replaces their name and the list of their reservations, once Kamra erased its own
+# (and, if it takes it, was: the Guest as it stood, to tell which records are theirs).
 # kamra_guest_erased = ["acme_kamra.register.on_guest_erased"]
 # An app built on Kamra whose functions refuse too a list or an object in a
 # parameter annotated as text (kamra.text_args): its package.

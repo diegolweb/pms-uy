@@ -218,4 +218,38 @@ describe("What a booking the platform's virtual card pays asks for", () => {
     const page = await opened(booking(330, null, null, "Hotel"))
     assert.deepEqual(await asks(page), { amount: "330", mode: "Cash", card: false })
   })
+
+  test("its card says what the guest pays, and apart what is charged to the card, which is what its form asks (89A)", async () => {
+    const detail = booking(1168, 1168, 0)
+    detail.deposit.guest_pays = { total: 1460, paid: 1460, left: 0, covered: 0, covered_by: null, advance: 0, ended: false,
+      platform: { channel: "Despegar", amount: 1460 }, card: { channel: "Despegar", amount: 1168, declined: false } }
+    const page = await opened(detail)
+    const said = await page.locator("h3", { hasText: /^Deposit$/ }).locator("xpath=../..").innerText()
+    assert.match(said, /Paid\s+Stay total\s+US\$1\.460,00\s+Paid\s+US\$1\.460,00\s+Still due\s+US\$0,00\s/)
+    assert.match(said, /The guest paid US\$1\.460,00 to Despegar\./)
+    assert.match(said, /To charge to Despegar's card: US\$1\.168,00/)
+    assert.deepEqual(await asks(page), { amount: "1168", mode: "Foreign card", card: true })
+  })
+
+  test("what a company takes on credit is not said as paid, nor what the platform collected offered here (89A)", async () => {
+    const credit = booking(0, null, null, "Hotel")
+    credit.deposit = { ...credit.deposit, expected: 0, paid: 0, guest_pays: { total: 330, paid: 0, left: 0, covered: 330,
+      covered_by: { company: "Acme" }, advance: 0, ended: false, platform: null, card: null } }
+    const card = (page) => page.locator("h3", { hasText: /^Deposit$/ }).locator("xpath=../..").innerText()
+    assert.match(await card(await opened(credit)), /^Deposit\s+Not paid\s[^]*On credit to Acme: US\$330,00/)
+    const page = await opened(credit)
+    // gone, its guest paid their extras: the company still owes the rest
+    const gone = { ...credit, status: "Checked Out", deposit: { ...credit.deposit, paid: 30, can_take: false,
+      guest_pays: { ...credit.deposit.guest_pays, total: 360, paid: 30 } } }
+    page.server.detail = gone
+    await page.reload()
+    await page.getByText("On credit to Acme: US$330,00").waitFor()
+    assert.match(await card(page), /^Deposit\s+Part paid\s/)
+    page.server.detail = { ...credit, collection: { ...credit.collection, collector: "OTA", state: "ota_paid", channel: "Airbnb" },
+      deposit: { ...credit.deposit, due: 30, guest_pays: { total: 330, paid: 300, left: 30, covered: 0, covered_by: null, advance: 0,
+        ended: false, platform: { channel: "Airbnb", amount: 300 }, card: null } } }
+    await page.reload()
+    await page.getByText("The guest paid US$300,00 to Airbnb. What is still due is paid at the hotel.").waitFor()
+    assert.equal(await page.getByRole("button", { name: "Record payment", exact: true }).count(), 0)
+  })
 })

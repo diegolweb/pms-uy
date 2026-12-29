@@ -1,5 +1,5 @@
 /*  The guest register of the Ministry of the Interior (86C): everybody who has
-    come in, ready for the CSV its portal loads («Descargar CSV para Mintur»).
+    come in, ready for the CSV its portal loads («Descargar CSV para el Ministerio del Interior»).
     Only where the country's pack keeps one (locale().guest_register); the
     server is kamra_uy.guest_register.
 
@@ -448,6 +448,7 @@ function Person({ person: p, lang, busy, open, onOpen, onMark, onSave, onSaved }
           {(sex || rest.length > 0) && (
             <p className="mt-0.5 text-amber-800">
               {t("Missing: {what}", { what: [sex && t("sex"), ...rest.map((m) => t(MISSING[m]))].filter(Boolean).join(", ") })}
+              {p.missing.includes("birth") && !open && <>. {t("Put the date in \"Complete\".")}</>}
             </p>
           )}
           {p.missing.includes("country") && (

@@ -1,4 +1,4 @@
-"""86C: «Descargar CSV para Mintur» (kamra_uy/guest_register.py). Lo que no puede pasar: que falte alguien, que alguien salga
+"""86C: «Descargar CSV para el Ministerio del Interior» (kamra_uy/guest_register.py). Lo que no puede pasar: que falte alguien, que alguien salga
 dos veces (el portal rechaza el archivo entero), dar por registrado lo que solo se descargó, y que completar datos para el
 portal mueva dinero. Gente inventada. `bench run-tests --module kamra_uy.tests.test_guest_register`."""
 
@@ -14,6 +14,8 @@ from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservat
 from kamra_uy import guest_register as reg
 from kamra_uy.fiscal import connector, model
 from kamra_uy.fiscal.tests.test_connector import FiscalCase
+from kamra_uy.localization import uruguay
+from kamra_uy.patches.v1_0 import nacimiento_obligatorio
 from kamra_uy.payments.tests.fixtures import PROP
 
 DESK, MAID = "registro-recepcion-ut@example.com", "registro-limpieza-ut@example.com"
@@ -213,11 +215,14 @@ class TestDownloads(GuestRegisterCase):
 		self.assertEqual((change["name"], change["was"], change["now"]), ("Ana Ferro", str(add_days(nowdate(), 3)), later))
 		self.assertEqual(reg.check_out_changed(change["entry"], later)["changes"], [])
 
-	def test_the_hotel_can_ask_for_the_date_of_birth_without_a_release(self):
+	def test_the_date_of_birth_is_asked_for_in_every_hotel_and_can_be_turned_off(self):
 		self.house()
 		self.assertTrue(self.listed()["Ana Ferro"]["ready"])
-		frappe.db.set_value("Property", PROP, reg.BIRTH_REQUIRED, 1)
+		self.assertEqual(frappe.new_doc("Property").get(reg.BIRTH_REQUIRED), 1)
+		nacimiento_obligatorio.execute()
 		self.assertEqual(self.listed()["Ana Ferro"]["missing"], ["birth"])
+		self.assertTrue(uruguay.locale(frappe.get_cached_doc("Property", PROP))["guest_register_birth"])
+		self.assertRaises(frappe.ValidationError, reg.download, PROP)
 
 	def test_the_desk_may_and_housekeeping_may_not(self):
 		res = self.house()
@@ -327,13 +332,62 @@ class TestOneProfileInTwoRooms(GuestRegisterCase):
 		people = reg.answer(file, 0)["people"]
 		self.assertEqual([(p["reservation"], p["error_line"]) for p in people], [(self.first, None), (self.second, 1)])
 
-	def test_undoing_someone_marked_in_both_rooms_undoes_both(self):
+	def test_two_rooms_marked_by_hand_are_two_people(self):
+		"""Las dos estaban en el portal: la que recibe después su documento sigue, y cada una se deshace sola."""
 		reg.already_registered(PROP, [{"reservation": self.first}, {"reservation": self.second}])
+		self.rita(self.first)
+		reg.save_person(self.first, {"first_names": "Rita", "last_names": "Sosa", "gender": "Female"})
+		state = reg.state(PROP)
+		self.assertEqual((state["people"], {p["name"]: p["reservation"] for p in state["registered"]}),
+		                 ([], {"Rita Sosa": self.first, "Ana Ferro": self.second}))
+		frappe.db.savepoint("pair")
+		frappe.db.set_value("Guest", self.guest, "id_number", "••••••.222")  # Ana sale, y su número se tapa
+		self.assertEqual((reg.state(PROP)["people"], len(reg.state(PROP)["registered"])), ([], 2))
+		ana = next(p["entry"] for p in state["registered"] if p["name"] == "Ana Ferro")
+		state = reg.back_to_list(PROP, [ana])
+		self.assertEqual([[p["name"] for p in state[k]] for k in ("people", "registered")], [["Ana Ferro"], ["Rita Sosa"]])
+		frappe.db.rollback(save_point="pair")
+		erase_guest(self.guest)  # y borrar a Ana no devuelve a Rita a la lista
+		state = reg.state(PROP)
+		self.assertEqual((state["people"], len(state["registered"])), ([], 2))
+		self.assertEqual(frappe.get_all(reg.ENTRY, filters={"reservation": self.first}, pluck="person_name"), ["Rita Sosa"])
+
+	def test_undoing_someone_in_a_file_and_by_hand_undoes_both(self):
+		frappe.db.set_value("Guest", self.guest, "gender", "Female")
+		reg.answer(reg.download(PROP)["file"], 1)
+		reg.already_registered(PROP, [{"reservation": self.second}])
 		self.rita(self.first)
 		state = reg.state(PROP)
 		self.assertEqual([p["reservation"] for p in state["registered"]], [self.second])
 		state = reg.back_to_list(PROP, [state["registered"][0]["entry"]])
 		self.assertEqual((len(state["people"]), state["registered"]), (2, []))
+
+	def test_erasing_who_booked_while_the_other_still_has_their_name(self):
+		frappe.db.set_value("Guest", self.guest, "gender", "Female")
+		for hidden in (False, True):  # con el número entero, y con él ya tapado a la salida
+			with self.subTest(hidden=hidden):
+				frappe.db.savepoint("way")
+				reg.answer(reg.download(PROP)["file"], 1)
+				self.rita(self.first)
+				if hidden:
+					frappe.db.set_value("Guest", self.guest, "id_number", "••••••.222")
+				alias = erase_guest(self.guest)["alias"]
+				state = reg.state(PROP)
+				self.assertEqual([p["reservation"] for p in state["people"]], [self.first])  # Rita no ha bajado
+				self.assertEqual([(p["name"], p["reservation"]) for p in state["registered"]], [(alias, self.second)])
+				rows = frappe.get_all(reg.ENTRY, fields=["person_name", "mark"])
+				self.assertEqual([r for r in rows if r.mark or r.person_name != alias], [])
+				frappe.db.rollback(save_point="way")
+
+	def test_erasing_the_other_person_with_the_number_of_who_booked_hidden(self):
+		frappe.db.set_value("Guest", self.guest, "gender", "Female")
+		reg.answer(reg.download(PROP)["file"], 1)
+		self.rita(self.first)
+		reg.save_person(self.first, {"first_names": "Rita", "last_names": "Sosa"})
+		frappe.db.set_value("Guest", self.guest, "id_number", "••••••.222")
+		self.assertEqual([p["reservation"] for p in reg.state(PROP)["registered"]], [self.second])
+		erase_guest(frappe.db.get_value("Reservation", self.first, "guest"))
+		self.assertEqual([(p["name"], p["reservation"]) for p in reg.state(PROP)["registered"]], [("Ana Ferro", self.second)])
 
 	def test_erasing_who_was_moved_out_of_a_line_leaves_it_to_its_owner(self):
 		frappe.db.set_value("Guest", self.guest, "gender", "Female")
@@ -374,6 +428,59 @@ class TestOneProfileInTwoRooms(GuestRegisterCase):
 		reg.save_person(self.second, {"first_names": "Raúl", "last_names": "Otro"})
 		self.assertEqual([(p["name"], p["ready"]) for p in reg.state(PROP)["people"]], [("Ana Ferro", True), ("Raúl Otro", True)])
 		self.assertEqual(len(self.lines(reg.download(PROP))), 2)
+
+
+class TestSameOrAnother(GuestRegisterCase):
+	"""Quien ya está en el portal no vuelve a bajar; quien no lo está, no desaparece."""
+
+	def dates(self, res, came, out, status):
+		came = now_datetime() - timedelta(days=came)
+		frappe.db.set_value("Reservation", res, {"actual_check_in": came, "check_in_date": came.date(), "status": status,
+			"check_out_date": add_days(nowdate(), out), "actual_check_out": f"{add_days(nowdate(), out)} 10:00:00"
+			if status == "Checked Out" else None}, update_modified=False)
+
+	def seen(self):
+		state = reg.state(PROP)
+		return [p["reservation"] for p in state["people"]], [p["reservation"] for p in state["registered"]]
+
+	def test_who_left_early_and_came_back_is_registered_again(self):
+		first = self.house()
+		self.dates(first, 6, 2, "Checked In")
+		reg.answer(reg.download(PROP)["file"], 1)
+		self.dates(first, 6, -4, "Checked Out")  # y nadie tocó «Hecho» en la salida cambiada
+		again = self.house(phone="+59899777001")
+		for number in ("30.111.222", "••••••.222"):
+			frappe.db.set_value("Guest", frappe.db.get_value("Reservation", first, "guest"), "id_number", number)
+			self.assertEqual(self.seen(), ([again], [first]))
+		self.assertEqual(self.lines(reg.download(PROP))[0][0], "30111222")
+
+	def test_a_stay_undone_and_booked_again_the_same_day_does_not_go_twice(self):
+		guest = make_guest("Ana", **ANA)
+		first = self.house(guest=guest, occupants=[BRUNO])
+		reg.answer(reg.download(PROP)["file"], 1)
+		frappe.db.set_value("Reservation", first, {"status": "Cancelled", "actual_check_in": None})
+		again = self.house(guest=guest, occupants=[BRUNO, {**BRUNO, "full_name": "Nina Ferro", "id_number": "50111444"}])
+		self.assertEqual(self.seen(), ([again], [again, again]))
+		self.assertEqual([p["name"] for p in reg.state(PROP)["people"]], ["Nina Ferro"])
+		entry = next(p["entry"] for p in reg.state(PROP)["registered"] if p["name"] == "Ana Ferro")
+		self.assertEqual(sorted(p["name"] for p in reg.back_to_list(PROP, [entry])["people"]), ["Ana Ferro", "Nina Ferro"])
+		self.dates(again, 2, 2, "Checked In")  # con otra entrada es otro registro (dos días: de 00:00 a 02:00, «hace 2 h» ya es ayer)
+		self.assertEqual(self.seen()[1], [])
+
+	def test_another_number_is_another_person_and_a_letter_is_not(self):
+		res = self.house()
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		reg.answer(reg.download(PROP)["file"], 1)
+		for number, on_list in (("30.111.223", []), ("30.555.666", [res]), ("••••••.666", [res]), ("••••••.222", [])):
+			frappe.db.set_value("Guest", guest, "id_number", number)
+			self.assertEqual(self.seen()[0], on_list, number)
+
+	def test_a_name_in_other_letters_is_asked_as_the_document_has_it(self):
+		res = self.house(first="Іван", last_name="Петренко", full_name="Іван Петренко")
+		self.assertEqual(reg.state(PROP)["people"][0]["missing"], ["names"])
+		with self.assertRaisesRegex(frappe.ValidationError, "Latin letters|letras latinas"):
+			reg.save_person(res, {"first_names": "Іван", "last_names": "Петренко"})
+		self.assertTrue(reg.save_person(res, {"first_names": "Ivan", "last_names": "Petrenko"})["people"][0]["ready"])
 
 
 class TestCompleting(GuestRegisterCase):

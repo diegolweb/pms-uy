@@ -158,7 +158,7 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
   const page = await context.newPage()
   open.push(page)
   page.setDefaultTimeout(5000)
-  Object.assign(page, { errors: [], saved: [], removed: [], calls: [], prints: [], program, documents, occupants: occupants ?? [
+  Object.assign(page, { errors: [], saved: [], asked: [], registers: [], removed: [], calls: [], prints: [], program, documents, occupants: occupants ?? [
     { ...PERSON, row: "ROW-1", full_name: "Ana Díaz", has_id: false, exempt: false, id_file: null }] })
   page.on("pageerror", (e) => page.errors.push(String(e)))
 
@@ -195,9 +195,14 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
         : reply({ user: "desk@example.com", full_name: "Desk", roles })
       case "kamra.api.property_locale": return reply(LOCALE)
       case "kamra.checkin.checkin_flow": return reply(flow(page))
-      case "kamra.api.registration_card": return reply(sheet({ ...page, card: sent().reservation }))
+      case "kamra.api.registration_card": {
+        const card = sent().reservation
+        const own = page.cards?.[card]
+        await own?.wait
+        return reply(sheet({ ...page, ...own, card }))
+      }
       case "kamra.api.reservation_detail": return reply(booking(page))
-      case "kamra.api.id_document_image": return reply({ data: page.saved.at(-1)?.picture ?? paper(sent().row ? "Ana" : "José"), captured_on: "2026-12-20" })
+      case "kamra.api.id_document_image": page.asked.push(sent()); return reply({ data: page.saved.at(-1)?.picture ?? paper(sent().row ? "Ana" : "José"), captured_on: "2026-12-20" })
       case "kamra.guest_documents.guest_file": return reply(sent().kind === "address"
         ? { data: `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`, is_image: false }
         : { data: paper(sent().kind), is_image: true })
@@ -210,6 +215,7 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
         return reply({ ok: true })
       }
       case "kamra.api.update_occupants": {
+        page.registers.push(sent())
         page.occupants = sent().occupants.map((o, i) => ({ ...o, row: o.row ?? `ROW-${i + 1}`, has_id: false, exempt: false }))
         return reply({ rows: page.occupants })
       }
@@ -410,6 +416,41 @@ test("another stay's registration card does not show the document just scanned",
   await page.evaluate(() => window.go("/grc/RES-T-0002"))
   await page.getByText("RES-T-0002").first().waitFor()
   assert.equal(await page.locator(`img[src="${DATA}"]`).count(), 0)
+})
+
+test("from one stay's registration card to another: each asks for its own documents, and shows and saves its own guests", async () => {
+  const OTHER = "RES-T-0002"
+  const guest = (row, full_name) => ({ ...PERSON, row, full_name, id_type: "Passport", id_number: row, id_file: `/private/files/${row}.jpg` })
+  const page = await show("card", { occupants: [guest("ROW-1", "Ana Díaz")] })
+  const names = () => page.getByPlaceholder("Nombre completo").evaluateAll((all) => all.map((i) => i.value))
+  const held = () => { let go; return [new Promise((r) => { go = r }), () => go()] }
+  let [wait, answer] = held()
+  page.cards = { [OTHER]: { occupants: [guest("ROW-9", "Bea Paz")], wait } }
+  await ready(page, "card")
+  assert.deepEqual(await names(), ["Ana Díaz"])
+  await page.evaluate((to) => window.go(`/grc/${to}`), OTHER)
+  await page.waitForTimeout(300)
+  assert.deepEqual(await names(), []) // nobody's until its own answer comes
+  answer()
+  await ready(page, "card")
+  assert.deepEqual(await names(), ["Bea Paz"])
+  assert.deepEqual(page.asked.map((a) => [a.reservation, a.row]), [[RES, "ROW-1"], [OTHER, "ROW-9"]])
+
+  // back to the first, whose answer is late, and on to the second again
+  ;[wait, answer] = held()
+  page.cards[RES] = { wait }
+  delete page.cards[OTHER].wait
+  await page.evaluate((to) => window.go(`/grc/${to}`), RES)
+  await page.waitForTimeout(200)
+  await page.evaluate((to) => window.go(`/grc/${to}`), OTHER)
+  await ready(page, "card")
+  answer()
+  await page.waitForTimeout(300)
+  assert.deepEqual(await names(), ["Bea Paz"])
+  await page.getByRole("button", { name: "Guardar registro", exact: true }).click()
+  await page.waitForTimeout(300)
+  assert.deepEqual(page.registers.map((r) => [r.reservation, r.occupants.map((o) => o.full_name)]), [[OTHER, ["Bea Paz"]]])
+  assert.deepEqual(page.errors, [])
 })
 
 test("closed while it scans: no errors, and nothing is saved", async () => {

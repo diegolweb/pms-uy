@@ -193,12 +193,18 @@ def guests_annex(res, titular: dict) -> list[dict]:
 
 def _invoiced(reservation: str | None, *fields: str) -> list:
 	"""Los CFE de la reserva que valen (sin los rechazados ni los parados), del último al primero."""
-	if not reservation:
-		return []
-	rows = frappe.get_all(DOCTYPE, filters={"reservation": reservation, "kind": "Original",
-	                                        "status": ["in", ["Sent", "Pending"]]},
-	                      fields=["core_status", *fields], order_by="creation desc, name desc")
-	return [r for r in rows if r.core_status != "rejected"]
+	return _invoiced_each([reservation], *fields).get(reservation, []) if reservation else []
+
+
+def _invoiced_each(reservations: list, *fields: str) -> dict[str, list]:
+	"""`_invoiced` de varias reservas, en una sola consulta."""
+	out = {}
+	for r in frappe.get_all(DOCTYPE, filters={"reservation": ["in", reservations], "kind": "Original",
+	                                          "status": ["in", ["Sent", "Pending"]]},
+	                        fields=["reservation", "core_status", *fields], order_by="creation desc, name desc"):
+		if r.core_status != "rejected":
+			out.setdefault(r.reservation, []).append(r)
+	return out
 
 
 def document_copy(res, guest_file: str | None) -> str | None:
@@ -218,13 +224,13 @@ def has_copy(res, guest_file: str | None) -> bool:
 	return bool(document_copy(res, guest_file) or (res.get("status") in AT_HOME and res.get(PHOTO_DELETED)))
 
 
-def _full_number(number: str | None, reservation: str | None) -> str | None:
+def _full_number(number: str | None, reservation: str | None, invoices: list | None = None) -> str | None:
 	"""El número del documento. Uno tapado («•••••3456», lo que deja «Verify & Discard» a la salida) no es un documento:
-	el entero es el que ya llevó una factura de la reserva; sin ella, None."""
+	el entero es el que ya llevó una factura de la reserva (`invoices`, si ya se leyeron); sin ella, None."""
 	number = (number or "").strip()
 	if "•" not in number:
 		return number or None
-	for row in _invoiced(reservation, "request_json"):
+	for row in _invoiced(reservation, "request_json") if invoices is None else invoices:
 		request = json.loads(row.request_json or "{}")
 		for party in (request.get("buyer") or {}, *(request.get("guests_annex") or [])):
 			known = party.get("doc_number") or ""

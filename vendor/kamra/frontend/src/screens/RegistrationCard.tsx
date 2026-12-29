@@ -184,6 +184,16 @@ function OccupantTime(props: {
   )
 }
 
+/** False once the card has left the screen: a scan takes a while, and its copy is not printed over another stay's. */
+function useOnScreen() {
+  const on = useRef(true)
+  useEffect(() => {
+    on.current = true
+    return () => { on.current = false }
+  }, [])
+  return on
+}
+
 function OccupantsEditor(props: {
   reservation: string
   occupants: Occupant[]
@@ -209,6 +219,7 @@ function OccupantsEditor(props: {
   const [notice, setNotice] = useState<string | null>(null)
   const [idBusy, setIdBusy] = useState<string | null>(null)
   const [idErr, setIdErr] = useState<string | null>(null)
+  const onScreen = useOnScreen()
 
   function set(i: number, patch: Partial<Occupant>) {
     setRows((r) => r.map((row, j) => (j === i ? { ...row, ...patch } : row)))
@@ -250,7 +261,7 @@ function OccupantsEditor(props: {
     try {
       const s = await scanner.scan({ nombre, tipo: "documento" })
       setScanning(null)
-      if (!await uploadOccupantId(row, async () => s.data)) return
+      if (!await uploadOccupantId(row, async () => s.data) || !onScreen.current) return
       printScan(s)
       setScans((all) => ({ ...all, [row]: s.data }))
       setNotice(copyNotice(s))
@@ -623,8 +634,14 @@ function ReadIdButton({ guest, idType, idTypes, onDone }: {
   )
 }
 
+/** Each stay's card on its own: going from one to another starts from nothing, so neither what was on the screen
+ *  nor an answer that comes late for the one before is ever another guest's. */
 export default function RegistrationCard() {
   const { name } = useParams()
+  return name ? <StayCard key={name} name={name} /> : null
+}
+
+function StayCard({ name }: { name: string }) {
   const { t } = useT()
   const loc = useLocale()
   const [d, setD] = useState<Grc | null>(null)
@@ -639,25 +656,14 @@ export default function RegistrationCard() {
   const [scanning, setScanning] = useState<string | null>(null)
   const [scans, setScans] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState<string | null>(null)
-  // a scan takes a while: the card it was for may no longer be the one on screen
-  const shown = useRef(name)
-  shown.current = name
+  const onScreen = useOnScreen()
 
-  const load = useCallback(() => {
-    if (name)
-      return call<Grc>("kamra.api.registration_card", { reservation: name })
-        .then((g) => {
-          if (shown.current !== name) return
-          setD(g)
-          setError(null)
-        })
-        .catch((e) => setError(serverError(e)))
-  }, [name])
+  const load = useCallback(() =>
+    call<Grc>("kamra.api.registration_card", { reservation: name })
+      .then((g) => { setD(g); setError(null) })
+      .catch((e) => setError(serverError(e))), [name])
 
   useEffect(() => { void load() }, [load])
-
-  // another stay's card: what was just scanned here is not its guest's
-  useEffect(() => { setScans({}); setNotice(null) }, [name])
 
   if (error && !d)
     return (
@@ -746,7 +752,7 @@ export default function RegistrationCard() {
     try {
       const s = await scanner.scan({ nombre: d.guest.full_name ?? "", tipo: kind === "id" ? "documento" : "domicilio" })
       setScanning(null)
-      if (!await upload(kind, async () => s.data) || shown.current !== name) return
+      if (!await upload(kind, async () => s.data) || !onScreen.current) return
       printScan(s)
       setScans((all) => ({ ...all, [kind]: s.data }))
       setNotice(copyNotice(s))

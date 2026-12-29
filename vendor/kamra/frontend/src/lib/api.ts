@@ -2180,6 +2180,8 @@ export interface ReservationDetail {
   early_departure_reason?: string | null
   /** Room rate confirmed per night at booking - what the folio bills. */
   night_rates?: { date: string; rate: number; demand_premium_pct: number }[]
+  /** What a voucher takes off those rates: `percent`, or null when it takes `amount` off the whole stay; `share`, the part of each night. */
+  voucher?: { code: string; percent: number | null; amount: number; share: number } | null
   precheckin_status: string | null
   precheckin_token: string | null
   amount_after_tax: number

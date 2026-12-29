@@ -8030,7 +8030,7 @@ Issue a new signing secret (returned once); the old one stops working.
 
 **POST** · permission: `Outbound Webhook: configure` · default roles: `System Manager`, `Hotel Admin`
 
-Remove a subscription and its delivery log.
+Remove a subscription. The log of what it was sent stays; what was still waiting to be sent is given up, and the log says so.
 
 | Param | Required | Default |
 | --- | --- | --- |
@@ -8041,7 +8041,7 @@ Remove a subscription and its delivery log.
 
 **GET/POST** · permission: `Outbound Webhook: configure` · default roles: `System Manager`, `Hotel Admin`
 
-The delivery log, newest first.
+The delivery log, newest first. A delivery whose webhook was deleted says what it was called in `removed`.
 
 | Param | Required | Default |
 | --- | --- | --- |

@@ -1792,7 +1792,6 @@
   "Days ahead": "முன்னோக்கிய நாட்கள்",
   "days before": "நாட்களுக்கு முன்",
   "Deposit": "டெபாசிட்",
-  "Delete this webhook and its delivery log?": "இந்த webhook-ஐயும் அதன் டெலிவரி பதிவையும் நீக்கவா?",
   "Deliver & bill ": "டெலிவர் செய்து பில் போடு ",
   "Deliver & bill {total}{short}": "டெலிவர் செய்து பில் போடு {total}{short}",
   "Deliver & post to Room {n}": "டெலிவர் செய்து அறை {n}-இல் பதிவு செய்",

@@ -41,8 +41,8 @@ foto del momento del cobro: si después cambia la Property o la reserva, el reci
 ## Dónde se ve
 
 - El huésped: el correo de confirmación lo enlaza (`notifications/confirmation.py`, «El recibo de tu pago es el R-n.»)
-  a `/recibo?n=…&k=…` (`www/recibo.py`), en el idioma de la reserva y lista para imprimir. Sin la clave del recibo
-  (32 caracteres al azar) la página no dice nada de él.
+  a `/recibo/<recibo>/<clave>` (`www/recibo.py`), en el idioma de la reserva y lista para imprimir. La dirección de antes,
+  `/recibo?n=…&k=…`, vale siempre (88G). Sin la clave del recibo (32 caracteres al azar) la página no dice nada de él.
 - Recepción y Finanzas: en el escritorio, la reserva enseña sus recibos en sus conexiones
   (`override_doctype_dashboards`), y la lista de UY Receipt, por Property (`kamra.authz`, HR-152). El React de
   recepción de Kamra no los enseña (no llama a kamra_uy, como los CFE: HR-304).

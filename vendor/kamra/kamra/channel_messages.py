@@ -74,6 +74,16 @@ def platform(provider: str | None) -> str:
 	return MESSAGE_PROVIDERS.get(provider or "") or provider or "OTA"
 
 
+def outgoing(property: str, provider: str | None, reservation: str | None, text: str) -> str:
+	"""The text as it goes to the guest on that platform: an installed app may
+	rewrite what the platform would garble (hook kamra_platform_message_text:
+	method(property, provider, reservation, text), None to leave it). What is
+	sent is what Channex files and Kamra shows."""
+	for method in frappe.get_hooks("kamra_platform_message_text") or []:
+		text = frappe.get_attr(method)(property, provider, reservation, text) or text
+	return text
+
+
 def _local(value) -> datetime | None:
 	"""A Channex timestamp (UTC, ISO 8601) in the hotel's time, naive."""
 	from frappe.utils.data import convert_utc_to_system_timezone
@@ -863,8 +873,9 @@ def reply(property: str, thread: str, text: str):
 		frappe.throw(_("Nothing to send."))
 	row = _thread_row(property, thread)
 	conn = _connection(property, required=True)
+	sent = outgoing(property, row.provider, row.reservation, text)
 	try:
-		created = channex.send_thread_message(conn, row.name, text)
+		created = channex.send_thread_message(conn, row.name, sent)
 	except channex.ChannexError as exc:
 		_channex_failure(exc, row.provider, sending=True)
 	values = sent_values(row.name, created, shown_until(row.name))
@@ -874,7 +885,7 @@ def reply(property: str, thread: str, text: str):
 	from kamra.assistant_conversations import staff_replied
 	staff_replied(property, "ota", row.name, source="kamra", at=at, text=text)  # the assistant steps back 24 h
 	return {"id": str(created.get("id") or ""), "sender": "property",
-	        "text": str(created.get("message") or text), "at": str(at), "attachments": []}
+	        "text": str(created.get("message") or sent), "at": str(at), "attachments": []}
 
 
 @frappe.whitelist(methods=["POST"])
