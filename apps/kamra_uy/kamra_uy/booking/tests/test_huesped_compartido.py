@@ -311,8 +311,9 @@ class TestHuespedCompartido(AuditTestCase):
 		self.assertEqual((totals, self.fichas()), ([ABROAD, ABROAD], 1))
 		self.assertEqual(self.foto(two), base64.b64decode(photo().split(",")[1]))
 
-	def test_corregir_el_numero_de_una_persona_no_le_quita_nada(self):
-		"""Con lo suyo en la ficha (foto, visa, retrato, nacimiento, notas, VIP): antes de entrar, en casa y tras el check-in
+	def test_corregir_el_numero_de_una_persona_solo_le_quita_el_nacimiento(self):
+		"""Con lo suyo en la ficha (foto, visa, retrato, notas, VIP), que se lleva; el nacimiento no, porque con otro número
+		puede ser otra persona y saldría con el de la primera en el registro de huéspedes (86G): antes de entrar, en casa y tras el check-in
 		en línea; en una (480 las dos) y luego en la otra (una sola ficha, ninguna huérfana)."""
 		for when in ("antes", "en casa", "en línea"):
 			with self.subTest(when=when):
@@ -329,14 +330,16 @@ class TestHuespedCompartido(AuditTestCase):
 		guest_documents.save_guest_profile(guest, {"vip": 1, "guest_notes": "UT alergia"})
 		for kind in ("id", "visa", "photo"):
 			guest_documents.save_guest_file(guest, kind, photo())
-		kept = ["vip", "guest_notes", "date_of_birth", "visa_number", "nationality", "address_line"]
+		kept = ["vip", "guest_notes", "visa_number", "nationality", "address_line"]
 		had = frappe.db.get_value("Guest", guest, kept)
 		files = [self.foto(names[0], f) for f in ("id_file", "visa_file", "photo")]
 		self.assertTrue(all(files))
 		if when == "en casa":
 			self.entran(names)
-		for x in names:
+		for i, x in enumerate(names):
 			self.documento(x, "AR", id_number="UTAR70009")
+			births = [str(frappe.db.get_value("Guest", self.ficha(n), "date_of_birth") or "") for n in names]
+			self.assertEqual(births, ["", "" if i else "1980-05-06"] if when != "en línea" else ["", ""])
 			self.assertEqual([self.total(n) for n in names], [ABROAD, ABROAD])
 			for n in names:
 				self.assertEqual(frappe.db.get_value("Guest", self.ficha(n), kept), had)

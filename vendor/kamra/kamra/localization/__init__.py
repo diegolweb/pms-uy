@@ -624,7 +624,8 @@ def financial_year(pack, d) -> int:
 # A minor is recorded with name and age only. ID details are kept only where
 # registration law asks for them: by default for foreign nationals (Form C,
 # TM30 and the like); a pack whose register covers every guest sets
-# MINOR_IDS = "all".
+# MINOR_IDS = "all", or "optional" where the desk keeps the ID of a child who
+# has one and the check-in does not wait for it.
 
 def adult_age(pack) -> int:
 	return int(getattr(pack, "ADULT_AGE", 18))
@@ -659,8 +660,17 @@ def is_foreign_national(pack, nationality: str | None) -> bool:
 
 def minor_id_kept(pack, nationality: str | None) -> bool:
 	"""May ID details be recorded for a minor of this nationality?"""
-	if minor_ids(pack) == "all":
+	if minor_ids(pack) in ("all", "optional"):
 		return True
+	return _of_elsewhere(pack, nationality)
+
+
+def minor_id_needed(pack, nationality: str | None) -> bool:
+	"""Does the check-in wait for the ID of a minor of this nationality?"""
+	return minor_ids(pack) == "all" or _of_elsewhere(pack, nationality)
+
+
+def _of_elsewhere(pack, nationality: str | None) -> bool:
 	home = (getattr(pack, "DEFAULT_NATIONALITY", "") or "").strip().casefold()
 	nat = (nationality or "").strip().casefold()
 	return bool(nat) and nat != home

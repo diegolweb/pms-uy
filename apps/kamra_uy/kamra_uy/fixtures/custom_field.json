@@ -46,5 +46,77 @@
   "module": "Kamra UY",
   "options": "Country",
   "description": "El país que emitió el documento de identidad. Decide el IVA (D-HR-74): documento uruguayo, residente; documento extranjero con su copia, no residente. La cédula es uruguaya sin preguntarlo."
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Guest-uy_last_names",
+  "dt": "Guest",
+  "fieldname": "uy_last_names",
+  "fieldtype": "Data",
+  "label": "Apellidos confirmados",
+  "insert_after": "last_name",
+  "module": "Kamra UY",
+  "hidden": 1,
+  "read_only": 1,
+  "no_copy": 1,
+  "description": "Los apellidos que confirmó recepción para el registro de huéspedes del Ministerio del Interior (86C). Si el apellido cambia después, hay que confirmarlo otra vez."
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Stay Occupant-uy_first_names",
+  "dt": "Stay Occupant",
+  "fieldname": "uy_first_names",
+  "fieldtype": "Data",
+  "label": "Nombres confirmados",
+  "insert_after": "full_name",
+  "module": "Kamra UY",
+  "hidden": 1,
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Stay Occupant-uy_last_names",
+  "dt": "Stay Occupant",
+  "fieldname": "uy_last_names",
+  "fieldtype": "Data",
+  "label": "Apellidos confirmados",
+  "insert_after": "uy_first_names",
+  "module": "Kamra UY",
+  "hidden": 1,
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Stay Occupant-uy_document_country",
+  "dt": "Stay Occupant",
+  "fieldname": "uy_document_country",
+  "fieldtype": "Link",
+  "label": "País del documento",
+  "insert_after": "id_number",
+  "module": "Kamra UY",
+  "options": "Country"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Stay Occupant-uy_residence_country",
+  "dt": "Stay Occupant",
+  "fieldname": "uy_residence_country",
+  "fieldtype": "Link",
+  "label": "País de residencia",
+  "insert_after": "uy_document_country",
+  "module": "Kamra UY",
+  "options": "Country"
+ },
+ {
+  "doctype": "Custom Field",
+  "name": "Property-uy_register_birth_required",
+  "dt": "Property",
+  "fieldname": "uy_register_birth_required",
+  "fieldtype": "Check",
+  "label": "Registro de huéspedes: exigir la fecha de nacimiento",
+  "insert_after": "uy_iva_standard_pct",
+  "module": "Kamra UY",
+  "default": "0",
+  "description": "Encender solo si el portal del Ministerio del Interior rechaza el archivo CSV por la fecha de nacimiento (86C)."
  }
 ]

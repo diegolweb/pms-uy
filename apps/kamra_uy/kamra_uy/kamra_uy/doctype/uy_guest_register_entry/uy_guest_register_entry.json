@@ -1,0 +1,165 @@
+{
+ "actions": [],
+ "creation": "2026-12-28 19:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "property",
+  "reservation",
+  "main",
+  "row",
+  "place",
+  "person_name",
+  "mark",
+  "others",
+  "status",
+  "source",
+  "file",
+  "line_no",
+  "active_key",
+  "check_in",
+  "check_out",
+  "answered_on",
+  "answered_by"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "reservation",
+   "fieldtype": "Data",
+   "label": "Reserva",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "main",
+   "fieldtype": "Check",
+   "label": "Titular",
+   "default": "0"
+  },
+  {
+   "fieldname": "row",
+   "fieldtype": "Data",
+   "label": "Fila del acompañante o ficha del titular",
+   "hidden": 1,
+   "description": "Kamra rehace las filas al guardar la lista: puede no existir ya."
+  },
+  {
+   "fieldname": "place",
+   "fieldtype": "Int",
+   "label": "Puesto en la lista",
+   "hidden": 1
+  },
+  {
+   "fieldname": "others",
+   "fieldtype": "Small Text",
+   "label": "Huellas de los demás",
+   "hidden": 1,
+   "description": "Quiénes más estaban apuntados en la estadía: esta línea no es de ninguno de ellos."
+  },
+  {
+   "fieldname": "person_name",
+   "fieldtype": "Data",
+   "label": "Persona",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "mark",
+   "fieldtype": "Data",
+   "label": "Huella del documento",
+   "hidden": 1,
+   "description": "Dice si es el mismo documento sin guardar el número."
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Estado",
+   "options": "Downloaded\nRegistered\nReturned",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "Cómo",
+   "options": "File\nBy hand\nNobody else",
+   "reqd": 1
+  },
+  {
+   "fieldname": "file",
+   "fieldtype": "Link",
+   "label": "Archivo",
+   "options": "UY Guest Register File",
+   "search_index": 1
+  },
+  {
+   "fieldname": "line_no",
+   "fieldtype": "Int",
+   "label": "Línea del archivo"
+  },
+  {
+   "fieldname": "active_key",
+   "fieldtype": "Data",
+   "label": "Clave mientras vale",
+   "unique": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "description": "Una persona no puede tener dos líneas que valgan en la misma estadía: el portal rechaza el archivo entero."
+  },
+  {
+   "fieldname": "check_in",
+   "fieldtype": "Date",
+   "label": "Entrada"
+  },
+  {
+   "fieldname": "check_out",
+   "fieldtype": "Date",
+   "label": "Salida que se mandó"
+  },
+  {
+   "fieldname": "answered_on",
+   "fieldtype": "Datetime",
+   "label": "Contestado el"
+  },
+  {
+   "fieldname": "answered_by",
+   "fieldtype": "Link",
+   "label": "Contestado por",
+   "options": "User"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-28 20:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kamra UY",
+ "name": "UY Guest Register Entry",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "hash",
+ "naming_rule": "Random",
+ "in_create": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "report": 1
+  }
+ ]
+}

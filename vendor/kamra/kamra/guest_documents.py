@@ -319,7 +319,11 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 	Nobody loses anything by it: the pictures of the document on the shared
 	profile served both, so the other profile gets a copy where it has none (the
 	guest's own replaces it), and what else it knows of the person unless the
-	country is another one. A profile left with no stay is removed."""
+	country is another one. The sex and the date of birth never go along with
+	another number, nor out of a shared profile: it may be somebody else's
+	document, and nobody would notice they are the first person's. With no
+	number on the shared one nobody knows whose they are: they are asked again
+	on both. A profile left with no stay is removed."""
 	if not res.get("guest"):
 		return res.get("guest")
 	field = document_country_field(pack_for(res.property))
@@ -348,7 +352,12 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 		if not others:
 			return profile.name
 		to = _new_profile(profile, country or (profile.get(field) if field and same else None), field)
-	_carry(profile, to, person=same or not profile.id_number, rest=same)
+	renumbered = bool(profile.id_number and given.get("id_number")) \
+		and not _same_number(given["id_number"], profile.id_number)
+	whose = ("gender", "date_of_birth")
+	_carry(profile, to, person=same or not profile.id_number, rest=same, but=whose if others or renumbered else ())
+	if others and not profile.id_number:
+		frappe.db.set_value("Guest", profile.name, dict.fromkeys(whose))
 	_move_booking(res, profile, to)
 	return to
 
@@ -457,11 +466,13 @@ def _new_profile(profile, country: str | None, field: str | None) -> str:
 	return new.name
 
 
-def _carry(profile, to: str, person: bool, rest: bool) -> None:
-	"""What the profile `to` lacks and the shared one has (own_profile says what)."""
+def _carry(profile, to: str, person: bool, rest: bool, but: tuple = ()) -> None:
+	"""What the profile `to` lacks and the shared one has (own_profile says what),
+	except the fields in `but`."""
 	meta = frappe.get_meta("Guest")
 	fields = [f for f in ("vip", "guest_notes", *_MARKS, *(_PERSON_FIELDS if person else ()),
-	                      *(_REST_FIELDS if rest else ())) if meta.has_field(f) and profile.get(f)]
+	                      *(_REST_FIELDS if rest else ()))
+	          if f not in but and meta.has_field(f) and profile.get(f)]
 	has = frappe.db.get_value("Guest", to, fields, as_dict=True) if fields else {}
 	lacks = {f: profile.get(f) for f in fields if not has.get(f)}
 	if lacks:

@@ -324,7 +324,11 @@ def file_has_permission(doc, ptype: str | None = None, user: str | None = None,
                         debug: bool = False) -> bool:
 	"""has_permission hook for File, on top of Frappe's own: reading a stay or
 	a guest is not enough to download their ID scans, signatures and photos.
-	Frappe's download does not ask this hook: GuestFiles does."""
+	Frappe's download does not ask this hook: GuestFiles does. And whoever put a
+	guest's document in does not delete it, as Frappe would let them: only who
+	has "Delete document" (id_documents.admin_only)."""
+	if ptype == "delete" and _is_guest_document(doc) and not _deletes_documents(user):
+		return False
 	needs = _GUEST_FILES.get(doc.attached_to_doctype)
 	if not needs or not doc.is_private:
 		return True
@@ -332,12 +336,38 @@ def file_has_permission(doc, ptype: str | None = None, user: str | None = None,
 	                                  ignore_share_permissions=True))
 
 
+def _deletes_documents(user: str | None = None) -> bool:
+	from kamra.api import _is_admin
+	return _is_admin(user)
+
+
+def _is_guest_document(file) -> bool:
+	"""Whether a File is an identity document, a visa or an address proof of a stay or a profile: not a photo of the
+	person, nor any other paper somebody attached there."""
+	doctype, name = file.attached_to_doctype, file.attached_to_name
+	if doctype not in _GUEST_FILES or not name:
+		return False
+	from kamra.guest_documents import GUEST_FILES
+	from kamra.id_documents import DOC_FIELD
+	fields = [DOC_FIELD] if doctype == "Reservation" else [f for kind, f in GUEST_FILES.items() if kind != "photo"]
+	if file.attached_to_field in fields:
+		return True
+	# an occupant's names no field (api.upload_occupant_id); by its name, it is one also if the row lost its address
+	if doctype == "Reservation" and ((file.file_name or "").startswith("occupant-id-") or file.file_url and frappe.db.exists(
+			"Stay Occupant", {"parenttype": doctype, "parent": name, "id_file": file.file_url})):
+		return True
+	return bool(file.file_url) and file.file_url in (frappe.db.get_value(doctype, name, fields, as_dict=True) or {}).values()
+
+
 class GuestFiles:
 	"""Mixed into Frappe's File (hooks.extend_doctype_class). /private/files/...
 	and download_file ask only is_downloadable, which goes by reading the record
 	the file hangs from. And whoever may not download a private file must not
 	reach it through a File row of their own (by its address, with or without
-	the site's, or only by its name) nor make it public."""
+	the site's, or only by its name) nor make it public. Nor does whoever may not
+	delete a guest's document (file_has_permission) take it off its record first."""
+
+	_WHAT_IT_IS = ("attached_to_doctype", "attached_to_name", "attached_to_field", "file_url", "file_name", "is_private")
 
 	def is_downloadable(self):
 		return bool(super().is_downloadable() and file_has_permission(self, "read"))
@@ -348,6 +378,10 @@ class GuestFiles:
 			self._refuse_unless_downloadable(self._private_url())
 
 	def validate(self):
+		before = self.get_doc_before_save()
+		if before and not self.flags.ignore_permissions and any(map(self.has_value_changed, self._WHAT_IT_IS)) \
+				and _is_guest_document(before) and not _deletes_documents():
+			raise frappe.PermissionError
 		if self.get_doc_before_save() and any(map(self.has_value_changed, ("file_url", "file_name", "is_private"))):
 			self._refuse_unless_downloadable(self._private_url())
 		super().validate()
@@ -355,8 +389,33 @@ class GuestFiles:
 	def handle_is_private_changed(self):
 		# making it public moves whatever private file has that name
 		if self.get_doc_before_save() and not cint(self.is_private) and self.file_url:
-			self._refuse_unless_downloadable("/private/files/" + self.file_url.split("/")[-1])
+			url = "/private/files/" + self.file_url.split("/")[-1]
+			self._refuse_unless_downloadable(url)
+			self._refuse_if_a_document({"file_url": url})
+		# and either way Frappe takes to the new address every row with this content_hash, which its owner writes
+		if self.content_hash and self.get_doc_before_save():
+			self._refuse_if_a_document({"content_hash": self.content_hash, "name": ["!=", self.name]})
 		super().handle_is_private_changed()
+
+	def _refuse_if_a_document(self, filters: dict):
+		if not _deletes_documents() and any(map(_is_guest_document, frappe.get_all("File", filters=filters,
+				fields=["attached_to_doctype", "attached_to_name", "attached_to_field", "file_name", "file_url"]))):
+			raise frappe.PermissionError
+
+	def _delete_file_on_disk(self):
+		# Frappe goes by content_hash and deletes the thumbnail always, and any row's owner writes its hash, its
+		# thumbnail and its address: what another row opens stays
+		if self._another_row_opens(self.thumbnail_url):
+			self.thumbnail_url = None
+		if self._another_row_opens(self.file_url):
+			return self.delete_file_data_content(only_thumbnail=True)
+		super()._delete_file_on_disk()
+
+	def _another_row_opens(self, address: str | None) -> bool:
+		"""Whether what Frappe would delete for `address` (file.utils.delete_file: by its last part) is another row's."""
+		parts = (address or "").strip("/").split("/")
+		url = ("/files/" if parts[0] == "files" else "/private/files/") + parts[-1]
+		return bool(parts[-1] and frappe.db.exists("File", {"file_url": url, "name": ["!=", self.name]}))
 
 	def _private_url(self) -> str | None:
 		"""The address of the private file this row opens (File.get_full_path)."""

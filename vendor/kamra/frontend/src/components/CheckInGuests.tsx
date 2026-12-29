@@ -25,11 +25,13 @@ import NationalityInput from "./NationalityInput"
 import NationalityList from "./NationalityList"
 import { normalizeNationality } from "../lib/nationalities"
 import { shownDate } from "../lib/shownDates"
+import { ageOn, hotelToday } from "../lib/stay"
 
 export interface GuestOccupant {
   row: string
   full_name: string
   age: number | null
+  date_of_birth?: string | null
   /** the age the guest gave online, for the desk to confirm */
   guest_stated_age?: number | null
   gender?: string | null
@@ -48,6 +50,7 @@ interface Draft {
   row?: string
   full_name: string
   age: string
+  birth: string
   gender: string
   nationality: string
   id_type: string
@@ -61,6 +64,7 @@ const draft = (o?: GuestOccupant): Draft => ({
   row: o?.row,
   full_name: o?.full_name ?? "",
   age: o?.age != null ? String(o.age) : "",
+  birth: o?.date_of_birth ?? "",
   gender: o?.gender ?? "",
   nationality: o?.nationality ?? "",
   id_type: o?.id_type ?? "",
@@ -121,9 +125,10 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
   const [scanningId, setScanningId] = useState<number | null>(null)
 
   const minor = (d: Draft) => d.age !== "" && Number(d.age) < loc.adult_age
-  const noId = (d: Draft) => minor(d) && loc.minor_ids !== "all" &&
+  const homeChild = (d: Draft) => minor(d) &&
     (!d.nationality.trim() ||
       normalizeNationality(d.nationality).toLowerCase() === normalizeNationality(loc.default_nationality).toLowerCase())
+  const noId = (d: Draft) => homeChild(d) && !["all", "optional"].includes(loc.minor_ids)
 
   function set(i: number, patch: Partial<Draft>) {
     setRows((r) => r.map((d, j) => (j === i ? { ...d, ...patch } : d)))
@@ -149,7 +154,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
       reservation,
       occupants: named.map((d) => ({
         row: d.row, full_name: d.full_name.trim(), age: d.age === "" ? null : Number(d.age),
-        gender: d.gender, nationality: normalizeNationality(d.nationality), id_type: d.id_type, id_number: d.id_number,
+        date_of_birth: d.birth, gender: d.gender, nationality: normalizeNationality(d.nationality), id_type: d.id_type, id_number: d.id_number,
       })),
     })
     let k = 0
@@ -195,6 +200,7 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
     set(i, {
       full_name: r.full_name || rows[i].full_name,
       age: r.age != null ? String(r.age) : rows[i].age,
+      birth: r.date_of_birth ?? rows[i].birth,
       gender: r.gender ?? rows[i].gender,
       nationality: r.nationality ?? rows[i].nationality,
       id_type: r.id_type, id_number: r.id_number,
@@ -375,6 +381,16 @@ export default function CheckInGuests({ reservation, guest, guestName, guestPhon
                   value={d.nationality} list="checkin-guest-nationalities"
                   onChange={(nationality) => set(i, { nationality })} />
               </>
+            )}
+            {loc.guest_register && (
+              <label className="col-span-2 flex items-center gap-2 text-xs text-zinc-500">
+                <span className="shrink-0">{t("Date of birth")}</span>
+                <input type="date" className={inputCls} value={d.birth} max={hotelToday()}
+                  onChange={(e) => set(i, { birth: e.target.value, ...(ageOn(e.target.value) ? { age: ageOn(e.target.value) } : {}) })} />
+              </label>
+            )}
+            {loc.minor_ids === "optional" && homeChild(d) && (
+              <p className="col-span-2 self-center text-xs text-zinc-500">{t("Child: the check-in does not wait for the ID.")}</p>
             )}
           </div>
           {d.age === "" && d.stated != null && (

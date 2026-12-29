@@ -2418,3 +2418,4 @@ The stay cannot be longer than {0} nights. Check the dates.,La estadía no puede
 {0} does not allow sending it that way.,{0} no permite enviarlo de esa forma. Elija otra.
 The review link must start with https://,El enlace de la reseña tiene que empezar por https://
 The review link for {0} must be a page of its own site.,El enlace de la reseña de {0} tiene que ser de su propia página.
+The request could not be read. Reload the page and try again.,No se pudo leer la petición. Vuelva a cargar la página e inténtelo de nuevo.

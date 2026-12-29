@@ -152,7 +152,7 @@ def _has_id_photo(res, guest) -> bool:
 def _ids(res, guest) -> dict:
 	"""Whose ID is still missing, under the country's register rules: a
 	minor is recorded by name and age only unless the pack keeps their ID."""
-	from kamra.localization import is_minor, minor_id_kept, pack_for
+	from kamra.localization import is_minor, minor_id_needed, pack_for
 	pack = pack_for(res.property)
 	missing = []
 	primary_ok = _has_id_number(pack, guest) or _has_id_photo(res, guest)
@@ -164,13 +164,14 @@ def _ids(res, guest) -> dict:
 		age = o.age or None
 		minor = is_minor(pack, age)
 		adults_named += 0 if minor else 1
-		exempt = minor and not minor_id_kept(pack, o.nationality)
+		exempt = minor and not minor_id_needed(pack, o.nationality)
 		has = bool(o.id_number or o.get("id_file"))
 		if not exempt and not has:
 			missing.append(o.full_name)
 		occupants.append({
 			"row": o.name, "full_name": o.full_name, "age": age,
 			"guest_stated_age": o.get("guest_stated_age") or None,
+			"date_of_birth": str(o.get("date_of_birth") or "") or None,
 			"gender": o.gender, "nationality": o.nationality, "id_type": o.id_type,
 			"id_number": _mask(o.id_number), "has_id": has, "exempt": exempt,
 			"has_photo": bool(o.get("photo")),
@@ -895,6 +896,9 @@ def sign_registration_card(reservation: str, signature: str | None = None,
 	card = declared(res)
 	if card and card["ask"]:  # what they sign names the card they paid with
 		frappe.throw(_("Type the 4 numbers."))
+	# before the signature is written: the card opened to sign shows the one it had, and with it the text of that one
+	from kamra.guest_card import copies
+	copy = copies(res, card)
 	if signed:
 		if len(signature) > 400_000:
 			frappe.throw(_("That signature image is too large."))
@@ -904,7 +908,9 @@ def sign_registration_card(reservation: str, signature: str | None = None,
 		res.precheckin_signature = signature
 	record_step(res, "registration_card", "done",
 	            note=_("Signed on screen", lang=kept_lang()) if signed else _("Signed on paper", lang=kept_lang()),
-	            method="screen" if signed else "paper", **({"cards": card["cards"]} if card and card["cards"] else {}))
+	            method="screen" if signed else "paper",
+	            copy=copy or None if signed else None,  # whose ID what they signed lets the hotel copy
+	            **({"cards": card["cards"]} if card and card["cards"] else {}))
 	return checkin_flow(reservation)
 
 

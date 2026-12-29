@@ -60,6 +60,7 @@ const ChannelRestrictions = lazy(() => import("./screens/ChannelRestrictions"))
 const RevenueReports = lazy(() => import("./screens/RevenueReports"))
 const Indicators = lazy(() => import("./screens/Indicators"))
 const CajaMayor = lazy(() => import("./screens/CajaMayor"))
+const GuestRegister = lazy(() => import("./screens/GuestRegister"))
 const ExtraPayments = lazy(() => import("./screens/ExtraPayments"))
 const RoomSwap = lazy(() => import("./screens/RoomSwap"))
 const OpsSLA = lazy(() => import("./screens/OpsSLA"))
@@ -354,6 +355,7 @@ export default function App() {
           <Route path="reports/custom" element={<Reports />} />
           <Route path="reports/packs" element={<Reports key="packs" initialTab="packs" />} />
           <Route path="in-house" element={<InHouse />} />
+          <Route path="in-house/register" element={<GuestRegister />} />
           <Route path="arrivals" element={<Navigate to="/in-house?tab=arrivals" replace />} />
           <Route path="departures" element={<Navigate to="/in-house?tab=departures" replace />} />
           <Route path="voids-allowances" element={<VoidAllowanceReport />} />

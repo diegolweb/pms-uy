@@ -16,6 +16,7 @@ PROP = "ut.past-date.prop"
 class TestPastTransactionDate(AuditTestCase):
 	def setUp(self):
 		super().setUp()
+		make_property(PROP)  # the first property of a site gives the site its time zone: today is read after it
 		make_property(PROP, business_date=nowdate())
 		frappe.flags.allow_past_transaction = None
 

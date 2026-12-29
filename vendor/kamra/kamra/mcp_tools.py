@@ -2814,6 +2814,7 @@ def call_tool(spec: ToolSpec, arguments: dict[str, Any], property: str) -> Any:
 
 	from kamra.authz import assert_args_in_property
 	from kamra.savings import log_action
+	from kamra.text_args import check_tool
 
 	if not tool_allowed(spec):
 		frappe.throw("Your role doesn't include this action.", frappe.PermissionError)
@@ -2824,6 +2825,7 @@ def call_tool(spec: ToolSpec, arguments: dict[str, Any], property: str) -> Any:
 		)
 	fn = resolve_endpoint(spec.dotted)
 	kwargs = prepare_arguments(spec, arguments or {}, property)
+	check_tool(fn, kwargs)
 	# the property switches were checked for the grant's property only
 	assert_args_in_property(kwargs, property)
 	# the channel doubles as the "agent call" flag the cashier PIN and the

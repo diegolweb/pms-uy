@@ -36,6 +36,19 @@ initLang().then(() => createRoot(document.getElementById("root")!).render(
 const ES = (n) => `Declaro bajo juramento que la compra realizada con la tarjeta terminada en ${n}, se hizo bajo mi consentimiento y con la expresa autorización para pagar la presente reserva en el Hotel Roosevelt en Punta del Este.`
 const EN = (n) => `I declare under oath that the purchase made with the card ending in ${n} was made with my consent and with express authorization to pay for this booking at Hotel Roosevelt in Punta del Este.`
 const PT = (n) => `Declaro sob juramento que a compra realizada com o cartão terminado em ${n} foi feita com o meu consentimento e com expressa autorização para pagar a presente reserva no Hotel Roosevelt, em Punta del Este.`
+// what every guest signs, whatever they paid with; and the text the cards signed before the copy of the ID was in it keep
+const TERMS = {
+  es: "Declaro que los datos anteriores son correctos. Acepto las políticas del hotel sobre la hora de check-out, los daños a la propiedad y los impuestos aplicables. También autorizo que mis datos se conserven en el registro de huéspedes, según lo exige la ley, y que el hotel haga y guarde una copia de mi documento.",
+  pt: "Certifico que os detalhes acima estão corretos. Concordo com as políticas do hotel sobre horário de check-out, danos à propriedade e impostos aplicáveis, e autorizo que meus dados sejam mantidos no registro de hóspedes, conforme exigido por lei, e que o hotel faça e guarde uma cópia do meu documento.",
+  en: "I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law, and to the hotel making and keeping a copy of my ID document.",
+}
+// for two or more
+const TERMS_PARTY = {
+  es: "Declaro que los datos anteriores son correctos. Acepto las políticas del hotel sobre la hora de check-out, los daños a la propiedad y los impuestos aplicables. También autorizo que mis datos se conserven en el registro de huéspedes, según lo exige la ley, y que el hotel haga y guarde una copia de mi documento y de los de mis acompañantes.",
+  pt: "Certifico que os detalhes acima estão corretos. Concordo com as políticas do hotel sobre horário de check-out, danos à propriedade e impostos aplicáveis, e autorizo que meus dados sejam mantidos no registro de hóspedes, conforme exigido por lei, e que o hotel faça e guarde uma cópia do meu documento e dos documentos dos meus acompanhantes.",
+  en: "I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law, and to the hotel making and keeping copies of my ID document and of those of the guests staying with me.",
+}
+const TERMS_BEFORE = "Declaro que los datos anteriores son correctos. Acepto las políticas del hotel sobre la hora de check-out, los daños a la propiedad y los impuestos aplicables. También autorizo que mis datos se conserven en el registro de huéspedes según lo exige la ley."
 
 let bundle, browser
 const open = []
@@ -99,7 +112,7 @@ function sheet(card, language) {
     language,
     property: { property_name: "Hotel Roosevelt", logo_url: null, address: "Calle T", gstin: null, phone: null,
       checkin_time: "14:00", checkout_time: "11:00" },
-    signature: null, money: null,
+    signature: null, copy: 2, money: null,
     reservation: { name: RES, status: "Confirmed", room: "101", room_number: "101", room_type: "DBL",
       check_in_date: "2026-12-20", check_out_date: "2026-12-22", nights: 2, adults: 2, children: 0, rate_total: 200,
       advance_paid: 200, company: null, booked_by_name: null, source: "Direct", special_requests: null },
@@ -109,7 +122,7 @@ function sheet(card, language) {
 }
 
 /** A screen (`card`: the registration card; else the check-in, on its step). `found`: what the gateway answers. */
-async function show({ card, screen, language = "es", found }) {
+async function show({ card, screen, language = "es", found, signed }) {
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "es")
@@ -132,7 +145,7 @@ async function show({ card, screen, language = "es", found }) {
     switch (url.pathname.replace("/api/method/", "")) {
       case "kamra.api.whoami": return reply({ user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] })
       case "kamra.checkin.checkin_flow": return reply(flow(now))
-      case "kamra.api.registration_card": return reply(sheet(now, language))
+      case "kamra.api.registration_card": return reply({ ...sheet(now, language), ...signed })
       case "kamra.guest_card.find_guest_card": page.asked++; now = found; return reply(flow(now))
       case "kamra.guest_card.save_guest_card": {
         const { last4 } = route.request().postDataJSON()
@@ -184,6 +197,16 @@ test("it is said once, in the language of the rest of the card", async () => {
     const page = await show({ card, screen: "card", language })
     assert.equal(await text(page).innerText(), said("1111"))
   }
+})
+
+test("the guest also lets the hotel copy their ID, and that of who stays with them; a card signed before it said so keeps its text", async () => {
+  const signature = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="
+  const says = async (page, words) => assert.equal(await page.getByText(words, { exact: true }).count(), 1)
+  for (const [copy, terms] of [[1, TERMS], [2, TERMS_PARTY]]) {
+    for (const language of ["es", "pt", "en"]) await says(await show({ card: null, screen: "card", language, signed: { copy } }), terms[language])
+    await says(await show({ card: null, screen: "card", signed: { signature, signed_at_desk: true, copy } }), terms.es)
+  }
+  await says(await show({ card: null, screen: "card", signed: { signature, signed_at_desk: true, copy: 0 } }), TERMS_BEFORE)
 })
 
 test("with no card of the guest's, the card says nothing and prints", async () => {

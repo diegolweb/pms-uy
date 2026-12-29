@@ -1266,6 +1266,8 @@ def _tool_args(name: str, args: dict, property: str) -> dict:
 	         if k in params and v not in (None, "")}
 	if inject:
 		clean["property"] = property
+	from kamra.text_args import check_tool
+	check_tool(_resolve(TOOLS[name][0]), clean)
 	_assert_this_property(clean, property)
 	if name == "record_payment":
 		clean = _payment_folio(clean)

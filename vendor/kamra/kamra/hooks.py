@@ -629,6 +629,13 @@ override_whitelisted_methods = {
 # each is called with the reservation's name once the fee is posted; the status
 # is written directly, so the Reservation's doc events do not run.
 # kamra_after_no_show = ["acme_kamra.cash.settle_no_show"]
+# An app that keeps something of a guest outside Kamra's own records
+# (kamra.privacy.erase_guest): each is called with guest, the alias that
+# replaces their name and the list of their reservations, once Kamra erased its own.
+# kamra_guest_erased = ["acme_kamra.register.on_guest_erased"]
+# An app built on Kamra whose functions refuse too a list or an object in a
+# parameter annotated as text (kamra.text_args): its package.
+# kamra_text_argument_apps = ["acme_kamra"]
 # kamra_door_lock_adapters = {"acme": "acme_kamra.locks.AcmeAdapter"}
 kamra_door_lock_adapters = {"manual": "kamra.door_lock.ManualAdapter"}
 
@@ -647,6 +654,8 @@ before_request = [
 	"kamra.channels.aiosell.preserve_webhook_auth",
 	# the public demo shows the maintenance page while it rebuilds
 	"kamra.demo_guard.block_while_rebuilding",
+	# a list or an object where a function takes a text (a filter instead of a name)
+	"kamra.text_args.guard",
 ]
 after_request = [
 	"kamra.panel_language.maintenance_in_site_language",

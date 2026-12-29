@@ -1,0 +1,75 @@
+{
+ "actions": [],
+ "creation": "2026-12-28 19:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "property",
+  "status",
+  "people",
+  "answered_on",
+  "answered_by"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "label": "Propiedad",
+   "options": "Property",
+   "reqd": 1,
+   "search_index": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Estado",
+   "options": "Downloaded\nAccepted\nRejected",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "Lo que contestó el portal del Ministerio del Interior. El archivo no se guarda."
+  },
+  {
+   "fieldname": "people",
+   "fieldtype": "Int",
+   "label": "Personas",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "answered_on",
+   "fieldtype": "Datetime",
+   "label": "Contestado el"
+  },
+  {
+   "fieldname": "answered_by",
+   "fieldtype": "Link",
+   "label": "Contestado por",
+   "options": "User"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-28 19:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Kamra UY",
+ "name": "UY Guest Register File",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "hash",
+ "naming_rule": "Random",
+ "in_create": 1,
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Hotel Admin",
+   "read": 1,
+   "report": 1
+  }
+ ]
+}

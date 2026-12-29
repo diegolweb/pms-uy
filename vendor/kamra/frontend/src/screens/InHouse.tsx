@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
-import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom"
-import { ChevronLeft, ChevronRight, LogIn, LogOut, Receipt, Users, UsersRound } from "lucide-react"
+import { Link, useNavigate, useOutletContext, useSearchParams } from "react-router-dom"
+import { ChevronLeft, ChevronRight, FileDown, LogIn, LogOut, Receipt, Users, UsersRound } from "lucide-react"
 
-import { getPeopleInHouse, getSnapshot, reservationDetail, type HousePeople, type HousePerson, type ReservationRow, type Snapshot } from "../lib/api"
+import { call, getCurrentProperty, getPeopleInHouse, getSnapshot, reservationDetail, type HousePeople, type HousePerson, type ReservationRow, type Snapshot } from "../lib/api"
 import { GroupOwes, OnCredit } from "../components/GroupMoney"
 import { Badge } from "../components/ui/badge"
 import { Button } from "../components/ui/button"
@@ -13,7 +13,7 @@ import type { ShellContext } from "../AppShell"
 import { cn } from "../lib/utils"
 import { reservationPath } from "../lib/routing"
 import { hotelToday, isUnpaid, shiftDate } from "../lib/stay"
-import { fmtAmount, withCur } from "../lib/money"
+import { fmtAmount, useLocale, withCur } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 
@@ -108,6 +108,31 @@ function People({ house, onOpen }: { house: HousePeople; onOpen: (reservation: s
         </tbody>
       </table>
     </>
+  )
+}
+
+/** To the country's guest register, with how many people it still waits for. Only for whoever may keep it: the server's
+ *  answer is what draws it. */
+function RegisterLink({ refreshKey }: { refreshKey: number }) {
+  const { t } = useT()
+  const kept = !!useLocale().guest_register
+  const [count, setCount] = useState<number | null>(null)
+  useEffect(() => {
+    if (!kept) return
+    let live = true
+    call<{ count: number }>("kamra_uy.guest_register.pending", { property: getCurrentProperty() })
+      .then((r) => live && setCount(r.count))
+      .catch(() => live && setCount(null))
+    return () => { live = false }
+  }, [kept, refreshKey])
+  if (!kept || count === null) return null
+  return (
+    <Link to="/in-house/register"
+      className="inline-flex items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100">
+      <FileDown className="size-4" aria-hidden />
+      {t("Download CSV for Mintur")}
+      {count > 0 && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold tabular-nums text-amber-900">{count}</span>}
+    </Link>
   )
 }
 
@@ -208,6 +233,8 @@ export default function InHouse() {
           <h1 className="text-xl font-semibold text-zinc-900">{t("In House")}</h1>
           <p className="text-xs text-zinc-500">{t("Arrivals, guests in house and departures, in one list.")}</p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        <RegisterLink refreshKey={refreshKey} />
         <div className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white p-0.5 text-sm">
           <button
             aria-label={t("Previous day")}
@@ -238,6 +265,7 @@ export default function InHouse() {
                 onChange={(e) => setQuery({ until: e.target.value })} />
             </label>
           )}
+        </div>
         </div>
       </div>
 

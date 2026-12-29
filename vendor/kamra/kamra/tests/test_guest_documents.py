@@ -7,7 +7,7 @@ from __future__ import annotations
 import frappe
 
 from kamra import api, checkin
-from kamra.guest_documents import EXPIRING_DAYS, guest_documents, id_status
+from kamra.guest_documents import EXPIRING_DAYS, guest_documents, id_status, own_profile
 from kamra.tests.audit_fixtures import (
 	PROP_A,
 	TODAY,
@@ -34,6 +34,83 @@ class _GuestCase(AuditTestCase):
 	def stay(self, guest, **kw):
 		return make_reservation(PROP_A, self.rt, d(-30), d(-28), "Checked Out",
 		                        guest=guest, **kw)
+
+
+class SharedProfileTestCase(_GuestCase):
+	"""Two rooms under one profile: the sex and the date of birth of one person
+	never pass to the other with their document (they go to the guest register)."""
+
+	SEEN = ("gender", "date_of_birth", "nationality", "city", "phone")
+
+	def two_rooms(self, **fields):
+		make_room(PROP_A, self.rt, "102")
+		guest = make_guest("UT Shared", phone="+59899000111", **{
+			"id_type": "Passport", "id_number": "UTA30111099", "nationality": "Argentine", "gender": "Male",
+			"date_of_birth": "1971-07-07", "city": "UT City", **fields})
+		return guest, [make_reservation(PROP_A, self.rt, d(0), d(2), guest=guest).name for _n in range(2)]
+
+	def seen(self, reservation):
+		guest = frappe.db.get_value("Reservation", reservation, "guest")
+		row = frappe.db.get_value("Guest", guest, self.SEEN, as_dict=True)
+		return guest, [str(row[f]) if row[f] else None for f in self.SEEN]
+
+	def test_another_number_does_not_take_the_sex_nor_the_birth(self):
+		shared, (one, two) = self.two_rooms()
+		first = self.seen(one)
+		checkin.save_guest_details(two, id_type="Passport", id_number="UTA22222222", nationality="Argentine")
+		guest, seen = self.seen(two)
+		self.assertNotEqual(guest, shared)
+		self.assertEqual(seen, [None, None, "Argentine", "UT City", "+59899000111"])
+		self.assertEqual(self.seen(one), first)
+
+	def test_another_number_of_another_country_does_not_either(self):
+		shared, (_one, two) = self.two_rooms()
+		checkin.save_guest_details(two, id_type="Passport", id_number="UTB22222222", nationality="Brazilian")
+		guest, seen = self.seen(two)
+		self.assertNotEqual(guest, shared)
+		self.assertEqual(seen[:3], [None, None, "Brazilian"])
+
+	def test_what_is_written_with_the_number_is_kept_even_if_it_is_the_same(self):
+		_shared, (_one, two) = self.two_rooms()
+		checkin.save_guest_details(two, id_type="Passport", id_number="UTA22222222", nationality="Argentine",
+		                           gender="Male", date_of_birth="1990-02-03")
+		self.assertEqual(self.seen(two)[1][:2], ["Male", "1990-02-03"])
+
+	def test_a_profile_that_already_had_the_number_is_not_filled_with_them(self):
+		_shared, (_one, two) = self.two_rooms()
+		theirs = make_guest("UT Shared", phone="+59899000111", id_type="Passport", id_number="UTA22222222",
+		                    nationality="Argentine")
+		checkin.save_guest_details(two, id_type="Passport", id_number="UTA22222222", nationality="Argentine")
+		guest, seen = self.seen(two)
+		self.assertEqual((guest, seen[:2]), (theirs, [None, None]))
+
+	def test_a_number_corrected_on_a_profile_nobody_shares_loses_nothing(self):
+		shared, (one, two) = self.two_rooms()
+		frappe.db.set_value("Reservation", one, "status", "Cancelled")
+		before = self.seen(two)
+		checkin.save_guest_details(two, id_type="Passport", id_number="UTA30111098", nationality="Argentine")
+		self.assertEqual(self.seen(two), before)
+		self.assertEqual(frappe.db.get_value("Guest", shared, "id_number"), "UTA30111098")
+
+	def test_with_no_number_on_the_shared_profile_they_stay_with_neither(self):
+		"""Already there, or the sex written at one room's check-in before its document: whichever room gives its number
+		first, nobody has the other's."""
+		for first, birth in ((0, None), (1, None), (0, "1971-07-07"), (1, "1971-07-07")):
+			with self.subTest(first=first, birth=birth):
+				_shared, rooms = self.two_rooms(id_type=None, id_number=None, gender=None, date_of_birth=birth)
+				checkin.save_guest_details(rooms[0], gender="Male")
+				for n in (first, 1 - first):
+					checkin.save_guest_details(rooms[n], id_type="Passport", id_number=f"UTA2222222{n}", nationality="Argentine")
+				self.assertEqual([self.seen(r)[1][:4] for r in rooms], [[None, None, "Argentine", "UT City"]] * 2)
+				self.assertNotEqual(self.seen(rooms[0])[0], self.seen(rooms[1])[0])
+				for r in rooms:
+					frappe.db.set_value("Reservation", r, "status", "Cancelled")
+
+	def test_another_type_of_document_without_its_number_does_not_take_them_either(self):
+		shared, (one, two) = self.two_rooms()
+		own_profile(frappe.get_doc("Reservation", two), {"nationality": "Brazilian", "id_type": "National ID"})
+		self.assertNotEqual(self.seen(two)[0], shared)
+		self.assertEqual((self.seen(one)[1][:2], self.seen(two)[1][:2]), (["Male", "1971-07-07"], [None, None]))
 
 
 class GuestDocumentsTestCase(_GuestCase):

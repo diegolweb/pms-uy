@@ -79,6 +79,8 @@ permission_query_conditions = {
 	"UY Conserje Knowledge Review": "kamra.authz.property_query_conditions",  # HR-397
 	"UY Booking Link Price": "kamra.authz.property_query_conditions",  # HR-561
 	"UY Thanks Settings": "kamra.authz.property_query_conditions",  # 85B
+	"UY Guest Register File": "kamra.authz.property_query_conditions",  # 86C
+	"UY Guest Register Entry": "kamra.authz.property_query_conditions",  # 86C
 }
 has_permission = {
 	"UY Contingency Settings": "kamra.authz.property_has_permission",
@@ -90,6 +92,8 @@ has_permission = {
 	"UY Conserje Knowledge Review": "kamra.authz.property_has_permission",  # HR-397
 	"UY Booking Link Price": "kamra.authz.property_has_permission",  # HR-561
 	"UY Thanks Settings": "kamra.authz.property_has_permission",  # 85B
+	"UY Guest Register File": "kamra.authz.property_has_permission",  # 86C
+	"UY Guest Register Entry": "kamra.authz.property_has_permission",  # 86C
 }
 
 # Modo contingencia sin sincronización (HR-34). El informe diario sale a las 07:00 de la propiedad: Frappe evalúa los
@@ -226,6 +230,9 @@ kamra_public_booking_guest = ["kamra_uy.booking.perfil.guest_for_web_booking"]
 # Monitoreo (HR-21): el cliente de Sentry de cada proceso, con el filtro de datos personales, también si lo creó Frappe
 # (FRAPPE_SENTRY_DSN); y el escritorio sin el DSN, para que ningún error del navegador salga sin filtro.
 before_request = ["kamra_uy.health.sentry.setup"]
+# Una lista o un objeto donde una función espera un texto (un filtro en lugar de un nombre) se rechaza también en las
+# de este paquete: la guarda es de Kamra (kamra/text_args.py)
+kamra_text_argument_apps = ["kamra_uy"]
 before_job = ["kamra_uy.health.sentry.setup"]
 extend_bootinfo = ["kamra_uy.health.sentry.extend_bootinfo"]
 
@@ -305,6 +312,9 @@ override_whitelisted_methods = {
 kamra_reservation_language = ["kamra_uy.notifications.contacto.reservation_language"]
 
 # HR-349: los recibos de la reserva, en sus conexiones del escritorio (kamra_uy/receipts/issue.py)
+# 86C: al borrar los datos de un huésped, lo que guarda de él el registro del Ministerio del Interior
+kamra_guest_erased = ["kamra_uy.guest_register.on_guest_erased"]
+
 override_doctype_dashboards = {"Reservation": ["kamra_uy.receipts.issue.reservation_dashboard"]}
 
 # L34-web-1: el silencio de 2 h de la campana de reservas sin pagar y las huellas de conexión de cada reserva

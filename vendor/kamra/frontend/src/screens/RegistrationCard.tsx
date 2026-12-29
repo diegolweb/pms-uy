@@ -61,6 +61,9 @@ interface Grc {
   signature?: string | null
   /** signed on the desk's screen at check-in, not online */
   signed_at_desk?: boolean
+  /** whose ID the card lets the hotel copy (kamra.guest_card.copies): nobody's (0: signed online, or before it said
+   *  so), the guest's (1), or theirs and that of who stays with them (2) */
+  copy: 0 | 1 | 2
   /** the card of their own the guest paid with, which they declare above their signature */
   guest_card?: GuestCard | null
   tax_label?: string
@@ -191,7 +194,7 @@ function OccupantsEditor(props: {
   const idTypes = loc.id_types
   /** A minor is recorded by name and age; ID only where the register needs it. */
   const noMinorId = (o: Occupant) =>
-    o.age !== null && o.age < loc.adult_age && loc.minor_ids !== "all" &&
+    o.age !== null && o.age < loc.adult_age && !["all", "optional"].includes(loc.minor_ids) &&
     (!o.nationality ||
       o.nationality.trim().toLowerCase() === loc.default_nationality.trim().toLowerCase())
   const [rows, setRows] = useState<Occupant[]>(
@@ -965,7 +968,11 @@ export default function RegistrationCard() {
           </section>
 
           <p className={cn("mt-6", smallPrintCls)}>
-            {g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.")}
+            {d.copy === 0
+              ? g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.")
+              : d.copy === 2
+                ? g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law, and to the hotel making and keeping copies of my ID document and of those of the guests staying with me.")
+                : g("I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law, and to the hotel making and keeping a copy of my ID document.")}
           </p>
 
           {/* what they declare and their signature never go on different pages */}

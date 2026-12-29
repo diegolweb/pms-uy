@@ -227,6 +227,18 @@ def signed(res, card: dict | None, records: dict | None = None) -> bool:
 	return not card or covers(res, card, records, "screen")
 
 
+def copies(res, card: dict | None) -> int:
+	"""Whose ID document the card, as it prints now, lets the hotel copy: the guest's (1) or, for a stay of two or more,
+	also that of who stays with them (2). One with a signature on it says what it said when they signed: nobody's (0)
+	if online or before the card asked."""
+	from kamra.checkin import _records
+	if signed(res, card):
+		return cint((_records(res).get("registration_card") or {}).get("copy"))
+	main = (res.guest_name or "").strip().casefold()  # may be on the register too (house_people._people_of)
+	named = 1 + sum((o.full_name or "").strip().casefold() != main for o in res.get("occupants") or [])
+	return 2 if max(cint(res.adults) + cint(res.children), named) > 1 else 1
+
+
 def covers(res, card: dict, records: dict | None = None, method: str | None = None) -> bool:
 	"""Whether what was signed at the desk (on screen or on paper) had every card the guest declares now."""
 	from kamra.checkin import _records

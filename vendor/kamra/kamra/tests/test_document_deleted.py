@@ -114,6 +114,88 @@ class DocumentDeletedTestCase(AuditTestCase):
 		self.assertEqual(self.files("Reservation", self.res) + self.files("Guest", self.guest), [])
 		self.assertEqual(api.reservation_detail(self.res)["documents"], [])
 
+	def test_nor_does_the_desk_delete_through_frappe_what_it_uploaded(self):
+		"""The desk owns the File of what it scans, and Frappe lets an owner delete it, or take it off its record first."""
+		from frappe.api import v1
+		from frappe.desk.form.utils import remove_attach
+
+		def form(**data):
+			frappe.local.form_dict = frappe._dict(data)
+		self.addCleanup(setattr, frappe.local, "form_dict", frappe.local.form_dict)
+
+		def put(name, **data):
+			form(data=frappe.as_json(data))
+			v1.update_doc("File", name)
+
+		def detach(name):
+			form(fid=name)
+			remove_attach()
+		self.person("Front Desk")
+		row = api.update_occupants(self.res, [{"full_name": "UT Third", "age": 40}])["rows"][0]["row"]
+		api.upload_id_document(self.res, photo())
+		third = api.upload_occupant_id(self.res, row, photo(10))["file"]
+		for shade, kind in enumerate(("id", "visa", "address", "photo")):
+			save_guest_file(self.guest, kind, photo(30 + 9 * shade))
+		mine = [f for f in self.files("Reservation", self.res) + self.files("Guest", self.guest) if f.attached_to_field != "photo"]
+		self.assertEqual(len(mine), 5)
+
+		def opens():
+			return [api.id_document_image(self.res)["data"], *(guest_file(self.guest, k)["data"] for k in ("id", "visa", "address"))]
+		before = opens()
+		frappe.db.set_value("Stay Occupant", row, "id_file", None)  # the row lost it: still their document
+		for f in mine:
+			self.assertEqual(frappe.db.get_value("File", f.name, "owner"), frappe.session.user)
+			with self.subTest(f.file_name):
+				self.refused(frappe.client.delete, "File", f.name)
+				self.refused(v1.delete_doc, "File", f.name)
+				self.refused(detach, f.name)
+				for change in ({"attached_to_doctype": None, "attached_to_name": None}, {"attached_to_name": self.theirs,
+						"attached_to_doctype": "Reservation"}, {"attached_to_field": "photo"}, {"file_name": "x.png"}, {"is_private": 0},
+						{"file_url": "/private/files/x.png"}):
+					self.refused(lambda: put(f.name, **change))
+				own = frappe.get_doc({"doctype": "File", "file_name": "x.png", "file_url": f.file_url, "is_private": 1}).insert()
+				self.assertEqual(own.file_url, f.file_url)
+				self.refused(lambda: put(own.name, is_private=0))
+				put(own.name, content_hash="ut")
+				frappe.client.delete("File", own.name)
+				self.committed()
+				self.assertTrue(self.on_disk(f.file_url))
+				# nor with a file of their own that says it is at that address, is its thumbnail or has its content
+				mark = frappe.db.get_value("File", f.name, "content_hash")
+				for says in ({"file_url": f.file_url.replace("/files/", "/files//")}, {"thumbnail_url": f.file_url},
+						{"thumbnail_url": f"/x/{f.file_url.split('/')[-1]}/"}, {"content_hash": mark}):
+					own = frappe.get_doc({"doctype": "File", "file_name": "ut-own.txt", "is_private": 1, "content": "UT own"}).insert()
+					put(own.name, **says)
+					if "content_hash" in says:
+						self.refused(lambda: put(own.name, is_private=0))
+					put(own.name, content_hash="ut")
+					frappe.client.delete("File", own.name)
+					self.committed()
+					self.assertTrue(self.on_disk(f.file_url), says)
+		self.assertEqual(opens(), before)
+		self.assertTrue(self.on_disk(third))
+		frappe.db.set_value("Stay Occupant", row, "id_file", third)
+		# what is not a document, as always
+		paper = frappe.get_doc({"doctype": "File", "file_name": "ut-voucher.txt", "is_private": 1, "content": "UT",
+			"attached_to_doctype": "Reservation", "attached_to_name": self.res}).insert(ignore_permissions=True).name
+		face = next(f.name for f in self.files("Guest", self.guest) if f.attached_to_field == "photo")
+		for name in (paper, face):
+			frappe.client.delete("File", name)
+			self.assertFalse(frappe.db.exists("File", name))
+		api.upload_id_document(self.res, photo(200))
+		save_guest_file(self.guest, "visa", photo(210))  # and another one over it
+		self.assertEqual([len([f for f in self.files(*r) if f.attached_to_field == k]) for r, k in (
+			(("Reservation", self.res), "id_document"), (("Guest", self.guest), "visa_file"))], [1, 1])
+		self.person("Hotel Admin")
+		for scan in self.files("Reservation", self.res):
+			frappe.client.delete("File", scan.name)
+			self.committed()
+			self.assertFalse(self.on_disk(scan.file_url))
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- who erases a guest's data
+		from kamra.privacy import erase_guest
+		erase_guest(self.guest)
+		self.assertEqual(self.files("Guest", self.guest), [])
+
 	def test_equal_pictures_of_one_stay_or_profile_go_one_at_a_time(self):
 		one, two = (r["row"] for r in api.update_occupants(self.res, [
 			{"full_name": "UT Third", "age": 40}, {"full_name": "UT Fourth", "age": 41}])["rows"])

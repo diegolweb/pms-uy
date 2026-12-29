@@ -120,7 +120,7 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 		frappe.db.set_value("Reservation", r, {k: v for k, v in changes.items() if res.meta.has_field(k)},
 		                    update_modified=False)
 		for o in res.get("occupants") or []:
-			oc = {"id_number": _mask(o.id_number), "phone": ""}
+			oc = {"id_number": _mask(o.id_number), "phone": "", "date_of_birth": None}
 			if o.get("id_file"):
 				counts["files"] += _delete_files("Reservation", r, url=o.id_file)
 				oc["id_file"] = None
@@ -156,6 +156,10 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 	frappe.db.delete("Version", {"ref_doctype": "Guest", "docname": guest})
 	_scrub_text("Version", ("data",), secrets, alias,
 	            "AND ref_doctype IN ('Reservation', 'Folio')", ())
+
+	# 5. what another app keeps of the guest: hooks.kamra_guest_erased
+	for method in frappe.get_hooks("kamra_guest_erased") or []:
+		frappe.call(method, guest=guest, alias=alias, reservations=reservations)
 
 	from kamra.savings import log_action
 	log_action("erase_guest", "Guest", guest,

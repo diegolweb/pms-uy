@@ -46,6 +46,13 @@ export function hotelToday() {
   return hotelDay?.on === todayPlus(0) ? hotelDay.day : todayPlus(0)
 }
 
+/** The age today of who was born that day, as the register keeps it (a baby is 1); "" while the date is no birthday. */
+export function ageOn(birth: string, day = hotelToday()): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birth) || birth > day) return ""
+  const years = Number(day.slice(0, 4)) - Number(birth.slice(0, 4)) - (day.slice(5) < birth.slice(5) ? 1 : 0)
+  return years > 120 ? "" : String(Math.max(1, years))
+}
+
 /** A booking that takes its room but has no check-in until it is paid or the
  *  desk confirms it. */
 export const isUnpaid = (status: string) => status === "Pending Payment" || status === "Held"

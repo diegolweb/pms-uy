@@ -15,7 +15,8 @@ import { call, earlyArrivalPreview, type EarlyArrivalPreview, type InvoiceCurren
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
-import { fmtMoney, sellsAlcohol } from "../lib/money"
+import { hotelToday } from "../lib/stay"
+import { fmtMoney, sellsAlcohol, useLocale } from "../lib/money"
 import { HomeMoneyNote, ShownMoney } from "./ShownMoney"
 import { useT, t as translateUI, useUILanguage } from "../lib/i18n"
 import { momentParts, stayDates } from "../lib/localDates"
@@ -98,6 +99,8 @@ interface Flow {
     phone: string | null
     email: string | null
     nationality: string | null
+    gender?: string | null
+    date_of_birth?: string | null
     id_type: string | null
     id_number: string | null
     id_on_file: boolean
@@ -373,6 +376,8 @@ function serverDrafts(f: Flow) {
       nationality: f.guest.nationality ?? "",
       id_type: f.guest.id_type ?? "",
       id_number: "",
+      gender: f.guest.gender ?? "",
+      date_of_birth: f.guest.date_of_birth ?? "",
       visa_type: f.guest.visa_type ?? "",
       visa_number: f.guest.visa_number ?? "",
       visa_expiry_date: f.guest.visa_expiry_date ?? "",
@@ -402,6 +407,15 @@ function pricedByAnotherDocument(f: Flow) {
     && r.declared !== (r.country === r.home_country ? "resident" : "non_resident")
 }
 
+/** Another number than the one on file, which comes masked to its last
+ *  characters: it may be somebody else's document. */
+function anotherNumber(typed: string, onFile: string | null) {
+  const plain = (v: string) => v.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
+  const now = plain(typed)
+  const last = plain(onFile ?? "")
+  return !!now && !!last && !now.endsWith(last)
+}
+
 type Residence = { where: "" | "home" | "abroad"; country: string }
 
 export default function CheckInDialog(props: {
@@ -420,10 +434,18 @@ export default function CheckInDialog(props: {
 
   // per-step drafts
   const [details, setDetails] = useState({
-    phone: "", email: "", nationality: "", id_type: "", id_number: "",
+    phone: "", email: "", nationality: "", id_type: "", id_number: "", gender: "", date_of_birth: "",
     visa_type: "", visa_number: "", visa_expiry_date: "",
   })
   const [detailsDirty, setDetailsDirty] = useState(false)
+  // the sex and the date of birth written here or read off the document: with
+  // another ID number, what the profile had may be another person's
+  const [written, setWritten] = useState({ gender: false, date_of_birth: false })
+  const newNumber = anotherNumber(details.id_number, flow?.guest.id_number ?? null)
+  const gender = newNumber && !written.gender ? "" : details.gender
+  const birth = newNumber && !written.date_of_birth ? "" : details.date_of_birth
+  // the country's register asks for the sex and the date of birth: here the document is at hand
+  const guestRegister = !!useLocale().guest_register
   const guests = useRef<GuestsDraft>(null)
   // where the guest lives: "home" (the property's country) or "abroad" + country
   const [residence, setResidence] = useState<Residence>({
@@ -473,6 +495,7 @@ export default function CheckInDialog(props: {
     const now = serverDrafts(f)
     // another guest was put on the booking: what was typed is the first one's
     const typed = seen.current?.guest.name === f.guest.name ? before : undefined
+    if (!typed) setWritten({ gender: false, date_of_birth: false })
     setDetails((d) => {
       const out = { ...d }
       for (const k of Object.keys(out) as (keyof typeof out)[]) {
@@ -688,8 +711,9 @@ export default function CheckInDialog(props: {
         ? undefined : normalizeNationality(details.nationality),
       id_type: details.id_type || undefined,
       id_number: details.id_number || undefined,
-      date_of_birth: scanned?.date_of_birth ?? undefined,
-      gender: scanned?.gender ?? undefined,
+      // only what was written now: a new document may be another person's, and what was there is not theirs
+      date_of_birth: (written.date_of_birth && birth) || undefined,
+      gender: (written.gender && gender) || undefined,
       id_expiry_date: scanned?.id_expiry_date ?? undefined,
       address_line: scanned?.address || undefined,
       city: scanned?.city || undefined,
@@ -707,6 +731,7 @@ export default function CheckInDialog(props: {
       setDetailsDirty(false)
       if (answered) setResidenceDirty(false)
       setScanned(null)
+      setWritten({ gender: false, date_of_birth: false })
       // leave the masked numbers off the form so a re-save does not send bullets
       // and take the nationality the server read off the document
       setDetails((d) => ({ ...d, id_number: "", visa_number: "", nationality: d.nationality || (f.guest.nationality ?? "") }))
@@ -1190,6 +1215,41 @@ export default function CheckInDialog(props: {
                     }}
                   />
                 </label>
+                {guestRegister && (
+                  <div className="grid grid-cols-2 gap-3 sm:col-span-2">
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-medium text-zinc-500">{t("Sex")}</span>
+                      <select
+                        className={inputCls}
+                        value={gender}
+                        onChange={(e) => {
+                          setDetails((d) => ({ ...d, gender: e.target.value }))
+                          setWritten((w) => ({ ...w, gender: true }))
+                          setDetailsDirty(true)
+                        }}
+                      >
+                        <option value="">{t("Choose…")}</option>
+                        {["Female", "Male", ...(["", "Female", "Male"].includes(gender) ? [] : [gender])].map((x) => (
+                          <option key={x} value={x}>{t(x)}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-medium text-zinc-500">{t("Date of birth")}</span>
+                      <input
+                        type="date"
+                        className={inputCls}
+                        value={birth}
+                        max={hotelToday()}
+                        onChange={(e) => {
+                          setDetails((d) => ({ ...d, date_of_birth: e.target.value }))
+                          setWritten((w) => ({ ...w, date_of_birth: true }))
+                          setDetailsDirty(true)
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
               {photoMissing}
               <IdDocumentField
@@ -1308,7 +1368,10 @@ export default function CheckInDialog(props: {
                     id_type: read.id_type || d.id_type,
                     id_number: read.id_number || d.id_number,
                     nationality: read.nationality ?? d.nationality,
+                    gender: read.gender ?? d.gender,
+                    date_of_birth: read.date_of_birth ?? d.date_of_birth,
                   }))
+                  setWritten((w) => ({ gender: w.gender || !!read.gender, date_of_birth: w.date_of_birth || !!read.date_of_birth }))
                   // the document says who issued it: that is the answer
                   if (byDocument && typeof read.issued_at_home === "boolean") {
                     const where = read.issued_at_home ? "home" : "abroad"

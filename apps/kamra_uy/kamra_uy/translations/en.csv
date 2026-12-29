@@ -1,2 +1,21 @@
 Detalle de cuenta,Account statement
 Este documento no es un comprobante fiscal. El comprobante fiscal electrónico (CFE) se emite por separado.,This document is not a tax receipt. The electronic tax receipt (CFE) is issued separately.
+Este registro es solo para hoteles de Uruguay.,This register is only for hotels in Uruguay.
+No hay nadie listo para descargar. Recargue la página.,There is nobody ready to download. Reload the page.
+Este archivo ya tiene respuesta. Recargue la página.,This file was already answered. Reload the page.
+Los datos de {0} cambiaron desde la descarga. Toque «Dio error» y descargue otra vez.,"The details of {0} changed since the download. Press ""It gave an error"" and download again."
+No se encontró el archivo.,File not found.
+La lista cambió desde que la abrió. Recargue la página.,The guest list changed since you opened it. Reload and save again.
+No se encontró la reserva.,Reservation not found.
+Esto no se cambia desde aquí.,This can't be changed from here.
+"Escriba los nombres y los apellidos, cada uno en su casilla.","Write the first names and the last names, each in its box."
+"El sexo es F o M, como en el documento.","The sex is F or M, as on the document."
+Revise la fecha de nacimiento.,Check the date of birth.
+Elija el país de la lista.,Pick the country from the list.
+Elija la nacionalidad de la lista.,Pick the nationality from the list.
+Revise el número de documento.,Check the document number.
+Elija el tipo de documento de la lista.,Pick the type of document from the list.
+El documento del titular decide el IVA: corríjalo en la ficha del huésped.,The main guest's document decides the tax: correct it on their profile.
+{0}: no vino nadie más,{0}: nobody else came
+Esta cuenta no puede ver el registro de huéspedes.,This account can't see the guest register.
+"Esta ficha es también la de la habitación {0}. Si aquí se aloja otra persona, escriba quién es en la estadía.","This profile is also the one for room {0}. If someone else is staying here, write who it is on the stay."

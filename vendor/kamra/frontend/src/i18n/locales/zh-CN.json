@@ -2957,6 +2957,8 @@
   "Hurdle (min rate)": "门槛房价（最低房价）",
   "hurdle {amount}": "阶梯价 {amount}",
   "I accept the registration declaration.": "我接受登记声明。",
+  "I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law, and to the hotel making and keeping copies of my ID document and of those of the guests staying with me.": "本人确认以上信息属实，同意酒店关于退房时间、财物损坏与适用税费的规定，并同意按法律要求将本人信息保存在宾客登记簿中，同时同意酒店复印并留存本人及同行住客证件的副本。",
+  "I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law, and to the hotel making and keeping a copy of my ID document.": "本人确认以上信息属实，同意酒店关于退房时间、财物损坏与适用税费的规定，并同意按法律要求将本人信息保存在宾客登记簿中，同时同意酒店复印并留存本人证件的副本。",
   "I certify the above details are correct. I agree to the hotel's policies on check-out time, damage to property and applicable taxes, and consent to my details being kept in the guest register as required by law.": "本人确认以上信息属实，同意酒店关于退房时间、财物损坏与适用税费的规定，并同意按法律要求将本人信息保存在宾客登记簿中。",
   "I confirm the details above are correct, agree to the hotel's registration terms and house rules, and consent to the hotel holding a copy of my ID for this stay.": "本人确认以上信息属实，同意酒店的登记条款与住宿须知，并同意酒店为本次住宿留存本人证件副本。",
   "I confirmed with the guest that the company pays this part of the bill.": "我已与宾客确认该部分账单由公司支付。",

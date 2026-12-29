@@ -84,6 +84,9 @@ RESIDENCE_BASIS = "document"
 DOCUMENT_COUNTRY_FIELD = "uy_document_country"
 # «National ID» es la cédula de identidad uruguaya; DNI argentino y RG brasileño; Passport lo usa id_scan
 ID_TYPES = ["National ID", "DNI", "RG", "Passport", "Other"]
+# el documento de un menor uruguayo se guarda si lo dan, y el check-in no lo exige: el registro del Ministerio del Interior
+# (decreto 390/013) es de todos los huéspedes, también los niños (86C)
+MINOR_IDS = "optional"
 PAYMENT_MODES = ["Cash", "Tarjeta local", "Tarjeta extranjera", "Bank Transfer"]
 # el origen de la tarjeta lo lee el motor de IVA al facturar; la caja las suma en su cajón de instantáneos
 INSTANT_PAYMENT_MODES = ["Tarjeta local", "Tarjeta extranjera"]
@@ -190,6 +193,8 @@ def locale(prop_doc) -> dict:
 		"tax_rates": tax_rate_options(prop_doc.get("name")),
 		# HR-490: el diálogo de check-out de Kamra pide primero a Caja Mayor que salde el folio (kamra_uy.caja.saldo)
 		"caja_settles": True,
+		# 86C: «Descargar CSV para Mintur» en Alojados (kamra_uy.guest_register)
+		"guest_register": True,
 	}
 
 

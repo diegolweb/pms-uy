@@ -712,7 +712,7 @@ def registration_card(reservation: str):
 	from kamra.channel_manager import printable_requests
 	from kamra.channel_payments import paid_at_booking
 	from kamra.checkin import _records
-	from kamra.guest_card import for_printing, look, signed
+	from kamra.guest_card import copies, for_printing, look, signed
 	from kamra.guest_contact import _language
 	from kamra.id_documents import documents_on_file
 	res = frappe.get_doc("Reservation", reservation)
@@ -749,6 +749,7 @@ def registration_card(reservation: str):
 		"guest_card": card,
 		# signed on the desk's screen at check-in (kamra.checkin.sign_registration_card), not online
 		"signed_at_desk": (_records(res).get("registration_card") or {}).get("method") == "screen",
+		"copy": copies(res, card),
 		"tax_label": _pack_tax_label(res.property),
 		"reservation": {
 			"room_id": res.room,
@@ -3088,8 +3089,8 @@ def add_occupant_names(reservation: str, names):
 @retry_lost_race(turn=stay_property)
 def update_occupants(reservation: str, occupants):
 	"""Replace the stay's occupant register.
-	occupants = [{full_name, age, gender, nationality, id_type, id_number, phone,
-	              arrived_at, left_at}]
+	occupants = [{full_name, age, date_of_birth, gender, nationality, id_type,
+	              id_number, phone, arrived_at, left_at}]
 	Guests sharing a room can arrive and leave at different times: see
 	_occupant_times for how arrived_at / left_at are kept.
 	A child keeps name and age only: no phone, and ID details only where the
@@ -3117,7 +3118,13 @@ def update_occupants(reservation: str, occupants):
 	               for o in (doc.get("occupants") or [])}
 	existing_photos = {o.name: o.get("photo")
 	                   for o in (doc.get("occupants") or [])}
-	carried = ("full_name", "age", "gender", "nationality", "id_type", "id_number", "phone")
+	carried = ("full_name", "age", "date_of_birth", "gender", "nationality", "id_type", "id_number", "phone")
+	# what a country's app keeps of the person on the row and this list does not show
+	added = [df.fieldname for df in frappe.get_meta("Stay Occupant").get_custom_fields()]
+	kept_rows = {o.name: o for o in (doc.get("occupants") or [])}
+	# by name, only a row the client did not send back: two people may share a name
+	sent_rows = {o.get("row") for o in occupants or []}
+	kept_by_name = {(o.full_name or "").strip().casefold(): o for o in (doc.get("occupants") or []) if o.name not in sent_rows}
 	existing_rows = {o.name: {k: o.get(k) for k in carried}
 	                 for o in (doc.get("occupants") or [])}
 	# who arrived (or left) when: kept for rows the client sends back without
@@ -3140,6 +3147,7 @@ def update_occupants(reservation: str, occupants):
 		# a saved row keeps what the client left out, and the stored ID
 		# number when the client only has the masked one (check-in shows it so)
 		prev = existing_rows.get(o.get("row")) or {}
+		birth_sent = o.get("date_of_birth")
 		o = {**prev, **{k: v for k, v in o.items() if v is not None}}
 		if not prev and o.get("id_file") and o["id_file"] not in existing_scans.values():
 			# an ID replaced or deleted since: saving it would leave the row pointing at nothing, and drop the new one
@@ -3154,10 +3162,20 @@ def update_occupants(reservation: str, occupants):
 			o["id_number"] = prev.get("id_number") or ""
 		if not (o.get("full_name") or "").strip():
 			continue
+		typed_name = o["full_name"].strip().casefold()
+		was = kept_rows.get(o.get("row")) or kept_by_name.get(typed_name)
+		# a row written over with somebody else keeps nothing of who was there
+		if was and (was.full_name or "").strip().casefold() != typed_name \
+				and not (o.get("id_number") and o["id_number"] == was.id_number):
+			# the date that was there, sent back by a screen that does not show it, is not theirs
+			if birth_sent is None or str(birth_sent)[:10] == str(was.date_of_birth or ""):
+				o["date_of_birth"] = None
+			was = None
 		nationality = o.get("nationality") or default_nat
 		row = {
 			"full_name": o["full_name"].strip(),
 			"age": o.get("age") or None,
+			"date_of_birth": o.get("date_of_birth") or (was.get("date_of_birth") if was and birth_sent is None else None),
 			"gender": o.get("gender") or "",
 			"nationality": nationality,
 			"id_type": o.get("id_type") or "",
@@ -3170,6 +3188,8 @@ def update_occupants(reservation: str, occupants):
 			"from_precheckin": listed_online[o["row"]] if o.get("row") in listed_online
 			                   else online_by_name.get(o["full_name"].strip().casefold()) or 0,
 		}
+		if was:
+			row.update({field: was.get(field) for field in added})
 		row.update(_occupant_times(
 			o, existing_times.get(o.get("row"))
 			or times_by_name.get(row["full_name"].casefold()), in_house_now))
@@ -3198,6 +3218,7 @@ def update_occupants(reservation: str, occupants):
 	        "minors_trimmed": minors_trimmed,
 	        "rows": [
 	            {"row": o.name, "full_name": o.full_name, "age": o.age or None,
+	             "date_of_birth": str(o.date_of_birth or "") or None,
 	             "gender": o.gender, "nationality": o.nationality,
 	             "id_type": o.id_type, "id_number": o.id_number,
 	             "phone": o.phone, "id_file": o.get("id_file"),
@@ -4808,9 +4829,9 @@ def guest_alert(guest: str | None = None, phone: str | None = None,
 	}
 
 
-def _is_admin() -> bool:
+def _is_admin(user: str | None = None) -> bool:
 	from kamra.authz import ADMIN
-	return bool(set(ADMIN) & set(frappe.get_roles()))
+	return bool(set(ADMIN) & set(frappe.get_roles(user)))
 
 
 @frappe.whitelist(methods=["POST"])
