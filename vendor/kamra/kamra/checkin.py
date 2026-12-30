@@ -236,12 +236,16 @@ def _billing(res) -> dict:
 	# the figures of the booking's page and Today, never worked out here: only the
 	# security deposit is apart, for this screen shows it on its own line
 	from kamra.api import _stay_balance
-	from kamra.channel_payments import paid_outside_shown
+	from kamra.channel_payments import collection, paid_outside_shown
 	# and what the desk took outside the bills (Caja Mayor) paid, as they count it (D-HR-172)
 	money = paid_outside_shown({res.name: _stay_balance(res.name, deposit_apart=True)})[res.name]
 	balance = flt(money["due"]) if res.status in ENDED else max(0.0, flt(money["due"]))
 	# the part of it that is charged to the platform's virtual card, never to the guest
 	card = card_pending(res.name, res.status, res.get("ota_collect"), money)
+	# what goes back to the guest, as the booking's page says it: with "left to pay" at 0, nothing here said it (95B)
+	said = collection(res, _stay_balance(res.name)) or {}
+	outside = money.get("outside") or {}
+	left = outside.get("over") or {}
 	labels = {
 		"OTA prepaid": _("{0} has collected the room. Extras are paid by the guest.").format(
 			res.get("channel") or _("The OTA")),
@@ -278,6 +282,9 @@ def _billing(res) -> dict:
 		"charge_from": str(res.ota_charge_from) if res.get("ota_charge_from") else None,
 		"free_cancel_until": str(res.ota_free_cancel_until)
 		if res.get("ota_free_cancel_until") else None,
+		"collection": said if max(flt(said.get("refund")), flt(said.get("guest_refund"))) > 0.009 else None,
+		"left_outside": {"amount": left["amount"], "by": left.get("by") or outside.get("by")}
+		if flt(left.get("amount")) > 0.009 else None,
 	}
 
 

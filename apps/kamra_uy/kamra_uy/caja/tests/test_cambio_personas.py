@@ -18,7 +18,7 @@ from kamra import api, checkin, checkout, ledger, party_change
 from kamra import channel_manager as cm
 from kamra import channel_payments as cp
 from kamra.channel_manager import lock_channel_rates
-from kamra.folio import open_folio, party_difference, party_lines, post_remaining_nights
+from kamra.folio import open_folio, open_group_folio, party_difference, party_lines, post_remaining_nights
 from kamra.localization import guest_document_changed
 from kamra.patches.v48 import money_for_the_platforms_nights
 from kamra.tests.audit_fixtures import d, make_guest, make_reservation, make_room, make_room_type
@@ -79,7 +79,8 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 		                          extra_adult_price=40)
 		self.rooms = [make_room(PROP, self.trp, f"UY89-{n}") for n in (1, 2)]
 
-	def sold(self, collect: str, resident: bool | None, room: int = 0, start: int = 0, guest: str | None = None) -> str:
+	def sold(self, collect: str, resident: bool | None, room: int = 0, start: int = 0, guest: str | None = None,
+	         total: float = 1050) -> str:
 		"""Vendida Doble para dos por la plataforma, en una Triple. `resident`: lo que dice el documento, ya declarado; None,
 		aún no se sabe."""
 		uy = {} if resident is None else {
@@ -89,9 +90,9 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 		doc = make_reservation(
 			PROP, self.trp, d(start), d(start + 5), room=self.rooms[room], guest=guest, source="OTA", auto_price=0,
 			channel="Airbnb" if collect == "OTA" else "Booking.com", ota_ref=f"UT89-{uuid.uuid4().hex[:8]}", ota_collect=collect,
-			amount_after_tax=1050, ota_room_type=self.dbl, ota_sent=json.dumps({
-				"check_in": str(d(start)), "check_out": str(d(start + 5)), "adults": 2, "children": 0, "total": 1050, "currency": "USD"}))
-		lock_channel_rates(doc, 1050)
+			amount_after_tax=total, ota_room_type=self.dbl, ota_sent=json.dumps({
+				"check_in": str(d(start)), "check_out": str(d(start + 5)), "adults": 2, "children": 0, "total": total, "currency": "USD"}))
+		lock_channel_rates(doc, total)
 		doc.save(ignore_permissions=True)
 		if resident is not None:
 			residence.declare(doc.name, resident)
@@ -537,11 +538,11 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 		self.assertIsNone(said[0])
 		self.assertIn("200", " ".join(said[1]))
 
-	def pair(self, resident: bool, main: bool, first: str = "OTA") -> tuple[str, str]:
+	def pair(self, resident: bool, main: bool, first: str = "OTA", second: float = 1050) -> tuple[str, str]:
 		"""Dos de Airbnb del mismo titular, 1.050 cada una, en un grupo; `main`, la primera paga por las dos; `first`, quién cobra
-		la primera."""
+		la primera; `second`, lo que vale la otra."""
 		a = self.sold(first, resident)
-		b = self.sold("OTA", resident, room=1, guest=frappe.db.get_value("Reservation", a, "guest"))
+		b = self.sold("OTA", resident, room=1, guest=frappe.db.get_value("Reservation", a, "guest"), total=second)
 		booking = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT 92D", "check_in_date": d(0),
 		                          "check_out_date": d(5), **({"master_reservation": a, "payment_mode": "Master"} if main else {})})
 		frappe.db.set_value("Reservation", {"name": ("in", [a, b])}, "group_booking", booking.insert(ignore_permissions=True).name)
@@ -699,6 +700,48 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 						frappe.local.document_cache = {}
 						self.now = 0
 
+	def test_en_un_grupo_mixto_se_pide_lo_que_falta_y_se_devuelve_lo_que_sobra(self):
+		"""95A: una del hotel y otra de Airbnb. (a) Residentes, 1.900 y 105 (neta y sin un IVA): devolver 745, y faltan 105. (b) 1.900 por
+		las dos en la de Airbnb: pedía al huésped los 200 de comisión. (c) 500 en la del hotel, con las dos ya alojadas o sin apuntar
+		lo de Airbnb: nadie pedía los 550. (d) 1.900 y 850: las pantallas devolvían 650 y la salida, 850."""
+		for main in (False, True):
+			for amounts, resident, housed, back, asks in (
+					((1900, 105), True, False, 0, 105), ((0, 1900), False, False, 0, 0), ((500, 1050), False, True, 0, 550),
+					((500, 0), False, False, 0, 550), ((500, 0), False, True, 0, 550), ((1900, 850), False, False, 850, 0),
+					((1050, 850), False, True, 0, 0)):
+				with self.subTest(main=main, amounts=amounts, housed=housed):
+					frappe.db.savepoint("ut_95a")
+					try:
+						names = self.pair(resident, main, "Hotel")
+						if housed:
+							self.enters(names[0])
+							self.enters(names[1], 1)
+						for name, amount in zip(names, amounts):
+							if amount:
+								said = saldo.asks_includes(frappe.get_doc("Reservation", name), {
+									"amount": amount, "currency": "USD", "payment_method": "Efectivo"})
+								self.in_caja(name, amount, resident, payment_method="Efectivo", includes_paid=said["includes"])
+						self.assertEqual(self.of_the_two(names), (back, back, back, asks))
+						if not housed:
+							self.enters(names[0])
+							self.enters(names[1], 1)
+							self.assertEqual(self.of_the_two(names), (back, back, back, asks))
+						for order in (names, names[::-1]):
+							frappe.db.savepoint("ut_95a_out")
+							if asks:
+								with self.assertRaisesRegex(frappe.ValidationError, str(asks)):
+									self.leave_both(order)
+							else:
+								first, last = self.leave_both(order)
+								self.assertIsNone(first)
+								self.assertIn(str(back), " ".join(last)) if back else self.assertIsNone(last)
+							frappe.db.rollback(save_point="ut_95a_out")
+							frappe.local.document_cache = {}
+					finally:
+						frappe.db.rollback(save_point="ut_95a")
+						frappe.local.document_cache = {}
+						self.now = 0
+
 	def test_una_de_antes_de_subir_con_su_iva_pagado_justo_lo_dice_al_quitarlo(self):
 		"""90F-1: el parche tomaba los 105 del IVA que pagó el huésped por dinero de Airbnb: quitados después, Airbnb se apuntaba 945
 		y nadie los decía. Lo que ya sobraba (una seña de 50) sigue siendo de la plataforma."""
@@ -760,6 +803,213 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 		self.assertEqual(listed(), [("refund", 1050)])
 		api.refund_folio_payment(folio, 1050, "Cash", "UT 94A")
 		self.assertEqual(listed(), [])
+
+	def out_with_the_card_to_charge(self, resident: bool, rooms: int = 1, paid: float = 1050) -> list[str]:
+		"""Salieron con su tarjeta virtual sin cobrar: la pagó el huésped en efectivo."""
+		names = list(self.pair(resident, False, "Virtual card")) if rooms == 2 else [self.sold("Virtual card", resident)]
+		for i, name in enumerate(names):
+			if i:
+				frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card", "channel": frappe.db.get_value("Reservation", names[0], "channel")})
+				frappe.local.document_cache = {}
+			self.enters(name, i)
+			api.add_folio_payment(frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"}), "Cash", paid, reference="UT 95A")
+		self.now = 5
+		frappe.db.set_value("Property", PROP, "business_date", d(5))
+		frappe.clear_document_cache("Property", PROP)
+		for name in names:
+			api.check_out(name)
+		return names
+
+	def cards(self, names: list) -> list:
+		frappe.local.document_cache = {}
+		rows = cp.to_collect(PROP)["rows"]
+		return [[(r["state"], r["amount"]) for r in rows if r["name"] == name] for name in names]
+
+	def corrected(self, name: str, amount: float, **values) -> None:
+		self.as_user(tf.DESK_USER, caja.save_movement, json.dumps({
+			"name": frappe.db.get_value(saldo.DOCTYPE, {"reservation": name}), "reservation": name, "amount": f"{amount:.2f}", "currency": "USD",
+			**values}))
+
+	def test_un_si_puesto_por_error_despues_de_salir_se_corrige_y_la_tarjeta_vuelve_a_por_cobrar(self):
+		"""95A: el «Sí, es la tarjeta» de una que salió sin cobrarla, corregido a «No» o a efectivo, la dejaba cobrada y pedía
+		devolver al huésped lo suyo. Vuelto a decir que sí, se cobra una vez."""
+		for resident, paid in ((False, 1050), (True, 1155)):
+			for right in ({"payment_method": "Tarjeta", "virtual_card": "No"}, {"payment_method": "Efectivo", "virtual_card": ""}):
+				with self.subTest(resident=resident, right=right):
+					frappe.db.savepoint("ut_95a")
+					try:
+						names = self.out_with_the_card_to_charge(resident, paid=paid)
+						self.assertEqual(self.cards(names), [[("left", 1050)]])
+						self.in_caja(names[0], paid, resident, virtual_card="Sí")
+						self.assertEqual(self.cards(names), [[("refund", paid)]])
+						for _again in range(2):
+							self.corrected(names[0], paid, **right)
+							self.assertEqual(self.cards(names), [[("left", 1050)]])
+							self.assertEqual(cp.card_due(names[0]), 1050)
+							self.assertEqual(frappe.db.get_value("Folio", {"reservation": names[0]}, "balance"), 0)
+							self.corrected(names[0], paid, payment_method="Tarjeta", virtual_card="Sí")
+							self.assertEqual(self.cards(names), [[("refund", paid)]])
+					finally:
+						frappe.db.rollback(save_point="ut_95a")
+						frappe.local.document_cache = {}
+						self.now = 0
+
+	def test_un_si_por_las_tarjetas_de_dos_habitaciones_cobra_las_dos(self):
+		"""95A: 2.100 en Caja, en una, por las dos tarjetas virtuales del grupo: la otra se seguía pidiendo y se cobraba dos veces. Si no
+		llega entera (1.500), se pide como antes."""
+		names = self.out_with_the_card_to_charge(False, rooms=2)
+		self.assertEqual(self.cards(names), [[("left", 1050)]] * 2)
+		self.in_caja(names[0], 2100, False, virtual_card="Sí")
+		self.assertEqual(self.cards(names), [[("refund", 1050)]] * 2)
+		self.corrected(names[0], 1500, payment_method="Tarjeta", virtual_card="Sí")
+		self.assertEqual(self.cards(names), [[("refund", 1050)], [("left", 1050)]])
+
+	def test_alojadas_un_si_por_las_tarjetas_de_dos_habitaciones_paga_las_dos(self):
+		for amount, asks in ((2100, 0), (1500, 1050)):
+			with self.subTest(amount=amount):
+				frappe.db.savepoint("ut_95a")
+				try:
+					names = self.pair(False, False, "Virtual card")
+					frappe.db.set_value("Reservation", names[1], {
+						"ota_collect": "Virtual card", "channel": frappe.db.get_value("Reservation", names[0], "channel")})
+					frappe.local.document_cache = {}
+					self.in_caja(names[0], amount, False, virtual_card="Sí")
+					self.assertEqual(self.of_the_two(names), (0, 0, 0, asks))
+					self.enters(names[0])
+					self.enters(names[1], 1)
+					self.assertEqual(self.of_the_two(names), (0, 0, 0, asks))
+					if asks:
+						with self.assertRaisesRegex(frappe.ValidationError, "1,050"):
+							self.leave_both(names)
+					else:
+						self.assertEqual(self.leave_both(names), [None, None])
+						self.assertEqual([cp.card_due(n) for n in names], [0, 0])
+				finally:
+					frappe.db.rollback(save_point="ut_95a")
+					frappe.local.document_cache = {}
+					self.now = 0
+
+	def test_el_iva_de_un_si_no_da_por_cobrada_la_tarjeta_pequena_de_otra(self):
+		"""95D: de residentes, 1.155 por la tarjeta de una (1.050 y su IVA) daba también por cobrada la de la otra, de 105, y nadie la
+		pedía. Con las dos y su IVA (1.270,50), las paga las dos."""
+		for amount, asks in ((1155, 115.5), (1270.5, 0)):
+			with self.subTest(amount=amount):
+				frappe.db.savepoint("ut_95d")
+				try:
+					names = self.pair(True, False, "Virtual card", second=105)
+					frappe.db.set_value("Reservation", names[1], {
+						"ota_collect": "Virtual card", "channel": frappe.db.get_value("Reservation", names[0], "channel")})
+					frappe.local.document_cache = {}
+					self.assertEqual([cp.card_due(n) for n in names], [1050, 105])
+					self.in_caja(names[0], amount, True, virtual_card="Sí")
+					self.assertEqual(self.of_the_two(names), (0, 0, 0, asks))
+					for i, name in enumerate(names):
+						self.enters(name, i)
+					self.assertEqual(self.of_the_two(names), (0, 0, 0, asks))
+					if asks:
+						with self.assertRaisesRegex(frappe.ValidationError, "115.50"):
+							self.leave_both(names)
+					else:
+						self.leave_both(names)
+						self.assertEqual([cp.card_due(n) for n in names], [0, 0])
+				finally:
+					frappe.db.rollback(save_point="ut_95d")
+					frappe.local.document_cache = {}
+					self.now = 0
+
+	def test_el_si_con_el_que_salio_corregido_a_no_deja_la_tarjeta_por_cobrar(self):
+		"""95D: el huésped pagó una vez, se apuntó como la tarjeta virtual y salió. Corregido a «No», la tarjeta seguía cobrada y nadie
+		la pedía. Cobrada de verdad, al huésped se le devuelve lo suyo."""
+		for resident, paid in ((False, 1050), (True, 1155)):
+			with self.subTest(resident=resident):
+				frappe.db.savepoint("ut_95d")
+				try:
+					name = self.sold("Virtual card", resident)
+					self.enters(name)
+					self.in_caja(name, paid, resident, virtual_card="Sí")
+					self.leave_both((name,))
+					self.assertEqual(self.cards([name]), [[]])
+					self.corrected(name, paid, payment_method="Tarjeta", virtual_card="No")
+					self.assertEqual(self.cards([name]), [[("left", 1050)]])
+					self.assertEqual(cp.card_due(name), 1050)
+					api.add_folio_payment(frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"}), "Card", 1050,
+					                      reference="UT 95D", idempotency_key=f"{cp.VIRTUAL_CARD_KEY}ut95d:{name}", kind="Payment")
+					self.assertEqual(self.cards([name]), [[("refund", 1050)]])
+				finally:
+					frappe.db.rollback(save_point="ut_95d")
+					frappe.local.document_cache = {}
+					self.now = 0
+
+	def test_en_un_grupo_la_tarjeta_que_no_paso_deja_dicho_todo_lo_que_se_devuelve(self):
+		"""95B, 1: 105 del IVA quitado y 100 en la cuenta del grupo. La ficha decía 100, «Hoy» 105 y la lista 205; la salida
+		proponía 105 y, devueltos, otros 100."""
+		name, other = self.pair(True, True, "Virtual card")
+		api.record_advance(name, 105, "Bank Transfer", reference="UT 95B")
+		bill = open_group_folio(frappe.db.get_value("Reservation", name, "group_booking"))
+		api.add_folio_payment(bill, "Cash", 100, kind="Payment")
+		frappe.db.set_value("Guest", frappe.db.get_value("Reservation", name, "guest"), "uy_document_country", "Argentina")
+		residence.declare(name, False)
+		self.enters(name)
+		self.enters(other, 1)
+		cp.mark_card_declined(name)
+		self.assertEqual(self.told(name), {"ficha": 205, "hoy": 205, "lista": 205})
+		with self.assertRaisesRegex(frappe.ValidationError, "is owed US.205"):
+			api.check_out(name)
+		refunds = checkout.checkout_context(name)["refunds"]
+		self.assertEqual(sorted((r["folio"] == bill, r["amount"]) for r in refunds), [(False, 105), (True, 100)])
+		for r in refunds:
+			api.refund_folio_payment(r["folio"], r["amount"], r["mode"], "UT 95B", payment_row=r.get("payment_row"))
+		self.assertEqual(self.told(name), {"ficha": 0, "hoy": 0, "lista": 0})
+		self.assertEqual(checkout.checkout_context(name)["refunds"], [])
+
+	def test_en_un_grupo_hoy_dice_lo_que_sobra_en_su_cuenta(self):
+		"""95B, 2: con 100 de más en la cuenta del grupo, dinero en Caja y la tarjeta virtual sin cobrar, «Hoy» lo callaba."""
+		name, other = self.pair(False, True, "Virtual card")
+		self.in_caja(name, 40)
+		api.add_folio_payment(open_group_folio(frappe.db.get_value("Reservation", name, "group_booking")), "Cash", 100, kind="Payment")
+		self.enters(name)
+		self.enters(other, 1)
+		told = self.told(name)
+		self.assertEqual((told["ficha"], told["hoy"]), (100, 100))
+		self.assertEqual([r["amount"] for r in checkout.checkout_context(name)["refunds"]], [100])
+
+	def test_con_la_tarjeta_en_caja_hoy_devuelve_lo_que_sobra_en_la_cuenta(self):
+		"""95B, 3: la tarjeta cobrada en Caja («Sí») y un traslado pagado y anulado: «Hoy» ponía «Pagado»."""
+		name = self.sold("Virtual card", True)
+		other = self.sold("Hotel", True, room=1, guest=frappe.db.get_value("Reservation", name, "guest"))
+		booking = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT 95B", "check_in_date": d(0),
+		                          "check_out_date": d(5), "master_reservation": name, "payment_mode": "Master"}).insert(ignore_permissions=True).name
+		frappe.db.set_value("Reservation", {"name": ("in", [name, other])}, "group_booking", booking)
+		frappe.local.document_cache = {}
+		self.in_caja(name, 1050, True, virtual_card="Sí")
+		folio = open_folio(frappe.get_doc("Reservation", name))
+		api.add_folio_charge(folio, "Misc", "Traslado", 60)
+		api.record_advance(name, 66, "Cash", reference="UT 95B")
+		api.void_folio_charge(folio, frappe.get_doc("Folio", folio).charges[-1].name, "UT 95B")
+		self.enters(name)
+		self.enters(other, 1)
+		self.assertEqual(self.told(name), {"ficha": 66, "hoy": 66, "lista": 66})
+		saldo.settle_for_checkout(name)  # lo primero que hace la ventana de la salida
+		self.assertEqual([r["amount"] for r in checkout.checkout_context(name)["refunds"]], [66])
+
+	def test_el_check_in_dice_lo_que_se_devuelve_como_la_ficha(self):
+		"""95B, 4: pagada la persona y quitada antes de entrar, «Quién paga» ponía «queda por pagar 0» y nada de devolver."""
+		for collect, paid_in, state in (("OTA", "cuenta", "refund_due"), ("Virtual card", "cuenta", "to_collect"),
+		                                ("OTA", "caja", None)):
+			with self.subTest(collect=collect, paid_in=paid_in):
+				frappe.db.savepoint("ut_95b")
+				name, paid = self.gone(collect, False, paid_in)
+				frappe.local.document_cache = {}
+				page, bill = api.reservation_detail(name), checkin.checkin_flow(name)["billing"]
+				if state:
+					self.assertEqual((bill["collection"]["state"], bill["collection"]["guest_refund"], bill["left_outside"]), (state, paid, None))
+					self.assertEqual(bill["collection"], page["collection"])
+				else:
+					self.assertEqual((bill["collection"], bill["left_outside"]["amount"]), (None, page["money"]["outside"]["over"]["amount"]))
+				frappe.db.rollback(save_point="ut_95b")
+				frappe.local.document_cache = {}
+		bill = checkin.checkin_flow(self.sold("OTA", False))["billing"]
+		self.assertEqual((bill["collection"], bill["left_outside"]), (None, None))
 
 	def test_dos_habitaciones_de_un_solo_huesped_cada_una_lo_suyo(self):
 		a = self.sold("OTA", True)

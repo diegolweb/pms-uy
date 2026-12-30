@@ -79,6 +79,7 @@ import { listDate, momentParts } from "../lib/localDates"
 import { isoDate, LAST_DAY, MOST_NIGHTS, stayTooLong } from "../lib/stay"
 import { cn } from "../lib/utils"
 import type { OutsideBack, PlatformCollection } from "../lib/api"
+import { afterCardLine, leftThereLine, refundLine, refundTitle } from "../components/RefundSaid"
 import { shownDate, shownStamp } from "../lib/shownDates"
 
 /** Who collects a channel booking and what is left to take or give back (HR-380): the notice under the money. */
@@ -251,8 +252,7 @@ function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, on
         { amount: inr(c.card_holds ?? 0), channel, fee: inr(c.card_fee ?? 0) })
     // what the guest paid by their own card goes back once the card is charged (L59-1)
     if ((c.guest_refund ?? 0) > 0)
-      line += " " + translate("Charge {card} to it; then {amount} goes back to the guest.",
-        { card: inr(c.due), amount: inr(c.guest_refund ?? 0) })
+      line += " " + afterCardLine(c, inr)
     // and what the guest owes of their own, apart from the card's part, as the check-out splits it (68-K1)
     else if ((c.guest_owes ?? 0) > 0)
       line += " " + translate("Charge {card} to it; the guest pays only their own part: {amount}.",
@@ -281,17 +281,10 @@ function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, on
   } else if (c.state === "refund_due") {
     tone = "border-sky-200 bg-sky-50 text-sky-900"
     icon = <RotateCcw className="mt-0.5 size-4 shrink-0" aria-hidden />
-    title = c.refund_parts?.card
-      ? <>
-          {translate("To refund")}: {translate("{amount} to {channel}'s card", { amount: inr(c.refund_parts.card), channel })} ·{" "}
-          <span className="whitespace-nowrap">{translate("{amount} to the guest", { amount: inr(c.refund_parts.guest) })}</span>
-        </>
-      : c.collector === "Virtual card" && !c.refund_parts
-      ? translate("To refund: {amount} to {channel}", { amount: inr(c.refund), channel })
-      : translate("To refund: {amount} to the guest", { amount: inr(c.refund) })
+    title = refundTitle(c, inr)
     line = cancelled
       ? translate("Cancelled with credit. Refund it from the folio, by the same means it was charged.")
-      : translate("The stay costs less than was charged. Refund it from the folio, by the same means it was charged.")
+      : refundLine()
   } else {
     return null
   }
@@ -996,9 +989,8 @@ export default function ReservationDetail({
                   ? translate("As it is the virtual card, it also covers {amount}: what the platform sold, with the guest's tax.", { amount: inr(money.outside.beyond?.amount ?? 0) })
                   : translate("It also covers {amount}: a Caja Mayor movement settles the whole stay.", { amount: inr(money.outside.beyond?.amount ?? 0) })),
                 // what is left there beyond what the stay owes, as the check-out says it (68J-K)
-                money.outside.over && !money.outside.over.movement && translate(
-                  "{amount} more than this stay costs was paid in {by}. It is not given back automatically.",
-                  { amount: inr(money.outside.over.amount), by: money.outside.over.by ?? money.outside.by ?? "" }),
+                money.outside.over && !money.outside.over.movement
+                  && leftThereLine({ amount: money.outside.over.amount, by: money.outside.over.by ?? money.outside.by }, inr),
                 // what the virtual card brought there beyond its part goes back to it, as the check-out says (68-K1)
                 cardBack > 0 && !money.outside.card_movement && translate(
                   "{amount} of what the virtual card paid in {by} is more than its part of this stay: it goes back to the virtual card of {channel}, not to the guest. It is not given back automatically.",

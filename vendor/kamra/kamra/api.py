@@ -5863,14 +5863,18 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 
 	# payment state per stay - the same rules as the reservation drawer
 	all_rows = arrivals + departures + in_house
-	from kamra.channel_payments import Load, guests_owe, one_load, paid_outside_shown, with_what_goes_back
+	from kamra.channel_payments import (Load, goes_back, guests_owe, held_of_the_board, one_load, paid_outside_shown,
+	                                    with_left_in_caja, with_what_goes_back)
 	# what the desk took outside the bills (Caja Mayor) is paid, as «Por cobrar» counts it (D-HR-172)
 	# what each stay's helpers read of it is read once for all of them (one_load, HR-541)
 	load, names = Load(), [r.name for r in all_rows]
 	load.add(names)
 	with one_load(load):
 		balances = _stay_balances(names)
-		money = with_what_goes_back(guests_owe(paid_outside_shown(balances)), balances)
+		shown = paid_outside_shown(balances)
+		held = held_of_the_board(balances, shown)  # as the list of what is to give back and each page read them
+		money = with_left_in_caja(with_what_goes_back(guests_owe(shown), balances, held))
+		back = goes_back(money, held)  # what goes back to the guest: not just "Paid"
 	rooms = frappe.get_all(
 		"Room",
 		filters=room_filters,
@@ -5883,8 +5887,6 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 	types = {t.name: t.room_type_name for t in frappe.get_all(
 		"Room Type", filters={"name": ("in", list({r.room_type for r in all_rows + rooms}) or [""])},
 		fields=["name", "room_type_name"])}
-	from kamra.channel_payments import with_left_in_caja
-	money = with_left_in_caja(money)
 	link = _sends_precheckin_link()
 	for r in all_rows:
 		if not link:
@@ -5897,14 +5899,11 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 		r["covered"] = m.get("covered", 0.0)  # still to pay by its group's main room or company: not "Paid"
 		r["covered_by"] = m.get("covered_by")
 		r["group_owes"] = m.get("group_owes", 0.0)  # in house, what its group still owes: not "Paid" either
+		r["to_give_back"] = back.get(r.name, 0.0)
 	# a room held out of service today (Room Blocks), as the full board shows it
 	block_filters = {"block_status": "Active", "from_date": ("<=", date), "to_date": (">", date)}
 	if scope:
 		block_filters["property"] = scope
-	from kamra.channel_payments import goes_back
-	back = goes_back(money, balances)  # what goes back to the guest: not just "Paid"
-	for r in all_rows:
-		r["to_give_back"] = back.get(r.name, 0.0)
 	blocks = {}
 	for b in frappe.get_all("Room Block", filters=block_filters,
 	                        fields=["room", "reason", "to_date"], order_by="from_date asc"):
@@ -7204,7 +7203,7 @@ def _assert_settled(doc, credit_override_reason: str | None = None) -> list[dict
 	"""
 	if frappe.flags.allow_unsettled_checkout:
 		return []
-	from kamra.checkout import settlement_position
+	from kamra.checkout import settlement_position, with_back_now
 	from kamra.folio import post_remaining_nights
 	from kamra.group_money import main_leaves
 	from kamra.localization import money_text
@@ -7217,7 +7216,7 @@ def _assert_settled(doc, credit_override_reason: str | None = None) -> list[dict
 	owed, refund = position["owed"], position["refund_due"]
 	to_city_ledger = [(f, c) for f, c, _b in position["to_city_ledger"]]
 	from kamra.channel_payments import back_now, card_declined, card_due
-	refund = max(flt(refund), back_now(doc.name))  # what the card owes on the bill hides it
+	refund = with_back_now(position, back_now(doc.name))  # what the card owes on the bill hides it
 	if owed and card_declined(doc):
 		# the platform's virtual card did not go through (HR-557b, D-HR-171): its part stays on the bill, to be claimed
 		# from the platform - never the guest's; what they owe of their own is still owed

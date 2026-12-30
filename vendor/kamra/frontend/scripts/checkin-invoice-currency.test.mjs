@@ -640,6 +640,28 @@ describe("Money still to collect at check-in", () => {
     }
   })
 
+  // paid for a person who does not come, or a tax taken off, before arrival: "left to pay 0" and not a word of it (95B)
+  test("who pays says what goes back to the guest, as the booking's page does, and nothing when nothing does", async () => {
+    const step = { step_key: "billing_check", step_type: "action", title: "Who pays?", instruction: "", prompt_to_guest: "",
+      is_blocking: 1, sequence: 1, relevant: true, state: "todo", facts_ok: false, tip: "" }
+    const told = { channel: "Airbnb", charge_from: null, free_cancel_until: null, due: 0, refund: 0, refund_parts: null, guest_refund: 0 }
+    const opens = async (change) => {
+      const page = await opened(null, { change: {
+        ...owing({ payer: "OTA prepaid", stay_total: 1050, advance_paid: 1155, balance_due: 0, ...change }), steps: [step],
+        deposit: { ...flow(null).deposit, security: { status: "None", held: 0, due: 0, history: [] } } }, ready: /Left to pay/ })
+      assert.deepEqual(page.errors, [])
+      return page.getByTestId("goes-back")
+    }
+    assert.match(await (await opens({ collection: { ...told, collector: "OTA", state: "refund_due", refund: 105, guest_refund: 105 } })).innerText(),
+      /To refund: \D*105(\.00)? to the guest/)
+    assert.match(await (await opens({ balance_due: 1050, card_due: 1050,
+      collection: { ...told, channel: "Booking.com", collector: "Virtual card", state: "to_collect", due: 1050, guest_refund: 200 } })).innerText(),
+      /Charge \D*1,?050(\.00)? to it; then \D*200(\.00)? goes back to the guest/)
+    assert.match(await (await opens({ left_outside: { amount: 200, by: "Caja Mayor" } })).innerText(),
+      /200(\.00)? more than this stay costs was paid in Caja Mayor/)
+    assert.equal(await (await opens({ collection: null, left_outside: null })).count(), 0)
+  })
+
   test("the payment step says what is missing, not that a deposit was taken", async () => {
     const deposit = {
       applies: true, satisfied: false, security_due: 0, advance_due: 196.5,

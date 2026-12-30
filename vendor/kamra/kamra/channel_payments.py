@@ -1779,6 +1779,8 @@ def collection(res, money: dict) -> dict | None:
 		state, refund = "refund_due", over
 	elif _owes_refund(status, collector, due, money):
 		state, refund = "refund_due", round(-due, 2)
+		if "over" in money:  # with what does not wait for its card, which did not go through: as the list tells it (95B)
+			refund = round(refund + flt(money.get("back_now")), 2)
 		if collector == PLATFORM and not ended and "over" not in money:
 			refund = min(refund, flt(money["guest_back"]))  # the rest is the platform's to return
 	elif collector == PLATFORM:
@@ -2399,29 +2401,49 @@ def card_over(res, pays) -> float:
 	return max(0.0, round(_kept_of(pays, _cards_payments(res, pays)) - _card_holds(res), 2))
 
 
-def goes_back(money: dict, balances: dict) -> dict:
-	"""{booking: what goes back to its guest, as its page says it}, for the badge of the Today board, which said "Paid":
-	of a stay to come, what `money` (the board's) has below 0; in house, whose bill may be in credit with the
-	security deposit held or with what the group's other rooms owe, without them (_with_held of `balances`, 73C)."""
-	below = {n: m for n, m in money.items() if flt(m.get("due")) < -_CENT and not m.get("unknown")}
-	rows = frappe.get_all("Reservation", filters={"name": ("in", list(below))}, fields=["name", "status", "ota_collect"]) \
-		if below else []
-	there = lambda n: flt(((below[n].get("outside") or {}).get("over") or {}).get("amount"))  # noqa: E731 - left in Caja Mayor
-	mine = lambda n: flt(below[n].get("guest_back"))  # noqa: E731
-	# once the virtual card is charged, all its bill has in credit is the guest's, as its page and its check-out say
-	cards = {r.name: x for r in rows if r.ota_collect in (VIRTUAL_CARD, PLATFORM)
-	         and (x := round(-flt(below[r.name]["due"]) if r.ota_collect == VIRTUAL_CARD and mine(r.name) > _CENT
-	                         else there(r.name) + mine(r.name), 2)) > _CENT}
-	# and their own money outside Kamra's bills, the card charged: nothing on the bill says it (HR-553b)
-	for n, m in money.items():
-		if (there_back := flt((m.get("outside_back") or {}).get("amount"))) > _CENT and not m.get("unknown"):
-			cards[n] = round(flt(cards.get(n)) + there_back, 2)
-	rows = [r for r in rows if r.ota_collect not in (VIRTUAL_CARD, PLATFORM)]
-	held = _with_held({r.name: balances[r.name] for r in rows if r.status == "Checked In"})
-	# with its card said not to go through, what goes back and what the card owes are both told (back_now)
-	return cards | {r.name: round(max(0.0, -_due(r.status, held[r.name])) + there(r.name), 2)
-	        if r.name in held else -below[r.name]["due"] for r in rows} \
-		| {n: m["back_now"] for n, m in money.items() if m.get("back_now") and not m.get("unknown")}
+def held_of_the_board(balances: dict, shown: dict) -> dict:
+	"""_with_held of the stays of the Today board (`balances`, api._stay_balances' rows; `shown`, the same by
+	paid_outside_shown) that may have something to give back: in a group, in credit, paid beyond their price, with money of
+	the guest's own or outside Kamra's bills, or whose virtual card's stay has any payment. The rest, most of a full hotel,
+	are not worked out again."""
+	groups = {r.name: r.group_booking or r.ota_collect == VIRTUAL_CARD and flt(balances[r.name].get("paid")) > _CENT
+	          for r in frappe.get_all("Reservation", filters={"name": ("in", list(balances))},
+	                                  fields=["name", "group_booking", "ota_collect"])} if balances else {}
+	return _with_held({n: m for n, m in balances.items() if not m.get("unknown") and (
+		groups.get(n) or flt(m.get("due")) < -_CENT or flt(m.get("guest_back")) > _CENT
+		or any(shown[n].get(k) for k in ("outside", "outside_back"))
+		or flt(m.get("total")) + flt(m.get("for_others")) - flt(m.get("paid")) - flt(m.get("covered")) < -_CENT)})
+
+
+def goes_back(money: dict, held: dict) -> dict:
+	"""{booking: what goes back to its guest}, for the badge of the Today board, which said "Paid": what the list of what is
+	to give back tells of it (_lines_of of `held`, held_of_the_board), the one account its page and its check-out are read
+	from too. Worked out apart, by who collects it, it kept quiet the guest's own money once the virtual card was charged in
+	Caja Mayor, and what the group's bill has over (95B). Not what goes back to the platform's card, nor what is left in
+	Caja Mayor of a room that still owes of its own in `money` (the board's; with_left_in_caja)."""
+	rows = frappe.get_all("Reservation", filters={"name": ("in", list(held))}, fields=[
+		"name", "status", "ota_collect", "check_in_date", "ota_charge_from", CARD_DECLINED_ON]) if held else []
+	if not rows:
+		return {}
+	told = [x for lines in _lines_of(rows, held, getdate()).values() for x in lines if x[1] == "refund"]
+	shared = _group_bills(f for _r, _state, _amount, f in told if f and f != OUTSIDE)
+	out: dict = {}
+	for r, _state, amount, folio in told:
+		if folio == OUTSIDE:
+			left = {} if held[r.name].get("outside_back") else held[r.name].get("outside_left") or {}
+			if left.get("card") or (left and flt((money.get(r.name) or {}).get("due")) > _CENT):
+				continue
+		elif r.ota_collect == VIRTUAL_CARD and folio not in shared and not refund_parts(r, amount):
+			continue
+		out[r.name] = round(out.get(r.name, 0.0) + amount, 2)
+	return out
+
+
+def _group_bills(folios) -> set:
+	"""Which of these bills are a group's own: nothing on them is the virtual card's."""
+	names = {f for f in folios if f}
+	return set(frappe.get_all("Folio", filters={"name": ("in", list(names)), "folio_type": "Group"}, pluck="name")) \
+		if names else set()
 
 
 def guests_owe(money: dict) -> dict:
@@ -2436,10 +2458,10 @@ def guests_owe(money: dict) -> dict:
 	return out
 
 
-def with_what_goes_back(money: dict, balances: dict) -> dict:
+def with_what_goes_back(money: dict, balances: dict, held: dict) -> dict:
 	"""`money` (guests_owe's) with, in `due`, below 0, what goes back of a stay to come that its balance
-	(`balances`, api._stay_balances' rows, which stop at 0) does not say: it was paid on Kamra's bills and its
-	price went down since. The figure of its page, of the list of what is to give back and of its check-out
+	(`balances`, api._stay_balances' rows, which stop at 0; `held`, held_of_the_board) does not say: it was paid on
+	Kamra's bills and its price went down since. The figure of its page, of the list of what is to give back and of its check-out
 	(_with_held, 73C); in house its bill says it already. Of a stay the platform, or its card, pays, only what its guest
 	paid here and no longer owes (party_back)."""
 	theirs = {n: x for n, m in money.items() if (x := flt(m.get("guest_back"))) > _CENT}
@@ -2447,11 +2469,11 @@ def with_what_goes_back(money: dict, balances: dict) -> dict:
 	                           pluck="master_reservation") if theirs else []:
 		# the main room of a group: all its page says goes back, with what the group's money and Caja Mayor leave over too
 		theirs |= {n: round(sum(flt(x) for _f, x in m["over"]), 2)
-		           for n, m in _with_held({n: balances[n] for n in mains if n in balances}).items() if "over" in m}
+		           for n in mains if "over" in (m := held.get(n) or {})}
 	money = {n: {**m, "due": round(min(0.0, flt(m.get("due"))) - x, 2)} if (x := theirs.get(n, 0.0)) > _CENT
 	         and flt(m.get("due")) > -x + _CENT and flt(m.get("due")) <= _CENT and not m.get("unknown") else m
 	         for n, m in money.items()}
-	may = [n for n, m in balances.items() if not m.get("unknown") and flt(money[n].get("due")) <= _CENT and (
+	may = [n for n, m in balances.items() if n in held and not m.get("unknown") and flt(money[n].get("due")) <= _CENT and (
 		(m.get("source") == "group" and flt(m.get("paid")) > _CENT) or (m.get("source") == "booking" and flt(
 			m.get("total")) + flt(m.get("for_others")) - flt(m.get("paid")) - flt(m.get("covered")) < -_CENT))]
 	rows = frappe.get_all("Reservation", filters={"name": ("in", may), "status": ("in", _TO_COME)},
@@ -2459,10 +2481,10 @@ def with_what_goes_back(money: dict, balances: dict) -> dict:
 	rows = [r for r in rows if r.ota_collect not in (VIRTUAL_CARD, PLATFORM)]
 	if not rows:
 		return money
-	held, out = _with_held({r.name: balances[r.name] for r in rows}), dict(money)
+	out = dict(money)
 	# only what its own bill has over: with money over on the group's bill, «Hoy» says what it did
 	shared = frappe.get_all("Folio", filters={"folio_type": "Group", "name": ("in", [
-		f for m in held.values() for f, _x in m.get("over") or () if f] or [""])}, pluck="name")
+		f for r in rows for f, _x in held[r.name].get("over") or () if f] or [""])}, pluck="name")
 	rows = [r for r in rows if not any(f in shared for f, _x in held[r.name].get("over") or ())]
 	for r in rows:
 		if (due := _due(r.status, held[r.name])) < -_CENT:

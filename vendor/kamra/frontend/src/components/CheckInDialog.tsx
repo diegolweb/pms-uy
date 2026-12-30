@@ -11,7 +11,7 @@ import {
   Star,
   Wifi,
 } from "lucide-react"
-import { call, earlyArrivalPreview, type EarlyArrivalPreview, type InvoiceCurrency, type StayDocument, type TaxResidence } from "../lib/api"
+import { call, earlyArrivalPreview, type EarlyArrivalPreview, type InvoiceCurrency, type PlatformCollection, type StayDocument, type TaxResidence } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { serverError } from "../lib/resource"
 import { toFullPath } from "../lib/routing"
@@ -41,6 +41,7 @@ import DepositPanel, { type DepositState } from "./DepositPanel"
 import SecurityDepositPanel, { type SecurityDepositState } from "./SecurityDepositPanel"
 import RoomChangeDialog from "./RoomChangeDialog"
 import StayShareLines, { type StayShares } from "./GroupMoney"
+import { RefundSaid } from "./RefundSaid"
 import TillCard, { type TillState } from "./TillCard"
 import {
   StepFlowFooter,
@@ -182,6 +183,10 @@ interface Flow {
     /** the first day the hotel can charge it (YYYY-MM-DD) */
     charge_from?: string | null
     free_cancel_until?: string | null
+    /** the booking's page's money notice, when it says something goes back (kamra.channel_payments.collection) */
+    collection?: PlatformCollection | null
+    /** and what is left in Caja Mayor beyond what the stay costs, as its page says it */
+    left_outside?: { amount: number; by: string | null } | null
   }
   room: {
     room: string | null
@@ -1442,6 +1447,7 @@ export default function CheckInDialog(props: {
                 <Row label={t("Left to pay")} value={fmtMoney(flow.billing.balance_due)} strong />
               </dl>
               {cardDue > 0.009 && <p className="text-sm font-medium text-amber-900">{flow.billing.payer_label}</p>}
+              <RefundSaid c={flow.billing.collection} left={flow.billing.left_outside} money={fmtMoney} />
               <StayShareLines m={flow.billing} />
               {payer === "Company" && flow.billing.billing_rules.length > 0 && (
                 <div className="rounded-xl border border-zinc-200 bg-white p-4 text-sm">

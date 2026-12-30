@@ -78,6 +78,14 @@ def settlement_position(reservation: str) -> dict:
 	        "to_city_ledger": to_city_ledger, "folios": folios}
 
 
+def with_back_now(position: dict, now: float) -> float:
+	"""`refund_due` of a settlement_position with what the guest is given back before their stay's virtual card, which did not
+	go through (channel_payments.back_now): their bill, which owes the card's part, does not say it. What the group's bill
+	has over goes back besides, from that bill (95B: with 100 there and 105 of theirs, it asked for 105 and then for 100)."""
+	shared = sum(-f["balance"] for f in position["folios"] if f["folio_type"] == "Group" and f["balance"] < -EPS)
+	return round(shared + max(flt(position["refund_due"]) - shared, flt(now)), 2)
+
+
 def settle_elsewhere(reservation: str) -> list[dict]:
 	"""What an app settles of this stay right before check-out posts its nights and
 	judges the balance, because it was paid outside Kamra (hook
@@ -779,9 +787,10 @@ def _checkout_context(reservation: str) -> dict:
 	if declined and (back := back_now(res.name)) and (bill := next(
 			(f for f in own if f["side"] == "guest" and f["status"] != "Closed" and f["sources"][0]), None)):
 		# what the guest paid for a person who does not come goes back before they leave: the bill, which owes the card's
-		# part, does not say it
-		back = max(back, round(sum(r["amount"] for r in refunds if r["kind"] == "folio"), 2))
-		refunds = [r for r in refunds if r["kind"] != "folio"] + _set_against(back, bill["sources"][0], {
+		# part, does not say it; what the group's bill has over goes back from that bill, besides (with_back_now)
+		apart = [r for r in refunds if r["kind"] != "folio" or r["folio_type"] == "Group"]
+		back = max(back, round(sum(r["amount"] for r in refunds if r not in apart), 2))
+		refunds = apart + _set_against(back, bill["sources"][0], {
 			"kind": "folio", "folio": bill["folio"], "folio_type": bill["folio_type"], "source": "overpayment",
 			"mode": bill["main_mode"] or _fallback_mode(modes)})
 	if asks:  # whose the bill's money is waits for the answer: only the security deposit, the guest's
