@@ -50,7 +50,9 @@ interface InvoiceData {
     /** paid in another currency: which, and the rate it came in at */
     currency?: string | null; rate?: number | null
     /** what goes back to the platform's virtual card: it was charged more than it pays for */
-    over?: number }[]
+    over?: number
+    /** the platform's virtual card's, not the guest's: never proposed, but the desk may choose it */
+    card?: boolean }[]
   folio: {
     name: string
     property?: string
@@ -131,6 +133,8 @@ interface InvoiceData {
     virtual_card?: string | null
     /** what may be charged to that card now */
     virtual_card_due?: number
+    /** what goes back to the guest before that card, which did not go through */
+    refund_now?: number
     /** what is left for the guest to pay without it; null on any other stay, and on a bill that is not the one it is charged on */
     guest_due?: number | null
   }
@@ -675,7 +679,8 @@ export default function FolioView() {
   const open = folio.status === "Open"
   // a guest in house: the nights come one by one, so what counts is the bill at check-out
   const toPay = data.at_checkout ? data.at_checkout.due : Math.max(0, folio.balance)
-  const credit = data.at_checkout ? data.at_checkout.credit : Math.max(0, -folio.balance)
+  // `refund_now`: the bill owes the virtual card's part, which did not go through, and the guest is owed theirs
+  const credit = Math.max(data.stay?.refund_now ?? 0, data.at_checkout ? data.at_checkout.credit : -folio.balance, 0)
   // a link is the guest's: while the platform's virtual card has its part to pay, never that part, nor what their own
   // money in Caja Mayor paid of theirs (guest_due), or the server refuses it
   const toLink = data.stay.virtual_card && data.stay.guest_due != null ? Math.min(toPay, data.stay.guest_due) : toPay
@@ -685,6 +690,8 @@ export default function FolioView() {
   const toRefund = [...(data.refundable ?? [])].sort((a, b) => Number(byGateway(b)) - Number(byGateway(a)))
   // what is over on the platform's virtual card goes back to it whole, whatever the guest still owes
   const cardOver = toRefund.find((p) => (p.over ?? 0) > 0)
+  // else the guest's newest payment, as the check-out sheet: set against the card's, it was asked for again
+  const proposed = cardOver ?? toRefund.filter((p) => !p.card).at(-1) ?? toRefund.at(-1)
   const against = (p: (typeof toRefund)[number]) => ({
     row: p.row,
     amount: String(p.over || Math.min(p.left, credit)),
@@ -1909,7 +1916,7 @@ export default function FolioView() {
                 <button className="mt-1 text-xs font-medium text-rose-600 hover:underline print:hidden"
                   onClick={() => setRefund({
                     amount: String(credit), mode: "Cash", reason: "", row: "", currency: "",
-                    ...(toRefund.length ? against(cardOver ?? toRefund[toRefund.length - 1]) : {}),
+                    ...(proposed ? against(proposed) : {}),
                   })}>
                   {t("Refund money (deposit return / over-collection)")}
                 </button>

@@ -20,8 +20,8 @@ kamra_charge_tax_rate = ["kamra_uy.fiscal.connector.charge_rate"]
 # HR-444: la reserva que se suelta con el pago del huésped sin aprobar: su correo (kamra.reservation_state)
 kamra_hold_released_in_review = ["kamra_uy.notifications.soltada.on_released"]
 
-# R2-4 (HR-490): con auto_check_out = 1, el movimiento de Caja Mayor salda el folio antes del check-out automático, como
-# en el diálogo de check-out (kamra.auto_stay, kamra_uy.caja.saldo.before_auto_check_out)
+# R2-4 (HR-490) y 91B: el movimiento de Caja Mayor salda el folio antes de un check-out sin diálogo (el automático, varias
+# a la vez, el fin de día, un grupo), como en el diálogo (kamra.checkout.settle_and_check_out, saldo.before_auto_check_out)
 kamra_before_auto_check_out = ["kamra_uy.caja.saldo.before_auto_check_out"]
 # HR-511: y, en cualquier check-out antes del día previsto, las noches que ese check-out publica; la hoja lo dice antes
 kamra_before_check_out = ["kamra_uy.caja.saldo.before_check_out"]
@@ -313,11 +313,13 @@ override_whitelisted_methods = {
 kamra_reservation_language = ["kamra_uy.notifications.contacto.reservation_language"]
 
 # 88G: el recibo del huésped en una dirección sin signos, /recibo/<recibo>/<clave> (www/recibo.py); y el paso a la web de
-# los enlaces de pago y de un cambio que salen por Expedia, /pagar/<idioma>#<token> y /cambio/<idioma>#<token> (www/pagar.py)
+# los enlaces de pago, de un cambio y de reserva que salen por Expedia, /pagar/<idioma>#<token>, /cambio/<idioma>#<token> y
+# /reservar/<idioma>#<datos> (www/pagar.py)
 website_route_rules = [
 	{"from_route": "/recibo/<path:dato>", "to_route": "recibo"},
 	{"from_route": "/pagar/<idioma>", "to_route": "pagar"},
 	{"from_route": "/cambio/<idioma>", "to_route": "pagar"},
+	{"from_route": "/reservar/<idioma>", "to_route": "pagar"},
 ]
 # 88G: lo que sale por el chat hacia Expedia, sin los signos que Expedia estropea (kamra_uy/notifications/expedia.py)
 kamra_platform_message_text = ["kamra_uy.notifications.expedia.message_text"]

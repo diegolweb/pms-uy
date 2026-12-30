@@ -38,7 +38,7 @@ import frappe
 from frappe.utils import cint, flt, getdate
 
 from kamra_uy.booking import bloqueo, grupo
-from kamra_uy.fiscal import agency, connector, model
+from kamra_uy.fiscal import agency, connector, model, texts
 from kamra_uy.fiscal.texts import desk_text
 from kamra_uy.notifications import confirmation
 from kamra_uy.pure import uy_tax
@@ -365,6 +365,11 @@ def on_reservation_update(doc, method=None) -> None:
 	diferencia a cobrar o a devolver, apuntada en la cuenta del huésped. Nunca para el check-in."""
 	_home_nationality(doc)
 	before = doc.get_doc_before_save()
+	if before and doc.status not in (*AT_HOME, "Cancelled", "No Show") and doc.get(FIELD) \
+			and before.get(FIELD) != doc.get(FIELD) and applies(doc.property):
+		# lo que ya está en la cuenta lleva el IVA de su noche (booked_rates): si el documento se dice antes de llegar, sigue
+		# al de las noches en ese momento, y no solo al entrar (correct_stay_tax). Si no, se pide una cifra y se cobra otra
+		connector.correct_extra_tax(doc, texts.REASON_DOCUMENT)
 	if doc.status != "Checked In" or (before and before.status == "Checked In") or not before:
 		return
 	if not doc.get(FIELD) or not applies(doc.property):
@@ -379,7 +384,7 @@ def _tax_with_extras(res) -> Decimal:
 	(45j)."""
 	from kamra.folio import STAY_FEES, waiting_extras
 
-	on_account = [{"line_id": c.name, "date": str(getdate(c.posting_date)), "amount": c.amount}
+	on_account = [{"line_id": c.name, "date": connector.extra_day(c), "amount": c.amount}
 	              for _folio, c in connector.extras_on_account(res)
 	              if not (cint(c.auto_posted) and c.charge_type in STAY_FEES.values())]
 	rates = connector.booked_rates(res, on_account) or {}

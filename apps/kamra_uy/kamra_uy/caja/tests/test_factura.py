@@ -5,16 +5,21 @@ tasas las pone el core simulado, como haría core. Una prueba por comportamiento
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import product
 from unittest.mock import patch
 
 import frappe
 import requests
 from frappe.utils import add_days
+from PIL import Image
+from kamra import guest_documents
 from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservation, make_room
 
 from kamra_uy.booking import residence
@@ -666,6 +671,51 @@ class TestFactura(FiscalCase):
 		self.assertEqual(frappe.db.get_value(rules.DOCTYPE, mov["name"], "invoice_state"), "issued")
 		[(body, _h)] = self.sent()[-1:]
 		self.assertEqual([ln["unit_amount"] for ln in body["lines"]], ["350.00"])
+
+	def test_an_invoice_that_waits_keeps_its_own_copy_of_the_document(self):
+		"""89D: es la prueba del 0 %. Pedida con core caído o sin la cotización, la foto se cambia por otra mientras espera."""
+		frappe.db.set_value("Property", PROP, "id_retention", "Store")
+		frappe.clear_document_cache("Property", PROP)
+		cases = product(("core", "cotización"), ("otra foto", "ninguna", "otro documento"))
+		for n, (why, later) in enumerate(cases):
+			with self.subTest(why=why, later=later):
+				self.waits_with_its_copy(why, later, start=2 * n)
+
+	def waits_with_its_copy(self, why: str, later: str, start: int) -> None:
+		def picture(shade: int) -> str:
+			out = io.BytesIO()
+			Image.new("RGB", (60, 40), (shade, 90, 40)).save(out, "PNG")
+			return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
+
+		def bytes_of(doctype: str, name: str, url: str) -> bytes:
+			file = frappe.db.get_value("File", {"attached_to_doctype": doctype, "attached_to_name": name, "file_url": url})
+			return frappe.get_doc("File", file).get_content(encodings=[])
+
+		res = self.booking(start=start, uy_document_country="Argentina", residence_country="Argentina", id_type="Passport",
+		                   id_number="AB123456")
+		guest = frappe.db.get_value("Reservation", res, "guest")
+		guest_documents.save_guest_file(guest, "id", picture(200))
+		first = bytes_of("Guest", guest, frappe.db.get_value("Guest", guest, "id_file"))
+		mov = self.movement(res, resident="No")["name"]
+		late = patch.object(fx, "quote", side_effect=fx.FxPendingError("UT")) if why == "cotización" else nullcontext()
+		self.core.down = why == "core"
+		with late:
+			self.assertEqual(self.generate(mov, buyer=HOME)["invoice"]["state"], "pending")
+		[row] = self.rows(mov)
+		if later == "otra foto":
+			guest_documents.save_guest_file(guest, "id", picture(20))
+		elif later == "ninguna":
+			guest_documents.remove_guest_file(guest, "id")
+		else:
+			frappe.db.set_value("Guest", guest, "id_number", "ZZ999999")
+			guest_documents.save_guest_file(guest, "id", picture(20))
+		self.core.down = False
+		self.assertEqual(factura.process_movement(mov)["sent"], 1)
+		[row] = self.rows(mov)
+		copy = frappe.db.get_value("UY CFE", row.name, "document_copy")
+		number = self.sent()[-1][0]["buyer"]["doc_number"]
+		self.assertEqual((number, bytes_of("UY CFE", row.name, copy) == first),
+		                 ("ZZ999999", False) if later == "otro documento" else ("AB123456", True))
 
 	# --- (9) sin proveedor: el número del portal ----------------------------------------------------------------------
 

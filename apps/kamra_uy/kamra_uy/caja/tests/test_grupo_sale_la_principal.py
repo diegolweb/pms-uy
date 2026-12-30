@@ -284,8 +284,8 @@ class TestGrupoSaleLaPrincipal(AuditTestCase):
 		for tag, status, said, link, pago in reads:
 			self.bad += [f"{tag}: {w} {said[w]}, la salida {does}" for w in ("ficha", "por cobrar")
 			             if any(abs(a - b) > 0.011 for a, b in zip(said[w], does, strict=True))]
-			# antes de llegar «Hoy» no dice lo que se devuelve: se para en 0
-			today = take or (0.0 if status == "Confirmed" else -(card + guest))
+			# antes de llegar «Hoy» se para en 0; si hay dinero del huésped a devolver, dice lo mismo que la ficha (D-HR-172)
+			today = take or (0.0 if status == "Confirmed" and not said["hoy"] else -(card + guest))
 			self.bad += [f"{tag}: {w} {v}, la salida {does}" for w, v, want in (
 				("hoy", said["hoy"], today), ("enlace", link, take), ("pago", pago, take))
 				if v is not None and abs(v - want) > 0.011]

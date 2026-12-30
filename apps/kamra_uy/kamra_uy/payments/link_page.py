@@ -43,6 +43,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils import date_diff, get_system_timezone
 
 from kamra import sold_terms
+from kamra.business_date import booked_to_arrive_now
 from kamra.guest_email import is_relay, of_booking
 from kamra.public_api import GUEST_AGENT, _hold_is_live
 from kamra.reads import reading
@@ -334,7 +335,9 @@ def _reservation(link: _Link) -> dict:
 		"non_refundable_rate": bool(sold.get("rate_plan")),
 		# HR-468: los días gratis con que se vendió, si hoy ya pasaron y cancelar cuesta el 100 %; al alojado, no
 		"late_cancel_days": 0 if res.source == "OTA" or res.status in ("Checked In", "Checked Out")
-		else sold_terms.late_cancel_days(sold, res.check_in_date),
+		else sold_terms.late_cancel_days(sold, res.check_in_date, sold_terms.counted_on(res)),
+		# 90A: la reservó de madrugada para entrar en ese momento: la página no le dice cuántos días faltan
+		"arrives_now": booked_to_arrive_now(res),
 		"has_email": not _asks_email(of_booking(res)),
 		**_totals(link),
 		"currency": card._currency(res),

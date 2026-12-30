@@ -130,8 +130,14 @@ def _web_checkout(doc, status: str) -> bool:
 
 
 def _new_booking(doc) -> None:
-	record(doc.property, "front-desk",
-	       lambda: _("New booking - {0}, {1}").format(doc.guest_name, _dates(doc)),
+	from kamra.business_date import booked_to_arrive_now
+
+	def say():
+		if booked_to_arrive_now(doc):  # they are on their way to the door
+			return _("ARRIVING NOW - {0}, {1}").format(doc.guest_name, _dates(doc)) + _at(doc)
+		return _("New booking - {0}, {1}").format(doc.guest_name, _dates(doc))
+
+	record(doc.property, "front-desk", say,
 	       doctype=doc.doctype, name=doc.name, route=f"/reservations?open={doc.name}")
 
 

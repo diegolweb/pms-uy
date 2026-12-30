@@ -434,7 +434,7 @@ def unsettled_payment(reservation: str, answers: dict | None = None) -> dict:
 
 
 def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_collects: bool = False,
-                         company_pays: bool = False) -> dict:
+                         company_pays: bool = False, charges_changed: bool = False) -> dict:
 	"""A booking whose total just changed (`was_total` is what it was): its
 	open links that ask for an amount that is no longer the right one - neither
 	what is left to pay nor the deposit still due - are annulled, as a total set
@@ -446,6 +446,7 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 	for no more than that stands, and the desk is told who collects, not to send another.
 	`company_pays`: who pays it has changed, and a company on credit may take part of it: what the
 	desk asked for stands as long as it is no more than what is left for the guest to pay.
+	`charges_changed`: what the hotel charges apart from the total is another (party_change): looked at with the same total.
 	`refuse` is for a change the desk is making: a link the gateway says was
 	paid, or a gateway that does not answer, raises and the change is undone.
 	Without it (a platform's change, a check-in) the change stands and the desk
@@ -457,7 +458,7 @@ def annul_outdated_links(res, was_total, *, refuse: bool = False, platform_colle
 	from kamra.channel_payments import guest_part
 	from kamra.localization import money_text
 	out = {"annulled": [], "notice": None}
-	if not (platform_collects or company_pays) and abs(flt(res.amount_after_tax) - flt(was_total)) < 0.005:
+	if not (platform_collects or company_pays or charges_changed) and abs(flt(res.amount_after_tax) - flt(was_total)) < 0.005:
 		return out
 	links = _open_stay_links(res.name)
 	if not links:

@@ -88,7 +88,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		"""An advance taken while the hotel collected the booking, which the platform collects since (HR-496)."""
 		frappe.db.set_value("Reservation", res.name, "ota_collect", "Hotel", update_modified=False)
 		api.record_advance(res.name, amount, mode, reference=reference)
+		was = frappe.get_doc("Reservation", res.name)
 		frappe.db.set_value("Reservation", res.name, "ota_collect", "OTA", update_modified=False)
+		cp.collector_changed(frappe.get_doc("Reservation", res.name), was)  # as saving it does
 
 	def cancel(self, res, fee=None, **rev):
 		if fee is not None:  # as in Channex's "Booking Cancellation" example
@@ -341,7 +343,9 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 			self.assertEqual(len(got), len(amounts), got)
 			for bell, amount in zip(got, amounts, strict=True):
 				self.assertIn(f"has taken {money_text(PROP, amount)} too much", bell)
-			self.assertIsNone(self.listed(res.name))  # told, never a debt
+			# told, never a debt: and it is the guest's, listed till it is given back (92C)
+			row = self.listed(res.name)
+			self.assertEqual((row["state"], row["amount"]) if row else None, ("refund", amounts[-1]) if amounts else None)
 
 		# an extra paid and then voided: once; given back, a new one rings again; the same one made cheaper, the rest
 		res = self.book("ota", "bank_transfer", 10)

@@ -16,7 +16,7 @@ import frappe
 from frappe.utils import add_days, date_diff, getdate
 
 # Single source: kamra.reservation_state (ADR-006).
-from kamra.reservation_state import LIVE_STATUSES
+from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES
 
 
 def left_out(exclude) -> dict:
@@ -368,6 +368,37 @@ def _rooms_by_night(
 	return [len(rooms) - len(taken[night]) for night in nights], len(rooms - fixed)
 
 
+def ready_rooms(
+	property: str,
+	room_type: str,
+	check_in_date: str,
+	check_out_date: str,
+	exclude: str | list | None = None,
+) -> list[str]:
+	"""The rooms of the type somebody can walk into right now and keep for the
+	whole stay: free every night of it, clean and with nobody in them. Less one
+	for each stay of the type that is still to arrive without a room number and
+	has the first night: it was promised one of them. Never more than the stays
+	left to sell. `exclude`: as in stays_left (the guest's own unpaid booking)."""
+	from kamra.api import _available_rooms_raw, in_house_rooms
+	from kamra.group_blocks import block_hold
+	from kamra.turnover import READY_STATUSES
+
+	stay = (property, room_type, check_in_date, check_out_date)
+	find = available_rooms_via_siu if has_active_sius(property, room_type) else _available_rooms_raw
+	inside = in_house_rooms(property)
+	ready = [r["name"] for r in find(*stay, exclude=exclude)
+	         if r["housekeeping_status"] in READY_STATUSES and r["name"] not in inside]
+	if not ready:
+		return []
+	to_come = frappe.db.count("Reservation", {
+		"property": property, "room_type": room_type, "status": ("in", EXPECTED_STATUSES),
+		"room": ("is", "not set"), "check_in_date": ("<=", check_in_date), "check_out_date": (">", check_in_date),
+		**left_out(exclude)})
+	free = min(len(ready) - to_come - block_hold(*stay), stays_left(*stay, exclude=exclude))
+	return ready[:max(0, free)]
+
+
 def free_to_sell(
 	property: str,
 	room_type: str,
@@ -424,6 +455,7 @@ def available_rooms_via_siu(
 	room_type: str,
 	check_in_date: str,
 	check_out_date: str,
+	exclude: str | list | None = None,
 ) -> list[dict]:
 	"""Physical rooms behind free individual SIUs for this room type.
 
@@ -435,6 +467,7 @@ def available_rooms_via_siu(
 		room_type=room_type,
 		check_in_date=check_in_date,
 		check_out_date=check_out_date,
+		exclude=exclude,
 	)
 	rooms = []
 	seen = set()

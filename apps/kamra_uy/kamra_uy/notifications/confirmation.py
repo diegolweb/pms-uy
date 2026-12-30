@@ -102,7 +102,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import (cint, date_diff, flt, get_datetime, get_system_timezone, getdate, now_datetime,
+from frappe.utils import (add_days, cint, date_diff, flt, get_datetime, get_system_timezone, getdate, now_datetime,
                           validate_email_address)
 from kamra import guest_email as correo_de_la_reserva
 from kamra.channel_payments import PENALTIES_FIELD
@@ -450,10 +450,21 @@ def compose_for_the_hotel(res, cancelada: str | None = None, modificada: dict | 
 	if modificada:
 		datos["modificada"] = modificada
 	titulo = "Reserva Cancelada" if cancelada else texts.MODIFICADA["asunto"] if modificada else texts.RETENIDA["asunto"] if datos.get("retenida") else "Nueva Reserva"
+	if datos["madrugada"] and titulo == "Nueva Reserva":  # 90A: que se vea en la bandeja, con la habitación que ya tiene
+		titulo = f"{texts.LLEGA_AHORA}{_sus_habitaciones(res)} - {titulo}"
 	subject = (f"{titulo}: {_una_linea(datos['nombre'])} - {_una_linea(datos['habitacion'])} - {fechas}"
 	           f" - Origen: {_origen(res)}")
 	_, html = render(datos, "es")
 	return {"to": to, "subject": subject, "message": correo.envolver(html, "es"), "sender": sender(prop)}
+
+
+def _sus_habitaciones(res) -> str:
+	"""«, habitación 204» o «, habitaciones 204 y 301»: las que ya tiene la reserva (todas, si es de varias)."""
+	numeros = [n for r in grupo.habitaciones(res) or [res]
+	           if (n := frappe.db.get_value("Room", r.get("room"), "room_number") if r.get("room") else None)]
+	if not numeros:
+		return ""
+	return f", habitación {numeros[0]}" if len(numeros) == 1 else f", habitaciones {', '.join(numeros[:-1])} y {numeros[-1]}"
 
 
 def _cancelacion_de_la_plataforma(res, moneda: str) -> dict | None:
@@ -725,6 +736,7 @@ def _property(res):
 
 def _datos(res, prop, idioma: str) -> dict:
 	"""Lo que el cuerpo del correo cuenta de `res`, con la habitación en `idioma`."""
+	from kamra.business_date import booked_to_arrive_now
 	from kamra.channel_payments import kept_off_the_bill
 
 	# HR-507f: la comisión que el huésped ya le pagó a Despegar también es pagado suyo, aunque su línea nazca al entrar
@@ -735,6 +747,8 @@ def _datos(res, prop, idioma: str) -> dict:
 		"referencia": res.name,
 		"llegada": res.check_in_date,
 		"salida": res.check_out_date,
+		# 90A: reservó de madrugada para entrar en ese momento: el día del calendario en que entra
+		"madrugada": add_days(res.check_in_date, 1) if booked_to_arrive_now(res) else None,
 		"noches": cint(res.get("nights")) or date_diff(res.check_out_date, res.check_in_date),
 		"habitacion": room_name(res, idioma),
 		"huespedes": cint(res.get("adults")) + cint(res.get("children")),
@@ -829,7 +843,8 @@ def _cancelacion(res) -> dict:
 	return {"dias": c["free_cancel_days"], "cargo": c["cancellation_fee"], "no_show": c["no_show_charge"],
 	        "tramos": [{"days_before": t["days_before"], "charge_pct": t["charge_pct"]} for t in c["tiers"]],
 	        "no_reembolsable": c["non_refundable"],
-	        "fuera_de_plazo": bool(sold_terms.late_cancel_days(c, res.check_in_date, sold_terms.sold_on(res)))}
+	        "fuera_de_plazo": bool(sold_terms.late_cancel_days(
+		        c, res.check_in_date, sold_terms.counted_on(res, sold_terms.sold_on(res))))}
 
 
 def _entrada(datos: dict, idioma: str) -> str:
@@ -866,11 +881,18 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 	escritas: sin ellas, el total y lo pagado de la confirmación), `nota` (frases bajo la tabla) y
 	`sin_aviso_iva`. Sin esas claves, el cuerpo es el de siempre."""
 	t = TEXTOS[idioma]
+	llegada = (t["llegada"], formato.fecha_corta(datos["llegada"], idioma))
+	salida = formato.fecha_corta(datos["salida"], idioma)
+	if datos.get("madrugada"):  # 90A
+		ahora, dia = texts.AHORA[idioma], formato.fecha_corta(datos["madrugada"], idioma)
+		llegada = (ahora["entrada"], ahora["al_llegar"].format(fecha=dia if idioma == "en" else dia[0].lower() + dia[1:]))
+		if datos["salida_hora"]:
+			salida = ahora["salida"].format(fecha=salida, hora=datos["salida_hora"])
 	filas = [
 		*datos.get("estado", ()),
 		(t["referencia"], datos["referencia"]),
-		(t["llegada"], formato.fecha_corta(datos["llegada"], idioma)),
-		(t["salida"], formato.fecha_corta(datos["salida"], idioma)),
+		llegada,
+		(t["salida"], salida),
 		(t["noches"], str(datos["noches"])),
 		# HR-524: con varias habitaciones, «Habitaciones» y una línea por tipo
 		*([(texts.GRUPO[idioma]["habitaciones"] if i == 0 else "", linea)
@@ -971,7 +993,8 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		partes.append(f'<p data-aviso="iva">{escape(t["iva"])}</p>')
 	if datos["entrada"] and datos["salida_hora"]:
 		horario = t["horario"].format(entrada=datos["entrada"], salida=datos["salida_hora"])
-		partes.append(f"<p>{escape(horario.partition(' · ')[2] if alojado else horario)}</p>")  # el alojado: su check-out
+		solo_salida = alojado or datos.get("madrugada")  # el alojado, y el que entra al llegar (90A): su check-out
+		partes.append(f"<p>{escape(horario.partition(' · ')[2] if solo_salida else horario)}</p>")
 	if datos.get("cancelacion"):
 		c = datos["cancelacion"]
 		if "parrafos" in c:  # HR-423: la de la plataforma, en la copia al hotel

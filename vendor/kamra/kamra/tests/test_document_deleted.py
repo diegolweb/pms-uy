@@ -221,13 +221,91 @@ class DocumentDeletedTestCase(AuditTestCase):
 		private = ("Companion", "Renamed", "ZC9988", "99112233", "Mu\\u00f1oz")
 		for word in private:
 			self.assertIn(word, "".join(before[:3]))
-		erase_guest(mine)
+		alias = erase_guest(mine)["alias"]
 		after = [frappe.parse_json(data(v)) for v in kept[:3]]
 		for word in private:
 			self.assertNotIn(word, "".join(data(v) for v in kept[:3]))
 		self.assertEqual([after[0]["added"][0][0], after[2]["removed"][0][0]], ["occupants", "occupants"])  # what happened stays
 		self.assertIn("id_number", [c[0] for c in after[1]["row_changed"][0][3]])
-		self.assertEqual([data(v) for v in kept[3:]], before[3:])  # and another guest's stay is not touched
+		# another guest's stay keeps its people; the erased name goes from there too, as one without accents always did
+		self.assertEqual([data(v) for v in kept[3:]], [t.replace("Jos\\u00e9 Mu\\u00f1oz", alias) for t in before[3:]])
+
+	def test_erasing_a_guest_clears_an_accented_name_however_it_was_kept(self):
+		"""As it is, escaped (JSON) and escaped twice (JSON inside JSON): the history of the account, the log and the
+		assistant's chats. Another guest of the same first name stays."""
+		from kamra.privacy import erase_guest
+		from kamra.savings import log_action
+
+		def kept(name: str) -> dict:
+			seen = frappe.as_json({"guest_name": name})
+			version = frappe.get_doc({"doctype": "Version", "ref_doctype": "Folio", "docname": "UT-FOLIO", "data": frappe.as_json(
+				{"changed": [["guest_name", "", name]]}, indent=None)}).insert(ignore_permissions=True, ignore_links=True)
+			log = log_action("ut_accented", "Property", PROP_A, PROP_A, rationale=seen,
+			                 before_snapshot={"guest": name}, after_snapshot={"payload": seen})
+			chat = frappe.get_doc({"doctype": "Copilot Conversation", "property": PROP_A, "title": name, "messages": frappe.as_json(
+				[{"role": "user", "content": name}, {"role": "tool", "content": seen}])}).insert(ignore_permissions=True)
+			bell = frappe.get_doc({"doctype": "Kamra Notification", "property": PROP_A, "module": "front-desk",
+			                       "subject": f"New booking - {name}"}).insert(ignore_permissions=True)
+			said = frappe.get_doc({"doctype": "Comment", "comment_type": "Comment", "reference_doctype": "Reservation",
+			                       "reference_name": "UT-RES", "content": f"{name} called"}).insert(ignore_permissions=True, ignore_links=True)
+			return {("Version", version.name): ["data"], ("Copilot Conversation", chat.name): ["title", "messages"],
+			        ("Kamra Notification", bell.name): ["subject"], ("Comment", said.name): ["content"],
+			        ("Agent Action Log", log): ["rationale", "before_snapshot", "after_snapshot"]}
+
+		def text(rows: dict) -> list[str]:
+			return [frappe.db.get_value(*row, field) for row, fields in rows.items() for field in fields]
+
+		guest = make_guest("Álvaro Muñoz")  # an accent on the first letter: one escaped form is the end of the other
+		mine, other = kept("Álvaro Muñoz"), kept("Álvaro Núñez")
+		was = text(other)
+		self.assertTrue(all("Mu" in t for t in text(mine)))
+		alias = erase_guest(guest)["alias"]
+		for field in text(mine):
+			self.assertNotIn("Mu", field)
+			self.assertIn(alias, field)
+			if field[:1] in "{[":
+				frappe.parse_json(field)  # and it still reads
+		self.assertEqual(text(other), was)
+
+	def test_erasing_a_guest_clears_the_bell_and_their_special_requests(self):
+		"""As the system writes the name and as a person does, without the accents: in the notifications and in the special
+		requests of their stays, with their history. Others stay: the same first name, or a name that holds this one."""
+		from kamra.notifications import record
+		from kamra.privacy import erase_guest
+
+		def stay(name: str, asks: str, day: int = 5) -> tuple[str, str]:
+			guest = make_guest(name)
+			res = make_reservation(PROP_A, self.rt, d(day), d(day + 1), guest=guest)
+			res.special_requests = asks
+			res.save()
+			res.special_requests = asks + "."  # two in the history
+			res.save()
+			record(PROP_A, "front-desk", f"UT llega {name}", doctype="Reservation", name=res.name)
+			return guest, res.name
+
+		def text(res: str) -> str:
+			bell = frappe.get_all("Kamra Notification", {"reference_name": res}, pluck="subject")
+			self.assertTrue(any("UT llega" in b for b in bell))
+			versions = frappe.get_all("Version", {"ref_doctype": "Reservation", "docname": res}, pluck="data")
+			self.assertTrue(versions)
+			return frappe.as_json([bell, frappe.db.get_value("Reservation", res, "special_requests"),
+			                       [frappe.parse_json(v) for v in versions]], ensure_ascii=False)
+
+		guest, mine = stay("José Muñoz", "Cuna para José Muñoz; la paga JOSE MUNOZ, con José Núñez")
+		others = [stay(name, f"Cuna para {name}, amigo de José Muñoz", day)[1]
+		          for name, day in (("José Núñez", 6), ("José Muñoz Gómez", 7))]
+		record(PROP_A, "front-desk", "UT llega Jose Munoz, sin reserva")
+		was = [text(o) for o in others]
+		alias = erase_guest(guest)["alias"]
+		left = text(mine)
+		for name in ("José Muñoz", "JOSE MUNOZ"):
+			self.assertNotIn(name, left)
+		self.assertEqual(frappe.db.get_value("Reservation", mine, "special_requests"),
+		                 f"Cuna para {alias}; la paga {alias}, con José Núñez.")
+		self.assertTrue(frappe.db.exists("Kamra Notification", {"subject": f"UT llega {alias}, sin reserva"}))
+		self.assertEqual([text(o).replace(alias, "José Muñoz") for o in others], was)
+		self.assertEqual([frappe.db.get_value("Reservation", o, "special_requests") for o in others],
+		                 [f"Cuna para {n}, amigo de José Muñoz." for n in ("José Núñez", "José Muñoz Gómez")])
 
 	def test_equal_pictures_of_one_stay_or_profile_go_one_at_a_time(self):
 		one, two = (r["row"] for r in api.update_occupants(self.res, [

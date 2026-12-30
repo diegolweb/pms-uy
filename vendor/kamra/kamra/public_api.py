@@ -410,11 +410,34 @@ def showcase(property: str, listing_slug: str | None = None,
 		"locations": locations,
 		"meal_plans": meal_plans,
 		"experiences": experiences,
+		# past midnight and before the hotel's day turns: a booking for the night
+		# in course, to walk in now (business_date.arrive_now); None by day
+		"arrive_now": _arrive_now(prop),
 		"scope": {
 			"listing_slug": listing_slug,
 			"location_slug": location_slug,
 		},
 	}
+
+
+def _arrive_now(prop) -> dict | None:
+	"""business_date.arrive_now, for a property that confirms by itself: one that
+	answers each request cannot promise a room for right now."""
+	from kamra.business_date import arrive_now
+
+	return arrive_now(prop.name) if (prop.get("booking_mode") or "Instant") == "Instant" else None
+
+
+def _arriving_now(prop, check_in_date) -> bool:
+	"""Whether this stay starts with the night in course, past midnight. From the
+	server's clock, never the request: only then does the minimum of nights not
+	count (_short_stay_let_in), and only a room ready to walk into is sold."""
+	from kamra.business_date import arrives_now
+
+	now = bool(_arrive_now(prop)) and arrives_now(prop.name, check_in_date)
+	# read by pricing.room_type_sellable, for the rest of this request
+	frappe.flags.kamra_web_arrives_now = (prop.name, str(frappe.utils.getdate(check_in_date))) if now else None
+	return now
 
 
 @frappe.whitelist(allow_guest=True)
@@ -447,6 +470,11 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	stay, voucher and all, on that plan, and what it saves on the flexible
 	price; else None.
 
+	`arrives_now`: the stay starts with the night in course, past midnight
+	(_arriving_now). `rooms_left` then counts only the rooms ready to walk into
+	(availability.ready_rooms), no minimum of nights refuses it, nor is a party
+	taken above what the room sleeps (it would wait for the property).
+
 	`held_token`: the status token of the guest's own unpaid booking, which
 	`book` would replace: the room it holds is not sold to anybody else."""
 	from kamra import non_refundable, sold_terms
@@ -457,13 +485,14 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 		stay_restriction_error,
 		stay_rules_refusal,
 	)
-	from kamra.siu.availability import stays_left
+	from kamra.siu.availability import ready_rooms, stays_left
 
 	nights = date_diff(check_out_date, check_in_date)
 	if nights < 1:
 		frappe.throw(frappe._("Check-out must be after check-in."))
 	prop = _public_property(frappe.get_cached_doc("Property", property))
 	_within_online_stay(prop, nights)
+	now = _arriving_now(prop, check_in_date)
 	ages = _child_ages(child_ages)
 	_party(None, adults, children, None)  # at least one adult, before any work
 
@@ -471,7 +500,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	mine = held.name if held else None
 	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	voucher = _usable_voucher(property, voucher_code, nights)
-	short = _agreed_short_stay()
+	short = _short_stay_let_in(prop, check_in_date)
 	# the first plan is the room-only price: a free plan (EP) when the
 	# property has one, else no meal plan at all
 	mps = frappe.get_all(
@@ -487,14 +516,15 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 		filters=_room_type_filters(property, listing_slug, location_slug),
 		pluck="name", order_by="base_price asc",
 	):
-		left = stays_left(property, rt, check_in_date, check_out_date, exclude=mine)
+		left = (len(ready_rooms(property, rt, check_in_date, check_out_date, exclude=mine)) if now
+		        else stays_left(property, rt, check_in_date, check_out_date, exclude=mine))
 		rtd = frappe.get_cached_doc("Room Type", rt)
 		a, c, infants = _party(rtd, adults, children, ages)
 		above, beds = capacity_overflow(rtd, a, c)
 		row = {"room_type": rt, "rooms_left": left, "quote": None,
 		       "available": bool(left), "adults": a, "children": c,
-		       "infants": infants}
-		if above > beds:
+		       "infants": infants, "arrives_now": now}
+		if above > (0 if now else beds):
 			row.update(available=False, reason=TOO_MANY_GUESTS)
 			results.append(row)
 			continue
@@ -529,7 +559,8 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 				# said before paying: these dates are already past the free
 				# cancellation days they are sold with
 				q["late_cancel_days"] = sold_terms.late_cancel_days(
-					sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
+					sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date,
+					check_in_date if now else None)
 				q["non_refundable_offer"] = None
 				nr_plan = non_refundable.offered(property, rules)
 				if nr_plan:
@@ -669,7 +700,8 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	value}, or None: a percent one is taken off each room, an amount one once for
 	the booking (book_rooms). `stay_rules` and `late_cancel_days` as in
 	search_stay; a type the dates refuse has `free` 0 and the `reason` (and
-	`minimum_nights` when the stay is too short).
+	`minimum_nights` when the stay is too short). `arrives_now`: as in search_stay,
+	and `free` then counts only the rooms ready to walk into.
 
 	`non_refundable_rate`: whether the property offers the non-refundable rate
 	(kamra.non_refundable); a type whose dates are not non-refundable already
@@ -687,20 +719,21 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 		stay_rules_refusal,
 		stay_season_rules,
 	)
-	from kamra.siu.availability import stays_left
+	from kamra.siu.availability import ready_rooms, stays_left
 
 	nights = date_diff(check_out_date, check_in_date)
 	if nights < 1:
 		frappe.throw(frappe._("Check-out must be after check-in."))
 	prop = _public_property(frappe.get_cached_doc("Property", property))
 	_within_online_stay(prop, nights)
+	now = _arriving_now(prop, check_in_date)
 	guests = _web_party(guests)
 
 	held = _unpaid_hold(held_token, property)
 	mine = _held_rooms(held)
 	frappe.flags.kamra_held_voucher = held.get("voucher") if held else None
 	voucher = _usable_voucher(property, voucher_code, nights)
-	short = _agreed_short_stay()
+	short = _short_stay_let_in(prop, check_in_date)
 	plan = _room_only_plan(property)
 	nr_plan = non_refundable.web_plan(property)
 	policy, tiers = {f: prop.get(f) for f in sold_terms.POLICY_FIELDS}, sold_terms.tiers_of(property)
@@ -709,9 +742,11 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	                         order_by="base_price asc"):
 		rtd = frappe.get_cached_doc("Room Type", rt)
 		row = {"room_type": rt, "free": 0, "sleeps": _sleeps(rtd), "by_guests": {}, "stay_rules": {},
-		       "late_cancel_days": None}
+		       "late_cancel_days": None, "arrives_now": now}
 		types.append(row)
-		left = stays_left(property, rt, check_in_date, check_out_date, exclude=mine) if row["sleeps"] else 0
+		left = 0 if not row["sleeps"] else (
+			len(ready_rooms(property, rt, check_in_date, check_out_date, exclude=mine)) if now
+			else stays_left(property, rt, check_in_date, check_out_date, exclude=mine))
 		blocked = left and stay_restriction_error(property, rt, None, check_in_date, check_out_date, short)
 		if blocked:
 			# the terms of the dates all the same, with the keys a quote gives them: a page
@@ -719,7 +754,8 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 			rules = {k: v for k, v in stay_season_rules(property, check_in_date, check_out_date, rt).items()
 			         if k not in ("nights", "no_small_group", "package")}
 			row.update(reason=blocked, stay_rules=rules, late_cancel_days=sold_terms.late_cancel_days(
-				sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date))
+				sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date,
+				check_in_date if now else None))
 			continue
 		if not left:
 			continue
@@ -752,7 +788,8 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 		rules = q.get("stay_rules") or {}
 		row["stay_rules"] = rules
 		row["late_cancel_days"] = sold_terms.late_cancel_days(
-			sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date)
+			sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date,
+			check_in_date if now else None)
 		refused, need = stay_rules_refusal(prop, rules, check_in_date, check_out_date, short)
 		if refused:
 			row.update(by_guests={}, reason=refused, **({"minimum_nights": need} if need else {}))
@@ -1723,6 +1760,40 @@ def _agreed_short_stay() -> bool:
 	return frappe.flags.get(AGREED_SHORT_STAY) is True
 
 
+def _short_stay_let_in(prop, check_in_date) -> bool:
+	"""Whether the minimum of nights does not count for this web booking: the desk
+	agreed it (_agreed_short_stay), or it starts with the night in course
+	(_arriving_now): whoever is at the door pays the night that is ending, and
+	no minimum for the next one keeps it empty."""
+	return _agreed_short_stay() or _arriving_now(prop, check_in_date)
+
+
+def _keeps_short(prop, room_type: str, rate_plan: str | None, check_in_date: str, check_out_date: str) -> int:
+	"""create_booking's short_stay for this web booking: agreed by the desk, or one
+	that arrives now below the minimum, so no later save of it is refused."""
+	from kamra.pricing import is_short_stay
+
+	return int(_agreed_short_stay() or (_arriving_now(prop, check_in_date) and is_short_stay(
+		prop.name, room_type, rate_plan, check_in_date, check_out_date)))
+
+
+def _refuse_past(property: str, check_in_date) -> None:
+	"""A night the hotel has closed while the guest was booking it: said first,
+	before a minimum of nights or the stock speak of a day that is over."""
+	from kamra.business_date import hotel_today
+	from kamra.kamra.doctype.reservation.reservation import refuse_past_check_in
+
+	if date_diff(hotel_today(property), check_in_date) > 0:
+		refuse_past_check_in(check_in_date)
+
+
+def _nothing_left(room_type: str) -> None:
+	from kamra.kamra.doctype.reservation.reservation import InventoryRefused
+
+	frappe.throw(frappe._("No {0} is left for these dates.").format(
+		frappe.get_cached_value("Room Type", room_type, "room_type_name") or room_type), InventoryRefused)
+
+
 @retry_lost_race(entry_only=False, refusal=NOTHING_BOOKED)  # it waits for the property's lock before it reads anything
 def _book(held, free: bool, property: str, room_type: str, check_in_date: str, check_out_date: str,
           guest_name: str, phone: str, *, email, adults, children, meal_plan, special_requests, addons,
@@ -1765,8 +1836,18 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	rtd = frappe.get_cached_doc("Room Type", room_type)
 	adults, children, infants = _party(rtd, adults, children, child_ages)
 	above, beds = capacity_overflow(rtd, adults, children)
-	if above > beds:
+	key = (idempotency_key or "").strip() or None
+	# a retry with a key that already has its booking gets that booking back
+	# (create_booking), whatever the rooms free now, or the day
+	from kamra.reservation_state import find_by_idempotency
+	replay = bool(key and find_by_idempotency(property, key))
+	if not replay:
+		_refuse_past(property, check_in_date)
+	# asked again here, with the property locked: the day may have turned since the search
+	now = _arriving_now(prop, check_in_date)
+	if above > (0 if now else beds):
 		frappe.throw(TOO_MANY_GUESTS)
+	short = _short_stay_let_in(prop, check_in_date)
 
 	# a guest may only add experiences the hotel actually publishes for this
 	# property - never a private, disabled or another property's experience,
@@ -1792,7 +1873,6 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 	gateway = _online_payment(property)
 	if gateway:
 		hold_minutes = max(hold_minutes, ONLINE_HOLD_MINUTES)
-	key = (idempotency_key or "").strip() or None
 
 	# a price a site app agreed for this booking (_agreed_nights): its nights, typed
 	agreed = _agreed_nights(1)
@@ -1803,18 +1883,19 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 			property, room_type, check_in_date, check_out_date,
 			int(adults), int(children), meal_plan or None, rate_plan=rate_plan,
 			voucher_code=voucher_code or None, pets=int(pets or 0), night_prices=agreed_nights,
-			short_stay=_agreed_short_stay(),
+			short_stay=short or replay,
 		)
 	except NightWithoutPrice:
 		frappe.clear_last_message()  # the desk's reason is not for the guest
 		frappe.throw(frappe._("These dates are closed to new bookings."))
-	# a retry with a key that already has its booking gets that booking back
-	# (create_booking), whatever the rooms free now
-	from kamra.reservation_state import find_by_idempotency
-	replay = bool(key and find_by_idempotency(property, key))
 	if (seen_priced_guests not in (None, "") and not replay and not agreed
 			and cint(seen_priced_guests) != q["priced_guests"]):
 		frappe.throw(frappe._("The price of this room changed while you were booking. Go back to the search to see the current price."), exc=PriceChanged)
+	room = None
+	if now and not replay:
+		from kamra.siu.availability import ready_rooms
+		# the room they walk into, given now: with nobody in it and clean
+		room = next(iter(ready_rooms(property, room_type, check_in_date, check_out_date)), None) or _nothing_left(room_type)
 	stay_rules = q.get("stay_rules") or {}
 	nights = date_diff(check_out_date, check_in_date)
 	advance_due, policy = _advance_terms(
@@ -1865,10 +1946,11 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 				rate_plan=rate_plan,
 				voucher_code=voucher_code or None,
 				night_prices=agreed_nights,
-				short_stay=int(_agreed_short_stay()),
+				short_stay=_keeps_short(prop, room_type, rate_plan, check_in_date, check_out_date),
 				source="Website",
 				addons=safe_addons or None,
 				assign_room=assign_room,
+				room=room,
 				status=status,
 				idempotency_key=key,
 				hold_expires_on=str(hold_expires_on) if hold_expires_on else None,
@@ -1879,7 +1961,7 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 			# still inside the inventory lock, before anything is committed: a
 			# party priced otherwise now undoes the booking (HR-483)
 			from kamra.pricing import priced_party
-			pa, pc = priced_party(property, rtd, adults, children, check_in_date, check_out_date)
+			pa, pc = priced_party(property, rtd, adults, children, check_in_date, check_out_date, short_stay=short)
 			if pa + pc != cint(seen_priced_guests):
 				frappe.throw(frappe._("The price of this room changed while you were booking. Go back to the search to see the current price."), exc=PriceChanged)
 		# snapshot the advance owed from the policy in force RIGHT NOW, so a
@@ -1892,6 +1974,8 @@ def _book(held, free: bool, property: str, room_type: str, check_in_date: str, c
 			"payment_policy": policy,
 			"is_pay_at_hotel": 1 if advance_due < total else 0,
 		}
+		if room:
+			updates["late_arrival"] = 1  # booked past midnight: the audit about to close their night waits for them
 		if special_requests:
 			updates["special_requests"] = special_requests
 		tag = clean_source_tag(property, source_tag)
@@ -2208,7 +2292,7 @@ def _price_rooms(property: str, lines: list, check_in_date: str, check_out_date:
 	_within_online_stay(prop, nights)
 	voucher = (voucher_code or "").strip() or None
 	terms = _voucher_terms(property, voucher) if voucher else None
-	short = _agreed_short_stay()
+	short = _short_stay_let_in(prop, check_in_date)
 	listed, priced = [], []
 	try:
 		for i, (room_type, guests) in enumerate(lines):
@@ -2250,10 +2334,10 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 	from collections import Counter
 
 	from kamra.api import create_booking
-	from kamra.kamra.doctype.reservation.reservation import InventoryRefused, lock_property_for_inventory
+	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	from kamra.pricing import advance_amount, consume_voucher_use, full_occupancy, stay_restriction_error
 	from kamra.reservation_state import find_by_idempotency, replace_hold, resolve_instant_status
-	from kamra.siu.availability import stays_left
+	from kamra.siu.availability import ready_rooms, stays_left
 
 	def same_stay(res) -> bool:
 		rooms = _web_group(res)
@@ -2283,13 +2367,17 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 
 	prop = _public_property(frappe.get_cached_doc("Property", property))
 	nights = date_diff(check_out_date, check_in_date)
+	_refuse_past(property, check_in_date)
+	now = _arriving_now(prop, check_in_date)  # asked again with the property locked, as _book
+	ready = {}  # the rooms they walk into, one each
 	# every room's stock, before any price
 	for room_type, wanted in Counter(rt for rt, _g in lines).items():
-		if stays_left(property, room_type, check_in_date, check_out_date) < wanted:
-			frappe.throw(frappe._("No {0} is left for these dates.").format(
-				frappe.get_cached_value("Room Type", room_type, "room_type_name") or room_type), InventoryRefused)
+		if now:
+			ready[room_type] = ready_rooms(property, room_type, check_in_date, check_out_date)
+		if (len(ready[room_type]) if now else stays_left(property, room_type, check_in_date, check_out_date)) < wanted:
+			_nothing_left(room_type)
 		blocked = stay_restriction_error(property, room_type, None, check_in_date, check_out_date,
-		                                 _agreed_short_stay())
+		                                 _short_stay_let_in(prop, check_in_date))
 		if blocked:
 			frappe.throw(blocked)
 
@@ -2340,8 +2428,8 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 					check_out_date=check_out_date, guest=guest, guest_name=guest_name, phone=phone,
 					adults=guests, children=0, meal_plan=meal_plan or None, rate_plan=rate_plan, voucher_code=voucher,
 					voucher_share=shares[i] or 0, night_prices=agreed[i] if agreed else None,
-					short_stay=int(_agreed_short_stay()), source="Website",
-					booking_type="Group",
+					short_stay=_keeps_short(prop, room_type, rate_plan, check_in_date, check_out_date), source="Website",
+					booking_type="Group", room=ready[room_type].pop(0) if now else None,
 					group_booking=group.name, assign_room=assign_room, status=status,
 					idempotency_key=key if i == 0 else None,
 					hold_expires_on=str(hold_expires_on) if hold_expires_on else None)
@@ -2372,6 +2460,8 @@ def _book_rooms(held, free: bool, property: str, lines: list, check_in_date: str
 				updates["special_requests"] = special_requests
 			if tag:
 				updates["source_tag"] = tag
+			if now:
+				updates["late_arrival"] = 1  # as _book
 			frappe.db.set_value("Reservation", name, updates)
 		if mode == "Instant" and status == "Pending Payment" and due_all <= 0:
 			# the pre-insert peek overestimated the advance: nothing is due now
@@ -2469,6 +2559,7 @@ def booking_status(token: str) -> dict:
 	any room of such a booking answers as its main room while one stands
 	(_standing_main)."""
 	from kamra import sold_terms
+	from kamra.business_date import booked_to_arrive_now
 	from kamra.localization import default_currency, pack_for
 	from kamra.reservation_state import HOLD_EXPIRY_NOTE
 
@@ -2500,7 +2591,8 @@ def booking_status(token: str) -> dict:
 		# sold on the non-refundable rate (not just on non-refundable dates)
 		"non_refundable_rate": bool(sold.get("rate_plan")),
 		# as of today: what cancelling would cost once it is paid
-		"late_cancel_days": sold_terms.late_cancel_days(sold, res.check_in_date),
+		"late_cancel_days": sold_terms.late_cancel_days(sold, res.check_in_date, sold_terms.counted_on(res)),
+		"arrives_now": booked_to_arrive_now(res),
 		"hold_expires_on": _zoned(res.hold_expires_on) if live else None,
 		"payment_url": (folio.payment_link_url or None) if folio else None,
 		"payment_gateway": _online_payment(res.property),

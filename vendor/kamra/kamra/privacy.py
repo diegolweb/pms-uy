@@ -30,6 +30,7 @@ import json
 import re
 import sys
 import traceback
+import unicodedata
 from collections import defaultdict
 
 import frappe
@@ -67,14 +68,88 @@ def _delete_files(doctype: str, name: str, field: str | None = None, url: str | 
 	return gone
 
 
+def _written(secrets: list[str]) -> list[str]:
+	"""Each identifying string as a text column may hold it: as it is, escaped
+	(JSON keeps an accented name as Jos\\u00e9) and escaped twice (JSON inside
+	JSON: what the assistant looked up, a snapshot of a log). The longest first:
+	an escaped form can be the end of the one escaped twice."""
+	forms = set(secrets)
+	for s in secrets:
+		once = json.dumps(s)[1:-1]
+		forms |= {once, json.dumps(once)[1:-1]}
+	return sorted(forms, key=lambda f: (-len(f), f))
+
+
 def _scrub_text(doctype: str, fields: tuple, secrets: list[str], alias: str, where: str = "", values=()):
 	"""Replace each identifying string with the alias in free-text columns."""
+	forms = _written(secrets)
+	if not forms:
+		return
 	for field in fields:
-		for s in secrets:
-			frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- doctype/field are constants from this module; values parameterized
-				f"UPDATE `tab{doctype}` SET `{field}` = REPLACE(`{field}`, %s, %s) "
-				f"WHERE `{field}` LIKE %s {where}",
-				(s, alias, f"%{s}%", *values))
+		new, args = f"`{field}`", []
+		for f in forms:
+			new, args = f"REPLACE({new}, %s, %s)", [*args, f, alias]
+		found = " OR ".join([f"`{field}` LIKE BINARY %s"] * len(forms))  # to the letter, as REPLACE: and much faster
+		frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- doctype/field are constants from this module; values parameterized
+			f"UPDATE `tab{doctype}` SET `{field}` = {new} WHERE ({found}) {where}",
+			# a backslash in a LIKE pattern escapes what follows: doubled, it is one
+			(*args, *("%" + f.replace("\\", "\\\\") + "%" for f in forms), *values))
+
+
+def _folded(text: str) -> tuple[str, list[int]]:
+	"""The text in lower case and without accents, and the place in it each letter comes from."""
+	letters = [(c, i) for i, x in enumerate(text) for c in unicodedata.normalize("NFKD", x).casefold()
+	           if not unicodedata.combining(c)]
+	return "".join(c for c, _i in letters), [i for _c, i in letters]
+
+
+def _without_them(text: str, secrets: list[str], alias: str) -> str:
+	"""The text a person wrote, with the alias for each identifying string, whole, in any case and with or without its
+	accents: "Jose Munoz" is José Muñoz, and José Muñozeta is somebody else."""
+	for secret in sorted(secrets, key=len, reverse=True):
+		plain, at = _folded(text)
+		for m in reversed(list(re.finditer(rf"(?<!\w){re.escape(_folded(secret)[0])}(?!\w)", plain))):
+			end = at[m.end()] if m.end() < len(at) else len(text)
+			text = text[:at[m.start()]] + alias + text[end:]
+	return text
+
+
+def _scrub_requests(guest: str, secrets: list[str], alias: str) -> None:
+	"""The guest, out of the special requests of their own stays."""
+	for r in frappe.get_all("Reservation", filters={"guest": guest, "special_requests": ("is", "set")},
+	                        fields=["name", "special_requests"]):
+		clean = _without_them(r.special_requests, secrets, alias)
+		if clean != r.special_requests:
+			frappe.db.set_value("Reservation", r.name, "special_requests", clean, update_modified=False)
+
+
+def _scrub_notifications(guest: str, secrets: list[str], alias: str) -> None:
+	"""The guest, out of the lines of the bell. Not of those about another guest's booking or bill, whose name can hold
+	this one ("Juan Pérez" and "Juan Pérez Gómez")."""
+	about: dict = {}
+	for n in frappe.get_all("Kamra Notification", or_filters=[["subject", "like", f"%{s}%"] for s in secrets],
+	                        fields=["name", "subject", "reference_doctype", "reference_name"]) if secrets else ():
+		clean = _without_them(n.subject or "", secrets, alias)
+		if clean == n.subject:
+			continue
+		key = (n.reference_doctype, n.reference_name)
+		if key not in about:
+			about[key] = _guest_of(*key)
+		if about[key] in (None, guest):
+			frappe.db.set_value("Kamra Notification", n.name, "subject", clean, update_modified=False)
+
+
+def _guest_of(doctype: str | None, name: str | None) -> str | None:
+	"""Whose the record is, by its guest or its booking's; None when it does not say."""
+	if not (doctype and name and frappe.db.exists("DocType", doctype)):
+		return None
+	if doctype == "Guest":
+		return name
+	meta = frappe.get_meta(doctype)
+	if meta.has_field("guest") and (whose := frappe.db.get_value(doctype, name, "guest")):
+		return whose
+	stay = meta.has_field("reservation") and frappe.db.get_value(doctype, name, "reservation")
+	return stay and frappe.db.get_value("Reservation", stay, "guest") or None
 
 
 # what the change history keeps of a row of the stay's register: that somebody
@@ -85,19 +160,18 @@ _ROW_KEEPS = frozenset(("name", "doctype", "parent", "parenttype", "parentfield"
 
 def _scrub_history(reservations: list[str], secrets: list[str], alias: str) -> None:
 	"""The people on the register of those stays (their names, documents,
-	phones and dates of birth), out of the stays' change history. The JSON
-	keeps an accented name escaped, where _scrub_text does not find it."""
+	phones and dates of birth), out of the stays' change history, and the guest
+	as somebody wrote them in its special requests."""
 	for v in frappe.get_all("Version", fields=["name", "data"], filters={
 			"ref_doctype": "Reservation", "docname": ("in", reservations or [""])}):
-		text = v.data or ""
-		for s in secrets:
-			text = text.replace(json.dumps(s)[1:-1], alias)
 		try:
-			data = json.loads(text)
+			data = json.loads(v.data or "")
 		except ValueError:
 			continue
 		if not isinstance(data, dict):
 			continue
+		data["changed"] = [[f, *(_without_them(x, secrets, alias) if f == "special_requests" and x else x for x in values)]
+		                   for f, *values in data.get("changed") or []]
 		for kind in {"added", "removed"} & set(data):
 			data[kind] = [[table, {k: x for k, x in row.items() if table != "occupants" or k in _ROW_KEEPS}]
 			              for table, row in data.get(kind) or []]
@@ -182,6 +256,10 @@ def erase_guest(guest: str, reason: str = "request") -> dict:
 		counts["messages"] += 1
 	_scrub_text("Copilot Conversation", ("messages", "title"), secrets, alias)
 	_scrub_text("Communication", ("content", "subject", "recipients", "sender", "phone_no"), secrets, alias)
+	# what was written on bookings and bills, and the change of guest Kamra notes there
+	_scrub_text("Comment", ("content",), secrets, alias, "AND reference_doctype IN ('Reservation', 'Folio', 'Guest')")
+	_scrub_requests(guest, secrets, alias)
+	_scrub_notifications(guest, secrets, alias)
 
 	# 4. audit and change history keep what happened, not who it was
 	_scrub_text("Agent Action Log", ("rationale", "before_snapshot", "after_snapshot"), secrets, alias)

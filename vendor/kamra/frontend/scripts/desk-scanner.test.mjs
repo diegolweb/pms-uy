@@ -202,7 +202,12 @@ async function show(screen, { mark = true, permission = "prompt", program = {}, 
         return reply(sheet({ ...page, ...own, card }))
       }
       case "kamra.api.reservation_detail": return reply(booking(page))
-      case "kamra.api.id_document_image": page.asked.push(sent()); return reply({ data: page.saved.at(-1)?.picture ?? paper(sent().row ? "Ana" : "José"), captured_on: "2026-12-20" })
+      case "kamra.api.id_document_image": {
+        page.asked.push(sent())
+        const own = page.papers?.[sent().row]
+        await page.hold
+        return reply({ data: own ?? page.saved.at(-1)?.picture ?? paper(sent().row ? "Ana" : "José"), captured_on: "2026-12-20" })
+      }
       case "kamra.guest_documents.guest_file": return reply(sent().kind === "address"
         ? { data: `data:application/pdf;base64,${Buffer.from("%PDF-1.4").toString("base64")}`, is_image: false }
         : { data: paper(sent().kind), is_image: true })
@@ -258,8 +263,8 @@ const KEPT = {
     { nombre: "Ana Díaz", tipo: "documento", to: "upload_occupant_id", reservation: RES, row: "ROW-1", kind: "id" },
   ],
   card: [
-    { nombre: "José Muñoz", tipo: "documento", to: "upload_guest_document", guest: "G-1", kind: "id" },
-    { nombre: "José Muñoz", tipo: "domicilio", to: "upload_guest_document", guest: "G-1", kind: "address" },
+    { nombre: "José Muñoz", tipo: "documento", to: "upload_guest_document", guest: "G-1", kind: "id", reservation: RES },
+    { nombre: "José Muñoz", tipo: "domicilio", to: "upload_guest_document", guest: "G-1", kind: "address", reservation: RES },
     { nombre: "Ana Díaz", tipo: "documento", to: "upload_occupant_id", reservation: RES, row: "ROW-1" },
   ],
   guest: [
@@ -450,6 +455,59 @@ test("from one stay's registration card to another: each asks for its own docume
   await page.getByRole("button", { name: "Guardar registro", exact: true }).click()
   await page.waitForTimeout(300)
   assert.deepEqual(page.registers.map((r) => [r.reservation, r.occupants.map((o) => o.full_name)]), [[OTHER, ["Bea Paz"]]])
+  assert.deepEqual(page.errors, [])
+})
+
+test("an occupant removed from the register takes their picture with them, and the next one keeps their own", async () => {
+  const guest = (row, full_name) => ({ ...PERSON, row, full_name, id_type: "Passport", id_number: row, id_file: `/private/files/${row}.jpg` })
+  const page = await show("card", { occupants: [guest("ROW-1", "Ana Díaz"), guest("ROW-2", "Bea Paz")] })
+  page.papers = { "ROW-1": paper("Ana"), "ROW-2": paper("Bea") }
+  const names = () => page.getByPlaceholder("Nombre completo").evaluateAll((all) => all.map((i) => i.value))
+  const pictures = () => page.locator("figure img").evaluateAll((all) => all.map((i) => i.src))
+  await ready(page, "card")
+  assert.deepEqual(await pictures(), [paper("Ana"), paper("Bea")])
+  let answer
+  page.hold = new Promise((r) => { answer = r }) // any picture asked for from now on is late
+  await page.getByRole("button", { name: "Eliminar ocupante" }).first().click()
+  assert.deepEqual([await names(), await pictures()], [["Bea Paz"], [paper("Bea")]])
+  // two new rows, not saved yet: the one that stays is the one that was not removed
+  await page.getByRole("button", { name: "Agregar ocupante" }).click()
+  await page.getByRole("button", { name: "Agregar ocupante" }).click()
+  await page.getByPlaceholder("Nombre completo").nth(1).fill("Carla Sosa")
+  await page.getByPlaceholder("Nombre completo").nth(2).fill("Dino Vera")
+  await page.getByRole("button", { name: "Eliminar ocupante" }).nth(1).click()
+  await page.getByRole("button", { name: "Guardar registro", exact: true }).click()
+  await page.waitForTimeout(300)
+  assert.deepEqual([await names(), await pictures()], [["Bea Paz", "Dino Vera"], [paper("Bea")]])
+  assert.deepEqual(Object.keys(page.registers[0].occupants[1]).includes("uid"), false)
+  answer()
+  assert.deepEqual(page.asked.map((a) => a.row), ["ROW-1", "ROW-2"])
+  assert.deepEqual(page.errors, [])
+})
+
+test("what is typed, added or removed while the register saves stays as it was left", async () => {
+  const guest = (row, full_name) => ({ ...PERSON, row, full_name, id_type: "Passport", id_number: row, id_file: null })
+  const page = await show("card", { occupants: [guest("ROW-1", "Ana Díaz"), guest("ROW-2", "Bea Paz")] })
+  let answer
+  const late = new Promise((r) => { answer = r })
+  await page.route(`${ORIGIN}/api/method/kamra.api.update_occupants`, async (route) => {
+    page.registers.push(route.request().postDataJSON())
+    if (page.registers.length === 1) await late
+    // as the server does: every row comes back with another name
+    return route.fulfill({ json: { message: { rows: page.registers.at(-1).occupants.map((o, i) => ({ ...o, row: `NEW-${i + 1}` })) } } })
+  })
+  const names = () => page.getByPlaceholder("Nombre completo").evaluateAll((all) => all.map((i) => i.value))
+  await ready(page, "card")
+  await page.getByRole("button", { name: "Guardar registro", exact: true }).click()
+  await page.getByRole("button", { name: "Eliminar ocupante" }).first().click()
+  await page.getByPlaceholder("Nombre completo").first().fill("Bea Paz Ruiz")
+  await page.getByRole("button", { name: "Agregar ocupante" }).click()
+  await page.getByPlaceholder("Nombre completo").nth(1).fill("Dino Vera")
+  answer()
+  await page.getByRole("button", { name: "Guardar registro", exact: true }).click() // enabled again once it has answered
+  await page.waitForTimeout(300)
+  assert.deepEqual(await names(), ["Bea Paz Ruiz", "Dino Vera"])
+  assert.deepEqual(page.registers[1].occupants.map((o) => [o.row, o.full_name]), [["NEW-2", "Bea Paz Ruiz"], [undefined, "Dino Vera"]])
   assert.deepEqual(page.errors, [])
 })
 

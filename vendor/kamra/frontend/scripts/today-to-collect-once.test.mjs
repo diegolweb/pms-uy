@@ -31,6 +31,9 @@ import { AuthProvider } from "./lib/auth"
 import { CashierAuthProvider } from "./lib/cashierAuth"
 import App from "./App"
 import { initLang } from "./lib/dir"
+import { flows } from "./components/AgentGuide"
+
+;(window as any).flows = flows  // the assistant's guide, asked by its own test
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
   <MemoryRouter initialEntries={["/"]}>
@@ -104,8 +107,10 @@ const TO_COLLECT = {
 
 /** The panel's server; `asked` counts each method, in order of asking. */
 class Server {
-  constructor() {
+  constructor(snapshot = SNAPSHOT) {
     this.asked = []
+    this.sent = {}
+    this.snapshot = snapshot
   }
 
   count(method) {
@@ -125,6 +130,7 @@ class Server {
     if (url.pathname.startsWith("/socket.io")) return route.abort()
     const method = url.pathname.replace("/api/method/", "")
     this.asked.push(method)
+    this.sent[method] = route.request().postData() ?? url.search
     const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
     switch (method) {
       case "kamra.api.whoami":
@@ -145,7 +151,7 @@ class Server {
       case "kamra.today_layout.get_today_layout":
         return reply({ layout: LAYOUT, source: "default", property_default: LAYOUT, built_in: LAYOUT, can_set_default: false })
       case "kamra.api.front_desk_snapshot":
-        return reply(SNAPSHOT)
+        return reply(this.snapshot)
       case "kamra.channel_payments.to_collect":
         // the heavy one: a real hotel answers it in 1-2 s
         await new Promise((r) => setTimeout(r, 400))
@@ -163,8 +169,8 @@ beforeEach(async () => {
 })
 
 /** Opens the panel on Today; `remembered`: this browser has the property's pack from an earlier visit. */
-async function opened(server, { remembered = false } = {}) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+async function opened(server, { remembered = false, width = 1280 } = {}) {
+  const context = await browser.newContext({ viewport: { width, height: 900 } })
   await context.addInitScript(([p, pack]) => {
     localStorage.setItem("kamra-lang", "es")
     localStorage.setItem("kamra_property", p)
@@ -227,5 +233,98 @@ describe("Today asks for its lists once per load", () => {
     await page.waitForTimeout(1000)
     assert.equal(server.count("kamra.channel_payments.to_collect"), 2, server.asked.join("\n"))
     assert.deepEqual(page.errors, [])
+  })
+})
+
+// 91D: past midnight Today is still on the day before until the close, and who has an early flight leaves in those
+// hours. They are in a group of their own, under their day; the tile and the day's own list keep counting the hotel's day.
+const stay = (name, guest_name, room, check_in_date, check_out_date) => ({
+  name, guest_name, room: `HR-${room}`, room_type: "DBL", room_type_name: "Doble", status: "Checked In", source: "Direct",
+  check_in_date, check_out_date, nights: 2, adults: 2, children: 0, paid_total: 200, balance_due: 0, covered: 0,
+  group_owes: 0, to_give_back: 0,
+})
+const LATE = stay("RES-L", "Queda De Ayer", "101", "2026-12-26", "2026-12-28")
+const EARLY = [
+  stay("RES-A", "Vuela Temprano", "102", "2026-12-27", "2026-12-29"),
+  stay("RES-B", "Vuela También", "103", "2026-12-27", "2026-12-29"),
+]
+const STAYS_ON = stay("RES-C", "Sigue Alojada", "104", "2026-12-28", "2026-12-30")
+const HOUSE = { ...SNAPSHOT, business_date: "2026-12-28", in_house: [LATE, ...EARLY, STAYS_ON] }
+const NIGHT = { ...HOUSE, date: "2026-12-28", today: "2026-12-28", calendar_today: "2026-12-29", departures: [LATE] }
+const DAY = { ...HOUSE, date: "2026-12-29", today: "2026-12-29", calendar_today: "2026-12-29", departures: [LATE, ...EARLY] }
+
+/** The card «Salidas»: the innermost block with its title and its rows. */
+const card = (page) => page.locator("div", { has: page.getByRole("heading", { name: "Salidas", exact: true }) })
+  .filter({ has: page.getByText("Queda De Ayer") }).last()
+const names = (scope) => scope.locator("li").evaluateAll((all) =>
+  all.map((li) => ["Queda De Ayer", "Vuela Temprano", "Vuela También", "Sigue Alojada"].find((n) => li.innerText.includes(n))))
+
+describe("who leaves on the calendar's day, past midnight", () => {
+  for (const width of [390, 1280])
+    test(`a group of their own until the close, out several at once (${width})`, async () => {
+      const server = new Server(NIGHT)
+      const page = await opened(server, { remembered: true, width })
+      const early = page.getByRole("region", { name: /^Salidas · mar.* 29 dic/ })
+      assert.deepEqual(await names(early), ["Vuela Temprano", "Vuela También"])
+      assert.deepEqual(await names(card(page)), ["Queda De Ayer", "Vuela Temprano", "Vuela También"])
+      assert.deepEqual((await card(page).locator("h3").allInnerTexts()).filter((x) => /dic/.test(x)).map((x) => x.match(/\d+/)[0]),
+        ["28", "29"])
+      assert.equal(await early.getByRole("link").getAttribute("href"), "/in-house?tab=departures&date=2026-12-29")
+      // the tile keeps the hotel's day
+      const tile = page.locator('a[href="/in-house?tab=departures"]').filter({ hasText: "Salidas" })
+      assert.match(await tile.innerText(), /(^|\D)1(\D|$)/)
+      await early.getByLabel("Seleccionar todo").check()
+      await early.getByText("2 seleccionados").waitFor()
+      await early.getByRole("button", { name: "Hacer el check-out" }).first().click()
+      await page.waitForTimeout(500)
+      const sent = decodeURIComponent(server.sent["kamra.api.bulk_stays"] ?? "")
+      assert.match(sent, /RES-A.*RES-B/)
+      assert.doesNotMatch(sent, /RES-L|RES-C/)
+      assert.deepEqual(page.errors, [])
+    })
+
+  test("by day, and once the day is closed, one list as always", async () => {
+    // a server from before, which does not say the calendar's day, is the same
+    for (const snapshot of [DAY, { ...DAY, calendar_today: undefined }]) {
+      const page = await opened(new Server(snapshot), { remembered: true })
+      assert.deepEqual(await names(card(page)), ["Queda De Ayer", "Vuela Temprano", "Vuela También"])
+      assert.equal(await page.getByRole("region", { name: /^Salidas ·/ }).count(), 0)
+      assert.equal(await card(page).getByLabel("Seleccionar todo").count(), 1)
+      assert.deepEqual(page.errors, [])
+    }
+  })
+
+  // the day each guest leaves, as «Huéspedes alojados» says it: in the table and in the phone's list
+  const WHEN = /Salida vencida desde [^\n]*\d+ dic|Vencida desde [^\n]*\d+ dic|Hoy|Mañana|En \d+ días/
+  const told = async (page) => {
+    const of = (rows) => rows.evaluateAll((all) => all.map((r) => r.innerText))
+    const pick = (texts) => Object.fromEntries([LATE, ...EARLY, STAYS_ON].map((x) =>
+      [x.name, texts.find((t) => t.includes(x.guest_name))?.match(WHEN)?.[0]]))
+    return [pick(await of(page.locator("table tbody tr"))),
+      pick((await of(page.locator("li"))).filter((t) => !t.includes("Hacer el check-out")))]
+  }
+
+  test("«Huéspedes alojados» at 05:00: today is the calendar's for who leaves on it, and tomorrow the next", async () => {
+    const page = await opened(new Server(NIGHT), { remembered: true })
+    const right = { "RES-L": "Hoy", "RES-A": "Hoy", "RES-B": "Hoy", "RES-C": "Mañana" }
+    assert.deepEqual(await told(page), [right, right])
+  })
+
+  test("«Huéspedes alojados» by day, as always", async () => {
+    const page = await opened(new Server(DAY), { remembered: true })
+    for (const said of await told(page)) {
+      assert.match(said["RES-L"], /encida desde .*28 dic/)
+      assert.deepEqual([said["RES-A"], said["RES-B"], said["RES-C"]], ["Hoy", "Hoy", "Mañana"])
+    }
+  })
+
+  test("the assistant's «who is checking out?» puts first, as leaving today, who leaves on the calendar's day", async () => {
+    const page = await opened(new Server(NIGHT), { remembered: true })
+    for (const snapshot of [NIGHT, DAY]) {
+      const choices = await page.evaluate(async (s) =>
+        (await window.flows().checkout.steps[0].load({}, { snapshot: async () => s })).choices, snapshot)
+      assert.deepEqual(choices.map((c) => [c.label, c.hint.startsWith("Sale hoy")]),
+        [[LATE.guest_name, true], [EARLY[0].guest_name, true], [EARLY[1].guest_name, true], [STAYS_ON.guest_name, false]])
+    }
   })
 })

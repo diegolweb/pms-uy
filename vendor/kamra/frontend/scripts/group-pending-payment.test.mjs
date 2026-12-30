@@ -80,16 +80,18 @@ const detail = (statuses, today) => ({
   event: null, master_folio: null, master_folio_status: null, master_folio_balance: 0,
 })
 
-/** The group's screen with rooms in these statuses, and the questions it asked (each answered no). */
-async function open(statuses, today = "2031-03-01") {
+/** The group's screen with rooms in these statuses, and the questions it asked (each answered no; yes with `answers`,
+ *  what the server says to each call by the end of its path). */
+async function open(statuses, today = "2031-03-01", answers = null, clock) {
   const asked = []
   const context = await browser.newContext()
   await context.addInitScript(() => localStorage.setItem("kamra-lang", "en"))
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
+  if (clock) await page.clock.setFixedTime(new Date(clock))
   page.on("dialog", (dialog) => {
     asked.push(dialog.message())
-    return dialog.dismiss()
+    return answers ? dialog.accept() : dialog.dismiss()
   })
   await page.route(`${ORIGIN}/**`, (route) => {
     const url = new URL(route.request().url())
@@ -101,7 +103,8 @@ async function open(statuses, today = "2031-03-01") {
     }
     if (url.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle })
     if (url.pathname.startsWith("/socket.io")) return route.abort()
-    const message = url.pathname.endsWith("kamra.api.group_detail") ? detail(statuses, today)
+    const said = Object.keys(answers ?? {}).find((path) => url.pathname.endsWith(path))
+    const message = said ? answers[said] : url.pathname.endsWith("kamra.api.group_detail") ? detail(statuses, today)
       : url.pathname.endsWith("kamra.api.whoami") ? { user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] }
       : {}
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
@@ -141,4 +144,31 @@ test("the arrival date passed with the rooms still unpaid: the group is not done
   await page.getByText("2 of 2 rooms have a guest name.").waitFor()
   assert.equal(await page.getByText("every guest has checked out").count(), 0)
   await close()
+})
+
+// checked out together nobody reads the check-out sheet: what it says goes back of the money paid outside Kamra is said here
+test("the whole group leaves: what is to be given back is said, and of whom", async () => {
+  const back = "US$40.00 more than this stay costs was paid in Caja Mayor. It is not given back automatically."
+  const { page, button, close } = await open(["Checked In", "Checked In"], "2031-03-14", {
+    "kamra.ledger.group_checkout": { results: [
+      { reservation: "RES-1", ok: true }, { reservation: "RES-2", ok: true, give_back: [back] }] },
+  })
+  await button("Check out (2)").click()
+  await page.getByText("2 checked out").waitFor()
+  assert.equal(await page.getByText(`Guest 2: ${back}`).count(), 1)
+  assert.equal(await page.getByText("Guest 1: ").count(), 0)
+  await close()
+})
+
+test("at 05:00 with the day still open, what the group is told is the calendar's day; by day, the same", async () => {
+  for (const [statuses, open_day, clock, said] of [
+    [["Confirmed"], "2031-03-11", "2031-03-12T05:00:00", "Arrives today."],
+    [["Confirmed"], "2031-03-11", "2031-03-11T11:00:00", "Arrives in 1 day(s)."],
+    [["Checked In"], "2031-03-13", "2031-03-14T05:00:00", "Departure today:"],
+    [["Checked In"], "2031-03-14", "2031-03-14T11:00:00", "Departure today:"],
+  ]) {
+    const { page, close } = await open(statuses, open_day, null, clock)
+    await page.getByText(said).waitFor()
+    await close()
+  }
 })

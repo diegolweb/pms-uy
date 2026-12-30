@@ -36,6 +36,7 @@ import re
 from decimal import Decimal
 
 import frappe
+from frappe.core.doctype.file.utils import attach_files_to_document
 from frappe.utils import cint, cstr, flt, now_datetime
 
 from kamra.authz import ADMIN, act_as, assert_property_access
@@ -560,8 +561,9 @@ def _kind(res) -> str:
 def _besides_nights(res) -> list[tuple[str | None, Decimal]]:
 	"""Lo que vale la estancia y no es de ninguna noche: los extras elegidos al reservar, la limpieza y las mascotas, [(día,
 	importe sin IVA)]. Lo que ya está en la cuenta, con el día en que se cargó, que decide su tasa (connector.charge_rate),
-	y sin lo anulado; lo que espera a que la cuenta se abra, sin día: se cargará al llegar."""
-	from kamra.folio import stay_fees, voided_rows
+	y sin lo anulado; lo que espera a que la cuenta se abra, sin día: se cargará al llegar. También la diferencia por persona
+	adicional de una de plataforma, con el día por el que lleva su IVA."""
+	from kamra.folio import party_lines, stay_fees, voided_rows
 
 	out = [(None, model.dec(a.amount)) for a in res.get("addons") or [] if not a.posted]
 	folios = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": ["!=", "Account"]}, pluck="name")
@@ -576,7 +578,7 @@ def _besides_nights(res) -> list[tuple[str | None, Decimal]]:
 				continue
 			if c.charge_type in STAY_FEES or connector._from_addon(c):
 				out.append((str(c.posting_date), model.dec(c.amount)))
-	return out
+	return out + [(str(x.night), model.dec(x.amount)) for x in party_lines(res.name)]
 
 
 def _night_lines(snap: dict, res, kind: str) -> list[dict]:
@@ -810,10 +812,39 @@ def _build(row, client, core_property) -> list[str]:
 	if plan["needs"]:
 		return plan["needs"]
 	body = _body(row.movement, row.reference_number, snap, plan)
-	frappe.db.set_value(CFE, row.name, {"request_json": json.dumps(body), "lines_json": json.dumps(plan["lines"]),
-	                                    "document_copy": plan["copy_url"]})
+	frappe.db.set_value(CFE, row.name, {"request_json": json.dumps(body), "lines_json": json.dumps(plan["lines"])})
 	row.request_json, row.lines_json = json.dumps(body), json.dumps(plan["lines"])
+	# la copia que se unió al pedirla, si la factura va con ese documento; con otro, o sin ella, la que hay ahora
+	if not (row.document_copy and snap.get("copy_of") == _copy_of(plan["buyer"])):
+		_attach_copy(row, plan["copy_url"])
 	return []
+
+
+def _copy_of(b: dict) -> str:
+	"""De qué documento es la copia que lleva la factura."""
+	return "|".join(str(b.get(k) or "") for k in ("doc", "country"))
+
+
+def _copy_when_asked(property: str, snap: dict) -> dict:
+	"""La factura que espera a core o a la cotización se queda, como la que sale en el momento, su copia del documento del no
+	residente: es la prueba del 0 % (D-HR-74), y mientras espera la foto puede cambiar (89D)."""
+	if snap["resident"] != NO or not snap.get("reservation"):
+		return {}
+	default, extra = _reservation_buyer(frappe.get_doc("Reservation", snap["reservation"]))
+	asked = {**snap, "copy_of": _copy_of(_merged(default, snap.get("buyer") or {}))}
+	return {"request_json": json.dumps({"caja": asked}), "document_copy": extra.get("copy_url")}
+
+
+def _attach_copy(row, url: str | None) -> None:
+	"""Pone la copia en una fila ya creada, con su propio `File`: el que Frappe le une al insertarla (`_insert`)."""
+	if url == row.document_copy:
+		return
+	with act_as("Administrator"):
+		doc = frappe.get_doc(CFE, row.name)
+		doc.document_copy = url
+		attach_files_to_document(doc, "on_update")
+	frappe.db.set_value(CFE, row.name, "document_copy", url)
+	row.document_copy = url
 
 
 def _with_fx(row) -> bool:
@@ -1190,7 +1221,9 @@ def preview(name: str, buyer=None):
 	IVA con que se cobraron las noches (`_vat_differs`); `amount`, el importe de la factura, y `payments`, de dónde sale cada
 	parte (lo del movimiento y lo cobrado en Kamra: `venta.collected`); `still_due`, lo que a la estancia le queda por cobrar, que
 	no entra en ella (`venta.still_due`; solo avisa); `main_apart`, lo cobrado en Kamra a la principal del grupo que no va en
-	ninguna (`venta.main_apart`; solo avisa). `buyer` (opcional): lo que ya escribió en el modal."""
+	ninguna (`venta.main_apart`; solo avisa); `platform_later`, la plataforma que cobra la estancia, si aún no llegó: lo suyo
+	entra en la cuenta en el check-in y esta factura saldría solo por lo del hotel (solo avisa). `buyer` (opcional): lo que ya
+	escribió en el modal."""
 	doc = _movement_for(name)
 	missing = _check_invoiceable(doc)
 	if missing:
@@ -1212,8 +1245,18 @@ def preview(name: str, buyer=None):
 	home = frappe.get_cached_value("Property", doc.property, "currency")
 	due = {"amount": model.money(left), "currency": home} if left else None
 	main = venta.main_apart(doc)
-	return {**shown, "still_due": due, "main_apart": {"amount": model.money(main), "currency": home} if main else None, "amount": snap["amount"], "payments": snap["payments"], "resident_charged": charged,
+	return {**shown, "platform_later": _platform_later(doc.reservation), "still_due": due, "main_apart": {"amount": model.money(main), "currency": home} if main else None, "amount": snap["amount"], "payments": snap["payments"], "resident_charged": charged,
 	        "reference_amounts": total, "vat_differs": _vat_differs(doc, plan)}
+
+
+def _platform_later(reservation: str | None) -> str | None:
+	"""El canal de una reserva que cobra la plataforma y aún no llegó: lo que ella puso entra en la cuenta en el check-in
+	(kamra.channel_payments.post_platform_payment), y su factura se hace después para que salga por todo. Si no, None."""
+	from kamra.channel_payments import PLATFORM
+
+	res = frappe.db.get_value("Reservation", reservation, ["status", "ota_collect", "channel"], as_dict=True) \
+		if reservation else None
+	return (res.channel or "OTA") if res and res.status == "Confirmed" and res.ota_collect == PLATFORM else None
 
 
 def _vat_differs(doc, plan: dict) -> dict | None:
@@ -1314,7 +1357,7 @@ def generate(name: str, buyer=None):
 		if needs:
 			frappe.db.rollback(save_point=sp)
 			_throw_needs(needs)
-		row = _insert(values)
+		row = _insert({**values, **_copy_when_asked(doc.property, snap)})
 		connector._fail(frappe.get_doc(CFE, row), e, "Pending")
 	else:
 		if plan["needs"]:
@@ -1323,7 +1366,7 @@ def generate(name: str, buyer=None):
 		try:
 			body = _body(name, reference_number, snap, plan)
 		except fx.FxPendingError as e:  # sin la cotización del BCU todavía: sale sola cuando llegue
-			row = _insert(values)
+			row = _insert({**values, **_copy_when_asked(doc.property, snap)})
 			connector._fail(frappe.get_doc(CFE, row), e, "Pending")
 		else:
 			row = _insert({**values, "request_json": json.dumps(body), "lines_json": json.dumps(plan["lines"]),

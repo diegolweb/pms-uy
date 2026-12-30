@@ -224,9 +224,14 @@ function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, on
       ? translate("The virtual card did not go through: none of this is charged to the guest. At check-out the guest pays only their own part: {amount}.",
         { amount: inr(c.guest_owes ?? 0) })
       : translate("Its virtual card did not go through: nothing is charged to the guest.")
-    if ((c.guest_refund ?? 0) > 0)
+    // what they paid for a person who does not come goes back now, and is told as loud as the claim
+    const now = c.refund_now ?? 0
+    if (now > 0)
+      title = <>{title} · <span className="whitespace-nowrap">{translate("To refund: {amount} to the guest", { amount: inr(now) })}</span></>
+    const after = Math.round(((c.guest_refund ?? 0) - now) * 100) / 100
+    if (after > 0)
       line += " " + translate("Once the card is charged or {channel} pays, {amount} goes back to the guest.",
-        { channel, amount: inr(c.guest_refund ?? 0) })
+        { channel, amount: inr(after) })
     line += " " + translate("If the card goes through or {channel} pays, record it as usual.", { channel })
     if (c.card_declined.by)
       line += " " + translate("Marked by {name}, {date}.", { name: c.card_declined.by, date: shownStamp(c.card_declined.on) })
@@ -825,6 +830,19 @@ export default function ReservationDetail({
     }
   }
 
+  async function openFolio() {
+    setBusy(true)
+    setError(null)
+    try {
+      const folio = await call<string>("kamra.api.open_booking_folio", { reservation: name })
+      onClose()
+      navigate(`/billing/${encodeURIComponent(folio)}`)
+    } catch (e) {
+      setError({ at: "folio", text: serverError(e) })
+      setBusy(false)
+    }
+  }
+
   if (!d)
     return (
       <p className="py-10 text-center text-sm text-zinc-400">
@@ -897,9 +915,18 @@ export default function ReservationDetail({
               onClick={onClose}
               className="text-xs font-medium text-brand-700 hover:underline"
             >{translate("Open folio →")}</Link>
+          ) : d.status === "Confirmed" && canBill ? (
+            // before check-in, to put an extra on it
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void openFolio()}
+              className="text-xs font-medium text-brand-700 hover:underline disabled:opacity-50"
+            >{translate("Open folio")}</button>
           ) : undefined
         }
       >
+        {refused("folio")}
         <div className="grid grid-cols-3 gap-3">
           <div>
             <div className="text-xs text-zinc-400">{translate("Total")}</div>

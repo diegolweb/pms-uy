@@ -101,6 +101,16 @@ def late_cancel_days(terms: dict, check_in, day=None) -> int:
 	return terms["free_cancel_days"] if days_before >= 0 and inside_window(terms, days_before) else 0
 
 
+def counted_on(res, day=None):
+	"""The day `late_cancel_days` counts the days to arrival from, for a booking:
+	`day` (None, today), or its own arrival when it was made to arrive now
+	(business_date.booked_to_arrive_now): the calendar was already past it, and
+	from the hotel's day none were left."""
+	from kamra.business_date import booked_to_arrive_now
+
+	return res.check_in_date if booked_to_arrive_now(res) else day
+
+
 def sold_on(res):
 	"""The day this booking was sold, in the hotel's time: a quote, the day it
 	stopped being one."""

@@ -721,6 +721,9 @@ def registration_card(reservation: str):
 	look(res)
 	card = for_printing(res)
 	is_signed = signed(res, card)  # what was signed before the guest's own card was on it leaves the line empty
+	from kamra.guest_documents import _sharing
+	# the ID kept on this booking is this guest's; the one of a profile another room shares may be the other's
+	id_file = None if res.get("id_document") and _sharing(res) else guest.get("id_file")
 	return {
 		"language": _language(res, prop.get("booking_language")),
 		"property": {
@@ -737,7 +740,7 @@ def registration_card(reservation: str):
 		},
 		"money": _stay_money(res),
 		"readiness": {
-			"id_on_file": bool(guest.get("id_file") or guest.get("id_number")),
+			"id_on_file": bool(guest.get("id_file") or guest.get("id_number") or res.get("id_document")),
 			"address_on_file": bool(guest.get("address_proof_file")),
 			"occupants": len(res.get("occupants") or []),
 			"pax": int(res.adults or 0) + int(res.children or 0),
@@ -786,7 +789,7 @@ def registration_card(reservation: str):
 			"full_name": guest.full_name, "phone": guest.phone,
 			"email": guest.email, "nationality": guest.nationality,
 			"id_type": guest.id_type, "id_number": guest.id_number,
-			"id_file": guest.get("id_file"),
+			"id_file": id_file,
 			"address_proof_file": guest.get("address_proof_file"),
 			"guest_id": guest.name,
 			"address": ", ".join(filter(None, [  # nosemgrep: frappe-no-functional-code -- filter(None, ...) drops empty address parts; equivalent to a comprehension
@@ -1320,9 +1323,11 @@ def _group_room_back(folio) -> float | None:
 		return None  # its bill could not be worked out now: its balance says it, as before
 	if "over" in (held := _with_held({res.name: money})[res.name]):
 		# what the check-out adds to it from Caja Mayor before it gives back (`at_check_out`, 68N-10c) is not on it yet
-		return round(sum(flt(x) for f, x in held["over"] if f in (folio.name, None)) - flt(held.get("at_check_out")), 2)
-	# nothing told (None): nothing is due back
-	return round(flt((collection(res, money) or {}).get("refund")), 2)
+		back = sum(flt(x) for f, x in held["over"] if f in (folio.name, None)) - flt(held.get("at_check_out"))
+	else:  # nothing told (None): nothing is due back
+		back = flt((collection(res, money) or {}).get("refund"))
+	# what they paid for a person who does not come, or of a tax taken off, goes back whether the platform's card is charged or not
+	return round(max(back, flt(money.get("guest_back"))), 2)
 
 
 def _refuse_over_the_group(folio, amount: float) -> None:
@@ -2004,6 +2009,39 @@ def get_folio(reservation: str):
 	return folio.as_dict()
 
 
+@frappe.whitelist(methods=["POST"])
+@require_perm("Folio", "bill")
+@retry_lost_race(turn=stay_property)
+def open_booking_folio(reservation: str) -> str:
+	"""Open the folio of a confirmed booking before its check-in, so an extra can be
+	charged and paid ahead; the one it has, if it has one. What the booking costs
+	stays the same. Not with an advance on no folio (`advance_paid`): with one open,
+	what is paid is read from it, and that money would stop counting. Returns the
+	folio. Not an agent tool."""
+	from kamra.crs import assert_property_access
+	res = frappe.get_doc("Reservation", reservation, for_update=True)
+	assert_property_access(res.property)
+	return _open_before_check_in(res)
+
+
+def _open_before_check_in(res) -> str:
+	"""open_booking_folio, for who has already checked who asks and holds the booking."""
+	from kamra.folio import _guest_folio_of, open_folio
+	from kamra.localization import money_text
+	if res.status != "Confirmed":
+		frappe.throw(_("Before check-in, a folio is opened only on a confirmed booking."))
+	if existing := _guest_folio_of(res.name):
+		return existing
+	if flt(res.advance_paid) > 0:
+		frappe.throw(_("This booking has an advance of {0} that is on no folio. With the folio open that advance would "
+		               "stop counting, so it is not opened before check-in.").format(
+			money_text(res.property, flt(res.advance_paid))))
+	name = open_folio(res)
+	from kamra.savings import log_action
+	log_action("open_folio", "Folio", name, res.property, rationale=f"Folio opened before check-in on {res.name}")
+	return name
+
+
 @frappe.whitelist()
 @require_perm("Folio", "bill")
 @retry_lost_race(turn=folio_property)
@@ -2043,12 +2081,14 @@ def _refuse_opening_balance(charge_type: str):
 def _post_folio_charge(folio: str, charge_type: str, description: str,
                        amount: float, gst_rate: float = 0,
                        posting_date: str | None = None, is_alcohol: int = 0,
-                       reservation: str | None = None):
+                       reservation: str | None = None, stay_date: str | None = None,
+                       idempotency_key: str | None = None):
 	"""Put one charge on a bill. Not whitelisted and does no amount or rate
 	check: a caller that takes an amount or rate from outside calls
 	_check_charge_amount_and_tax on it first. Code that posts rates the
 	hotel itself decided (the agent's post_stay_charge, banquet billing)
-	calls this directly."""
+	calls this directly. `stay_date`: the night it is taxed as, when it is not
+	the day it is posted (folio.party_difference)."""
 	_refuse_opening_balance(charge_type)
 	doc = frappe.get_doc("Folio", folio)
 	if doc.status == "Closed":
@@ -2065,10 +2105,12 @@ def _post_folio_charge(folio: str, charge_type: str, description: str,
 	                               int(is_alcohol or 0), float(gst_rate or 0),
 	                               folio=doc.name,
 	                               reservation=reservation or doc.reservation,
-	                               posting_date=bd)
+	                               posting_date=stay_date or bd)
 	code = code_for_charge_type(charge_type)
 	doc.append("charges", {
 		"posting_date": bd,
+		"stay_date": stay_date,
+		"idempotency_key": idempotency_key,
 		"charge_type": charge_type,
 		"transaction_code": code,
 		"reservation": reservation or doc.reservation,
@@ -2465,8 +2507,14 @@ def _left_of_payment(doc, pay) -> float:
 def _due_back(doc, amount: float, mode: str, refund_of: str | None) -> float:
 	"""What a refund of `amount` may give back from this bill: what it has in the guest's
 	favour (-balance), or what its card was charged over when the refund goes back to
-	that card (_over_on_its_card), whichever is more. The desk and the gateway alike."""
-	return max(-float(doc.balance or 0), _over_on_its_card(doc, amount, mode, refund_of))
+	that card (_over_on_its_card), whichever is more; or, its card not gone through, what goes
+	back before it (channel_payments.back_now). The desk and the gateway alike."""
+	from kamra.channel_payments import back_now, is_virtual_card_payment
+	now = 0.0
+	if doc.folio_type == "Guest" and doc.reservation and not any(
+			p.name == refund_of and is_virtual_card_payment(p) for p in doc.payments):
+		now = back_now(doc.reservation)
+	return max(-float(doc.balance or 0), _over_on_its_card(doc, amount, mode, refund_of), now)
 
 
 def _refuse_more_than_due(doc, amount: float, mode: str, refund_of: str | None) -> None:
@@ -2494,9 +2542,10 @@ def _payments_given_back(doc, amount: float, mode: str) -> list[tuple[str | None
 	rows = [p for p in doc.payments if float(p.amount or 0) > 0 and p.payment_kind in (
 		"Payment", "Advance", None, "") and p.mode not in ("OTA Prepaid", "Company Credit")
 		and not (p.reference or "").startswith(ADVANCE_TO)]
-	rows.sort(key=lambda p: (p.mode == mode, p.idx or 0), reverse=True)
+	cards = _cards_own(doc, rows)
+	rows.sort(key=lambda p: (p.name not in cards, p.mode == mode, p.idx or 0), reverse=True)
 	left, out = round(float(amount), 2), []
-	whole = next((p for p in rows if p.mode == mode and _left_of_payment(doc, p) >= left - 0.005), None)
+	whole = next((p for p in rows if p.mode == mode and p.name not in cards and _left_of_payment(doc, p) >= left - 0.005), None)
 	for p in [whole] if whole else rows:
 		part = round(min(left, _left_of_payment(doc, p)), 2)
 		if part > 0:
@@ -2507,6 +2556,17 @@ def _payments_given_back(doc, amount: float, mode: str) -> list[tuple[str | None
 	if left > 0:
 		out.append((None, left))
 	return out
+
+
+def _cards_own(doc, rows: list) -> set:
+	"""Of these payments, the platform's virtual card's while it was not charged more than it pays for: a refund is the
+	guest's money then, never set against the card, or the card, and so the guest, was asked for it again."""
+	from kamra.channel_payments import _guest_payments, card_paid_over, is_virtual_card_payment
+	cards = {p.name for p in rows if is_virtual_card_payment(p)}
+	if not cards or doc.folio_type != "Guest" or not doc.reservation:
+		return set()
+	res = frappe.get_doc("Reservation", doc.reservation)
+	return cards if res.get("ota_collect") == "Virtual card" and card_paid_over(res, _guest_payments(res)) <= 0.005 else set()
 
 
 def _over_on_its_card(doc, amount: float, mode: str, refund_of: str | None) -> float:
@@ -2888,7 +2948,8 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 				frappe.throw(_("This idempotency_key was already used for "
 				               "another correction."))
 			return {"ok": True, "idempotent_replay": 1, "folio": doc.name,
-			        "reversal": done[0].name, "repost": done[-1].name,
+			        "reversal": done[0].name,
+			        "repost": [c for c in doc.charges if c.corrects_row == charge_row][-1].name,
 			        "balance": doc.balance}
 	_pin_guard(folio, pin)
 	if doc.status == "Closed":
@@ -2907,6 +2968,7 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 		frappe.throw(_("A {0} line can't be corrected here. Room nights change "
 		               "through the stay's rate; reverse an allowance or "
 		               "discount with a charge.").format(_(orig.charge_type)))
+	from kamra.folio import party_mark
 	from kamra.ledger import _original_charge_entry, record_charge_ledger, require_reason
 	reason_text = str(require_reason(
 		"Void", reason_code, reason or "",
@@ -2927,7 +2989,7 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 	new_rate = _resolve_charge_gst(doc.property, new_type, new_desc,
 	                               is_alcohol, rate_in, folio=doc.name,
 	                               reservation=orig.reservation or doc.reservation,
-	                               posting_date=bd)
+	                               posting_date=orig.stay_date or bd)
 	if (new_type, new_desc, round(new_amount, 2), new_rate) == (
 			orig.charge_type, orig.description, round(float(orig.amount), 2),
 			float(orig.gst_rate or 0)):
@@ -2946,6 +3008,7 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 	doc.append("charges", {
 		**common, "charge_type": new_type, "description": new_desc,
 		"rate": new_amount, "amount": new_amount, "gst_rate": new_rate,
+		"idempotency_key": party_mark(orig.idempotency_key) or key,
 	})
 	from kamra.folio import _recalculate
 	_recalculate(doc)
@@ -4401,7 +4464,9 @@ def folio_invoice(folio: str):
 	  `document.screen`, the same three in the panel's, when a panel asks
 	"""
 	from kamra import localization as loc
-	from kamra.channel_payments import _guest_payments, card_due, card_paid_over, is_virtual_card_payment
+	from kamra.channel_payments import (
+		VIRTUAL_CARD, _guest_payments, back_now, card_due, card_paid_over, is_virtual_card_payment, paid_by_the_guest)
+	from kamra.checkout import _refund_sources
 	from kamra.folio import shown_line_totals
 	from kamra.guest_contact import _language
 
@@ -4487,6 +4552,10 @@ def folio_invoice(folio: str):
 		"gl_code": p.get("gl_code"), "refund_of": p.get("refund_of"),
 	} for p in doc.payments]
 	over = card_paid_over(res, _guest_payments(res)) if res and doc.folio_type == "Guest" else 0.0
+	# of a stay the platform's virtual card pays, the guest's payments, the ones the check-out sheet gives back
+	theirs = None
+	if res and doc.folio_type == "Guest" and res.get("ota_collect") == VIRTUAL_CARD:
+		theirs = {row for row, _left, _mode in _refund_sources(res, doc, paid_by_the_guest(res, doc.payments))[0]}
 
 	def worded(lang: str) -> dict:
 		return {
@@ -4510,6 +4579,8 @@ def folio_invoice(folio: str):
 		"refundable": [{"row": p.name, "reference": p.reference, "mode": p.mode, "posting_date": str(p.posting_date), "left": left,
 		                # the virtual card's: what is over on it goes back, whatever the guest owes
 		                **({"over": min(left, over)} if over and is_virtual_card_payment(p) else {}),
+		                # and one that is not the guest's is never proposed: given back there, the guest was asked for it again
+		                **({"card": True} if theirs is not None and p.name not in theirs else {}),
 		                # paid in another currency: it goes back in it, at its own rate
 		                "currency": p.currency if flt(p.get("fx_amount")) else None, "rate": flt(p.get("exchange_rate")) or None}
 		               for p in doc.payments
@@ -4578,6 +4649,8 @@ def folio_invoice(folio: str):
 			"virtual_card_due": _card_left(res, doc) if doc.folio_type == "Guest" else 0.0,
 			# and what is left for the guest to pay without it, on the stay's own bill
 			"guest_due": _guest_left(res, doc) if doc.folio_type == "Guest" else None,
+			# what goes back to the guest though the bill owes the card's part, which did not go through
+			"refund_now": back_now(res.name) if doc.folio_type == "Guest" else 0.0,
 		},
 		"summary_by_head": sorted(by_head.values(), key=lambda h: -h["total"]),
 		"tax_summary": [
@@ -5312,6 +5385,10 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 	  the total since. In house, its folio is the bill (the check-in posts the
 	  platform's payment on it).
 
+	`guest_back`: of a stay a platform collects, itself or with its card, what its guest paid here
+	of their own and no longer owes (channel_payments.party_back);
+	`back_now`, what of it does not wait for that card, which did not go through.
+
 	`deposit_apart`: a security deposit held on the bill pays nothing of it (the
 	check-in, which shows it on its own line: it is held to be given back)."""
 	names = list({n for n in names if n})
@@ -5475,6 +5552,11 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 		if name in unknown:
 			m["unknown"] = True
 		out[name] = m
+	from kamra.channel_payments import PAID_TO_PLATFORM, back_now, party_back
+	for name, back in party_back([n for n, r in resv.items() if r.ota_collect in PAID_TO_PLATFORM]).items():
+		out[name]["guest_back"] = back
+		if now := back_now(name):
+			out[name]["back_now"] = now
 	return out
 
 
@@ -5829,6 +5911,9 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 	return {
 		"date": date,
 		"today": today,
+		# past midnight, a day ahead of `today` until the close: who leaves on it is in `in_house`, never in
+		# `departures`, which other screens count (91D)
+		"calendar_today": nowdate(),
 		# an arrival due on or before it can be marked a no-show at the desk
 		"business_date": str(get_business_date(property)) if property else None,
 		"arrivals": arrivals,
@@ -6717,14 +6802,19 @@ def upload_occupant_id(reservation: str, row: str, image: str, kind: str = "id")
 
 @frappe.whitelist(methods=["POST"])
 @require_perm("Guest", "handle_guests", scope={"guest": "Guest"})
-def upload_guest_document(guest: str, kind: str, image: str):
+def upload_guest_document(guest: str, kind: str, image: str, reservation: str | None = None):
 	"""The desk captures or replaces a guest's document while preparing
 	the GRC - walk-ins, or a newer copy over last visit's. kind is 'id'
-	or 'address'; stored privately, one current copy per slot."""
+	or 'address'; stored privately, one current copy per slot. `reservation`,
+	whose card it is: an ID goes on it when another stay shares the profile."""
 	if kind not in ("id", "address"):
 		frappe.throw(_("kind must be 'id' or 'address'."))
 	if not frappe.db.exists("Guest", guest):
 		frappe.throw(_("Guest not found."))
+	if kind == "id" and reservation:
+		from kamra.guest_documents import keep_shared_picture
+		if url := keep_shared_picture(guest, reservation, image):
+			return {"ok": True, "file": url, "reservation": reservation}
 	field = "id_file" if kind == "id" else "address_proof_file"
 	from kamra.public_api import _save_id_image
 	url = _save_id_image(guest, image, field)
@@ -7111,7 +7201,8 @@ def _assert_settled(doc, credit_override_reason: str | None = None) -> list[dict
 	position = settlement_position(doc.name)
 	owed, refund = position["owed"], position["refund_due"]
 	to_city_ledger = [(f, c) for f, c, _b in position["to_city_ledger"]]
-	from kamra.channel_payments import card_declined, card_due
+	from kamra.channel_payments import back_now, card_declined, card_due
+	refund = max(flt(refund), back_now(doc.name))  # what the card owes on the bill hides it
 	if owed and card_declined(doc):
 		# the platform's virtual card did not go through (HR-557b, D-HR-171): its part stays on the bill, to be claimed
 		# from the platform - never the guest's; what they owe of their own is still owed
@@ -7650,7 +7741,10 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 
 	While a card payment of a stay the platform's virtual card pays is asked whose card it was
 	(card_asks, D-HR-169), it does not leave: out, Today would no longer ask it and the card could
-	stay uncharged. Several at once from Today (bulk_stays) and the automatic one go through here."""
+	stay uncharged. Several at once from Today (bulk_stays), the end of day, a group and the automatic one go
+	through here (checkout.settle_and_check_out).
+
+	`give_back`: what of the money paid outside Kamra is to be given back, as the check-out sheet says it."""
 	doc = frappe.get_doc("Reservation", reservation)
 	from kamra.channel_payments import card_asks, outside_asks
 	if card_asks(doc) or outside_asks(doc):
@@ -7669,9 +7763,10 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 					doc.guest_name, plan["unused_nights"], plan["booked_check_out"],
 					_(plan["policy"])),
 				title=_("Leaving early"))
-	from kamra.checkout import assert_no_open_bills, settle_elsewhere
+	from kamra.checkout import assert_no_open_bills, settle_elsewhere, to_give_back
 	assert_no_open_bills(doc)
-	if settle_elsewhere(doc.name):
+	elsewhere = settle_elsewhere(doc.name)
+	if elsewhere:
 		doc = frappe.get_doc("Reservation", reservation)
 	credit = _assert_settled(doc, credit_override_reason)
 	# a held security deposit that the settled bill used up is recorded as
@@ -7690,6 +7785,8 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 		out["credit_warnings"] = [
 			{"company": c["company"], "reasons": c["reasons"],
 			 "overridden": bool(c.get("overridden"))} for c in credit]
+	if back := to_give_back(doc, elsewhere):
+		out["give_back"] = back
 	return out
 
 
@@ -11577,7 +11674,7 @@ def free_rooms(property: str, room_type: str, check_in_date: str,
 		rooms = _available_rooms_raw(property, room_type, check_in_date,
 		                             check_out_date)
 	if int(ready_now or 0) and getdate(check_in_date) <= getdate(nowdate()):
-		occupied = in_house_rooms(property)
+		occupied = in_house_rooms(property) | awaited_rooms(property)
 		rooms = [r for r in (rooms or []) if r["name"] not in occupied]
 	hold = _block_hold(property, room_type, check_in_date, check_out_date,
 	                   for_group=group_booking)
@@ -11636,6 +11733,24 @@ def in_house_rooms(property: str) -> set[str]:
 		pluck="room"))
 
 
+def awaited_rooms(property: str) -> set[str]:
+	"""Rooms of the stays booked on the web past midnight to walk in right then
+	(business_date.booked_to_arrive_now) that leave today and are still to come:
+	theirs until its check-out hour, though the hotel's day has turned."""
+	from kamra.business_date import booked_to_arrive_now
+	from kamra.folio import audit_clock
+	from kamra.no_show import _as_time
+	from kamra.reservation_state import EXPECTED_STATUSES
+	out = _as_time(frappe.db.get_value("Property", property, "checkout_time"))
+	if out and audit_clock(property).time() >= out:
+		return set()
+	return {r.room for r in frappe.get_all(
+		"Reservation",
+		filters={"property": property, "status": ("in", EXPECTED_STATUSES), "source": "Website",
+		         "room": ("is", "set"), "check_out_date": nowdate()},
+		fields=["room", "source", "creation", "check_in_date"]) if booked_to_arrive_now(r)}
+
+
 def overdue_rooms(property: str) -> set[str]:
 	"""Rooms a guest is still checked in to after their departure date."""
 	return set(frappe.get_all(
@@ -11647,13 +11762,15 @@ def overdue_rooms(property: str) -> set[str]:
 
 
 def _available_rooms_raw(property: str, room_type: str, check_in_date: str,
-                         check_out_date: str):
+                         check_out_date: str, exclude=None):
+	"""`exclude`: reservations left out of the count, a name or several."""
 	# villa <-> room lockout: a booked whole villa takes its member rooms off
 	# sale and any booked member room takes the villa off sale - the same
 	# query validate_villa_lockout refuses a booking on
 	from kamra.kamra.doctype.reservation.reservation import villa_lockout_conflict
-	if villa_lockout_conflict(property, room_type, check_in_date, check_out_date):
+	if villa_lockout_conflict(property, room_type, check_in_date, check_out_date, exclude=exclude):
 		return []
+	names = [exclude] if isinstance(exclude, str) else list(exclude or [])
 	return frappe.db.sql(
 		"""
 		SELECT r.name, r.room_number, r.housekeeping_status
@@ -11665,6 +11782,7 @@ def _available_rooms_raw(property: str, room_type: str, check_in_date: str,
 			SELECT 1 FROM `tabReservation` b
 			WHERE b.room = r.name
 			  AND b.status IN %(live)s
+			  AND b.name NOT IN %(exclude)s
 			  AND b.check_in_date < GREATEST(%(check_out)s,
 			                                 DATE_ADD(%(check_in)s, INTERVAL 1 DAY))
 			  AND GREATEST(b.check_out_date,
@@ -11686,6 +11804,7 @@ def _available_rooms_raw(property: str, room_type: str, check_in_date: str,
 			"check_in": check_in_date,
 			"check_out": check_out_date,
 			"live": LIVE_STATUSES,
+			"exclude": tuple(names) or ("",),
 		},
 		as_dict=True,
 	)
@@ -12278,13 +12397,14 @@ BULK_MAX = 100
 def bulk_stays(action: str, reservations, reason: str = "Guest request"):
 	"""Check in, check out or cancel several stays at once (a group, a busy
 	morning). Each stay goes through the same call as one at a time -
-	check_in, check_out, cancel_reservation - with its own roles, property
-	scope and checks, in its own savepoint: one that fails is rolled back
+	check_in, check_out (settled first, as its sheet does), cancel_reservation -
+	with its own roles, property scope and checks, in its own savepoint: one that fails is rolled back
 	and reported with why, and the rest go on. Returns
 	{"results": [{"reservation", "done": 1, ...} | {"reservation", "error"}]}."""
+	from kamra.checkout import settle_and_check_out
 	fns = {
 		"check_in": lambda r: check_in(reservation=r.name),
-		"check_out": lambda r: check_out(reservation=r.name),
+		"check_out": lambda r: settle_and_check_out(r.name),
 		"cancel": lambda r: cancel_reservation(reservation=r.name, reason=reason),
 	}
 	if action not in fns:

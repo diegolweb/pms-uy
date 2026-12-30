@@ -61,6 +61,13 @@ def lock_property_for_inventory(property: str) -> None:
 		frappe.db.get_value("Property", property, "name", for_update=True)
 
 
+def refuse_past_check_in(check_in) -> None:
+	frappe.throw(
+		_("Check-in {0} has already passed. Pick today or a later date.").format(formatdate(check_in)),
+		title=_("Check-in date is in the past"),
+	)
+
+
 def ota_live_key(property: str, ota_ref: str) -> str:
 	"""Unique key for one live, non-group stay with this OTA reference.
 
@@ -793,11 +800,7 @@ class Reservation(Document):
 			old = self.get_doc_before_save()
 			if old and date_diff(old.check_in_date, self.check_in_date) == 0:
 				return
-		frappe.throw(
-			_("Check-in {0} has already passed. Pick today or a later date.")
-			.format(formatdate(self.check_in_date)),
-			title=_("Check-in date is in the past"),
-		)
+		refuse_past_check_in(self.check_in_date)
 
 	def validate_blacklist(self):
 		if not self.guest or not self.is_new():
@@ -2025,8 +2028,18 @@ class Reservation(Document):
 			restate_stay_folios(self.name)
 			from kamra.over_paid import on_reservation_saved
 			on_reservation_saved(self, previous)
+		if previous and (previous.ota_collect or "") != (self.ota_collect or ""):
+			from kamra.channel_payments import collector_changed
+			collector_changed(self, previous)
 		old_status = previous.status if previous else None
 		if self.status == old_status:
+			# what the hotel charges apart for more guests than the platform sold does not follow the stay by itself
+			if self.source == "OTA" and self.status in ("Confirmed", "Checked In") \
+					and not self.flags.get("kamra_party_charge_looked_at") and (
+					previous.room_type != self.room_type or getdate(previous.check_in_date) != getdate(self.check_in_date)
+					or getdate(previous.check_out_date) != getdate(self.check_out_date)):
+				from kamra.party_change import tell_to_check
+				tell_to_check(self)
 			return
 		if self.status == "Checked In" and old_status == "Checked Out":
 			self.handle_reinstate()

@@ -426,6 +426,15 @@ export default function InvoiceDialog(props: {
                   })}
                 </p>
               )}
+              {/* what the platform collects goes on the bill at check-in: before it, the invoice is of the hotel's alone (89B) */}
+              {pre.platform_later && (
+                <p role="status" data-testid="invoice-platform-later"
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                  {t("Now the invoice is only for what the hotel collected. What {channel} collects goes on the bill at check-in: make the invoice after it.", {
+                    channel: pre.platform_later,
+                  })}
+                </p>
+              )}
               {/* another room of the group is invoiced: what the main one paid in Kamra goes on no invoice (70D) */}
               {pre.main_apart && (
                 <p role="status" data-testid="invoice-main-apart"

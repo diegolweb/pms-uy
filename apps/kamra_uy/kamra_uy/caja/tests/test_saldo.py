@@ -7,7 +7,9 @@ nuevo tras saldar → otra línea con `:2`; (4) con `refund_due` → nada; (5) l
 (10) R2-4, con `auto_check_out = 1`: con movimiento, el check-out automático salda y la saca; sin él, como siempre (se
 queda alojada, para recepción); HR-548, lo pagado antes de llegar cuando la reserva cambia después: (11) una cancelación
 tardía y un No Show de la auditoría saldan su penalidad, una vez; (12) una reserva que espera su pago no se cancela al
-vencer el plazo ni la reemplaza otra reserva web del huésped; (13) una llegada cuenta como garantizada y no se libera. `TestSaldoGroup` (HR-508 y HR-510): lo que una habitación paga por las demás de su
+vencer el plazo ni la reemplaza otra reserva web del huésped; (13) una llegada cuenta como garantizada y no se libera;
+(14) 91B, varias a la vez en «Hoy», el fin de día y un grupo entero saldan antes de salir, como la ventana: quien debe se
+queda con la misma cifra y sin una línea, y la cuenta del conserje no salda. `TestSaldoGroup` (HR-508 y HR-510): lo que una habitación paga por las demás de su
 grupo, y lo que se le pide a la última."""
 
 from __future__ import annotations
@@ -30,6 +32,36 @@ from kamra_uy.receipts import issue, model
 
 PROP = "UT UY Saldo"
 DESK_USER = "caja-saldo-recepcion-ut@example.com"
+AGENT_USER = "caja-saldo-conserje-ut@example.com"
+
+
+def without_a_sheet(door: str, *stays: str, group: str | None = None, user: str = DESK_USER) -> dict:
+	"""La salida por una puerta sin diálogo (91B) o, para comparar, por la ventana. Lo que dice de cada estancia."""
+	from kamra import api as hotel, ledger
+
+	def alone(fn, stay) -> dict:
+		frappe.db.savepoint("ut_puerta")
+		try:
+			return {"reservation": stay, **fn(stay)}
+		except frappe.ValidationError as e:
+			frappe.db.rollback(save_point="ut_puerta")
+			return {"reservation": stay, "error": str(e)}
+
+	def window(stay) -> dict:
+		saldo.settle_for_checkout(stay)
+		return hotel.check_out(stay)
+
+	frappe.set_user(user)
+	try:
+		if door == "Hoy":
+			rows = hotel.bulk_stays("check_out", list(stays))["results"]
+		elif door == "el grupo":
+			rows = ledger.group_checkout(group)["results"]
+		else:
+			rows = [alone(window if door == "la ventana" else ledger.quick_checkout, stay) for stay in stays]
+	finally:
+		frappe.set_user("Administrator")
+	return {row["reservation"]: row for row in rows}
 
 
 class TestSaldo(AuditTestCase):
@@ -424,7 +456,7 @@ class TestSaldo(AuditTestCase):
 		res, folio = self.stay(arrive=-1, leave=0)  # la noche de ayer, sin publicar: la auditoría no corrió
 		charges = len(frappe.get_all("Folio Charge", filters={"parent": folio}))
 		self.movement(res)
-		with patch("kamra.business_date.hotel_today", return_value=d(0)):
+		with patch("kamra.business_date.hotel_today", return_value=d(0)), patch.object(saldo, "nowdate", return_value=d(0)):
 			self.assertEqual(len(self.settle(res)), 1)
 		self.assertGreater(len(frappe.get_all("Folio Charge", filters={"parent": folio})), charges)
 		self.assertGreater(self.caja_lines(folio)[0].amount, 120)
@@ -435,6 +467,47 @@ class TestSaldo(AuditTestCase):
 		finally:
 			frappe.set_user("Administrator")
 		self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked Out")
+
+	# --- (9b) 90A: de madrugada, antes del cierre, la salida del día previsto no es anticipada ------------------------
+
+	def test_leaving_on_the_planned_day_before_the_night_closes_pays_the_last_night_once(self):
+		from frappe.utils import get_system_timezone
+
+		from kamra import api as kamra_api
+		from kamra import settings
+		from kamra.scripts import seed_history
+
+		settings.write_kv(PROP, "night_audit_time", "06:00")
+		settings.write_kv(PROP, "use_cashier_tills", 0)
+		settings.clear_cache(PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+		self._stack.enter_context(seed_history.simulated_past())
+		seed_history.at(d(0), 5)
+		make_uy_property(PROP)
+		frappe.db.set_value("Property", PROP, {"business_date": d(-1), "timezone": get_system_timezone()})
+		frappe.clear_document_cache("Property", PROP)
+
+		def nights(folio) -> int:
+			return frappe.db.count("Folio Charge", {"parent": folio, "charge_type": "Room"})
+
+		res, folio = self.stay(arrive=-1, leave=0)  # a las 05:00 la auditoría aún no publicó la noche
+		self.assertEqual(nights(folio), 0)
+		self.movement(res)
+		self.assertEqual(len(self.settle(res)), 1)
+		self.assertEqual((nights(folio), self.balance(folio)), (1, 0))
+		self.assertGreater(self.caja_lines(folio)[0].amount, 120)
+		frappe.set_user(DESK_USER)
+		try:
+			kamra_api.check_out(res.name)
+		finally:
+			frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("Reservation", res.name, ["status", "booked_check_out_date"]), ("Checked Out", None))
+		self.assertEqual((nights(folio), self.balance(folio)), (1, 0))
+		# quien se va un día antes, a la misma hora, sí se va antes: ni una noche más hasta la propia salida
+		early, folio = self.stay(arrive=-1, leave=1)
+		self.movement(early)
+		self.settle(early)
+		self.assertEqual(nights(folio), 0)
 
 	# --- (10) R2-4: el check-out automático salda con el movimiento como el diálogo; sin movimiento, como siempre --
 
@@ -447,7 +520,7 @@ class TestSaldo(AuditTestCase):
 		self.movement(paid)
 		unpaid, unpaid_folio = self.stay(arrive=-1, leave=0)
 		late = datetime.combine(getdate(d(0)), time(23, 0))  # pasada la hora de salida
-		with patch("kamra.business_date.hotel_today", return_value=d(0)):
+		with patch("kamra.business_date.hotel_today", return_value=d(0)), patch.object(saldo, "nowdate", return_value=d(0)):
 			done = auto_stay.auto_check_out_for_property(PROP, late)
 		self.assertEqual(done, [paid.name])
 		self.assertEqual(frappe.db.get_value("Reservation", paid.name, "status"), "Checked Out")
@@ -464,6 +537,44 @@ class TestSaldo(AuditTestCase):
 		                                                      "reference_name": unpaid.name}))
 		self.assertFalse(frappe.db.exists("Agent Action Log", {"action_type": "auto_check_out_skipped",
 		                                                       "reference_name": paid.name}))
+
+	# --- (14) 91B: varias a la vez y el fin de día saldan antes, como la ventana -----------------------------------------
+
+	def test_several_at_once_and_the_end_of_day_settle_first_as_the_window_does(self):
+		from kamra import settings
+
+		settings.write_kv(PROP, "use_cashier_tills", 0)
+		settings.clear_cache(PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+		ensure_user(AGENT_USER, ["Front Desk", "Kamra Agent"])
+		cases = {"pagada en Caja": (True, 0, DESK_USER), "con un extra de después": (True, 33, DESK_USER),
+		         "sin movimiento": (False, 0, DESK_USER), "la cuenta del conserje": (True, 0, AGENT_USER)}
+		for case, (paid, extra, user) in cases.items():
+			res, folio = self.stay(arrive=-1, leave=0)  # la noche de ayer, sin publicar, como en (9)
+			if paid:
+				self.movement(res)
+			if extra:
+				self.post(folio, charge=extra)
+			said = {}
+			for door in ("la ventana", "Hoy", "fin de día"):
+				with self.subTest(case, door=door), patch("kamra.business_date.hotel_today", return_value=d(0)), \
+						patch.object(saldo, "nowdate", return_value=d(0)):
+					frappe.db.savepoint("ut_caso")
+					# la ventana no deja entrar al conserje: a él se le pide lo mismo que a quien no tiene movimiento
+					said[door] = without_a_sheet(door, res.name, user=user if door != "la ventana" else DESK_USER)[res.name]
+					status = frappe.db.get_value("Reservation", res.name, "status")
+					lines, left = len(self.caja_lines(folio)), self.balance(folio)
+					frappe.db.rollback(save_point="ut_caso")
+					if case == "pagada en Caja" or door == "la ventana" and user == AGENT_USER:
+						self.assertEqual((said[door].get("error"), status, lines, left), (None, "Checked Out", 1, 0))
+						continue
+					self.assertEqual((status, lines, left), ("Checked In", 0, 120 + extra))  # ni una línea de lo que se saldó
+					if user == AGENT_USER:
+						self.assertIn("still owed", said[door]["error"])
+					else:
+						self.assertEqual(said[door]["error"], said["la ventana"]["error"])
+			if extra:
+				self.assertIn("33", said["Hoy"]["error"])  # solo lo que Caja no cubre
 
 	# --- (11)-(13) HR-548: lo pagado en Caja antes de llegar, cuando la reserva cambia después --------------------------
 
@@ -642,6 +753,79 @@ class TestSaldoGroup(AuditTestCase):
 		self.assertEqual(self.lines(), [(True, 440)])
 		shown = api._movement(frappe.get_doc("UY Cash Movement", mov["name"]))  # la hoja lo enseña, aunque sea otra cuenta
 		self.assertEqual([x["amount"] for x in shown["settled"]], ["440.00"])
+
+	# --- (1b) 91B: el grupo entero, varias a la vez y el fin de día saldan antes, como la ventana ---------------------------
+
+	def tills_off(self) -> None:
+		from kamra import settings
+
+		settings.write_kv(PROP, "use_cashier_tills", 0)
+		settings.clear_cache(PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+
+	def out(self, *stays: str) -> list[bool]:
+		return [frappe.db.get_value("Reservation", stay, "status") == "Checked Out" for stay in stays]
+
+	def test_a_whole_group_leaves_with_what_was_paid_in_caja(self):
+		self.tills_off()
+		for main, amounts, want in ((True, (440, 0), 0), (True, (220, 0), 220), (False, (220, 220), 0), (False, (220, 0), 220)):
+			for door in ("Hoy", "fin de día", "el grupo"):
+				with self.subTest(main=main, amounts=amounts, door=door):
+					frappe.db.savepoint("ut_grupo")
+					stays = self.rooms(extra=0, main=main)
+					for stay, amount in zip(stays, amounts, strict=True):
+						if amount:
+							self.pays(stay, amount)
+					said = without_a_sheet(door, *stays, group=self.group)
+					errors = [row["error"] for row in said.values() if row.get("error")]
+					# quien debe se queda, y las demás salen
+					self.assertEqual((len(errors), sum(self.out(*stays))), (1, 1) if want else (0, 2), errors)
+					self.assertEqual([f"US${want}" in e.replace(",", ".") for e in errors], [True] * len(errors), errors)
+					frappe.db.rollback(save_point="ut_grupo")
+
+	def test_a_room_of_a_group_that_cannot_close_keeps_nothing_and_the_rest_leave(self):
+		from kamra import api as hotel
+
+		self.tills_off()
+		a, b = self.rooms(extra=0, main=False)
+		self.pays(a, 220)
+		self.pays(b, 220)
+		close, bad = hotel.close_folio, guest_folio(a)
+
+		def closes(folio, pin=None):
+			if folio == bad:
+				frappe.throw("UT sin cerrar")
+			return close(folio, pin=pin)
+
+		with patch.object(hotel, "close_folio", side_effect=closes):
+			said = without_a_sheet("el grupo", group=self.group)
+		self.assertEqual((said[a].get("error"), said[b].get("error")), ("UT sin cerrar", None))
+		self.assertEqual(self.out(a, b), [False, True])
+		self.assertEqual([frappe.db.count("Folio Payment", {"parent": guest_folio(x), "idempotency_key": ("like", "caja:%")})
+		                  for x in (a, b)], [0, 1])
+
+	def test_what_is_left_in_caja_is_said_of_each_as_the_window_says_it(self):
+		from kamra.checkout import checkout_context
+
+		self.tills_off()
+		for door in ("Hoy", "fin de día", "el grupo"):
+			for over in (40, 0):
+				with self.subTest(door=door, over=over):
+					frappe.db.savepoint("ut_sobra")
+					a, b = self.rooms(link=100, nights=1, day=1)
+					self.pays(a, 120 + over, says="No")
+					self.pays(b, 33)
+					first, last = (b, a) if door == "el grupo" else (a, b)  # el grupo empieza por la última que se creó
+					frappe.db.savepoint("ut_ventana")
+					self.leaves(first)
+					self.asked(last)
+					window = [n["message"] for n in checkout_context(last)["notices"] if n["code"].startswith("settled_left")]
+					frappe.db.rollback(save_point="ut_ventana")
+					said = without_a_sheet(door, a, b, group=self.group)
+					self.assertEqual([said[x].get("error") for x in (a, b)], [None, None])
+					self.assertEqual((said[first].get("give_back"), said[last].get("give_back")), (None, window or None))
+					self.assertEqual(["US$40" in m for m in window], [True] if over else [])
+					frappe.db.rollback(save_point="ut_sobra")
 
 	# --- (2) cada una lo suyo: a la otra, solo lo que falta ---------------------------------------------------------
 

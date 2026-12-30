@@ -24,6 +24,7 @@ import {
 import type { BookingOptions, ReservationRow, Snapshot } from "../lib/api"
 import { t as translate } from "../lib/i18n"
 import { moneyLocale, withCur } from "../lib/money"
+import { dayAhead } from "../lib/stay"
 import type { BookingInitial } from "../AppShell"
 import type { AgentCard } from "./AgentCards"
 
@@ -341,8 +342,10 @@ export function flows(): Record<FlowId, Flow> {
       text: translate("Guest name, room or booking number"),
       load: async (_a, d) => {
         const s = await d.snapshot()
-        const leaving = new Set(s.departures.map((r) => r.name))
-        const today = inHouse({ ...s, in_house: s.departures })
+        const ahead = dayAhead(s)  // past midnight, who leaves on the calendar's day too
+        const out = [...s.departures, ...s.in_house.filter((r) => r.check_out_date === ahead)]
+        const leaving = new Set(out.map((r) => r.name))
+        const today = inHouse({ ...s, in_house: out })
           .map((c) => ({ ...c, hint: `${translate("Leaving today")} · ${c.hint}` }))
         const others = inHouse({ ...s, in_house: s.in_house.filter((r) => !leaving.has(r.name)) })
         const choices = [...today, ...others]

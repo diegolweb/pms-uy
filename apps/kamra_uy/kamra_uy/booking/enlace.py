@@ -20,6 +20,7 @@ import frappe
 from frappe.rate_limiter import rate_limit
 from frappe.utils import add_to_date, cint, date_diff, get_datetime, getdate, now_datetime, nowdate
 from kamra.authz import assert_property_access, require_roles
+from kamra.business_date import arrives_now, hotel_today
 
 from kamra_uy.pure import enlace
 
@@ -88,7 +89,7 @@ def _importe(property: str, check_in_date: str, check_out_date: str, adults, roo
 	from kamra_uy.pure.voucher import motivo
 
 	hoy, personas, noches = getdate(nowdate()), cint(adults), date_diff(check_out_date, check_in_date)
-	fuera = enlace.fuera_de_la_web(getdate(check_in_date), hoy)
+	fuera = enlace.fuera_de_la_web(getdate(check_in_date), getdate(hotel_today(property)))
 	if fuera:
 		return {"rooms": [], "reason": fuera, "voucher": None}
 	codigo = (voucher_code or "").strip().upper()
@@ -281,7 +282,7 @@ def habitaciones(property: str, check_in_date: str, check_out_date: str, adults:
 	from kamra import public_api
 
 	assert_property_access(property)
-	if enlace.fuera_de_la_web(getdate(check_in_date), getdate(nowdate())):
+	if enlace.fuera_de_la_web(getdate(check_in_date), getdate(hotel_today(property))):
 		return {"types": [], "minimum_nights": None, "short_types": []}
 	with menos_noches(short_stay):
 		datos = public_api.search_rooms(property, check_in_date, check_out_date, guests=cint(adults),
@@ -292,6 +293,8 @@ def habitaciones(property: str, check_in_date: str, check_out_date: str, adults:
 def _minimos(property: str, check_in_date: str, check_out_date: str, tipos: list[str]) -> dict:
 	from kamra.pricing import is_short_stay, stay_minimum
 
+	if arrives_now(property, check_in_date):  # de madrugada, para entrar ahora: el mínimo no frena y no hay nada que permitir (90A)
+		return {"minimum_nights": None, "short_types": []}
 	donde = (None, check_in_date, check_out_date)
 	noches = date_diff(check_out_date, check_in_date)
 	piden = [m for m in (stay_minimum(property, t, *donde) for t in tipos) if m > noches]
@@ -393,8 +396,13 @@ def menos_noches(si):
 			frappe.flags[marca] = antes
 
 
-def _vence(check_in_date):
-	"""Hasta cuándo se puede reservar con un enlace corto creado ahora, al segundo."""
+def _vence(property: str, check_in_date):
+	"""Hasta cuándo se puede reservar con un enlace corto creado ahora, al segundo. Con la noche en curso, de madrugada (90A):
+	hasta que el hotel la cierra."""
+	if arrives_now(property, check_in_date):
+		from kamra.folio import audit_due_at
+
+		return audit_due_at(property, nowdate())
 	return min(add_to_date(now_datetime(), hours=HORAS_CORTA).replace(microsecond=0),
 	           get_datetime(f"{getdate(check_in_date)} 23:59:59"))
 
@@ -569,7 +577,7 @@ def _fija_precio(property: str, check_in_date: str, check_out_date: str, adults,
 
 	personas = cint(adults)
 	lineas_ = lineas(property, frappe.parse_json(rooms) if isinstance(rooms, str) else rooms)
-	if sum(g for _t, g in lineas_) != personas or enlace.fuera_de_la_web(getdate(check_in_date), getdate(nowdate())):
+	if sum(g for _t, g in lineas_) != personas or enlace.fuera_de_la_web(getdate(check_in_date), getdate(hotel_today(property))):
 		frappe.throw(frappe._("This booking link is not valid."))
 	repartido = reparto(property, lineas_, check_in_date, check_out_date, total)
 	precio, habitual, partes = enlace.centimos(total), repartido["habitual"], repartido["partes"]
@@ -583,7 +591,7 @@ def _fija_precio(property: str, check_in_date: str, check_out_date: str, adults,
 	etiqueta = re.sub(r"[^A-Za-z0-9_.-]+", "-", (source_tag or "").strip()).strip("-")[:60]
 	corta = bool(permitida) and any(
 		is_short_stay(property, t, None, check_in_date, check_out_date) for t in {t for t, _g in lineas_})
-	vence = _vence(check_in_date) if corta else None
+	vence = _vence(property, check_in_date) if corta else None
 	datos = {"property": property, "check_in_date": str(getdate(check_in_date)), "check_out_date": str(getdate(check_out_date)),
 	         "guests": personas, "rooms": habitaciones, "total": float(precio), "source_tag": etiqueta,
 	         "short_stay": int(corta)}
@@ -627,7 +635,7 @@ def _precio(oferta) -> dict:
 	property, llegada, salida = oferta.property, str(oferta.check_in_date), str(oferta.check_out_date)
 	cuartos = _noches_de(oferta)
 	lineas_ = [(t, g) for t, g, _n in cuartos]
-	if getdate(llegada) < getdate(nowdate()):
+	if getdate(llegada) < getdate(hotel_today(property)):
 		state = "past"
 	elif _agotado(oferta):
 		state = "used"

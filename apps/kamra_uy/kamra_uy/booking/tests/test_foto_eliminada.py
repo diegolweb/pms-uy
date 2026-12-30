@@ -15,7 +15,7 @@ from kamra_uy.booking import residence
 from kamra_uy.booking.tests import test_huesped_compartido as banco
 from kamra_uy.booking.tests.test_huesped_compartido import ABROAD, HOME, photo
 from kamra_uy.caja import api as caja
-from kamra_uy.caja import factura
+from kamra_uy.caja import factura, saldo
 from kamra_uy.caja.tests import test_factura as caja_banco
 from kamra_uy.fiscal import connector
 from kamra_uy.payments.tests.fixtures import PROP
@@ -175,6 +175,7 @@ class TestFotoConFacturaEmitida(caja_banco.TestFactura):
 		if left:
 			frappe.db.set_value("Property", PROP, "business_date", d(2))
 			frappe.clear_document_cache("Property", PROP)
+			saldo.settle_for_checkout(x)  # como el diálogo de check-out: el día previsto, Caja salda antes de la salida
 			api.check_out(x)
 		if note:
 			self.as_user(caja_banco.ADMIN_USER, factura.credit_note, mov, note, "UT", "0")

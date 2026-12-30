@@ -8511,5 +8511,18 @@
   "To secure the booking, {amount} is still to be paid.": "Para asegurar la reserva, falta pagar {amount}.",
   "On the group's bill: {amount}": "En la cuenta del grupo: {amount}",
   "{rate} less {percent}% of {code} = {net}": "{rate} menos el {percent} % de {code} = {net}",
-  "{rate} less {amount} of voucher {code} on the whole stay": "{rate} menos {amount} del cupón {code} en toda la estadía"
+  "{rate} less {amount} of voucher {code} on the whole stay": "{rate} menos {amount} del cupón {code} en toda la estadía",
+  "The total does not change: {channel} collects it.": "El total no cambia: lo cobra {channel}.",
+  "Charge the difference at the hotel": "Cobrar la diferencia en el hotel",
+  "Charge the difference": "Cobrar la diferencia",
+  "Difference to charge": "Diferencia a cobrar",
+  "{channel} collects {a}: it does not change.": "{channel} cobra {a}: no cambia.",
+  "{channel}'s virtual card pays {a}: it does not change.": "La tarjeta virtual de {channel} paga {a}: no cambia.",
+  "With {tax}, {amount}.": "Con el {tax}, {amount}.",
+  "Untick it to remove the charge.": "Desmárquela para quitar el cargo.",
+  "{type} for {n}: {b}.": "{type} para {n}: {b}.",
+  "As sold, {type} for {n}: {b}.": "Lo vendido, {type} para {n}: {b}.",
+  "The total goes from {a} to {b}.": "El total pasa de {a} a {b}.",
+  "The guest had already paid it: give {amount} back before check-in.": "El huésped ya lo había pagado: devuélvale {amount} antes del check-in.",
+  "Now the invoice is only for what the hotel collected. What {channel} collects goes on the bill at check-in: make the invoice after it.": "Ahora la factura saldría solo por lo cobrado en el hotel. Lo que cobra {channel} entra en la cuenta en el check-in: genere la factura después."
 }

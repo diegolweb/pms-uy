@@ -10,7 +10,9 @@ UUID = "0b0c1d2e-1111-4222-8333-777777777777"
 FIRMA = "ab" * 16
 HOTEL = "reservas@hotelrooseveltpunta.com"
 PAGINAS = {f"{WEB}/es/reserva/pagar": f"{KAMRA}/pagar/es", f"{WEB}/pt/pago": f"{KAMRA}/pagar/pt",
-           f"{WEB}/en/reserva/cambio": f"{KAMRA}/cambio/en"}
+           f"{WEB}/en/reserva/cambio": f"{KAMRA}/cambio/en", f"{WEB}/reservar": f"{KAMRA}/reservar/es",
+           f"{WEB}/pt/reservar": f"{KAMRA}/reservar/pt", f"{WEB}/en/book": f"{KAMRA}/reservar/en"}
+PRECIO = "aB3_dE-6hI9jK2mN5pQ8rS"
 
 
 @pytest.mark.parametrize("antes, despues", [
@@ -50,6 +52,38 @@ PAGINAS = {f"{WEB}/es/reserva/pagar": f"{KAMRA}/pagar/es", f"{WEB}/pt/pago": f"{
 def test_como_sale_cada_cosa_y_la_segunda_vez_no_cambia_nada(antes, despues):
     assert sin_signos(antes, "es", [HOTEL], PAGINAS) == despues
     assert sin_signos(despues, "es", [HOTEL], PAGINAS) == despues
+
+
+@pytest.mark.parametrize("consulta, datos", [
+    # el de precio a medida, con etiqueta y sin ella
+    (f"precio={PRECIO}&src=correo-ana", f"precio/{PRECIO}/src/correo-ana"),
+    (f"precio={PRECIO}", f"precio/{PRECIO}"),
+    # el normal, con una habitación o varias, como los escribe hotelBookingLink.ts (URLSearchParams)
+    ("llegada=2027-01-10&salida=2027-01-13&huespedes=2&tipo=HR-TRIPLE&src=wa",
+     "llegada/2027-01-10/salida/2027-01-13/huespedes/2/tipo/HR-TRIPLE/src/wa"),
+    ("llegada=2027-01-10&salida=2027-01-13&huespedes=5&habitaciones=HR-DOBLE%3A1%2CHR-Habitaci%C3%B3n+Triple%3A2",
+     "llegada/2027-01-10/salida/2027-01-13/huespedes/5/habitaciones/HR-DOBLE:1,HR-Habitaci%C3%B3n%20Triple:2"),
+    # el de cupón, solo y con fechas; un código con signos, en su %
+    ("cupon=VERANO10", "cupon/VERANO10"),
+    ("llegada=2027-01-10&salida=2027-01-13&huespedes=2&cupon=2%2B1%2FD%26N%3D&src=fb",
+     "llegada/2027-01-10/salida/2027-01-13/huespedes/2/cupon/2%2B1%2FD%26N%3D/src/fb"),
+    # lo que la web no lee no va
+    ("cupon=VERANO10&fbclid=abc", "cupon/VERANO10"),
+])
+def test_91a_un_enlace_de_reserva_sale_por_la_pagina_que_lleva_a_la_web_en_los_tres_idiomas(consulta, datos):
+    for web, kamra in (("/reservar", "/reservar/es"), ("/pt/reservar", "/reservar/pt"), ("/en/book", "/reservar/en")):
+        sale = f"Puede reservar aquí:\n\n{KAMRA}{kamra}#{datos}/fin\n\nGracias."
+        assert not set(SIGNOS) & set(sale)
+        for origen in (WEB, WEB.removeprefix("https://")):
+            assert sin_signos(f"Puede reservar aquí:\n\n{origen}{web}?{consulta}\n\nGracias.", "es", [HOTEL], PAGINAS) == sale
+        assert sin_signos(sale, "es", [HOTEL], PAGINAS) == sale
+    ajeno = f"https://otra.example/reservar?{consulta.replace('+', '%20')}"
+    assert sin_signos(ajeno, "es", [HOTEL], PAGINAS) == ajeno
+
+
+def test_91a_lo_que_no_tiene_la_forma_de_un_enlace_de_reserva_se_queda_como_esta():
+    for resto in ("", "?booking=abc", "?precio=corto", "?llegada=manana&cupon=X", f"?huespedes=0&precio={PRECIO}"):
+        assert sin_signos(f"{WEB}/reservar{resto}", "es", [HOTEL], PAGINAS) == f"{WEB}/reservar{resto}"
 
 
 def test_en_el_idioma_del_huesped_y_sin_ningun_signo():

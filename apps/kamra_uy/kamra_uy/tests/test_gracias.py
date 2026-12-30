@@ -210,9 +210,12 @@ class TestGracias(_ChannexConnectionMixin, IntegrationTestCase):
 		"""Recepción (en un hilo que ya hay y abriendo uno) y el asistente: lo mismo que se manda es lo que se enseña. A
 		Booking, tal cual."""
 		token = f"0b0c1d2e-1111-4222-8333-777777777777.0.{'ab' * 16}"
-		texto = f"Pague aquí: {WEB}/es/reserva/pagar#t={token}\nWhatsApp: {TELEFONO} & \"gracias\""
-		limpio = f"Pague aquí: {get_url("/pagar/es")}#{token}\nWhatsApp: (598) 4248 0085 y “gracias”"
-		web = patch.dict(frappe.conf, {"hr_payment_page_url": f"{WEB}/{{lang}}/reserva/pagar"})
+		texto = (f"Pague aquí: {WEB}/es/reserva/pagar#t={token}\nReserve aquí: {WEB}/en/book?cupon=VERANO10&src=chat\n"
+		         f"WhatsApp: {TELEFONO} & \"gracias\"")
+		limpio = (f"Pague aquí: {get_url("/pagar/es")}#{token}\n"
+		          f"Reserve aquí: {get_url("/reservar/en")}#cupon/VERANO10/src/chat/fin\n"
+		          "WhatsApp: (598) 4248 0085 y “gracias”")
+		web = patch.dict(frappe.conf, {"hr_payment_page_url": f"{WEB}/{{lang}}/reserva/pagar", "booking_return_origins": [WEB]})
 		web.start()
 		self.addCleanup(web.stop)
 		for ota, sale in (("Expedia", limpio), ("BookingCom", texto)):

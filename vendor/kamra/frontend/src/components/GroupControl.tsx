@@ -126,6 +126,8 @@ interface RoomResult {
   error?: string
   skipped?: string
   unchanged?: number
+  /** what of the money paid outside Kamra is to be given back, as the check-out sheet says it (kamra.api.check_out) */
+  give_back?: string[]
 }
 
 type Tab = "guests" | "rooms" | "bill"
@@ -320,6 +322,8 @@ export default function GroupControl({
   const stillFree = d.pickup.reduce((s, p) => s + p.remaining, 0)
   const guestsOwe = list.filter((r) => r.own_balance > 0.5)
   const today = d.business_date ?? todayLocal()
+  // what is told in words: past midnight the open day is still the day before, the calendar's is today
+  const told = today > todayLocal() ? today : todayLocal()
   const groupBillDue = d.master_folio_status === "Open" ? d.master_folio_balance : 0
   const companyPart = Math.min(groupBillDue, Number(d.master_folio_company_part ?? 0))
   const guestsPart = Math.round((groupBillDue - companyPart) * 100) / 100
@@ -341,7 +345,9 @@ export default function GroupControl({
     act(async () => {
       const out = await call<{ results: RoomResult[] }>(method, { ...args, reservations })
       setSelected(new Set())
-      setNotice(summarize(out.results, doneLabel))
+      const back = out.results.flatMap((r) => (r.give_back ?? []).map((m) =>
+        `${list.find((x) => x.name === r.reservation)?.guest_name ?? r.reservation}: ${translate(m)}`))
+      setNotice([summarize(out.results, doneLabel), ...back].join("\n"))
     })
   }
   const showCheckIn = (out: GroupCheckInOut) => {
@@ -441,7 +447,7 @@ export default function GroupControl({
           ),
         }
       case "before": {
-        const days = daysBetween(today, g.check_in_date)
+        const days = daysBetween(told, g.check_in_date)
         return {
           tone: "brand",
           text: [
@@ -480,7 +486,7 @@ export default function GroupControl({
           tone: "brand",
           text: [
             translate("{v0} room(s) in house.", { v0: String(inHouse) }),
-            today >= g.check_out_date ? translate("Departure today: each guest pays their own extras at check-out.") : "",
+            told >= g.check_out_date ? translate("Departure today: each guest pays their own extras at check-out.") : "",
             guestsOwe.length ? translate("{v0} guest(s) owe on their own bill.", { v0: String(guestsOwe.length) }) : "",
           ].filter(Boolean).join(" "),
           actions: <Button variant="outline" onClick={() => setTab("guests")}>{translate("Check out guests")}</Button>,
@@ -572,7 +578,7 @@ export default function GroupControl({
       )}
 
       {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{translate(error)}</div>}
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</div>}
+      {notice && <div className="whitespace-pre-line rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</div>}
 
       {/* tabs */}
       <div className="flex gap-1 border-b border-zinc-200" role="tablist">

@@ -494,6 +494,8 @@ export interface Snapshot {
   date: string
   /** the hotel's day (lib/stay hotelToday) */
   today?: string
+  /** the calendar's day: past midnight, the one after `today` until the close */
+  calendar_today?: string
   business_date?: string | null
   arrivals: ReservationRow[]
   departures: ReservationRow[]
@@ -2458,6 +2460,8 @@ export interface PlatformCollection {
   card_holds?: number
   /** what goes back to the guest: of a refund, their part; to collect, what they paid by their own card, once the card is charged */
   guest_refund?: number
+  /** what of it goes back before the guest leaves, whatever the platform pays: its virtual card did not go through */
+  refund_now?: number
   /** the card payments the desk is asked first whether they were the platform's virtual card (D-HR-169) */
   ask?: CardAsk[]
   /** the desk said the virtual card did not go through (HR-557): who and when; `due` is to be claimed from the platform */

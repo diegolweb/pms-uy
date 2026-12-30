@@ -148,6 +148,11 @@ const emptyOccupant = (): Occupant => ({
   id_type: "", id_number: "", phone: "",
 })
 
+/** A row of the editor, with a key of its own: by its place, the row after a removed one took over its picture. */
+type EditorRow = Occupant & { uid: number }
+let lastUid = 0
+const withUid = (o: Occupant, uid = ++lastUid): EditorRow => ({ ...o, uid })
+
 const editInputCls =
   "rounded-lg border border-zinc-300 bg-white px-2 py-1 text-sm " +
   "focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
@@ -207,8 +212,8 @@ function OccupantsEditor(props: {
     o.age !== null && o.age < loc.adult_age && !["all", "optional"].includes(loc.minor_ids) &&
     (!o.nationality ||
       o.nationality.trim().toLowerCase() === loc.default_nationality.trim().toLowerCase())
-  const [rows, setRows] = useState<Occupant[]>(
-    props.occupants.length ? props.occupants : [emptyOccupant()],
+  const [rows, setRows] = useState<EditorRow[]>(() =>
+    (props.occupants.length ? props.occupants : [emptyOccupant()]).map((o) => withUid(o)),
   )
   const [busy, setBusy] = useState(false)
   // On the desk's computer: the scanner for an occupant's ID, next to the file.
@@ -274,15 +279,26 @@ function OccupantsEditor(props: {
 
   async function save() {
     setBusy(true)
+    const sent = rows.filter((r) => r.full_name.trim())
     try {
       const out = await call<{ rows: Occupant[] }>(
         "kamra.api.update_occupants",
         {
           reservation: props.reservation,
-          occupants: rows.filter((r) => r.full_name.trim()),
+          occupants: sent.map(({ uid: _, ...o }) => o),
         },
       )
-      setRows(out.rows.length ? out.rows : [emptyOccupant()])
+      // the same people in the same order: each keeps its key, and its picture stays up; and what was typed, added or
+      // removed while it saved stays as it was left
+      setRows((now) => {
+        const next = now.flatMap((r) => {
+          const i = sent.findIndex((o) => o.uid === r.uid)
+          if (i < 0 || !out.rows[i]) return rows.includes(r) ? [] : [r]
+          const typed = Object.entries(r).filter(([field, value]) => value !== sent[i][field as keyof EditorRow])
+          return [{ ...withUid(out.rows[i], r.uid), ...Object.fromEntries(typed) }]
+        })
+        return next.length ? next : [withUid(emptyOccupant())]
+      })
       props.onSaved()
     } finally {
       setBusy(false)
@@ -295,7 +311,7 @@ function OccupantsEditor(props: {
       <p className="mb-3 mt-0.5 text-xs text-zinc-400">{translate("Everyone staying in the room - required for the hotel register. Saved occupants print on the GRC above.")}</p>
       <div className="space-y-2">
         {rows.map((o, i) => (
-          <div key={i} className="flex flex-wrap items-center gap-1.5">
+          <div key={o.uid} className="flex flex-wrap items-center gap-1.5">
             <input
               className={`${editInputCls} w-40`}
               placeholder={translate("Full name")}
@@ -433,7 +449,7 @@ function OccupantsEditor(props: {
       <div className="mt-3 flex gap-2">
         <Button
           variant="outline"
-          onClick={() => setRows((r) => [...r, emptyOccupant()])}
+          onClick={() => setRows((r) => [...r, withUid(emptyOccupant())])}
         >
           <Plus className="size-4" aria-hidden />{translate(" Add occupant")}</Button>
         <Button disabled={busy} onClick={save}>
@@ -723,8 +739,9 @@ function StayCard({ name }: { name: string }) {
         guest: d.guest.guest_id,
         kind,
         image: await read(),
+        reservation: r.name,
       })
-      load()
+      await load()
       return true
     } catch (e) {
       setError(serverError(e))
@@ -742,6 +759,13 @@ function StayCard({ name }: { name: string }) {
       setNotice(null)
       void load()
     },
+  })
+
+  /** The picture just scanned: an ID of a profile that another stay shares is kept on this booking. */
+  const onStay = d.guest.id_file ? undefined : d.documents?.find((x) => x.kind === "id" && !x.row && !x.guest)
+  const justScanned = (kind: "id" | "address", file?: string | null) => ({
+    ...onProfile(kind, file),
+    ...(kind === "id" && onStay && { kept: { ...onStay, reservation: r.name } }),
   })
 
   async function scanDocument(kind: "id" | "address") {
@@ -1097,7 +1121,7 @@ function StayCard({ name }: { name: string }) {
                       </span>
                     )}
                     {scans[kind] && (
-                      <DocumentImage src={scans[kind]} alt={translate(label)} className="max-h-40 w-auto rounded-lg border border-zinc-200" {...onProfile(kind, url)} />
+                      <DocumentImage src={scans[kind]} alt={translate(label)} className="max-h-40 w-auto rounded-lg border border-zinc-200" {...justScanned(kind, url)} />
                     )}
                   </div>
                 ) : (

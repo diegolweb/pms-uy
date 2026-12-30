@@ -42,6 +42,10 @@ export function noteHotelDay(day?: string | null) {
   if (day === todayPlus(0) || day === todayPlus(-1)) hotelDay = { day, on: todayPlus(0) }
 }
 
+/** Past midnight and until the close, the calendar's day, ahead of the hotel's; null the rest of the day. */
+export const dayAhead = (s?: { today?: string; calendar_today?: string } | null) =>
+  s?.today && s.calendar_today && s.calendar_today > s.today ? s.calendar_today : null
+
 export function hotelToday() {
   return hotelDay?.on === todayPlus(0) ? hotelDay.day : todayPlus(0)
 }

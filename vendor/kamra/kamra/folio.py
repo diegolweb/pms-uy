@@ -231,9 +231,11 @@ def stay_lines(reservation: str, outside: tuple | None = None) -> list[dict]:
 	the booking's total (IN_BOOKING_TOTAL): the cleaning fee, the pets, and the
 	nights billed in advance with their voucher. A line moved here from another
 	stay is not one; one of this stay on its group's bill is. `outside`
-	(check-in, check-out): only those of a night out of these dates."""
+	(check-in, check-out): only those of a night out of these dates. Without it, also
+	what the desk charged for more guests than the platform sold (party_difference):
+	apart from the total, but of the stay, so it goes with it."""
 	ci, co = outside or (None, None)
-	return frappe.db.sql(
+	lines = frappe.db.sql(
 		"""
 		SELECT f.name AS folio, fc.name AS `row`, fc.total, fc.charge_type,
 		       COALESCE(fc.stay_date, fc.posting_date) AS night
@@ -249,6 +251,46 @@ def stay_lines(reservation: str, outside: tuple | None = None) -> list[dict]:
 		ORDER BY f.creation, fc.idx
 		""",
 		{"res": reservation, "ci": ci, "co": co}, as_dict=True)
+	return lines if outside else lines + [
+		frappe._dict(folio=x.folio, row=x.row, total=x.total, charge_type=x.charge_type, night=x.night)
+		for x in party_lines(reservation) if x.status != "Closed"]
+
+
+PARTY_DIFFERENCE = "party-difference:"  # Folio Charge.idempotency_key: + the booking it is of
+
+
+def party_mark(key: str | None) -> str | None:
+	"""The mark of a line that charges the difference of a booking's party, kept when
+	the line is corrected, moved or split: without it that charge would be put again."""
+	return key if (key or "").startswith(PARTY_DIFFERENCE) else None
+
+
+def party_lines(reservation: str) -> list[dict]:
+	"""The lines that stand of the charge for more guests than the platform sold, on
+	whatever bill they are: one, or its parts if the desk split it."""
+	return frappe.db.sql(
+		"""
+		SELECT f.name AS folio, f.status, fc.name AS `row`, fc.amount, fc.total, fc.gst_rate, fc.charge_type,
+		       COALESCE(fc.stay_date, fc.posting_date) AS night
+		FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent = f.name
+		WHERE fc.idempotency_key = %s AND fc.parenttype = 'Folio' AND fc.amount > 0
+		  AND """ + NOT_VOIDED + """
+		  AND NOT EXISTS (SELECT 1 FROM `tabFolio Charge` x WHERE x.parent = fc.parent AND x.corrects_row = fc.name)
+		ORDER BY f.creation, fc.idx
+		""", PARTY_DIFFERENCE + reservation, as_dict=True)
+
+
+def party_difference(reservation: str) -> dict | None:
+	"""{row, folio, amount, total, stuck}: the charge at the hotel for more guests than
+	the platform sold (party_change), one a booking, before tax and with it; None when
+	there is none. `stuck`: "closed" when its bill is, "split" when the desk cut it in
+	parts, and then it is only changed on the bill."""
+	lines = party_lines(reservation)
+	if not lines:
+		return None
+	stuck = "closed" if any(x.status == "Closed" for x in lines) else "split" if len(lines) > 1 else None
+	return frappe._dict(row=lines[0].row, folio=lines[0].folio, amount=round(sum(float(x.amount) for x in lines), 2),
+	                    total=round(sum(float(x.total) for x in lines), 2), stuck=stuck)
 
 
 def extras_on_bills(names: list) -> dict[str, float]:
@@ -1886,7 +1928,7 @@ def move_charges(src, dst, charge_rows: list, reservation: str | None = None,
 			# the line keeps the codes it was posted with
 			"transaction_code": row.get("transaction_code"),
 			"gl_code": row.get("gl_code"),
-			"idempotency_key": key,
+			"idempotency_key": party_mark(row.get("idempotency_key")) or key,
 		})
 		moved.append(dst.charges[-1])
 		src.charges.remove(row)
@@ -1961,6 +2003,7 @@ def split_charge(from_folio: str, charge_row: str, to_folio: str,
 		"is_alcohol": row.get("is_alcohol"),
 		"transaction_code": row.get("transaction_code"),
 		"gl_code": row.get("gl_code"),
+		"idempotency_key": party_mark(row.get("idempotency_key")),
 	})
 	part_row = dst.charges[-1]
 	_recalculate(src)

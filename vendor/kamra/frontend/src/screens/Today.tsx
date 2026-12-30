@@ -49,7 +49,7 @@ import { APPS, usePathShown, withDeskPages } from "../lib/apps"
 import { panelHome } from "../lib/deskPanel"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
 import { listDate } from "../lib/localDates"
-import { dayOf, hotelToday, isUnpaid } from "../lib/stay"
+import { dayAhead, dayOf, hotelToday, isUnpaid } from "../lib/stay"
 import CheckOutDialog from "../components/CheckOutDialog"
 import RoomDrawer, { type RoomTab } from "../components/RoomDrawer"
 import RoomChangeDialog from "../components/RoomChangeDialog"
@@ -247,6 +247,10 @@ function SourceBadge({ row }: { row: ReservationRow }) {
 const shortDay = (d: string) =>
   dayOf(d).toLocaleDateString(uiDateLocale(undefined), { day: "numeric", month: "short" })
 
+/** "lun, 28 dic": the day over each group of departures past midnight. */
+const weekDay = (d: string) =>
+  dayOf(d).toLocaleDateString(uiDateLocale(undefined), { weekday: "short", day: "numeric", month: "short" })
+
 /** When "Good evening" starts, where it is later than in English. */
 const EVENING_FROM: Record<string, number> = { es: 20, pt: 18 }
 
@@ -284,6 +288,10 @@ function ReservationList(props: {
               {isUnpaid(row.status) && <Badge tone="amber">{t(row.status)}</Badge>}
               <SourceBadge row={row} />
               <PaymentChip row={row} />
+              {/* its virtual card did not go through and the guest is owed theirs: both */}
+              {Number(row.balance_due ?? 0) > 0 && Number(row.to_give_back ?? 0) > 0 && (
+                <Badge tone="amber">{t("To refund")} · {withCur(inr0(row.to_give_back ?? 0))}</Badge>
+              )}
               {row.precheckin_status === "Submitted" && (
                 <Badge tone="green">{t("Pre-checked-in")}</Badge>
               )}
@@ -386,7 +394,9 @@ function ReservationList(props: {
 }
 
 type BulkAction = "check_in" | "check_out" | "cancel"
-type BulkResult = { reservation: string; done?: number; error?: string }
+type BulkResult = { reservation: string; done?: number; error?: string
+  /** what of the money paid outside Kamra is to be given back, as the check-out sheet says it (kamra.api.check_out) */
+  give_back?: string[] }
 
 /** A ReservationList whose stays can be picked and checked in, checked out
  *  or cancelled together. Each stay goes through the same server call as
@@ -494,7 +504,12 @@ function BulkStays(props: Omit<React.ComponentProps<typeof ReservationList>, "se
                 <span className="font-medium">{r.guest}</span>
                 {r.error
                   ? <span className="text-rose-700">{translate(r.error)}</span>
-                  : <span className="text-emerald-700">{t("Done")}</span>}
+                  : (
+                    <span className="min-w-0">
+                      <span className="text-emerald-700">{t("Done")}</span>
+                      {r.give_back?.map((m) => <span key={m} className="block text-sky-900">{translate(m)}</span>)}
+                    </span>
+                  )}
               </li>
             ))}
           </ul>
@@ -532,8 +547,11 @@ function relDay(
   dateStr: string,
   t: (s: string, vars?: Record<string, string | number>) => string,
   today?: string,
+  /** past midnight, the calendar's day (dayAhead): who leaves after the hotel's day is told from it */
+  ahead?: string | null,
 ) {
-  const base = new Date((today ?? hotelToday()) + "T00:00:00")
+  const day = today ?? hotelToday()
+  const base = new Date((ahead && dateStr > day ? ahead : day) + "T00:00:00")
   const d = Math.round(
     (new Date(dateStr + "T00:00:00").getTime() - base.getTime()) / 86_400_000,
   )
@@ -546,9 +564,11 @@ function relDay(
 function InHouseTable({
   rows,
   today,
+  ahead,
 }: {
   rows: ReservationRow[]
   today?: string
+  ahead?: string | null
 }) {
   const { t, tn, lang } = useT()
   const navigate = useNavigate()
@@ -593,8 +613,8 @@ function InHouseTable({
                     <span className="whitespace-nowrap">
                       ·{" "}
                       {today && row.check_out_date < today
-                        ? relDay(row.check_out_date, t, today)
-                        : t("Leaves {when}", { when: relDay(row.check_out_date, t, today) })}
+                        ? relDay(row.check_out_date, t, today, ahead)
+                        : t("Leaves {when}", { when: relDay(row.check_out_date, t, today, ahead) })}
                     </span>
                   </span>
                   {row.balance_due == null ? (
@@ -606,7 +626,7 @@ function InHouseTable({
                 {due > 0 && (
                   <span className="block tabular-nums text-sm text-amber-700">{withCur(inr0(due))} {t("Due")}</span>
                 )}
-                {due <= 0 && back > 0 && (
+                {back > 0 && (
                   <span className="block tabular-nums text-sm text-amber-700">{withCur(inr0(back))} {t("To refund")}</span>
                 )}
                 {row.balance_due != null && due <= 0 && groupOwes && (
@@ -671,6 +691,7 @@ function InHouseTable({
                       <span className="flex flex-col items-start tabular-nums text-zinc-700">
                         <span className="whitespace-nowrap">{withCur(inr0(due))}</span>
                         <span className="whitespace-nowrap text-[11px] font-medium text-amber-700">{t("Due")}</span>
+                        {back > 0 && <span className="whitespace-nowrap text-[11px] font-medium text-amber-700">{t("To refund")} {withCur(inr0(back))}</span>}
                       </span>
                       <OnCredit m={row} className="block tabular-nums text-xs text-zinc-500" />
                     </>
@@ -699,7 +720,7 @@ function InHouseTable({
                   </div>
                   {/* «Overdue since 7 Dec» in one line: the guest and stay columns give way (HR-564) */}
                   <div className={cn("whitespace-nowrap text-[11px]", today && row.check_out_date < today ? "text-rose-700" : "text-zinc-400")}>
-                    {relDay(row.check_out_date, t, today)}
+                    {relDay(row.check_out_date, t, today, ahead)}
                   </div>
                 </td>
               </tr>
@@ -1066,6 +1087,28 @@ export default function Today() {
   const hh = new Date().getHours()
   const greeting =
     hh < 12 ? t("Good morning") : hh < (EVENING_FROM[lang] ?? 17) ? t("Good afternoon") : t("Good evening")
+  // past midnight and until the close, Today is still on the day before: who
+  // leaves on the calendar's day is leaving already (an early flight), in a group
+  // of their own. The tile and "View all" keep counting the hotel's day (91D)
+  const calendarDay = dayAhead(snap)
+  const departuresOf = (rows: ReservationRow[], empty: string) => (
+    <BulkStays
+      rows={rows}
+      today={snap?.today}
+      empty={empty}
+      onDone={() => void refresh()}
+      actions={[{ key: "check_out", label: t("Check out") }]}
+      action={(row) => (
+        <Button
+          variant="outline"
+          disabled={busy === row.name}
+          onClick={() => setCheckingOut(row.name)}
+        >
+          {t("Check out")}
+        </Button>
+      )}
+    />
+  )
   const prettyDate = snap?.date
     ? new Date(snap.date + "T00:00:00").toLocaleDateString(uiDateLocale(undefined), {
         weekday: "short",
@@ -1220,22 +1263,17 @@ export default function Today() {
           <Link to="/in-house?tab=departures" className="text-xs font-medium text-brand-700 hover:underline">{t("View all")}</Link>
         </CardHeader>
         <CardContent className="pt-1">
-          <BulkStays
-            rows={snap?.departures ?? []}
-            today={snap?.today}
-            empty={t("No departures due today.")}
-            onDone={() => void refresh()}
-            actions={[{ key: "check_out", label: t("Check out") }]}
-            action={(row) => (
-              <Button
-                variant="outline"
-                disabled={busy === row.name}
-                onClick={() => setCheckingOut(row.name)}
-              >
-                {t("Check out")}
-              </Button>
-            )}
-          />
+          {calendarDay && <h3 className="mb-1 text-xs font-semibold text-zinc-600">{weekDay(snap!.today!)}</h3>}
+          {departuresOf(snap?.departures ?? [], calendarDay ? t("No departures on this day.") : t("No departures due today."))}
+          {calendarDay && (
+            <section className="mt-3 border-t border-zinc-200 pt-3" aria-label={`${t("Departures")} · ${weekDay(calendarDay)}`}>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-600">{weekDay(calendarDay)}</h3>
+                <Link to={`/in-house?tab=departures&date=${calendarDay}`} className="text-xs font-medium text-brand-700 hover:underline">{t("View all")}</Link>
+              </div>
+              {departuresOf((snap?.in_house ?? []).filter((r) => r.check_out_date === calendarDay), t("No departures on this day."))}
+            </section>
+          )}
         </CardContent>
       </Card>
     ),
@@ -1311,7 +1349,7 @@ export default function Today() {
           </Link>
         </CardHeader>
         <CardContent className="pt-1">
-          <InHouseTable rows={snap?.in_house ?? []} today={snap?.today} />
+          <InHouseTable rows={snap?.in_house ?? []} today={snap?.today} ahead={calendarDay} />
         </CardContent>
       </Card>
     ),

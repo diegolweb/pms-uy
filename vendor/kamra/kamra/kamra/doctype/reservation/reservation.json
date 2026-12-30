@@ -88,6 +88,7 @@
   "agreed_rate",
   "price_kept_for",
   "ota_replaced_total",
+  "ota_same_money",
   "ota_room_type",
   "ota_sent",
   "payment_review_since",
@@ -635,6 +636,16 @@
    "read_only": 1
   },
   {
+   "description": "What the hotel took itself for the same nights the platform collects: what it had over when the platform began to collect the booking and, with its virtual card, what the guest paid beyond what they owed here. Anything else over is the guest's.",
+   "fieldname": "ota_same_money",
+   "fieldtype": "Currency",
+   "hidden": 1,
+   "label": "Taken Here for the Platform's Nights",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
    "description": "The room type the platform has this booking as. While it keeps sending the same one, the booking keeps the room type and the room the hotel chose.",
    "fieldname": "ota_room_type",
    "fieldtype": "Link",
@@ -1131,7 +1142,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-28 14:30:00.000000",
+ "modified": "2026-12-29 22:45:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

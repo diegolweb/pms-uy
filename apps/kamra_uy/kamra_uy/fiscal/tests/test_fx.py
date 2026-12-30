@@ -39,7 +39,7 @@ class FxCase(FiscalCase):
 	def bcu(self, up: bool = True, body: bytes = LIVE):
 		import requests
 
-		return patch("requests.post", _bcu_post(body) if up else _bcu_post(fail=requests.ConnectionError("no route")))
+		return patch("requests.Session.post", _bcu_post(body) if up else _bcu_post(fail=requests.ConnectionError("no route")))
 
 
 class TestTheInvoiceRate(FxCase):

@@ -18,19 +18,36 @@
 </head>
 <body{% if marco %} class="con-marca"{% endif %}>
 {% if marco %}<div class="marco"><header class="marco-cabecera">{{ marco.cabecera }}</header>
-{% endif %}<main id="paso" data-reserva="{{ (targets.reserva or '') | e }}" data-suelto="{{ (targets.suelto or '') | e }}" data-cambio="{{ (targets.cambio or '') | e }}"><p role="status">{{ text.message | e }}{% if phone %} {{ text.phone | e }} <a class="entero" href="tel:{{ tel | e }}">{{ phone | e }}</a>.{% endif %}</p></main>
+{% endif %}<main id="paso" data-reserva="{{ (targets.reserva or '') | e }}" data-suelto="{{ (targets.suelto or '') | e }}" data-cambio="{{ (targets.cambio or '') | e }}" data-reservar="{{ (targets.reservar or '') | e }}" data-formas="{{ formas | tojson | forceescape }}"><p role="status">{{ text.message | e }}{% if phone %} {{ text.phone | e }} <a class="entero" href="tel:{{ tel | e }}">{{ phone | e }}</a>.{% endif %}</p></main>
 <script>
 (function () {
   var paso = document.getElementById("paso"), a = paso.dataset;
   // las tres formas de token (kamra_uy/pure/link_page.py y loose_link.py; kamra/assistant_changes.py); el destino, solo
   // de los data-* de arriba, que salen de la configuracion del sitio
+  // los datos de un «Enlace de reserva», nombre/valor/.../fin, como consulta de la web; "" si falta o sobra algo
+  var formas = JSON.parse(a.formas);
+  function consulta(t) {
+    var p = t.split("/"), van = {}, q = [];
+    if (p.pop() !== formas.fin || !p.length || p.length % 2) return "";
+    for (var i = 0; i < p.length; i += 2) {
+      var clave = p[i], valor;
+      try { valor = decodeURIComponent(p[i + 1]); } catch (e) { return ""; }
+      if (!Object.prototype.hasOwnProperty.call(formas.datos, clave) || van[clave]
+        || !new RegExp("^(?:" + formas.datos[clave] + ")$").test(valor)) return "";
+      van[clave] = true;
+      q.push(clave + "=" + encodeURIComponent(valor));
+    }
+    return "?" + q.join("&");
+  }
   function lleva() {
     var t = location.hash.slice(1).replace(/[.,;:)]+$/, "");
     var destino = /^[0-9a-f-]{36}\.\d{1,12}\.[0-9a-f]{32}$/.test(t) ? a.reserva
       : /^[0-9a-f-]{36}\.[0-9a-f]{32}$/.test(t) ? a.suelto
       : /^[A-Za-z0-9_-]{32,256}$/.test(t) ? a.cambio : "";
-    paso.style.visibility = destino ? "hidden" : "";
-    if (destino) location.replace(destino + "#t=" + t);
+    var datos = !destino && a.reservar ? consulta(t) : "";
+    var va = destino ? destino + "#t=" + t : datos ? a.reservar + datos : "";
+    paso.style.visibility = va ? "hidden" : "";
+    if (va) location.replace(va);
   }
   window.addEventListener("hashchange", lleva);
   // al volver atras, el navegador puede ensenar la pagina guardada: que no quede en blanco

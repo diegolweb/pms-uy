@@ -1156,6 +1156,7 @@ def _desk_for_agent(result: dict) -> dict:
 			if row["balance_due"] < 0:
 				row["credit"] = -row["balance_due"]
 				row["balance_due"] = 0
+	result.pop("calendar_today", None)  # one day, the hotel's: two dates would be a doubt
 	return result
 
 

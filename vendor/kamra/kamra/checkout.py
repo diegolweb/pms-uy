@@ -27,6 +27,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
+from kamra.authz import require_perm
 from kamra.lost_race import ATTEMPTS, LOST, stay_property, wait_turn
 from kamra.panel_language import kept_lang
 from kamra.reads import short_wait, trial, undo_to
@@ -88,6 +89,72 @@ def settle_elsewhere(reservation: str) -> list[dict]:
 	money there goes back to them once the card is charged (collection's guest_refund)."""
 	return [row for method in frappe.get_hooks("kamra_before_check_out") or []
 	        for row in frappe.get_attr(method)(reservation) or []]
+
+
+def elsewhere_notices(res, rows: list[dict], symbol: str, locale, recorded: bool = True) -> list[dict]:
+	"""What the desk reads of settle_elsewhere's `rows`: what check-out records on the bill and what of the money
+	paid outside Kamra goes back. Without `recorded`, only what goes back."""
+	from kamra.localization import Amount
+
+	notices = []
+	for n, row in enumerate(rows):
+		if recorded and flt(row.get("paid")) > EPS:
+			notices.append({
+				"code": f"settled_elsewhere_{n}",
+				# what of it check-out records on the bill, said as that: not the movement's amount, which the booking's
+				# page says (68N, L68-d-1: «Ya está pagado en Caja Mayor: US$20,00» of a movement of 200)
+				"message": _("Of what was paid in {0}, check-out records {1}{2:,.2f} on the bill.").format(
+					row["by"], symbol, Amount(row["paid"], locale))})
+		if row.get("left"):
+			said = [_("{0} more than this stay costs was paid in {1}. "
+			          "It is not given back automatically.").format(row["left"], row["by"])]
+			said += [_("This includes {0} still in credit on the bill of {1}: give it back only once.").format(
+				f"{symbol}{Amount(amount, locale):,.2f}", guest) for guest, amount in row.get("in_credit") or ()]
+			notices.append({"code": f"settled_left_{n}", "message": " ".join(said)})
+		if row.get("after_card"):  # the guest's own money there, beyond their part: once the virtual card is charged
+			notices.append({
+				"code": f"settled_after_card_{n}",
+				"message": (_("The virtual card is charged already: {0} of what was paid in {1} goes back to the guest. "
+				              "It is not given back automatically.") if row.get("card_charged") else
+				            _("{0} of what was paid in {1} goes back to the guest once the virtual card is charged. "
+				              "It is not given back automatically.")).format(row["after_card"], row["by"])})
+		if row.get("card_back"):  # what the platform's virtual card brought there over its part now: back to that card
+			notices.append({
+				"code": f"settled_card_back_{n}",
+				"message": _("{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back "
+				             "to the virtual card of {2}, not to the guest. It is not given back automatically.").format(
+					row["card_back"], row["by"], res.get("channel") or "OTA")})
+	return notices
+
+
+def to_give_back(res, rows: list[dict]) -> list[str]:
+	"""What is still to be given back outside Kamra of a stay that just left, as the check-out sheet says it: for
+	who checks several out at once and reads no sheet."""
+	if not rows:
+		return []
+	from kamra.localization import money_locale, pack_for
+
+	symbol = pack_for(res.property).locale(frappe.get_cached_doc("Property", res.property)).get("currency_symbol", "")
+	return [n["message"] for n in elsewhere_notices(res, rows, symbol, money_locale(res.property), recorded=False)]
+
+
+@require_perm("Reservation", "check_in_out")
+def settle_and_check_out(reservation: str) -> dict:
+	"""check_out without its sheet (several at once from Today, the end of day, a whole group, the automatic one):
+	what the sheet settles when it opens is settled first (hook kamra_before_auto_check_out). In a savepoint of its
+	own: a stay that is refused keeps nothing of it."""
+	from kamra.api import check_out
+
+	frappe.db.savepoint("kamra_settle_check_out")
+	try:
+		for method in frappe.get_hooks("kamra_before_auto_check_out") or []:
+			frappe.get_attr(method)(reservation)
+		return check_out(reservation)
+	except LOST:
+		raise  # the whole transaction is gone, the savepoint with it
+	except Exception:
+		frappe.db.rollback(save_point="kamra_settle_check_out")
+		raise
 
 
 def _bills_of(res, fields: list) -> list:
@@ -445,7 +512,8 @@ def _checkout_context(reservation: str) -> dict:
 	their credit check, and every refusal check-out would give (`blockers`,
 	each tied to the step it belongs to)."""
 	from kamra.authz import assert_property_access
-	from kamra.channel_payments import card_asks, card_declined, card_due, card_paid_over, outside_asks, paid_by_the_guest
+	from kamra.channel_payments import (
+		back_now, card_asks, card_declined, card_due, card_paid_over, outside_asks, paid_by_the_guest)
 	from kamra.localization import Amount, money_locale, pack_for
 	from kamra.sop import group_for_charge
 
@@ -708,6 +776,14 @@ def _checkout_context(reservation: str) -> dict:
 						             "correct it (move a charge or a payment).").format(
 							f["folio"], symbol, Amount(rest, locale), Amount(max(avail, 0.0), locale))})
 
+	if declined and (back := back_now(res.name)) and (bill := next(
+			(f for f in own if f["side"] == "guest" and f["status"] != "Closed" and f["sources"][0]), None)):
+		# what the guest paid for a person who does not come goes back before they leave: the bill, which owes the card's
+		# part, does not say it
+		back = max(back, round(sum(r["amount"] for r in refunds if r["kind"] == "folio"), 2))
+		refunds = [r for r in refunds if r["kind"] != "folio"] + _set_against(back, bill["sources"][0], {
+			"kind": "folio", "folio": bill["folio"], "folio_type": bill["folio_type"], "source": "overpayment",
+			"mode": bill["main_mode"] or _fallback_mode(modes)})
 	if asks:  # whose the bill's money is waits for the answer: only the security deposit, the guest's
 		refunds = [r for r in refunds if r["kind"] == "deposit"]
 	if held > EPS and in_house and not any(r["kind"] == "deposit" for r in refunds):
@@ -729,34 +805,7 @@ def _checkout_context(reservation: str) -> dict:
 			"message": _("The last room of the group: the group's bill is settled here.") if last_of_group
 			else _("The group's bill pays this room. It is settled when its last room leaves.")})
 
-	for n, row in enumerate(elsewhere):
-		if flt(row.get("paid")) > EPS:
-			notices.append({
-				"code": f"settled_elsewhere_{n}",
-				# what of it check-out records on the bill, said as that: not the movement's amount, which the booking's
-				# page says (68N, L68-d-1: «Ya está pagado en Caja Mayor: US$20,00» of a movement of 200)
-				"message": _("Of what was paid in {0}, check-out records {1}{2:,.2f} on the bill.").format(
-					row["by"], symbol, Amount(row["paid"], locale))})
-		if row.get("left"):
-			said = [_("{0} more than this stay costs was paid in {1}. "
-			          "It is not given back automatically.").format(row["left"], row["by"])]
-			said += [_("This includes {0} still in credit on the bill of {1}: give it back only once.").format(
-				f"{symbol}{Amount(amount, locale):,.2f}", guest) for guest, amount in row.get("in_credit") or ()]
-			notices.append({"code": f"settled_left_{n}", "message": " ".join(said)})
-		if row.get("after_card"):  # the guest's own money there, beyond their part: once the virtual card is charged
-			notices.append({
-				"code": f"settled_after_card_{n}",
-				"message": (_("The virtual card is charged already: {0} of what was paid in {1} goes back to the guest. "
-				              "It is not given back automatically.") if row.get("card_charged") else
-				            _("{0} of what was paid in {1} goes back to the guest once the virtual card is charged. "
-				              "It is not given back automatically.")).format(row["after_card"], row["by"])})
-
-		if row.get("card_back"):  # what the platform's virtual card brought there over its part now: back to that card
-			notices.append({
-				"code": f"settled_card_back_{n}",
-				"message": _("{0} of what the virtual card paid in {1} is more than its part of this stay: it goes back "
-				             "to the virtual card of {2}, not to the guest. It is not given back automatically.").format(
-					row["card_back"], row["by"], res.get("channel") or "OTA")})
+	notices += elsewhere_notices(res, elsewhere, symbol, locale)
 
 	virtual_card = None
 	if card_folio:
@@ -810,6 +859,7 @@ def _checkout_context(reservation: str) -> dict:
 	owed, refund_due = round(pos["owed"] + netted, 2), round(pos["refund_due"] + netted, 2)
 	if declined > EPS:  # stays on the bill, to be claimed from the platform (HR-557b)
 		owed = max(0.0, round(owed - declined, 2))
+		refund_due = max(refund_due, round(sum(r["amount"] for r in refunds), 2))
 		notices.append({
 			"code": "virtual_card_declined",
 			"message": _("{0}'s virtual card did not go through: {1} stays on the bill, to be claimed from {0}. "

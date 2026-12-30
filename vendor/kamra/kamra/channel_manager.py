@@ -1499,8 +1499,11 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	room and the room type the hotel chose stand unless the platform changed the
 	category it sold (or `no_room` / `sold_type` give them up)."""
 	doc = frappe.get_doc("Reservation", name)
-	from kamra.channel_payments import HOTEL, collector_of
+	from kamra.channel_payments import HOTEL, _own_total, collector_of
+	from kamra.folio import party_difference
 	arrived = doc.status == "Checked In"
+	# what the hotel charges apart for more guests than were sold (party_change), looked at again once this is saved
+	apart = party_difference(name) and (_own_total(doc),)
 	had_room, had_type, recategorised = doc.room, doc.room_type, not _sold_as(doc, room_type)
 	# The price the booking has stands - with the nights the hotel added or took
 	# off, or the total it set by hand (api.set_stay_total) - until the platform
@@ -1580,6 +1583,7 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	platform_now = doc.ota_collect in PAID_TO_PLATFORM and was_collector not in PAID_TO_PLATFORM
 	card_no_more = doc.ota_collect == PLATFORM and was_collector == VIRTUAL_CARD
 	doc.flags.kamra_oversell, doc.flags.kamra_over_block = oversell, over_block
+	doc.flags.kamra_party_charge_looked_at = True
 	problems = _let_in(doc, party, arrival)
 	old_transition = frappe.flags.kamra_status_transition
 	try:
@@ -1598,6 +1602,10 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 			frappe.db.set_value("Folio", folio, {"guest": doc.guest, "guest_name": doc.guest_name})
 	if e.get("commission") or not keeps_money:
 		_set_commission(doc, e)
+	taken_off = 0.0
+	if apart and (recategorised or e["changed"] & {"check_in", "check_out", "adults", "children", "total", "currency"}):
+		from kamra.party_change import platform_changed
+		taken_off = platform_changed(doc, *apart)
 	channel = e.get("channel") or "OTA"
 	# the hotel may have lowered it on the platform too: then no total is lost
 	lost = replaced and not keeps_money and abs(flt(doc.amount_after_tax) - hand_total) > 0.01
@@ -1630,11 +1638,14 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 		# the platform's payment on the bill follows the new total (HR-380)
 		from kamra.channel_payments import adjust_platform_payment
 		adjust_platform_payment(doc, e.get("revision_id"))
+	if taken_off:
+		from kamra.party_change import tell_to_give_back
+		tell_to_give_back(doc, taken_off)
 	# a link already sent for the amount before this change (hand_total is the
 	# total it had, whoever set it); last, once the platform's payment on the bill
 	# follows the new total, or a right link for extras would look out of date
 	from kamra.payments import annul_outdated_links
-	annul_outdated_links(doc, hand_total, platform_collects=platform_now or card_no_more)
+	annul_outdated_links(doc, hand_total, platform_collects=platform_now or card_no_more, charges_changed=bool(taken_off))
 	return {"ota_ref": e["ota_ref"], "result": "modified", "reservation": name}
 
 

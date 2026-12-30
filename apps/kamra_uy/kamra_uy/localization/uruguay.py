@@ -231,18 +231,41 @@ def _bcu_config() -> tuple[dict[str, int], str, int]:
 	return codes, side, day_offset
 
 
+def _bcu_session(intermediate: str = bcu.BCU_INTERMEDIATE_PEM):
+	"""Una sesión de `requests` que además conoce el intermedio que el servidor del BCU no manda. La verificación es la de
+	siempre (certificado, nombre y las raíces de certifi, que pone `requests`): el intermedio solo completa la cadena, que
+	tiene que acabar en una de esas raíces. Si el BCU lo manda o cambia de emisor, sobra y no estorba."""
+	import ssl
+
+	import requests
+	from requests.adapters import HTTPAdapter
+	from urllib3.util.ssl_ import create_urllib3_context
+
+	context = create_urllib3_context()
+	context.load_verify_locations(cadata=intermediate)
+	# sin esto (Python 3.13+), el intermedio valdría como raíz por sí solo
+	context.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+
+	class BcuAdapter(HTTPAdapter):
+		def init_poolmanager(self, *args, **kwargs):
+			super().init_poolmanager(*args, ssl_context=context, **kwargs)
+
+	session = requests.Session()
+	session.mount("https://", BcuAdapter())
+	return session
+
+
 def bcu_quotes(codes, since, until) -> list[bcu.BcuQuote]:
 	"""Las cotizaciones del BCU de `codes` entre dos fechas. La respuesta es ajena: con tope de tiempo y de tamaño, sin
 	redirecciones. Cualquier fallo lanza (de red, HTTP o una respuesta que no es la esperada)."""
-	import requests
-
 	from kamra.ledger import FX_MAX_BYTES, FX_TIMEOUT_S
 
 	body = bcu.request_body(sorted({int(c) for c in codes}), since, until)
-	r = requests.post(bcu.BCU_URL, data=body, timeout=FX_TIMEOUT_S, stream=True, allow_redirects=False,
-	                  headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": bcu.SOAP_ACTION})
-	r.raise_for_status()
-	reply = r.raw.read(FX_MAX_BYTES + 1, decode_content=True)
+	with _bcu_session() as session:
+		r = session.post(bcu.BCU_URL, data=body, timeout=FX_TIMEOUT_S, stream=True, allow_redirects=False,
+		                 headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": bcu.SOAP_ACTION})
+		r.raise_for_status()
+		reply = r.raw.read(FX_MAX_BYTES + 1, decode_content=True)
 	if len(reply) > FX_MAX_BYTES:
 		raise ValueError("reply too large")
 	return bcu.parse_cotizaciones(reply)

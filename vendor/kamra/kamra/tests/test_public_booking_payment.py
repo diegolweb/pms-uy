@@ -500,7 +500,7 @@ class TestStatusToken(WebDepositCase):
 			"reservation", "status", "expired", "property_name", "room_type_name", "check_in_date",
 			"check_out_date", "nights", "currency", "amount_after_tax", "advance_due", "advance_paid",
 			"balance_at_hotel", "non_refundable", "non_refundable_rate", "late_cancel_days", "hold_expires_on", "payment_url",
-			"payment_gateway"})
+			"payment_gateway", "arrives_now"})
 		for key in status:
 			self.assertFalse(any(w in key for w in ("guest", "phone", "email")), key)
 		self.assertNotIn(PHONE, frappe.as_json(status))

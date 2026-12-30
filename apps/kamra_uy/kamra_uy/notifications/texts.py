@@ -411,6 +411,15 @@ PAGO = {
 # D-HR-48 (los aprueba el hub). «{n}», cuántas de ese tipo; «{habitacion}», su nombre en el idioma del correo
 # (`habitacion`); «{personas}», quiénes van en ellas (`van`, con reparto.cada y reparto.lista de la web).
 GRUPO_FUENTE = "HR-524"
+# 90A: la reserva hecha de madrugada para entrar en ese momento (kamra.business_date.booked_to_arrive_now), aprobados por el hub
+# (KICKOFF-90 §4). Con la fecha del calendario, nunca «hoy»: se leen después. LLEGA_AHORA, solo en el asunto de la copia al hotel.
+AHORA = {
+	"es": {"entrada": "Entrada", "al_llegar": "Al llegar, en la madrugada del {fecha}", "salida": "{fecha}, a las {hora}"},
+	"pt": {"entrada": "Entrada", "al_llegar": "Ao chegar, na madrugada de {fecha}", "salida": "{fecha}, às {hora}"},
+	"en": {"entrada": "Check-in", "al_llegar": "On arrival, in the early hours of {fecha}", "salida": "{fecha}, by {hora}"},
+}
+LLEGA_AHORA = "LLEGA AHORA"
+
 GRUPO = {
 	"es": {"habitaciones": "Habitaciones", "linea": "{n} × {habitacion}, {personas}", "una": "1 persona",  # noqa: RUF001 (el signo de multiplicar es el del texto)
 	       "varias": "{n} personas", "cada": "{personas} en cada una", "lista": "{lista} y {personas}"},

@@ -158,7 +158,7 @@ def _inside(res, doc, own: float, margin: float, kamra: float) -> float:
 		return 0.0
 	slack = saldo.ROUNDING + own * (margin - 1)
 	if group:
-		got = saldo._included(doc, group, own, margin)
+		got = saldo._included(doc, group, own, margin, sale=False)
 		return got if got <= own + slack or doc.includes_paid == rules.YES else 0.0  # más de lo que trae, no lo incluye
 	at = saldo._collected_at(doc)
 	before, late = _paid_then(res.name, at)

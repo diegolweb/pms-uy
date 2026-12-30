@@ -86,17 +86,21 @@ class TestPasoALaWeb(PaginaTestCase):
 
 	def test_los_destinos_salen_de_la_configuracion_y_de_nada_de_la_direccion(self):
 		web = {"hr_payment_page_url": "https://web.example.com/{lang}/reserva/pagar",
-		       "kamra_change_page_url": "https://web.example.com/{lang}/reserva/cambio"}
+		       "kamra_change_page_url": "https://web.example.com/{lang}/reserva/cambio",
+		       "booking_return_origins": ["https://web.example.com", "https://otro.example.com"]}
 		ajeno = {"reserva": "https://malo.example", "targets": "https://malo.example", "t": "https://malo.example"}
 		with patch.dict(frappe.conf, web):
 			for idioma, sale in (("es", "es"), ("pt", "pt"), ("en", "en"), ("https://malo.example", "es"), ('"><script>', "es")):
 				html = pinta(pagar, {"idioma": idioma, **ajeno})
 				for cual, ruta in (("reserva", "reserva/pagar"), ("suelto", "pago"), ("cambio", "reserva/cambio")):
 					self.assertIn(f'data-{cual}="https://web.example.com/{sale}/{ruta}"', html)
+				reservar = {"es": "/reservar", "pt": "/pt/reservar", "en": "/en/book"}[sale]
+				self.assertIn(f'data-reservar="https://web.example.com{reservar}"', html)
 				self.assertNotIn("malo", html)
 				self.assertEqual(html.count("<script>"), 1)
 				self.assertIn('content="noindex"', html)
 				self.assertIn(pagar.TEXTS[sale]["message"], html)
 		for mala in (None, "http://web.example.com/{lang}/reserva/pagar", "javascript:alert(1)"):
-			with patch.dict(frappe.conf, {"hr_payment_page_url": mala, "kamra_change_page_url": mala}):
-				self.assertIn('data-reserva="" data-suelto="" data-cambio=""', pinta(pagar, {"idioma": "es"}))
+			with patch.dict(frappe.conf, {"hr_payment_page_url": mala, "kamra_change_page_url": mala,
+			                              "booking_return_origins": [mala]}):
+				self.assertIn('data-reserva="" data-suelto="" data-cambio="" data-reservar=""', pinta(pagar, {"idioma": "es"}))

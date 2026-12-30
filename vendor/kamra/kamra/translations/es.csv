@@ -2062,6 +2062,7 @@ A payment for this booking is already being processed.,Ya hay un pago de esta re
 "The link is valid for {0} hours.","El enlace vale {0} horas."
 This payment link has expired: create a new one.,Este enlace de pago venció: cree uno nuevo.
 "New booking - {0}, {1}","Reserva nueva - {0}, {1}"
+"ARRIVING NOW - {0}, {1}","LLEGA AHORA - {0}, {1}"
 "NO ROOM - {0} sold a booking to {1}, {2}, and there is no room left: find one, or settle it with the platform.","SIN HABITACIÓN - {0} vendió una reserva a {1}, {2}, y no queda lugar: búsquele habitación o arréglelo con la plataforma."
 "To review - {0} sold a booking to {1}, {2}: it is in Booking requests.","Para revisar - {0} vendió una reserva a {1}, {2}: está en Solicitudes de reserva."
 {0} changed the booking of {1}: {2},{0} cambió la reserva de {1}: {2}
@@ -2420,3 +2421,20 @@ The stay cannot be longer than {0} nights. Check the dates.,La estadía no puede
 The review link must start with https://,El enlace de la reseña tiene que empezar por https://
 The review link for {0} must be a page of its own site.,El enlace de la reseña de {0} tiene que ser de su propia página.
 The request could not be read. Reload the page and try again.,No se pudo leer la petición. Vuelva a cargar la página e inténtelo de nuevo.
+"Before check-in, a folio is opened only on a confirmed booking.","Antes del check-in, el folio solo se abre en una reserva confirmada."
+"This booking has an advance of {0} that is on no folio. With the folio open that advance would stop counting, so it is not opened before check-in.","Esta reserva tiene un anticipo de {0} que no está en ningún folio. Con el folio abierto ese anticipo dejaría de contar, así que no se abre antes del check-in."
+"Extra guest, {0} night","Persona adicional, {0} noche"
+"Extra guest, {0} nights","Persona adicional, {0} noches"
+"Extra guests, {0} night","Personas adicionales, {0} noche"
+"Extra guests, {0} nights","Personas adicionales, {0} noches"
+The guests changed,Cambiaron las personas
+The charge for the extra guest is on a closed folio: it cannot be changed here.,El cargo por persona adicional está en un folio cerrado: aquí no se puede cambiar.
+The charge for the extra guest is split in several lines: change it on the folio.,El cargo por persona adicional está partido en varias líneas: cámbielo en el folio.
+Enter the difference to charge: zero or more.,Escriba la diferencia a cobrar: cero o más.
+Only who may post charges on a folio can charge the difference.,Solo quien puede cargar en un folio puede cobrar la diferencia.
+The difference cannot be charged from here on this booking.,En esta reserva la diferencia no se puede cobrar desde aquí.
+"The difference charged is {0} now, not the {1} you were shown. Look at it again and save.","La diferencia cobrada es ahora {0}, no los {1} que se le mostraron. Revísela y guarde."
+{0} now collects the extra guest: the {1} charge was removed.,{0} ya cobra a la persona adicional: se quitó el cargo de {1}.
+The booking changed and has a {0} charge for an extra guest: check it.,La reserva cambió y tiene un cargo de {0} por persona adicional: revíselo.
+Difference charged at the hotel: {0} → {1}.,Diferencia cobrada en el hotel: {0} → {1}.
+The guest had already paid for the extra guest: give {0} back.,El huésped ya había pagado por la persona adicional: devuélvale {0}.

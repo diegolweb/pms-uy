@@ -6,8 +6,9 @@ enlace con ellos no se abre y un teléfono no se lee (el fundador, 29-12: RES-20
 otra forma:
 
 - nuestros enlaces, en la suya sin signos: el recibo, `/recibo/<n>/<clave>` (`www/recibo.py`); los de pago y los de un
-  cambio, que en la web llevan `#t=<token>`, por la página de Kamra que lleva a ellos (`www/pagar.py`, `#<token>`). En los
-  de otras webs, el `+`, las comillas y la `@`, en su %; un `=` o un `&` no tienen otra forma en una consulta y se quedan;
+  cambio, que en la web llevan `#t=<token>`, por la página de Kamra que lleva a ellos (`www/pagar.py`, `#<token>`); y los
+  «Enlaces de reserva» (`/reservar?llegada=…`), por esa misma página (`#llegada/<día>/…/fin`, `_reserva`). En los de otras
+  webs, el `+`, las comillas y la `@`, en su %; un `=` o un `&` no tienen otra forma en una consulta y se quedan;
 - los teléfonos, `+598 4248 3344` → `(598) 4248 3344`, y `+59842483344` → `0059842483344`;
 - comillas y apóstrofos, los tipográficos; los demás signos, con palabras o con el signo que se les parece;
 - el correo del hotel, fuera cuando va solo en su línea: llega tapado. Otro correo se deja: tapado o no, es lo que se quiso
@@ -19,6 +20,7 @@ Vale pasarla dos veces: la segunda no cambia nada.
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qsl, quote
 
 SIGNOS = "=&+<>\"'@`"
 
@@ -32,7 +34,34 @@ _COLA = re.compile(r"[.,;:!?)\]}»”’\"'`]+$")
 
 _RECIBO = re.compile(r"^(.*?/recibo)\?n=([^&#=]+)&k=([^&#=]+)$")
 _TOKEN = re.compile(r"^(?:https?://)?([^?#]+)#t=([A-Za-z0-9._-]+)(?:&e=[a-z]+)?$")
+_CONSULTA = re.compile(r"^(?:https?://)?([^?#]+?)/?\?([^#]+)$")
+_TIPO = r"[^,<>\x00-\x1f]{1,140}"
+# lo que la web lee de un «Enlace de reserva» (web/src/booking/reglas.ts) y la forma de cada cosa; la página que lleva a la
+# web (www/pagar.html) mira estas mismas, así que tienen que valer también en JavaScript
+RESERVA = {
+    "precio": r"[A-Za-z0-9_-]{16,64}",
+    "llegada": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+    "salida": r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
+    "huespedes": r"[1-9][0-9]{0,2}",
+    "tipo": _TIPO,
+    "habitaciones": rf"{_TIPO}:[0-9]{{1,2}}(?:,{_TIPO}:[0-9]{{1,2}}){{0,19}}",
+    "cupon": r"[^<>\x00-\x1f]{1,140}",
+    "src": r"[A-Za-z0-9_.-]{1,60}",
+}
+FIN = "fin"  # lo último de la dirección: sin él llegó cortada, y saltar sin el cupón o sin la habitación sería otra oferta
 _EN_URL = {'"': "%22", "'": "%27", "`": "%60", "@": "%40"}
+
+
+def _reserva(consulta: str) -> str | None:
+    """`llegada=…&cupon=…` → `llegada/…/cupon/…/fin`, cada valor en su %. None si algo de lo que la web lee no tiene su
+    forma; lo que la web no lee no va."""
+    datos: dict[str, str] = {}
+    for clave, valor in parse_qsl(consulta):
+        if clave in RESERVA:
+            datos.setdefault(clave, valor.strip())
+    if not datos or not all(re.fullmatch(RESERVA[clave], valor) for clave, valor in datos.items()):
+        return None
+    return "/".join([*(f"{clave}/{quote(valor, safe=':,')}" for clave, valor in datos.items()), FIN])
 
 
 def _url(url: str, paginas: dict[str, str]) -> str:
@@ -40,6 +69,9 @@ def _url(url: str, paginas: dict[str, str]) -> str:
         return f"{m[1]}/{m[2]}/{m[3]}"
     if (m := _TOKEN.match(url)) and (nuestra := paginas.get(f"https://{m[1]}")):
         return f"{nuestra}#{m[2]}"
+    if ((m := _CONSULTA.match(url)) and (nuestra := paginas.get(f"https://{m[1]}"))
+            and (reserva := _reserva(m[2]))):
+        return f"{nuestra}#{reserva}"
     ruta, marca, consulta = url.partition("?")
     # en una consulta, «+» es un espacio; en la ruta, un «+»
     url = ruta.replace("+", "%2B") + marca + consulta.replace("+", "%20")
@@ -80,7 +112,7 @@ def _linea_del_hotel(linea: str, correos: frozenset[str]) -> bool:
 
 def sin_signos(texto: str, idioma: str = "es", correos=(), paginas: dict[str, str] | None = None) -> str:
     """`texto` como tiene que salir hacia Expedia. `correos`, los del hotel; `paginas`, {página de la web que lleva
-    `#t=<token>`: la de Kamra que lleva a ella}."""
+    `#t=<token>`, o la de reservar: la de Kamra que lleva a ella}."""
     idioma = idioma if idioma in _Y else "es"
     del_hotel = frozenset(str(c).strip().lower() for c in correos if c and str(c).strip())
     entero = str(texto or "")

@@ -297,7 +297,7 @@ class TestEnlaceCorto(TestPrecioEnlace):
 		self.assertRegex(hecho["expires_at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
 		self.assertTrue(timedelta(hours=24) <= hasta - antes <= timedelta(hours=24, minutes=2), hasta - antes)
 		self.assertEqual(get_datetime(frappe.db.get_value(enlace.OFERTA, {"token": token}, "expires_at")), hasta)
-		self.assertEqual(str(enlace._vence(nowdate())), f"{nowdate()} 23:59:59")
+		self.assertEqual(str(enlace._vence(PROP, nowdate())), f"{nowdate()} 23:59:59")
 		# caída sin pagar dentro del plazo: vuelve a servir
 		self.cae(self.book(token)["reservation"])
 		self.assertEqual(enlace.precio(token)["state"], "ok")
@@ -318,6 +318,41 @@ class TestEnlaceCorto(TestPrecioEnlace):
 		uno, otro = enlace.fija_precio(*largo), enlace.fija_precio(*largo, short_stay=1)
 		self.assertIsNone(uno["expires_at"])
 		self.assertEqual(uno, otro)
+
+	def test_p4b_de_madrugada_un_enlace_para_entrar_ahora(self):
+		"""90A: con la noche en curso, hasta que el hotel cierra el día (aquí a las 06:00), sin permiso ni mínimo."""
+		from frappe.utils import get_system_timezone
+		from kamra import settings
+		from kamra.scripts import seed_history
+		from kamra.tests.audit_fixtures import TODAY, YESTERDAY
+
+		self._stack.enter_context(seed_history.simulated_past())
+		seed_history.at(TODAY, 4)
+		frappe.db.set_value("Property", PROP, {"business_date": YESTERDAY, "minimum_nights": 5, "timezone": get_system_timezone()})
+		settings.write_kv(PROP, "night_audit_time", "06:00")
+		settings.clear_cache(PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+		frappe.clear_document_cache("Property", PROP)
+		frappe.db.set_value("Room", {"property": PROP}, "housekeeping_status", "Clean")
+		self.ci, self.co = getdate(YESTERDAY), getdate(TODAY)
+		fechas = (PROP, YESTERDAY, TODAY)
+		visto = enlace.habitaciones(*fechas, 2)
+		self.assertEqual((visto["minimum_nights"], visto["short_types"], {t["free"] for t in visto["types"]}), (None, [], {4}))
+		(fila,) = enlace.importe(*fechas, room_type=self.doble)["rooms"]
+		self.assertEqual(fila["foreign"]["total"], 110.0)
+		self.assertEqual(str(enlace._vence(PROP, YESTERDAY)), f"{TODAY} 06:00:00")
+		token, otro = self.fija([(self.doble, 2)], 90), self.fija([(self.triple, 2)], 95)
+		self.assertEqual(enlace.precio(token)["state"], "ok")
+		hecho = self.book(token)
+		self.assertEqual((hecho["status"], hecho["amount_after_tax"]), ("Pending Payment", 90.0))
+		self.assertTrue(frappe.db.get_value("Reservation", hecho["reservation"], "room"))
+		# la noche que empieza, sola, sigue con su mínimo
+		manana = str(getdate(TODAY) + timedelta(days=1))
+		self.assertEqual(enlace.importe(PROP, TODAY, manana)["reason"], {"code": "nights", "n": 5})
+		seed_history.at(TODAY, 6)
+		self.assertEqual(enlace.precio(otro)["state"], "past")
+		self.assertEqual(enlace.importe(*fechas)["reason"], {"code": "past"})
+		self.assertIn("already passed", self.no_reserva(self.book, otro, room_type=self.triple))
 
 	def test_p5_lo_demas_sigue_frenando_y_la_web_dice_que_no_es_reembolsable(self):
 		token = self.corto([(self.doble, 2)], 330)

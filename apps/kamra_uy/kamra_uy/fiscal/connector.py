@@ -436,9 +436,15 @@ def _from_addon(c) -> bool:
 	           for field in ("description", "experience"))
 
 
+def extra_day(c) -> str:
+	"""El día por el que un extra de la cuenta lleva su IVA: el que se asentó o, si dice de qué noche es (`stay_date`: la
+	diferencia por persona adicional, kamra.folio.party_difference), esa noche."""
+	return str(getdate(c.get("stay_date") or c.posting_date))
+
+
 def _charge_line(c) -> dict:
 	night = _adjusted_night(c)
-	day = night or str(c.posting_date)
+	day = night or (extra_day(c) if _is_extra(c.charge_type) else str(c.posting_date))
 	by_kamra = bool(c.get("auto_posted")) and not _from_addon(c)
 	return {"line_id": c.name, "kind": "room" if night else model.kind_for(c.charge_type), "date": day,
 	        "amount": model.money(c.amount),
@@ -940,11 +946,11 @@ def correct_extra_tax(res, reason: str) -> int:
 	kamra.api._post_folio_charge, que la toma de charge_rate). Como las noches (kamra.folio.correct_night_tax): la cuenta
 	cobra lo que se factura. Devuelve cuántos corrigió."""
 	from kamra.api import _post_folio_charge
-	from kamra.folio import void_charge
+	from kamra.folio import party_mark, void_charge
 
 	extras = extras_on_account(res)
 	rates = account_rates(res, [{"line_id": c.name, "kind": model.kind_for(c.charge_type),
-	                             "date": str(getdate(c.posting_date)), "amount": model.money(c.amount)}
+	                             "date": extra_day(c), "amount": model.money(c.amount)}
 	                            for _f, c in extras]) or {}
 	fixed = 0
 	for folio, c in extras:
@@ -952,7 +958,8 @@ def correct_extra_tax(res, reason: str) -> int:
 			continue
 		void_charge(folio, c.name, reason)
 		_post_folio_charge(folio, c.charge_type, c.description, float(c.amount), float(rates[c.name]),
-		                   is_alcohol=int(c.get("is_alcohol") or 0), reservation=res.name)
+		                   is_alcohol=int(c.get("is_alcohol") or 0), reservation=res.name, stay_date=c.get("stay_date"),
+		                   idempotency_key=party_mark(c.get("idempotency_key")))
 		fixed += 1
 	return fixed
 

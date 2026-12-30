@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, nowdate
+from frappe.utils import add_days, date_diff, getdate, nowdate
 
 # Who may post / save a transaction dated before the open business date.
 BACKDATE_ROLES = (
@@ -45,6 +45,38 @@ def hotel_today(property: str | None, today: str | None = None) -> str:
 	now = audit_clock(property)
 	night = str(now.date()) == today and now < audit_due_at(property, today)
 	return str(add_days(today, -1)) if night else today
+
+
+def arrives_now(property: str, check_in) -> bool:
+	"""Whether an arrival on `check_in` is somebody walking in right now, past
+	midnight, for the night in course: the hotel's day, while it is still the one
+	before the calendar's. The server says so from its own clock; no caller may ask."""
+	return getdate(check_in) == getdate(hotel_today(property)) < getdate(nowdate())
+
+
+def arrive_now(property: str) -> dict | None:
+	"""What a booking page needs to sell the night in course past midnight: the
+	`night` to book, `today` in the calendar, `until` when the hotel's day turns
+	(night_audit_time and its grace) and the usual hours. None the rest of the day."""
+	night, today = hotel_today(property), nowdate()
+	if getdate(night) >= getdate(today):
+		return None
+	from kamra.folio import audit_due_at
+
+	def hhmm(value) -> str:
+		hours, minutes = str(value or "0:00").split(":")[:2]
+		return f"{int(hours):02d}:{int(minutes):02d}"
+
+	hours = frappe.db.get_value("Property", property, ["checkin_time", "checkout_time"], as_dict=True)
+	return {"night": str(night), "today": str(today), "until": f"{audit_due_at(property, today):%H:%M}",
+	        "checkin_time": hhmm(hours.checkin_time), "checkout_time": hhmm(hours.checkout_time)}
+
+
+def booked_to_arrive_now(res) -> bool:
+	"""Whether this booking was made on the web past midnight for the night in
+	course (arrives_now): the only web ones made the day after their arrival."""
+	return bool(res.get("source") == "Website" and res.get("creation") and res.get("check_in_date")
+	            and date_diff(res.creation, res.check_in_date) == 1)
 
 
 def ensure_business_date(property: str) -> str:

@@ -342,6 +342,8 @@ def record_payment_ledger(folio_doc, payment_row, session: str | None = None,
 		source_name=payment_row.get("name"),
 		business_date=business_date,
 	)
+	from kamra.channel_payments import money_moved
+	money_moved(folio_doc, payment_row)
 
 
 def write_missing_entries(folio_name: str) -> list:
@@ -2343,14 +2345,16 @@ def quick_checkout(reservation: str, pin: str | None = None):
 	stay the one way: the company's folio (Company, or the group master)
 	moves to the city ledger when the company has credit, and the guest's
 	own folio must already be paid - liquor and extras are never billed to
-	the company."""
-	from kamra.api import check_out, close_folio
+	the company. What was paid outside Kamra is settled first, as the
+	check-out sheet does."""
+	from kamra.api import close_folio
+	from kamra.checkout import settle_and_check_out
 	folio_name = frappe.db.get_value(
 		"Folio", {"reservation": reservation, "folio_type": "Guest",
 		          "status": "Open"}, "name")
 	if not folio_name:
 		frappe.throw(_("No open guest folio."))
-	out = check_out(reservation)
+	out = settle_and_check_out(reservation)
 	close_folio(folio_name, pin=pin)
 	return out
 
@@ -2360,22 +2364,16 @@ def quick_checkout(reservation: str, pin: str | None = None):
 @retry_lost_race(turn=lambda group, *a, **k: frappe.db.get_value("Group Booking", group, "property"))
 def group_checkout(group: str, pin: str | None = None, reservations=None):
 	"""Quick-checkout every Checked In reservation on a group, or only the
-	`reservations` picked on the rooming list."""
+	`reservations` picked on the rooming list. Each in its own savepoint: one
+	that fails keeps nothing, says why, and the rest go on."""
+	from kamra.api import _each_room
 	if isinstance(reservations, str):
 		reservations = json.loads(reservations) if reservations.strip() else []
 	filters = {"group_booking": group, "status": "Checked In"}
 	if reservations:
 		filters["name"] = ("in", list(reservations))
-	res_names = frappe.get_all("Reservation", filters=filters, pluck="name")
-	results = []
-	for r in res_names:
-		try:
-			results.append({"reservation": r, **quick_checkout(r, pin=pin)})
-		except LOST:
-			raise  # the whole transaction is gone, the stays before this one included
-		except Exception as e:
-			results.append({"reservation": r, "error": str(e)})
-	return {"results": results}
+	names = frappe.get_all("Reservation", filters=filters, pluck="name")
+	return _each_room([frappe._dict(name=n) for n in names], lambda r: quick_checkout(r.name, pin=pin))
 
 
 # ── FX desk ──────────────────────────────────────────────────────────────────

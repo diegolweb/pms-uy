@@ -228,6 +228,8 @@ export interface InvoicePreview {
   /** what the stay still has to be collected (its card's part and the guest's, the page's figure), not on
    *  this invoice; in the booking's currency, null when nothing is left */
   still_due?: { amount: string; currency: string } | null
+  /** the platform that collects a stay still to come: its part goes on the bill at check-in, not on an invoice made before */
+  platform_later?: string | null
   /** only when several invoices go out, or one of them is missing (`missing`) */
   parts?: { cfe_type: string; amount: string; lines: InvoicePreview["lines"] }[]
   missing?: boolean

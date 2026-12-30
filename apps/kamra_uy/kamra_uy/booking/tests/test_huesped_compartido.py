@@ -12,8 +12,8 @@ import json
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import flt
-from kamra import api, checkin, guest_documents, public_api
+from frappe.utils import add_days, flt, now_datetime
+from kamra import api, checkin, guest_documents, id_documents, public_api
 from kamra import channel_manager as cm
 from kamra.tests.audit_fixtures import TODAY, AuditTestCase, d, make_property, make_room, make_room_type
 
@@ -244,7 +244,7 @@ class TestHuespedCompartido(AuditTestCase):
 		                                        frappe.db.get_value("Guest", self.ficha(one), "id_file")))
 		self.assertEqual((self.factura(one), self.factura(two)), (("UTAR70001", "AR"), ("70000702", "UY")))
 
-	def en_linea(self, x: str, doc: str, shade: int) -> None:
+	def en_linea(self, x: str, doc: str, shade: int | None) -> None:
 		token = frappe.db.get_value("Reservation", x, "precheckin_token")
 		if not token:
 			token = frappe.generate_hash(length=32)
@@ -254,7 +254,7 @@ class TestHuespedCompartido(AuditTestCase):
 		try:
 			public_api.precheckin_submit(token, id_type=given["id_type"], id_number=given["id_number"], email=MAIL,
 			                             nationality=given["nationality"], signature=photo(), consent=1,
-			                             id_image=photo(shade))
+			                             id_image=photo(shade) if shade else "")
 		finally:
 			frappe.set_user("Administrator")
 
@@ -444,6 +444,13 @@ class TestHuespedCompartido(AuditTestCase):
 	def sale(self, x: str) -> None:
 		frappe.db.set_value("Reservation", x, "status", "Checked Out")
 
+	def con_la_suya(self, x: str, doc: str) -> float:
+		"""Lo que paga la que está en casa con ese documento: con otro pasaporte, el IVA hasta que se saca su foto (89D)."""
+		if doc == "AR":
+			self.assertEqual(self.total(x), HOME)
+			api.upload_id_document(x, photo(90))
+		return self.total(x)
+
 	def cobrada_como(self, x: str) -> str:
 		return residence.charged_as(frappe.get_doc("Reservation", x))
 
@@ -465,7 +472,7 @@ class TestHuespedCompartido(AuditTestCase):
 		if not inside:
 			api.check_in(two, room=self.rooms[1])
 		self.assertEqual(self.suyo(one), was)
-		self.assertEqual((self.total(one), self.total(two)), (ABROAD, HOME if doc == "UY" else ABROAD))
+		self.assertEqual((self.con_la_suya(two, doc), self.total(one)), (WANT.get(doc, ABROAD), ABROAD))
 		self.assertEqual((self.factura(one), self.cobrada_como(one)), (("UTAR70001", "AR"), "No reside en Uruguay"))
 		self.assertEqual(self.factura(two), (given["id_number"], "UY" if doc == "UY" else "AR"))
 		self.assertNotEqual(self.ficha(two), was[0])
@@ -514,7 +521,7 @@ class TestHuespedCompartido(AuditTestCase):
 		checkin.save_guest_details(two, **self.OTRO[doc])
 		self.assertEqual((issued(), self.suyo(one), self.total(one),
 		                  frappe.db.get_value("UY Cash Movement", mov, ["amount", "invoice_state"])), was)
-		self.assertEqual(self.total(two), HOME if doc == "UY" else ABROAD)
+		self.assertEqual(self.con_la_suya(two, doc), WANT.get(doc, ABROAD))
 		out = factura.credit_note(mov, "480.00", "UT anulada", "0")
 		self.assertEqual([n["amount"] for n in out["credit_notes"]], ["480.00"])
 		self.assertEqual(frappe.db.get_value("UY CFE", {"movement": mov, "kind": "Credit note"}, "references_cfe"), was[0][0].name)
@@ -537,6 +544,8 @@ class TestHuespedCompartido(AuditTestCase):
 		was = self.suyo(one)
 		two = self.directa(phone, start=1, nights=2)
 		self.assertEqual(self.ficha(two), was[0])
+		if doc == "otro":  # se escanea y después se escribe
+			api.upload_id_document(two, photo(90))
 		checkin.save_guest_details(two, **given)
 		self.at(d(1), "kamra.folio", "kamra.business_date", "kamra.api", "kamra.ledger", "kamra.checkin")
 		frappe.db.set_value("Property", PROP, "business_date", d(1))
@@ -573,6 +582,7 @@ class TestHuespedCompartido(AuditTestCase):
 	def no_se_aloja(self, doc: str, left: bool) -> None:
 		one, two = self.grupo()
 		self.con_su_foto([one, two])
+		api.upload_id_document(one, photo(90))  # la suya: la de la ficha es de quien reservó (89D)
 		checkin.save_guest_details(one, **{**DOCS["AR"], "id_number": "UTRITA900"}, gender="Female", date_of_birth="1990-02-03")
 		self.entran([one])
 		if left:
@@ -636,6 +646,214 @@ class TestHuespedCompartido(AuditTestCase):
 		checkin.price_by_document(two)
 		api.check_in(two, room=self.rooms[2])
 		self.assertEqual((self.total(two), self.factura(two)), (HOME, ("70000702", "UY")))
+
+	# --- (89C) la foto es del documento al que se le sacó ---
+
+	def antigua(self, x: str) -> None:
+		"""La foto de la ficha y la de la reserva, de hace dos días."""
+		old = add_days(now_datetime(), -2)
+		frappe.db.set_value("File", {"attached_to_doctype": "Guest", "attached_to_name": self.ficha(x)}, "creation", old)
+		frappe.db.set_value("Reservation", x, "id_document_on", old)
+
+	def paga(self, x: str) -> float:
+		checkin.save_guest_details(x, residence_country="Argentina")
+		api.check_in(x, room=self.rooms[1])
+		return self.total(x)
+
+	def test_por_el_enlace_la_foto_del_documento_anterior_no_vale_para_el_nuevo(self):
+		"""Entraba a 480, con la foto de otro pasaporte por prueba. Ahora paga el IVA hasta que se saca la suya; con la que manda
+		él, antes de enviar (como la pantalla) o con el envío, 480. La otra habitación de la ficha no cambia."""
+		for shared in (False, True):
+			for sent, due in (("ninguna", HOME), ("antes", ABROAD), ("con el envío", ABROAD)):
+				with self.subTest(shared=shared, sent=sent):
+					self.deshecho(self.otro_pasaporte, shared, sent, due)
+
+	def otro_pasaporte(self, shared: bool, sent: str, due: float) -> None:
+		names = self.grupo() if shared else [self.directa(self.phone())]
+		self.con_su_foto(names)
+		one, two = names[0], names[-1]
+		was = (self.suyo(one), self.foto(one), self.total(one)) if shared else None
+		if sent == "antes":
+			token = frappe.generate_hash(length=32)
+			frappe.db.set_value("Reservation", two, "precheckin_token", token)
+			public_api.precheckin_upload_id(token, photo(90))
+		with patch.dict(DOCS, X=self.OTRO["AR"]):
+			self.en_linea(two, "X", 90 if sent == "con el envío" else None)
+		self.assertEqual(self.foto(two), base64.b64decode(photo(90).split(",")[1]) if sent == "con el envío" else None)
+		self.assertEqual(self.paga(two), due)
+		self.assertEqual(residence.desk_residence(two)["photo_missing_tax"], None if due == ABROAD else HOME - ABROAD)
+		api.upload_id_document(two, photo(90))
+		self.assertEqual(self.total(two), ABROAD)
+		if shared:
+			self.assertEqual((self.suyo(one), self.foto(one), self.total(one)), was)
+
+	def test_en_recepcion_vale_la_foto_de_hoy_y_no_la_de_otro_dia(self):
+		"""Se escanea primero y se escribe después. La de hace dos días es del documento de antes, en la ficha o en la reserva."""
+		for where in ("hoja", "reserva"):
+			for shared in (False, True):
+				for old, due in ((False, ABROAD), (True, HOME)):
+					with self.subTest(where=where, shared=shared, old=old):
+						self.deshecho(self.escaneada, where, shared, old, due)
+
+	def escaneada(self, where: str, shared: bool, old: bool, due: float) -> None:
+		two = self.grupo()[-1] if shared else self.directa(self.phone())
+		self.documento(two, "AR")
+		if where == "hoja":
+			api.upload_guest_document(self.ficha(two), "id", photo(), reservation=two)
+		else:
+			api.upload_id_document(two, photo())
+		if old:
+			self.antigua(two)
+			self.documento(two, "AR", id_number="UTAR70001 ")  # el mismo: no la pierde
+			self.assertIsNone(residence.desk_residence(two)["photo_missing_tax"])
+		checkin.save_guest_details(two, **self.OTRO["AR"])
+		self.assertEqual(self.paga(two), due)
+
+	def test_la_foto_que_el_huesped_mando_hoy_es_del_numero_que_escribio(self):
+		"""El titular manda hoy su foto y su número por el enlace, y al mostrador llega otra persona: su pasaporte, escrito sin
+		escanear, entraba a 480 con la foto del titular. Mandada sin número todavía, o con una letra corregida, sigue valiendo."""
+		for shared, sent, given, due in ((True, "reserva", "AR", HOME), (False, "reserva", "AR", HOME), (False, "ficha", "AR", HOME),
+		                                 (False, "reserva", "letra", ABROAD), (False, "ficha", "letra", ABROAD),
+		                                 (True, "sin número", "AR", ABROAD), (False, "sin número", "AR", ABROAD)):
+			with self.subTest(shared=shared, sent=sent, given=given):
+				self.deshecho(self.mandada_hoy, shared, sent, given, due)
+
+	def mandada_hoy(self, shared: bool, sent: str, given: str, due: float) -> None:
+		names = self.grupo() if shared else [self.directa(self.phone())]
+		for x in names:
+			if sent == "sin número":
+				self.documento(x, "AR")
+			if sent != "ficha":
+				token = frappe.generate_hash(length=32)
+				frappe.db.set_value("Reservation", x, "precheckin_token", token)
+				public_api.precheckin_upload_id(token, photo())
+			if sent != "sin número":
+				self.en_linea(x, "AR", 200 if sent == "ficha" else None)
+		self.assertEqual(len({self.ficha(x) for x in names}), 1)
+		two = names[-1]
+		checkin.save_guest_details(two, **self.OTRO[given])
+		self.assertEqual(self.paga(two), due)
+		api.upload_id_document(two, photo(90))
+		self.assertEqual(self.total(two), ABROAD)
+
+	def test_en_la_ficha_compartida_la_foto_de_hoy_es_de_quien_se_le_saco(self):
+		"""(89D) La de la primera, sacada hoy en su hoja o en la ficha del huésped: otro pasaporte en la segunda entraba a 480
+		con ella. Ahora paga el IVA hasta que se saca la suya, y la primera sigue con la que tenía, esté donde esté."""
+		for where in ("hoja", "ficha"):
+			for first in ("sin llegar", "en casa", "salió"):
+				with self.subTest(where=where, first=first):
+					self.deshecho(self.foto_de_la_otra, where, first)
+
+	def foto_de_la_otra(self, where: str, first: str) -> None:
+		one, two = self.grupo()
+		for x in (one, two):  # el titular, en las dos
+			self.documento(x, "AR")
+		if where == "hoja":
+			api.upload_guest_document(self.ficha(one), "id", photo(), reservation=one)
+			self.assertIsNone(api.registration_card(one)["guest"]["id_file"])  # la enseña como de la reserva
+		else:
+			guest_documents.save_guest_file(self.ficha(one), "id", photo())
+		if first != "sin llegar":
+			self.entran([one])
+		if first == "salió":
+			self.sale(one)
+		checkin.save_guest_details(two, **self.OTRO["AR"])
+		self.assertEqual(residence.desk_residence(two)["photo_missing_tax"], HOME - ABROAD)
+		self.assertEqual(self.paga(two), HOME)
+		api.upload_guest_document(self.ficha(two), "id", photo(90), reservation=two)
+		self.assertEqual(self.total(two), ABROAD)
+		if first == "sin llegar":
+			self.entran([one])
+		self.assertEqual(self.total(one), ABROAD)
+
+	def test_otro_numero_en_la_ficha_del_huesped_sigue_la_regla_del_check_in(self):
+		"""(89D) La ficha del huésped guardaba otro número y dejaba la foto del de antes: 480 con ella. La de hoy vale si
+		nadie más la comparte; el mismo número y una letra corregida no quitan nada; quitar el número, sí. En la compartida no
+		se sabe de qué habitación se escribe: la que ya entró se queda su foto y su IVA, y la que llega paga hasta sacar la suya."""
+		new = {"id_type": "Passport", "id_number": "UTAR55432"}
+		for case, shared, old, given, due in (
+			("otro", False, True, new, HOME), ("otro, foto de hoy", False, False, new, ABROAD),
+			("otro, compartida", True, True, new, HOME), ("otro, compartida, foto de hoy", True, False, new, HOME),
+			("el mismo", True, True, {**new, "id_number": "UTAR70001"}, ABROAD),
+			("una letra", False, True, {**new, "id_number": "UTAR70007"}, ABROAD),
+			("otro tipo sin número", False, True, {"id_type": "DNI"}, HOME), ("sin número", False, True, {**new, "id_number": ""}, HOME),
+			("solo la nacionalidad", True, True, {"nationality": "Brazilian"}, ABROAD),
+		):
+			for inside in (False, True):
+				with self.subTest(case=case, inside=inside):
+					self.deshecho(self.desde_la_ficha, shared, old, given, due, inside)
+
+	def desde_la_ficha(self, shared: bool, old: bool, given: dict, due: float, inside: bool) -> None:
+		names = self.grupo() if shared else [self.directa(self.phone())]
+		self.con_su_foto(names)
+		if old:
+			self.antigua(names[0])
+		if inside:
+			self.assertEqual(self.entran(names[:1]), [ABROAD])
+		guest_documents.save_guest_profile(self.ficha(names[0]), given)
+		for x, room in list(zip(names, self.rooms, strict=False))[inside:]:
+			api.check_in(x, room=room)
+			self.assertEqual(self.total(x), due)
+		self.assertEqual(self.total(names[0]), ABROAD if shared and inside else due)
+		born = frappe.db.get_value("Guest", self.ficha(names[0]), "date_of_birth")
+		self.assertEqual(born is None, given.get("id_number") == "UTAR55432")
+		if due == HOME:
+			for x in names:
+				api.upload_id_document(x, photo(90))
+				self.assertEqual(self.total(x), ABROAD)
+
+	def test_otro_numero_en_la_ficha_no_toca_la_estadia_que_ya_salio(self):
+		"""(89D) La que salió se queda la foto con que se facturó, y quien vuelve con la ficha ya no entra con ella."""
+		phone = self.phone()
+		one, two = self.directa(phone), self.directa(phone, start=3)
+		self.con_su_foto([one, two])
+		self.antigua(one)
+		mine = self.foto(one)
+		self.entran([one])
+		self.sale(one)
+		guest_documents.save_guest_profile(self.ficha(one), {"id_type": "Passport", "id_number": "UTAR55432"})
+		self.assertEqual((self.total(one), self.cobrada_como(one)), (ABROAD, "No reside en Uruguay"))
+		[shown] = [f for f in id_documents.documents_on_file(frappe.get_doc("Reservation", one)) if f["kind"] == "id"]
+		self.assertEqual(frappe.get_doc("File", shown["file"]).get_content(encodings=[]), mine)
+		self.assertEqual(residence.desk_residence(two)["photo_missing_tax"], HOME - ABROAD)
+
+	def test_la_estadia_ya_facturada_sigue_ensenando_la_foto_con_que_se_facturo(self):
+		"""Es la prueba del 0 % ante la DGI: vuelve con otro pasaporte y otra foto, en la misma ficha o en la otra habitación."""
+		for shared in (False, True):
+			for desk in (False, True):
+				with self.subTest(shared=shared, desk=desk):
+					self.deshecho(self.facturada_antes, shared, desk)
+
+	def facturada_antes(self, shared: bool, desk: bool) -> None:
+		if shared:
+			one, two = self.grupo()
+		else:
+			phone = self.phone()
+			one, two = self.directa(phone), self.directa(phone, start=3)
+		self.con_su_foto([one, two])
+		self.antigua(one)
+		mine = self.foto(one)
+		self.entran([one])
+		mov = caja.save_movement(json.dumps({"reservation": one, "amount": "480.00", "currency": "USD", "resident": "No",
+		                                     "payment_method": "Efectivo", "virtual_card": "No"}))["name"]
+		factura.generate(mov, json.dumps({"address": "UT Calle 1", "city": "UT", "state": "UT", "address_country": "AR"}))
+		self.sale(one)
+		cfe = frappe.db.get_value("UY CFE", {"movement": mov}, ["name", "document_copy"], as_dict=True)
+		if desk:
+			checkin.save_guest_details(two, **self.OTRO["AR"])
+			api.upload_guest_document(self.ficha(two), "id", photo(90))
+		else:
+			with patch.dict(DOCS, X=self.OTRO["AR"]):
+				self.en_linea(two, "X", 90)
+		kept = frappe.db.get_value("File", {"attached_to_doctype": "UY CFE", "attached_to_name": cfe.name,
+		                                    "file_url": cfe.document_copy})
+		self.assertEqual(frappe.get_doc("File", kept).get_content(encodings=[]), mine)
+		res = frappe.get_doc("Reservation", one)  # y la reserva la sigue abriendo
+		self.assertEqual(connector.document_copy(res, frappe.db.get_value("Guest", res.guest, "id_file")), cfe.document_copy)
+		[shown] = [f for f in id_documents.documents_on_file(res) if f["kind"] == "id"]
+		self.assertEqual(frappe.get_doc("File", shown["file"]).get_content(encodings=[]), mine)
+		self.assertEqual(self.total(one), ABROAD)
+		self.assertEqual(self.foto(two), base64.b64decode(photo(90).split(",")[1]))
 
 	def test_solo_el_contacto_no_separa_a_nadie(self):
 		one, two = self.grupo()

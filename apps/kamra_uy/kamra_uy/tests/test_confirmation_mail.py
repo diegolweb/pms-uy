@@ -411,6 +411,29 @@ class TestConfirmationMail(CobrosCase):
 				(mail,) = self.mails(res)
 				self.assertIs(IVA["es"] in mail["html"], si)
 
+	def test_a_booking_made_past_midnight_to_arrive_now_says_so_to_the_guest_and_the_hotel(self):  # 90A
+		"""Reservada a las 04:00 del 2-abr para la noche del 1: la fecha del calendario, nunca «hoy», lo que cuesta cancelarla y,
+		al hotel, el aviso con la habitación en el asunto."""
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 7, "cancellation_fee": "Full Stay"})
+		frappe.clear_document_cache("Property", PROP)
+		cases = (("es", 20, "Al llegar, en la madrugada del mié 2 abr 2031", "Mié 2 abr 2031, a las 11:00", "Check-out hasta las 11:00"),
+		         ("pt", 30, "Ao chegar, na madrugada de sáb 12 abr 2031", "Sáb 12 abr 2031, às 11:00", "Check-out até as 11:00"),
+		         ("en", 40, "On arrival, in the early hours of Tue 22 Apr 2031", "Tue 22 Apr 2031, by 11:00", "Check-out by 11:00"))
+		for idioma, check_in, entrada, salida, horario in cases:
+			with self.subTest(idioma=idioma):
+				res = self.book(idioma, check_in=check_in, nights=1)["reservation"]
+				room = frappe.db.get_value("Reservation", res, "room")
+				frappe.db.set_value("Reservation", res, "creation", f"{d(check_in + 1)} 04:00:00", update_modified=False)
+				self.pay(res, payment_id=str(uuid.uuid4()))
+				(mail,) = self.mails(res)
+				for texto in (entrada, salida, f">{horario}<", texts.CANCELACION[idioma]["fuera_de_plazo"].format(
+						dias=texts.CANCELACION[idioma]["dias"].format(n=7))):
+					self.assertIn(texto, mail["html"])
+				self.assertNotIn("14:00", mail["html"])
+				hotel = self.hotel_mails()[-1]["subject"]
+				self.assertTrue(hotel.startswith(
+					f"LLEGA AHORA, habitación {frappe.db.get_value('Room', room, 'room_number')} - Nueva Reserva: UT Ana"), hotel)
+
 	def test_a_partial_payment_shows_the_total_and_what_was_paid(self):
 		res = self.book("es")["reservation"]
 		total = float(frappe.db.get_value("Reservation", res, "amount_after_tax"))

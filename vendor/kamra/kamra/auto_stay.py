@@ -102,7 +102,7 @@ def auto_check_out_for_property(property: str, now: datetime | None = None) -> l
 	if not cint(frappe.db.get_value("Property", property, "auto_check_out")):
 		return []
 	now, at = _due(property, "checkout_time", "11:00", now)
-	from kamra.api import check_out
+	from kamra.checkout import settle_and_check_out
 	from kamra.savings import log_action
 	done = []
 	for name, out_date in frappe.get_all(
@@ -115,11 +115,7 @@ def auto_check_out_for_property(property: str, now: datetime | None = None) -> l
 			continue
 		frappe.db.savepoint("auto_stay")
 		try:
-			# an app's own settlement first (kamra_before_auto_check_out): in this
-			# savepoint, so a refused check-out takes it back too
-			for method in frappe.get_hooks("kamra_before_auto_check_out") or []:
-				frappe.get_attr(method)(name)
-			check_out(name)
+			settle_and_check_out(name)  # an app's own settlement first (kamra_before_auto_check_out)
 		except Exception as e:
 			frappe.db.rollback(save_point="auto_stay")  # this stay only
 			# an open balance or bill: staff settle it. Flag once, not every tick.

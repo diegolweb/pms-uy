@@ -105,7 +105,9 @@ class PaidAtBookingTestCase(AuditTestCase):
 		# (taken while the hotel collected it: HR-496)
 		ota.db_set("ota_collect", "Hotel", update_modified=False)
 		api.record_advance(ota.name, 300, "Cash", reference="UT pagado al reservar")
+		was = frappe.get_doc("Reservation", ota.name)
 		frappe.db.set_value("Reservation", ota.name, "ota_collect", "OTA", update_modified=False)
+		cp.collector_changed(frappe.get_doc("Reservation", ota.name), was)  # as saving it does
 		self.assertEqual(self.shown(ota.name), 300.0)
 
 	def test_a_cancelled_one_shows_its_advance(self):

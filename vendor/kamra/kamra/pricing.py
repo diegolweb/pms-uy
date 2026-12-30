@@ -1273,9 +1273,14 @@ def room_type_sellable(property: str, room_type: str, check_in_date, check_out_d
 	this room below it too. While a group is being booked with its rooming list
 	(api.create_group_with_rooming_list), what its own block holds is still free:
 	the block was priced before it was held."""
-	from kamra.siu.availability import stays_left
-	if stays_left(property, room_type, check_in_date, check_out_date, exclude=exclude,
-	              for_group=frappe.flags.get("kamra_group_being_booked")) <= 0:
+	from kamra.siu.availability import ready_rooms, stays_left
+	stay = (property, room_type, check_in_date, check_out_date)
+	if frappe.flags.get("kamra_web_arrives_now") == (property, str(getdate(check_in_date))):
+		# the web sells the night in course only in a room ready to walk into (public_api._arriving_now): one
+		# free but dirty is not offered, so it does not make the guest pay the bigger one whole
+		if not ready_rooms(*stay, exclude=exclude):
+			return False
+	elif stays_left(*stay, exclude=exclude, for_group=frappe.flags.get("kamra_group_being_booked")) <= 0:
 		return False
 	rtd = frappe.get_cached_doc("Room Type", room_type)
 	if capacity_overflow(rtd, adults, children)[0] != 0:

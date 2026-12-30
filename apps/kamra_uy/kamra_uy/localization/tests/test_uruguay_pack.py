@@ -1,12 +1,18 @@
 """El paquete uruguayo dentro de Kamra: se resuelve por el hook, cotiza con las tasas configurables de la propiedad,
 nombra el impuesto «IVA» en la cuenta, cobra con «Tarjeta local» y «Tarjeta extranjera» y toma el tipo de cambio del BCU
-(con `requests.post` parcheado con la respuesta guardada: ningún test llama al BCU).
+(con `requests.Session.post` parcheado con la respuesta guardada: ningún test llama al BCU).
 
 Lo corre `bench run-tests --app kamra_uy`.
 """
 
+import ssl
+import subprocess
+import tempfile
+import threading
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -300,6 +306,94 @@ def _bcu_post(body: bytes = BCU_REPLY, fail: Exception | None = None):
 	return MagicMock(side_effect=fail) if fail else MagicMock(return_value=resp)
 
 
+def _openssl(*args) -> None:
+	subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
+
+
+def _issue(folder: Path, name: str, issuer: str | None, *extensions: str) -> None:
+	"""Un certificado de prueba `name`.pem, firmado por `issuer` (None: por sí mismo)."""
+	signer = ["-CA", folder / f"{issuer}.pem", "-CAkey", folder / f"{issuer}.key"] if issuer else []
+	_openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", 2,
+	         "-subj", f"/CN=UT {name}", "-keyout", folder / f"{name}.key", "-out", folder / f"{name}.pem", *signer,
+	         *(part for extension in extensions for part in ("-addext", extension)))
+
+
+class TestBcuCertificate(TestCase):
+	"""93B: el servidor del BCU manda solo su certificado, sin el intermedio. Aquí, uno local que hace lo mismo."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		folder = tempfile.TemporaryDirectory()
+		cls.addClassCleanup(folder.cleanup)
+		cls.folder = Path(folder.name)
+		ca = ("basicConstraints=critical,CA:TRUE", "keyUsage=critical,keyCertSign,cRLSign")
+		_issue(cls.folder, "root", None, *ca)
+		_issue(cls.folder, "intermediate", "root", *ca)
+		_issue(cls.folder, "other", "root", *ca)
+		_issue(cls.folder, "leaf", "intermediate", "basicConstraints=critical,CA:FALSE",
+		       "subjectAltName=DNS:localhost")
+
+		class Reply(BaseHTTPRequestHandler):
+			def do_GET(self):
+				self.send_response(200)
+				self.send_header("Content-Length", "2")
+				self.end_headers()
+				self.wfile.write(b"ok")
+
+			def log_message(self, *args):
+				pass
+
+		context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+		context.load_cert_chain(cls.folder / "leaf.pem", cls.folder / "leaf.key")
+		class Server(ThreadingHTTPServer):
+			def handle_error(self, *args):
+				pass  # el cliente que rechaza el certificado corta: es lo que se prueba
+
+		server = Server(("127.0.0.1", 0), Reply)
+		server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+		cls.port = server.server_port
+		threading.Thread(target=server.serve_forever, daemon=True).start()
+		cls.addClassCleanup(server.server_close)
+		cls.addClassCleanup(server.shutdown)
+
+	def ask(self, intermediate: str | None, host: str = "localhost", root: str = "root") -> str:
+		session = uruguay._bcu_session(intermediate) if intermediate else uruguay._bcu_session()
+		with session:
+			# `verify` con la raíz de prueba hace de certifi
+			return session.get(f"https://{host}:{self.port}/", timeout=5, verify=str(self.folder / f"{root}.pem")).text
+
+	def pem(self, name: str) -> str:
+		return (self.folder / f"{name}.pem").read_text()
+
+	def test_the_missing_intermediate_completes_the_chain(self):
+		self.assertEqual(self.ask(self.pem("intermediate")), "ok")
+
+	def test_everything_else_is_still_rejected(self):
+		import requests
+
+		for why, args in {
+			"otro emisor": (self.pem("other"),),
+			"el intermedio del BCU, que no es el suyo": (None,),
+			"otro nombre": (self.pem("intermediate"), "127.0.0.1"),
+			"el intermedio no vale como raíz": (self.pem("intermediate"), "localhost", "other"),
+		}.items():
+			with self.subTest(why), self.assertRaises(requests.exceptions.SSLError):
+				self.ask(*args)
+
+	def test_the_stored_intermediate_is_the_one_certum_signed(self):
+		import certifi
+		from cryptography import x509
+		from cryptography.hazmat.primitives import hashes
+
+		stored = x509.load_pem_x509_certificate(bcu.BCU_INTERMEDIATE_PEM.encode())
+		self.assertEqual(stored.fingerprint(hashes.SHA256()).hex(),
+		                 "f54ce21ea0f79548f1201a619049ca15f065e49a69f26fb9cf1282c7eecf9c4c")
+		root = next(c for c in x509.load_pem_x509_certificates(Path(certifi.where()).read_bytes())
+		            if c.subject == stored.issuer)
+		stored.verify_directly_issued_by(root)
+
+
 class TestUruguayBcuRates(AuditTestCase):
 	properties = (PROP_UY,)
 
@@ -328,7 +422,7 @@ class TestUruguayBcuRates(AuditTestCase):
 
 	def test_fetch_stores_the_previous_close_with_the_margin(self):
 		post = _bcu_post()
-		with patch("requests.post", post), patch("requests.get") as open_feed:
+		with patch("requests.Session.post", post), patch("requests.get") as open_feed:
 			out = ledger._fetch_rates(PROP_UY)
 		open_feed.assert_not_called()
 		self.assertEqual(sorted(out["updated"]), ["EUR", "USD"])
@@ -351,20 +445,20 @@ class TestUruguayBcuRates(AuditTestCase):
 
 	def test_the_accountant_changes_side_and_day_without_code(self):
 		conf = {"kamra_uy_bcu": {"side": "TCV", "day_offset": 0, "codes": {"USD": 2222}}}
-		with patch.dict(frappe.conf, conf), patch("requests.post", _bcu_post()):
+		with patch.dict(frappe.conf, conf), patch("requests.Session.post", _bcu_post()):
 			rates, as_of = uruguay.market_rates("UYU")
 		self.assertEqual(rates, {"USD": 40.611})
 		self.assertEqual(as_of, "2026-11-13")
 
 	def test_a_dollar_home_gets_cross_rates(self):
-		with patch("requests.post", _bcu_post()):
+		with patch("requests.Session.post", _bcu_post()):
 			rates, _ = uruguay.market_rates("USD")
 		self.assertAlmostEqual(rates["UYU"], 1 / 40.589, places=9)
 		self.assertNotIn("USD", rates)
 
 	def test_todays_manual_rate_is_kept(self):
 		ledger.upsert_exchange_rate(PROP_UY, "USD", 39.5, 41.5)
-		with patch("requests.post", _bcu_post()):
+		with patch("requests.Session.post", _bcu_post()):
 			out = ledger._fetch_rates(PROP_UY)
 		self.assertEqual(out["kept_manual"], ["USD"])
 		self.assertEqual((self.row("USD").buy_rate, self.row("USD").source), (39.5, "Manual"))
@@ -378,7 +472,7 @@ class TestUruguayBcuRates(AuditTestCase):
 		             _bcu_post(b"x" * (300 * 1024)),
 		             _bcu_post(b"<r><respuestastatus><status>1</status></respuestastatus>"
 		                       b"<datoscotizaciones/></r>")):
-			with self.subTest(post=post), patch("requests.post", post), \
+			with self.subTest(post=post), patch("requests.Session.post", post), \
 					self.assertRaises(frappe.ValidationError) as cm:
 				ledger._fetch_rates(PROP_UY)
 			self.assertIn("type them in on the Currency Desk", str(cm.exception))

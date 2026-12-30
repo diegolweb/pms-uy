@@ -345,6 +345,12 @@ class TestLinkPage(PageCase):
 			frappe.db.set_value("Reservation", res, field, value)
 			self.assertEqual(days(d(5)), 0, value)
 			frappe.db.set_value("Reservation", res, field, before)
+		# 90A: reservada por la web de madrugada para la noche en curso: su llegada ya es la víspera, y cancelarla cuesta igual
+		self.assertEqual(days(d(6)), 0)
+		self.assertIs(link_page.view(token)["reservation"]["arrives_now"], False)
+		frappe.db.set_value("Reservation", res, {"source": "Website", "creation": f"{d(6)} 04:00:00"}, update_modified=False)
+		self.assertEqual(days(d(6)), 7)
+		self.assertIs(link_page.view(token)["reservation"]["arrives_now"], True)
 
 	def test_an_expired_link_is_expired(self):
 		_, _, out, token = self.desk_link()

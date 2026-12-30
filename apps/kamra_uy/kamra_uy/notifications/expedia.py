@@ -30,10 +30,12 @@ def es_su_reserva(res) -> bool:
 
 
 def destinos(idioma: str) -> dict[str, str]:
-	"""Las páginas de la web que abren un enlace con su token, en `idioma`, de la configuración del sitio y de ningún otro
-	lado: {"reserva": la de pagar una reserva, "suelto": la de un pago sin reserva, "cambio": la de confirmar un cambio}. Sin
-	las que el sitio no tenga."""
+	"""Las páginas de la web que abren un enlace nuestro, en `idioma`, de la configuración del sitio y de ningún otro
+	lado: {"reserva": la de pagar una reserva, "suelto": la de un pago sin reserva, "cambio": la de confirmar un cambio,
+	"reservar": la de un «Enlace de reserva»}. Sin las que el sitio no tenga."""
+	from kamra_uy.booking import enlace as motor
 	from kamra_uy.payments import link_page
+	from kamra_uy.pure import enlace
 	from kamra_uy.pure import link_page as reglas
 	from kamra_uy.pure import loose_link
 
@@ -45,12 +47,15 @@ def destinos(idioma: str) -> dict[str, str]:
 		out["suelto"] = suelto
 	if reglas.template_is_valid(cambio):
 		out["cambio"] = cambio.strip().replace("{lang}", idioma)
+	if web := enlace.paginas(motor._origenes()):
+		out["reservar"] = web[idioma]
 	return out
 
 
 def paginas() -> dict[str, str]:
 	"""{página de la web: la de Kamra que lleva a ella sin signos (www/pagar.py)}, en los tres idiomas."""
-	return {url: get_url(f"/{'cambio' if cual == 'cambio' else 'pagar'}/{idioma}")
+	ruta = {"cambio": "cambio", "reservar": "reservar"}
+	return {url: get_url(f"/{ruta.get(cual, 'pagar')}/{idioma}")
 	        for idioma in ("es", "pt", "en") for cual, url in destinos(idioma).items()}
 
 

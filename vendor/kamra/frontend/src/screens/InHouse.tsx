@@ -53,7 +53,9 @@ function Balance({ row }: { row: ReservationRow }) {
   const group = <GroupOwes amount={row.group_owes} className="block whitespace-nowrap text-xs font-medium tabular-nums text-amber-700" />
   // on a phone the credit line has its own row under the guest (below): in this column it would be cut
   const credit = <OnCredit m={row} className="hidden text-xs tabular-nums text-zinc-500 sm:block" />
-  if (due > 0) return <><span className="font-medium tabular-nums text-amber-700">{money(due)}</span>{group}{credit}</>
+  // the virtual card did not go through and the guest is owed theirs: both
+  const back = Number(row.to_give_back ?? 0) > 0 && <span className="block whitespace-nowrap text-xs font-medium tabular-nums text-amber-700">{t("To refund")} {money(row.to_give_back ?? 0)}</span>
+  if (due > 0) return <><span className="font-medium tabular-nums text-amber-700">{money(due)}</span>{back}{group}{credit}</>
   if (onCredit(row)) return <>{group}{!(Number(row.group_owes ?? 0) > 0) && <span className="text-zinc-400 sm:hidden">-</span>}{credit}</>
   return Number(row.group_owes ?? 0) > 0 ? group : <span className="text-zinc-400">-</span>
 }

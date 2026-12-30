@@ -69,7 +69,8 @@ const NO_ROOM = "En la habitación 121 (Triple) caben 3. Para añadir personas, 
 const MOVED = "El nuevo total es US$ 1.300,00, no los US$ 1.250,00 que se le mostraron."
 
 /** The page of a booking for two, by the front desk, in Spanish. `prices`: the total for three, each time it is asked. */
-async function page({ status = "Confirmed", prices = [1250], more = {}, kept = 1075, roles = ["Front Desk"], party = [2, 0] } = {}) {
+async function page({ status = "Confirmed", prices = [1250], more = {}, kept = 1075, roles = ["Front Desk"], party = [2, 0], extra = null, credit = 0,
+                        folio = "FOL-T" } = {}) {
   const sent = []
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
   await context.addInitScript(() => {
@@ -93,7 +94,11 @@ async function page({ status = "Confirmed", prices = [1250], more = {}, kept = 1
     switch (method) {
       case "kamra.api.whoami": return reply({ user: "desk@example.com", full_name: "Desk", roles })
       case "kamra.api.property_locale": return reply(LOCALE)
-      case "kamra.api.reservation_detail": return reply(booking(status, ...party))
+      case "kamra.api.reservation_detail": return reply({ ...booking(status, ...party), folio_name: folio })
+      case "kamra.api.open_booking_folio": {
+        sent.push(asked)
+        return reply("FOL-NEW")
+      }
       case "kamra.api.payment_links": return reply([])
       case "kamra_uy.caja.api.movement_for_reservation": return reply({ movement: null })
       case "kamra.api.booking_summary_recipient":
@@ -105,7 +110,8 @@ async function page({ status = "Confirmed", prices = [1250], more = {}, kept = 1
         const changes = adults !== party[0] || children !== party[1]
         const total = changes ? prices[0] : kept
         return reply({ changes, current_amount: 1075, new_amount: total, paid: 500, new_balance: total - 500, kept_balance: 575, invoiced: null,
-                       kept: null, channel: null, ...(changes ? more : {}) })
+                       kept: null, channel: null, ...(changes ? more : {}),
+                       extra: extra && { ...extra, suggested: Array.isArray(extra.suggested) ? extra.suggested[adults] : extra.suggested } })
       }
       case "kamra.party_change.change_party": {
         sent.push(asked)
@@ -114,7 +120,7 @@ async function page({ status = "Confirmed", prices = [1250], more = {}, kept = 1
           return refuse(MOVED)
         }
         party = [Number(asked.adults), Number(asked.children)]
-        return reply({ ok: true, link_notice: null })
+        return reply({ ok: true, link_notice: null, credit })
       }
       default: return reply(null)
     }
@@ -242,6 +248,97 @@ test("a platform's booking keeps its total and the box says who set it or who co
     assert.equal(await dialog.getByRole("checkbox").count(), 0)
     assert.match(await text(dialog), /Total: US\$ ?1\.075/)
   }
+})
+
+const AIRBNB = {
+  how: "charge", suggested: [0, 0, 0, 200], amount: 0, charged: 0, with_tax: 200, tax_rate: 0, now_price: 1250, sold_price: 1050,
+  sold_type: "Doble", sold_guests: 2, balance: 0, platform_amount: 1050, card: false, stuck: null,
+}
+const saves = (dialog) => dialog.getByRole("button", { name: "Guardar" })
+
+test("a platform collects it: the difference is proposed for one more, in its box, and saved as it was left", async () => {
+  const { p, sent } = await page({ prices: [1075], more: { kept: "collected", channel: "Airbnb" }, extra: AIRBNB })
+  const dialog = await box(p)
+  await dialog.getByText(/Total:/).waitFor()
+  assert.equal(await dialog.getByRole("checkbox").count(), 0) // two were sold: nothing to charge
+  await more(dialog)
+  const amount = dialog.getByRole("textbox", { name: "Diferencia a cobrar" })
+  assert.equal(await amount.inputValue(), "200,00")
+  assert.match(await text(dialog), /Airbnb cobra US\$ ?1\.050(,00)?: no cambia\. Cobrar la diferencia en el hotel ?US\$ Triple para 3: US\$ ?1\.250(,00)?\. ?Lo vendido, Doble para 2: US\$ ?1\.050(,00)?\..* Pendiente de pago tras este cambio: US\$ ?200(,00)?\./)
+  await amount.fill("")
+  assert.equal(await saves(dialog).isDisabled(), true)
+  await amount.fill("150,5")
+  assert.match(await text(dialog), /Pendiente de pago tras este cambio: US\$ ?150,50\./)
+  await saves(dialog).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(sent, [{ reservation: RES, adults: 3, children: 0, expected_total: 1075, keep_price: 0, extra_amount: 150.5, expected_extra: 0 }])
+})
+
+test("the same people: the charge can be put on, with its tax, or taken off, and what the guest had paid is said before closing", async () => {
+  const on = await page({ party: [3, 0], more: {}, extra: { ...AIRBNB, tax_rate: 10 } })
+  let dialog = await box(on.p)
+  await dialog.getByRole("checkbox").waitFor()
+  assert.deepEqual([await dialog.getByRole("checkbox").isChecked(), await saves(dialog).isDisabled()], [false, true])
+  await dialog.getByRole("checkbox").check()
+  assert.match(await text(dialog), /Con el IVA, US\$ ?220(,00)?\./)
+  await saves(dialog).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(on.sent.map((s) => [s.extra_amount, s.expected_extra]), [[200, 0]])
+
+  const off = await page({ party: [3, 0], credit: 200, extra: { ...AIRBNB, amount: 200, charged: 200, balance: -200 } })
+  dialog = await box(off.p)
+  await dialog.getByText("Desmárquela para quitar el cargo.").waitFor()
+  assert.equal(await saves(dialog).isDisabled(), true)
+  await dialog.getByRole("checkbox").uncheck()
+  await saves(dialog).click()
+  await dialog.getByText(/devuélvale US\$ ?200(,00)? antes del check-in/).waitFor()
+  await dialog.getByRole("button", { name: "Cerrar" }).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(off.sent.map((s) => [s.extra_amount, s.expected_extra]), [[0, 200]])
+})
+
+test("back to the two that were sold: the charge starts unticked; one it cannot change is said and left alone", async () => {
+  const { p, sent } = await page({ party: [3, 0], prices: [1075], more: { kept: "collected", channel: "Airbnb" },
+    extra: { ...AIRBNB, amount: 200, charged: 200 } })
+  let dialog = await box(p)
+  await dialog.getByRole("checkbox").waitFor()
+  await dialog.getByRole("button", { name: "menos", exact: true }).first().click()
+  await dialog.getByText("Desmárquela", { exact: false }).waitFor({ state: "detached" })
+  assert.equal(await dialog.getByRole("checkbox").isChecked(), false)
+  await saves(dialog).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(sent.map((s) => [s.adults, s.extra_amount, s.expected_extra]), [[2, 0, 200]])
+
+  const stuck = await page({ prices: [1075], extra: { ...AIRBNB, amount: 200, charged: 200, stuck: "UT closed" } })
+  dialog = await box(stuck.p)
+  await more(dialog)
+  await dialog.getByText("UT closed").waitFor()
+  assert.equal(await dialog.getByRole("checkbox").count(), 0)
+  await saves(dialog).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(stuck.sent.map((s) => "extra_amount" in s), [false])
+})
+
+test("the hotel collects it: the difference goes in the total, and the box says from what to what", async () => {
+  const { p, sent } = await page({ prices: [1075], more: { kept: "platform", channel: "Booking.com" },
+    extra: { ...AIRBNB, how: "total", balance: 1075 } })
+  const dialog = await box(p)
+  await more(dialog)
+  await dialog.getByText(/El total pasa de US\$ ?1\.075(,00)? a US\$ ?1\.275(,00)?\./).waitFor()
+  assert.match(await text(dialog), /Pendiente de pago tras este cambio: US\$ ?1\.275(,00)?\./)
+  await saves(dialog).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.deepEqual(sent.map((s) => [s.expected_total, s.extra_amount]), [[1075, 200]])
+})
+
+test("before check-in the folio is opened from the page, by who may bill, when there is none", async () => {
+  const opens = (p) => p.getByRole("button", { name: "Abrir folio", exact: true })
+  const { p, sent } = await page({ folio: null })
+  await opens(p).click()
+  await p.waitForTimeout(100)
+  assert.deepEqual(sent, [{ reservation: RES }])
+  for (const over of [{}, { folio: null, status: "Pending Payment" }, { folio: null, roles: ["Revenue Manager"] }])
+    assert.equal(await opens((await page(over)).p).count(), 0)
 })
 
 test("only on a confirmed booking, and only for who may price it", async () => {

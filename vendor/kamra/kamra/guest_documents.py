@@ -26,7 +26,7 @@ from datetime import timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, nowdate
+from frappe.utils import add_days, get_datetime, getdate, now_datetime, nowdate
 
 from kamra.authz import require_perm
 from kamra.localization import document_country_field, guest_residence, pack_for
@@ -186,10 +186,34 @@ def save_guest_profile(guest: str, values) -> dict:
 		labels = [(df.label if (df := meta.get_field(f)) and df.label else f) for f in other]
 		frappe.throw(_("This can't be changed from the guest profile: {0}.").format(
 			", ".join(sorted(_(label) for label in labels))), frappe.PermissionError)
+	_let_go_on_profile(guest, values)
 	doc = frappe.get_doc("Guest", guest)
 	doc.update(values)
 	doc.save(ignore_permissions=True)
 	return {"ok": True}
+
+
+def _let_go_on_profile(guest: str, values: dict) -> None:
+	"""Another number or type about to be written on the profile itself, for every stay it has: what the profile had of
+	the document before goes, as in own_profile (its picture, unless one of today; the sex and the date of birth, with
+	another number). So does the picture of each stay in house or to arrive, not one of today.
+	On a shared profile nobody knows which room it is written for: who is in house keeps the one they came in with.
+	The stays that are over keep the one they went by. A number taken off is another document too."""
+	profile = frappe.get_doc("Guest", guest)
+	given = {f: str(values[f]).strip() for f in ("id_type", "id_number") if values.get(f)}
+	live = [frappe.get_doc("Reservation", r) for r in frappe.get_all(
+		"Reservation", filters={"guest": guest, "status": ("in", _LIVE)}, pluck="name")]
+	shared = any(_sharing(res) for res in live)
+	renumbered, _retyped, corrected, other = _another_document(profile, given, shared)
+	if not other and not (profile.id_number and "id_number" in values and not given.get("id_number")):
+		return
+	if renumbered and not corrected:
+		frappe.db.set_value("Guest", guest, dict.fromkeys(("gender", "date_of_birth")))
+	for res in live:
+		if not (shared and res.status == "Checked In"):
+			_let_go_stay_photo(res, at_desk=True)
+	if not _todays_is_theirs(profile, given, shared):
+		_let_go_photo(profile, None, ("Checked In", "Checked Out") if shared else ("Checked Out",))
 
 
 def _field(kind: str) -> str:
@@ -287,6 +311,7 @@ def remove_guest_file(guest: str, kind: str, file: str | None = None) -> dict:
 DOCUMENT_FIELDS = ("id_type", "id_number", "nationality", "date_of_birth", "id_expiry_date",
                    "visa_type", "visa_number", "visa_expiry_date")
 _LIVE = ("Pending Payment", "Confirmed", "Checked In")
+_OVER = ("Checked Out", "Cancelled", "No Show")
 # what a new profile takes from the shared one, besides the consent and the
 # blacklist (which are not written on insert)
 _CONTACT_FIELDS = ("first_name", "last_name", "phone", "email", "guest_category", "vip", "guest_notes")
@@ -311,6 +336,17 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 	Typed by the guest, who is not asked the country, another document leaves
 	it blank: the one there was is of the document it was written for, and the
 	tax may go by it. The check-in asks for it.
+
+	The picture there was is of the document it was taken of, too: another
+	number or another type (not one character corrected, nor the first number of
+	a profile that had none) takes it off the profile and the booking, and no
+	other profile gets a copy, so the tax and the invoice do not go by somebody
+	else's. The desk often scans first and types next: there one of today stays,
+	on the booking or on a profile of its own. On a shared profile nobody knows
+	which of the two it was taken of: from its registration card, a booking that
+	shares it keeps its picture as its own (keep_shared_picture).
+	It is not deleted, and the other stays of the profile that were in house
+	keep it as their own (_let_go_photo). Once the stay is over nothing moves.
 
 	- The document the profile already has: the same profile. Nobody is
 	  duplicated, not even in two rooms at once.
@@ -353,11 +389,11 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 	else:  # no country written: the profile's stays, unless this looks like another person's document
 		same = not profile.id_number or (at_desk and res.status == "Checked In") or (
 			given.get("id_type") in (None, profile.id_type) and (at_desk or nationality))
-	renumbered = bool(profile.id_number and given.get("id_number")) \
-		and not _same_number(given["id_number"], profile.id_number)
-	retyped = bool(given.get("id_type") and profile.id_type and given["id_type"] != profile.id_type)
-	corrected = not others and renumbered and _one_character(given["id_number"], profile.id_number)
+	renumbered, retyped, corrected, other = _another_document(profile, given, bool(others))
 	ask_country = bool(field and not country and not at_desk and (retyped or (given.get("id_number") and not corrected)))
+	old_photo = other and res.status not in _OVER and not (at_desk and _todays_is_theirs(profile, given, bool(others)))
+	if other and res.status not in _OVER:
+		_let_go_stay_photo(res, at_desk)
 	whose = ("gender", "date_of_birth")
 	to = _profile_with(profile, given, country, field, res, bool(others))
 	if not to:
@@ -365,13 +401,48 @@ def own_profile(res, typed: dict, country: str | None = None, photo: bool = Fals
 			gone = (*(whose if renumbered and not corrected else ()), *((field,) if ask_country else ()))
 			if gone:
 				frappe.db.set_value("Guest", profile.name, dict.fromkeys(gone))
+			if old_photo:
+				_let_go_photo(profile, res)
 			return profile.name
 		to = _new_profile(profile, country or (profile.get(field) if field and same and not ask_country else None), field)
-	_carry(profile, to, person=same or not profile.id_number, rest=same, but=whose if others or renumbered else ())
+	_carry(profile, to, person=same or not profile.id_number, rest=same,
+	       but=(*(whose if others or renumbered else ()), *(("id_file",) if old_photo else ())))
 	if others and not profile.id_number:
 		frappe.db.set_value("Guest", profile.name, dict.fromkeys(whose))
 	_move_booking(res, profile, to)
 	return to
+
+
+def _another_document(profile, given: dict, shared: bool) -> tuple[bool, bool, bool, bool]:
+	"""Whether what is written changes the number of the profile's document, or its type; whether that number is only
+	one character corrected (of a profile nobody shares); and whether, all told, it is another document."""
+	renumbered = bool(profile.id_number and given.get("id_number")) \
+		and not _same_number(given["id_number"], profile.id_number)
+	retyped = bool(given.get("id_type") and profile.id_type and given["id_type"] != profile.id_type)
+	corrected = not shared and renumbered and _one_character(given["id_number"], profile.id_number)
+	other = bool(profile.id_number) and not (corrected and not retyped) \
+		and (renumbered or (retyped and not given.get("id_number")))
+	return renumbered, retyped, corrected, other
+
+
+def _todays_is_theirs(profile, given: dict, shared: bool) -> bool:
+	"""Whether the profile's picture was taken today of the document now written: the desk scans first and types next.
+	On a shared profile it may be the other stay's, unless what is written is that number with one character corrected."""
+	photo = _photo(profile)
+	if not photo or photo.owner == "Guest" or not _taken_today(photo.creation):  # the guest's came with the number they typed
+		return False
+	return not shared or bool(given.get("id_number") and not _another_document(profile, given, False)[3])
+
+
+def keep_shared_picture(guest: str, reservation: str, image: str) -> str | None:
+	"""The guest's ID from the registration card of a booking whose profile another stay shares: kept on the booking, as
+	the check-in does, for it would answer for the other room too. None when nobody shares it (it goes on the profile)."""
+	from kamra.id_documents import ACTIVE_STATUSES, store_id_document
+
+	res = frappe.get_doc("Reservation", reservation)
+	if res.guest != guest or res.status not in ACTIVE_STATUSES or not _sharing(res):
+		return None
+	return store_id_document(res, image, source="Desk")
 
 
 def _same_text(a, b) -> bool:
@@ -507,22 +578,70 @@ def _carry(profile, to: str, person: bool, rest: bool, but: tuple = ()) -> None:
 	lacks = {f: profile.get(f) for f in fields if not has.get(f)}
 	if lacks:
 		frappe.db.set_value("Guest", to, lacks, update_modified=False)
-	_copy_files(profile, to, ("id_file", "address_proof_file", *(("visa_file", "photo") if person else ())))
+	_copy_files(profile, to, tuple(f for f in ("id_file", "address_proof_file", *(("visa_file", "photo") if person else ()))
+	                               if f not in but))
 
 
 def _copy_files(profile, to: str, fields: tuple) -> None:
 	for field in fields:
-		url = not frappe.db.get_value("Guest", to, field) and profile.get(field)
-		name = url and frappe.db.get_value("File", {"attached_to_doctype": "Guest", "attached_to_name": profile.name,
-		                                            "file_url": url})
-		if not name:
-			continue
-		old = frappe.get_doc("File", name)
-		copy = frappe.get_doc({  # as bytes: read as text, a very small picture would be written back broken
-			"doctype": "File", "file_name": old.file_name, "attached_to_doctype": "Guest", "attached_to_name": to,
-			"attached_to_field": field, "is_private": 1, "content": old.get_content(encodings=[]),
-		}).insert(ignore_permissions=True)
-		frappe.db.set_value("Guest", to, field, copy.file_url, update_modified=False)
+		file = not frappe.db.get_value("Guest", to, field) and _photo(profile, field)
+		if file:
+			frappe.db.set_value("Guest", to, field, _copy_file(file, "Guest", to, field), update_modified=False)
+
+
+def _photo(profile, field: str = "id_file"):
+	"""The File of one picture of the profile, or None."""
+	return profile.get(field) and frappe.db.get_value("File", {
+		"attached_to_doctype": "Guest", "attached_to_name": profile.name, "file_url": profile.get(field)},
+		["name", "owner", "creation"], as_dict=True, order_by="creation desc")
+
+
+def _copy_file(file, doctype: str, name: str, field: str) -> str:
+	"""Another File of the same picture, taken when it was. Its address."""
+	old = frappe.get_doc("File", file.name)
+	copy = frappe.get_doc({  # as bytes: read as text, a very small picture would be written back broken
+		"doctype": "File", "file_name": old.file_name, "attached_to_doctype": doctype, "attached_to_name": name,
+		"attached_to_field": field, "is_private": 1, "content": old.get_content(encodings=[]),
+	}).insert(ignore_permissions=True)
+	copy.db_set("creation", file.creation, update_modified=False)
+	return copy.file_url
+
+
+def _taken_today(when) -> bool:
+	"""Today, or a few hours ago: past midnight, the arrival is still the same."""
+	return bool(when) and (getdate(when) == getdate() or get_datetime(when) > now_datetime() - timedelta(hours=6))
+
+
+def _let_go_stay_photo(res, at_desk: bool) -> None:
+	"""The picture handed in for this booking, when another document is written. The guest's link sends it before
+	what they type: one sent since the last time they did is of this document. At the desk, one of today is too,
+	unless the guest sent it with the document they typed: another person may have come."""
+	taken, sent = res.get("id_document_on"), res.get("precheckin_on")
+	by_guest = res.get("id_document_source") == "Guest"
+	typed_after = by_guest and taken and sent and get_datetime(taken) <= get_datetime(sent)  # of what the guest typed
+	if not res.get("id_document") or (_taken_today(taken) and not typed_after if at_desk else taken and (
+			by_guest and not typed_after)):
+		return
+	gone = {"id_document": None, "id_document_source": None, "id_document_on": None}
+	frappe.db.set_value("Reservation", res.name, gone, update_modified=False)
+	res.update(gone)
+
+
+def _let_go_photo(profile, res, keep: tuple = ("Checked In", "Checked Out")) -> None:
+	"""The profile's picture of the document it had, off it. The other stays of the profile that went by it (their tax,
+	their invoice) keep it as their own: it may be asked for years later. `res`: the booking the other document is
+	written from, None when it is on the profile itself; `keep`: the status of those that keep it."""
+	file = _photo(profile)
+	for stay in file and frappe.get_all("Reservation", pluck="name", filters={
+			"guest": profile.name, "name": ("!=", res.name if res else ""),
+			"status": ("in", keep),
+			"id_document": ("is", "not set"), "id_document_discarded": 0}) or []:
+		frappe.db.set_value("Reservation", stay, {
+			"id_document": _copy_file(file, "Reservation", stay, "id_document"), "id_document_on": file.creation,
+			"id_document_source": "Guest" if file.owner == "Guest" else "Desk"}, update_modified=False)
+	if _retention(profile.name) == "Verify & Discard":  # nothing would clear it at the check-out
+		_drop(profile.name, "id_file")
+	frappe.db.set_value("Guest", profile.name, "id_file", None)
 
 
 def _move_booking(res, profile, to: str) -> None:
