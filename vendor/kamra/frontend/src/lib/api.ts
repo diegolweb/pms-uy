@@ -2522,7 +2522,7 @@ export const setNonRefundableOffer = (property: string, offered: boolean, discou
   call<NonRefundableOffer>("kamra.non_refundable.set_offer",
     { property, offered: offered ? 1 : 0, discount_pct: discountPct })
 
-export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "arrival" | "now" | "upcoming" | "unknown" | "ask"
+export type PlatformCollectionState = "refund" | "no_show" | "cancelled" | "in_house" | "left" | "arrival" | "now" | "upcoming" | "unknown" | "ask"
 
 export interface PlatformCollectionRow {
   name: string

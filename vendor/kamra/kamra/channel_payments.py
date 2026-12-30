@@ -1134,8 +1134,9 @@ def _owes_refund(status: str | None, collector: str | None, due: float, money: d
 	"""Whether the hotel has money to give back for a booking: it was cancelled, or
 	did not come, with credit, or costs less than was paid. What a platform collected itself is
 	the platform's to return: there, only what the guest paid here for a booking
-	since ended, or of their own and no longer owe (party_back). What a group has over is told on one of its rooms, gone or not."""
-	return due < -_CENT and (status in ENDED or "over" in money or (
+	since ended, or of their own and no longer owe (party_back). One that left with its virtual card to charge
+	(`card_left`): once charged, what the guest paid instead. What a group has over is told on one of its rooms, gone or not."""
+	return due < -_CENT and (status in ENDED or "over" in money or money.get("card_left") or (
 		(collector != PLATFORM or flt(money.get("guest_back")) > _CENT) and status in (*_TO_COME, "Checked In")))
 
 
@@ -1165,7 +1166,8 @@ def _card_due(reservation: str, guess: bool = True) -> float:
 	pays = _guest_payments(res)
 	charged = _card_net(res, pays) or (_charged_then(res, pays) if guess else 0.0)
 	left = max(0.0, round(_card_holds(res) - charged, 2))
-	if left > _CENT and _nets_commission(res):
+	# nor of one that left with it to charge (left_uncharged), once charged: what went back for a discount was asked over and over
+	if left > _CENT and (_nets_commission(res) or left_uncharged(res)):
 		left = max(0.0, round(left - min(_card_moves(res, pays)[1], _allowances(res)), 2))
 	return left
 
@@ -1289,6 +1291,40 @@ def answer_card_payment(payment: str, card: int | str) -> dict:
 CARD_DECLINED_BY, CARD_DECLINED_ON = "ota_card_declined_by", "ota_card_declined_on"
 # a stay in house cannot leave with the card's part owed but by the mark: it checks out with it to be claimed (HR-557b)
 DECLINABLE = (*ENDED, "Checked In", "Checked Out")
+# when a stay left with its card not charged, paid by its guest with money of their own (94A): written by its check-out only,
+# so one that left before and whose card the desk charged without saying so is not asked again
+CARD_LEFT_ON = "ota_card_left_on"
+
+
+def left_uncharged(res) -> bool:
+	"""Whether a stay left with the platform's virtual card to charge, its guest having paid it (CARD_LEFT_ON). It is
+	then as one that ended is (card_first, D-HR-170): the card is charged whole, and what the guest paid goes back after."""
+	return res.get("status") == "Checked Out" and res.get("ota_collect") == VIRTUAL_CARD and bool(res.get(CARD_LEFT_ON))
+
+
+def leaves_uncharged(res) -> float:
+	"""Of a stay about to leave, its bills settled, what its virtual card still has to pay and the guest paid instead with
+	money of their own: what is to charge to the card, and goes back to the guest after. 0 for what nobody but the hotel
+	paid (an allowance), and for a card charged in Caja Mayor («Sí», card_paid_outside)."""
+	if res.get("ota_collect") != VIRTUAL_CARD or (card := card_due(res.name)) <= _CENT or card_paid_outside(res):
+		return 0.0
+	card -= 0.0 if _nets_commission(res) else _allowances(res)
+	left = round(min(card, guests_own_money(res)), 2)
+	return left if left > _CENT else 0.0
+
+
+def left_uncharged_said(res) -> list[str]:
+	"""What the desk is told of a stay that just left with its card to charge (left_uncharged), for who reads no
+	check-out sheet: several at once from Today, a whole group. One whose card did not go through is claimed on its page."""
+	if not left_uncharged(res) or card_declined(res):
+		return []
+	from kamra.checkin import _symbol
+	from kamra.localization import Amount, money_locale
+	card = Amount(card_due(res.name), money_locale(res.property))
+	return [" ".join([
+		frappe._("The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.").format(
+			res.get("channel") or frappe._("The OTA"), _symbol(res.property), card),
+		frappe._("After that, {0}{1:,.2f} goes back to the guest.").format(_symbol(res.property), card)])]
 
 
 def card_declined(res) -> bool:
@@ -1335,7 +1371,7 @@ def mark_card_declined(reservation: str, declined: int | str = 1) -> dict:
 			# nor one whose card the desk charged in Caja Mayor («Sí», card_paid_outside): nothing to claim (HR-553i). Of
 			# one that ended too, which card_paid_outside does not look at (_OUTSIDE_COUNTS): its movement's «Sí» (HR-553j)
 			from kamra.reservation_state import paid_outside_bills_of
-			if res.ota_collect != VIRTUAL_CARD or res.status not in (*ENDED, "Checked In") \
+			if res.ota_collect != VIRTUAL_CARD or not (res.status in (*ENDED, "Checked In") or left_uncharged(res)) \
 					or (card := card_due(res.name)) <= _CENT or card_paid_outside(res) \
 					or (res.status in ENDED and (paid_outside_bills_of([res.name]).get(res.name) or {}).get("card") is True):
 				frappe.throw(frappe._("This booking has no virtual card left to charge."))
@@ -1419,14 +1455,15 @@ def _allowances_of(names) -> dict:
 
 def card_pending(name: str, status: str | None, collector: str | None, money: dict) -> float:
 	"""What is still to charge to the virtual card of a booking that is to come
-	or in house (card_due), or that ended paid with the guest's own money
-	(card_first); 0 for any other. It comes before what the guest is
+	or in house (card_due), or that ended or left paid with the guest's own money
+	(card_first, left_uncharged: `card_left` of api._stay_balances); 0 for any other. It comes before what the guest is
 	owed: what they paid over their own part is given back once the card is
 	charged, against their payment (checkout.checkout_context)."""
 	if collector != VIRTUAL_CARD or (money or {}).get("over") or (money or {}).get("card_outside"):
 		return 0.0
 	# and one gone with the guest's money outside Kamra's bills, its card not charged (said not to go through, HR-557b)
 	if status not in (*OPEN, "Checked In") and not ("caja_guest" in (money or {}) and status in (*ENDED, "Checked Out")) \
+			and not (money or {}).get("card_left") \
 			and not (status in ENDED and card_first(frappe._dict(name=name, status=status, ota_collect=collector))):
 		return 0.0
 	return card_due(name)
@@ -1507,6 +1544,8 @@ def card_first(res) -> bool:
 	an advance the guest forfeited, FEE_ONLY) is the guest's to pay with their own money, not a reason
 	to ask the card again. With none of those, a stay that ended asks the card for no more than its
 	bill owes (collection)."""
+	if left_uncharged(res):  # and so is one that left so: what it owes was worked out as it left (leaves_uncharged)
+		return card_due(res.get("name")) > _CENT
 	if res.get("ota_collect") != VIRTUAL_CARD or res.get("status") not in ENDED:
 		return False
 	doc = _reservation(res.get("name"))
@@ -1721,7 +1760,7 @@ def collection(res, money: dict) -> dict | None:
 		# HR-553l: «whatever its amount» asked the guest nothing of what it lacked)
 		outside = money.get("caja_guest")
 		# (while a card payment is asked whose it was, what goes back after is not known: D-HR-169)
-		if guests_own_card(res) > _CENT or (outside is not None and not card_asks(res)) or card_first(res) \
+		if money.get("card_left") or guests_own_card(res) > _CENT or (outside is not None and not card_asks(res)) or card_first(res) \
 				or flt(money.get("guest_back")) > _CENT:
 			back = back_after_card(res, due - flt(outside), card)
 		# the card first: what the guest paid over goes back after
@@ -3173,6 +3212,8 @@ def _row_state(r, money: dict, today: date) -> tuple[str, float] | None:
 		return None
 	if r.status == "Checked In":
 		return "in_house", due
+	if r.status == "Checked Out":  # with its virtual card to charge (left_uncharged)
+		return "left", due
 	if r.status == "No Show":
 		return "no_show", due
 	if r.status == "Cancelled":
@@ -3256,7 +3297,8 @@ def to_collect(property: str) -> dict:
 	shows the first few. One whose bill could not be worked out now comes with no
 	amount ("unknown"), and is in no total; so does one with a card payment the desk is asked
 	whose it was ("ask", card_asks), until it is answered. One whose virtual card the desk said did not go through
-	is not there to collect, nor takes a place (card_declined): it is to be claimed from the platform, on its page."""
+	is not there to collect, nor takes a place (card_declined): it is to be claimed from the platform, on its page.
+	And one that left with its virtual card to charge, paid by its guest (left_uncharged), till both are settled."""
 	assert_property_access(property)
 	from kamra.localization import card_payment_modes, pack_for
 	from kamra.folio import NOT_VOIDED
@@ -3337,6 +3379,8 @@ def to_collect(property: str) -> dict:
 		           AND r.status IN %(here)s
 		           AND COALESCE(f.paid, r.advance_paid, 0) - COALESCE(r.amount_after_tax, 0) > %(cent)s)
 		       OR (r.ota_collect = %(card)s AND r.status IN %(asked)s AND own.reservation IS NOT NULL)
+		       -- one that left with its card to charge, till it is charged and what the guest paid went back (94A)
+		       OR (r.ota_collect = %(card)s AND r.status = 'Checked Out' AND r.ota_card_left_on IS NOT NULL)
 		       OR (r.status IN %(ended)s AND f.due < -%(cent)s
 		           AND (r.ota_collect = 'OTA' OR NOT EXISTS (
 		                SELECT 1 FROM `tabDiscount Voucher` dv WHERE dv.property = r.property

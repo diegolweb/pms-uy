@@ -133,6 +133,8 @@ interface InvoiceData {
     virtual_card?: string | null
     /** what may be charged to that card now */
     virtual_card_due?: number
+    /** the guest left with that card not charged and paid it themselves: it is charged on this bill, invoiced or not */
+    card_left?: boolean
     /** what goes back to the guest before that card, which did not go through */
     refund_now?: number
     /** what is left for the guest to pay without it; null on any other stay, and on a bill that is not the one it is charged on */
@@ -677,6 +679,8 @@ export default function FolioView() {
   const taxed = Number(folio.tax_total) !== 0 ||
     folio.charges.some((c) => Number(c.gst_rate) !== 0 || Number(c.gst_amount) !== 0)
   const open = folio.status === "Open"
+  // the guest left with the platform's virtual card to charge: its payment is recorded though the bill is invoiced
+  const takesCard = Boolean(data.stay.card_left) && (data.stay.virtual_card_due ?? 0) > 0
   // a guest in house: the nights come one by one, so what counts is the bill at check-out
   const toPay = data.at_checkout ? data.at_checkout.due : Math.max(0, folio.balance)
   // `refund_now`: the bill owes the virtual card's part, which did not go through, and the guest is owed theirs
@@ -1953,9 +1957,9 @@ export default function FolioView() {
         </CardContent>
       </Card>
 
-      {open && (
+      {(open || takesCard) && (
         <div className="mt-4 grid gap-4 md:grid-cols-2 print:hidden">
-          <Card>
+          {open && <Card>
             <CardHeader>
               <CardTitle>{t("Post a charge")}</CardTitle>
             </CardHeader>
@@ -2213,7 +2217,7 @@ export default function FolioView() {
                 </div>
               )}
             </CardContent>
-          </Card>
+          </Card>}
 
           <Card>
             <CardHeader>

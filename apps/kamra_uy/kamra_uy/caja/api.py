@@ -613,6 +613,8 @@ def _settle_saved(movement) -> None:
 		saldo.give_back(res, noted=res.status == saldo.GONE and saldo.given_back(movement) > saldo.CENT)
 	if res.status in saldo.ENDED:  # HR-490: una Cancelada o No Show no pasa por el check-out: aquí salda su penalidad pendiente
 		saldo.settle(res.name)
+	elif res.status == saldo.GONE:
+		saldo.card_after_leaving(res.name, movement)
 	if res.group_booking and res.status in (saldo.GONE, *saldo.ENDED):
 		saldo.pay_late(res)  # HR-508: su salida ya pasó; lo que pagó por el grupo se apunta aquí
 

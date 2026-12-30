@@ -3113,6 +3113,53 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		c = self.collection(res.name)
 		self.assertEqual((c["due"], c["guest_owes"]), (card, 0.0))  # gone: the card's part, to be claimed still
 
+	def test_94a_one_that_left_with_its_card_to_charge_stays_to_collect_and_then_to_give_back(self):
+		"""94A: con la tarjeta virtual sin cobrar, el huésped paga la estancia en efectivo y sale: lo de la tarjeta desaparecía de
+		«Por cobrar» y nadie decía que lo suyo se le devuelve (D-HR-170). Sigue ahí hasta cobrarla, y luego lo del huésped, también
+		con la cuenta facturada. Una que salió antes (sin la marca) no se pide."""
+		for invoiced in (False, True):
+			with self.subTest(invoiced=invoiced):
+				frappe.db.savepoint("ut_94a")
+				res = self.net(channel="Booking.com", room=self.room)
+				card = cp.card_due(res.name)
+				folio = guest_folio(res.name)
+				from kamra.folio import post_remaining_nights
+				post_remaining_nights(res)
+				api.add_folio_payment(folio, "Cash", float(frappe.db.get_value("Folio", folio, "balance")), reference="UT 94A")
+				out = api.check_out(res.name)
+				self.assertEqual(frappe.db.get_value("Reservation", res.name, "status"), "Checked Out")
+				self.assertIn("goes back to the guest", " ".join(out["give_back"]))
+				if invoiced:
+					api.close_folio(folio)
+				row, c = self.listed(res.name), self.collection(res.name)
+				self.assertEqual((row["state"], row["collector"], row["amount"]), ("left", "Virtual card", card))
+				self.assertEqual((c["state"], c["due"], c["guest_refund"]), ("to_collect", card, card))
+				bill = api.folio_invoice(folio)["stay"]
+				self.assertEqual((bill["virtual_card_due"], bill["card_left"]), (card, True))
+				left_on = frappe.db.get_value("Reservation", res.name, cp.CARD_LEFT_ON)
+				frappe.db.set_value("Reservation", res.name, cp.CARD_LEFT_ON, None)
+				self.assertIsNone(self.listed(res.name))
+				frappe.db.set_value("Reservation", res.name, cp.CARD_LEFT_ON, left_on)
+				self.charge_card(res, card)
+				row, c = self.listed(res.name), self.collection(res.name)
+				self.assertEqual((row["state"], row["amount"], row["parts"]["guest"]), ("refund", card, card))
+				self.assertEqual((c["state"], c["refund"]), ("refund_due", card))
+				api.refund_folio_payment(folio, card, "Cash", "UT 94A")
+				self.assertIsNone(self.listed(res.name))
+				self.assertEqual(self.collection(res.name)["state"], "collected")
+				frappe.db.rollback(save_point="ut_94a")
+
+	def test_94a_one_whose_card_was_charged_leaves_nothing_to_collect(self):
+		res = self.net(channel="Booking.com", room=self.room)
+		from kamra.folio import post_remaining_nights
+		post_remaining_nights(res)
+		self.charge_card(res, cp.card_due(res.name))
+		if (own := float(frappe.db.get_value("Folio", guest_folio(res.name), "balance"))) > 0:
+			api.add_folio_payment(guest_folio(res.name), "Cash", own, reference="UT 94A")
+		self.assertNotIn("give_back", api.check_out(res.name))
+		self.assertIsNone(frappe.db.get_value("Reservation", res.name, cp.CARD_LEFT_ON))
+		self.assertIsNone(self.listed(res.name))
+
 	def test_hr557_b_one_whose_card_did_not_go_through_takes_no_place_in_todays_cap(self):
 		# two no-shows of the card's that the guest paid in cash: with room for one, the older one, said not to
 		# have gone through, no longer holds the place for good against the one still to charge

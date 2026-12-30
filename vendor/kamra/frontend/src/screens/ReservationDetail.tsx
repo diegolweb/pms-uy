@@ -177,7 +177,7 @@ function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, on
   reservation: string
   /** a no-show, a late cancel or a stay in house: its virtual card may be said not to have gone through (HR-557, 557b) */
   ended: boolean
-  /** checked out: the mark is not taken back, what the card owes stays to be claimed (the server refuses it too) */
+  /** checked out, its card may still be said not to have gone through, but the mark is not taken back, what the card owes stays to be claimed (the server refuses it too) */
   gone?: boolean
   canBill: boolean
   onChanged: () => void
@@ -257,7 +257,7 @@ function MoneyNotice({ c, lang, cancelled, reservation, ended, gone, canBill, on
     else if ((c.guest_owes ?? 0) > 0)
       line += " " + translate("Charge {card} to it; the guest pays only their own part: {amount}.",
         { card: inr(c.due), amount: inr(c.guest_owes ?? 0) })
-    if (ended && canBill)
+    if ((ended || gone) && canBill)
       action = (
         <Button variant="outline" className="mt-2 min-h-11" disabled={busy} onClick={() => void declare(true)}
           data-testid="card-declined">

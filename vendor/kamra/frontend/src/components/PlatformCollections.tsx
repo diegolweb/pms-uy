@@ -32,6 +32,8 @@ const PILL: Record<Exclude<PlatformCollectionState, "unknown">, string> = {
   no_show: "bg-rose-50 text-rose-700 ring-rose-200",
   cancelled: "bg-rose-50 text-rose-700 ring-rose-200",
   in_house: "bg-rose-50 text-rose-700 ring-rose-200",
+  // the guest left having paid what the virtual card had to: it is still to charge (D-HR-170)
+  left: "bg-rose-50 text-rose-700 ring-rose-200",
   arrival: "bg-rose-50 text-rose-700 ring-rose-200",
   now: "bg-amber-50 text-amber-800 ring-amber-200",
   upcoming: "bg-zinc-50 text-zinc-600 ring-zinc-200",
@@ -96,6 +98,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
       no_show: t("Did not show"),
       cancelled: t("Cancelled late"),
       in_house: t("In house, unpaid"),
+      left: t("Checked out"),
       arrival: t("Arrives unpaid"),
       now: t("Charge now"),
       upcoming: t("From {date}", { date: day(r.charge_from) }),
@@ -144,7 +147,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
         )}
         <ul className="mt-1 divide-y divide-zinc-100">
           {rows.map((r) => {
-            const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house") && r.folio
+            const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house" || r.state === "left") && r.folio
             return (
               <li key={`${r.name} ${r.folio} ${r.state}${r.outside ? " outside" : ""}`} className="py-2.5">
                 <div className="flex items-center justify-between gap-3">
@@ -178,7 +181,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                     {r.state === "unknown" || r.state === "ask" || r.outside ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
                   </Link>
                 </div>
-                {canBill && r.collector === "Virtual card" && (r.state === "no_show" || r.state === "cancelled" || r.state === "in_house") && (
+                {canBill && r.collector === "Virtual card" && (r.state === "no_show" || r.state === "cancelled" || r.state === "in_house" || r.state === "left") && (
                   <div className="mt-0.5 flex justify-end">
                     <button type="button" className="text-xs font-medium text-zinc-600 hover:underline disabled:opacity-50"
                       disabled={busy === r.name} onClick={() => void declined(r)} data-testid="card-declined">

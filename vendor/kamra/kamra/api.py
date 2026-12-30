@@ -2644,7 +2644,9 @@ def _refund_folio_payment(folio: str, amount: float, mode: str, reason: str,
 	from kamra.group_money import settle_folio
 	settle_folio(folio)
 	doc = frappe.get_doc("Folio", folio)
-	if doc.status == "Closed":
+	# but what the guest paid instead of the platform's virtual card, charged after they left: only who paid changes, not
+	# what was invoiced (94A)
+	if doc.status == "Closed" and not _card_left_on_bill(doc):
 		frappe.throw(_("This folio is closed - refunds need a credit note "
 		             "via allowance on a new folio."))
 	from kamra.ledger import require_reason
@@ -4587,7 +4589,7 @@ def folio_invoice(folio: str):
 		               if p.payment_kind in ("Payment", "Advance") and float(p.amount or 0) > 0
 		               and p.mode not in ("OTA Prepaid", "Company Credit")
 		               and not (p.reference or "").startswith("Advance to ")  # folio.ADVANCE_TO
-		               and (left := _left_of_payment(doc, p)) > 0.005] if doc.status != "Closed" else [],
+		               and (left := _left_of_payment(doc, p)) > 0.005] if doc.status != "Closed" or _card_left_on_bill(doc) else [],
 		"statement": _folio_statement(lines, payments),
 		"allocations": _folio_allocations(doc.name),
 		"bill_to": bill_to,
@@ -4647,6 +4649,8 @@ def folio_invoice(folio: str):
 			and res.get("ota_collect") == "Virtual card" and card_due(res.name) else None,
 			# what may be charged to it now: the amount a payment opens with, marked as the card's
 			"virtual_card_due": _card_left(res, doc) if doc.folio_type == "Guest" else 0.0,
+			# the guest left with it to charge: it is, though the bill is invoiced (94A)
+			"card_left": _card_left_on_bill(doc),
 			# and what is left for the guest to pay without it, on the stay's own bill
 			"guest_due": _guest_left(res, doc) if doc.folio_type == "Guest" else None,
 			# what goes back to the guest though the bill owes the card's part, which did not go through
@@ -4670,6 +4674,14 @@ def folio_invoice(folio: str):
 			for rate, v in sorted(by_rate.items())
 		],
 	}
+
+
+def _card_left_on_bill(folio) -> bool:
+	"""Whether the bill is of a stay that left with the platform's virtual card to charge (channel_payments.left_uncharged):
+	the card's payment, and what goes back to the guest after, are written on it though it is invoiced."""
+	from kamra.channel_payments import left_uncharged
+	return bool(folio.reservation and (folio.folio_type or "Guest") == "Guest"
+	            and left_uncharged(frappe.get_doc("Reservation", folio.reservation)))
 
 
 def _card_left(res, folio) -> float:
@@ -5398,7 +5410,7 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 		"Reservation", filters={"name": ("in", names)},
 		fields=["name", "status", "amount_after_tax", "advance_paid",
 		        "check_out_date", "ota_collect", "channel", "ota_sent", "group_booking", "company", "property",
-		        "over_capacity_charge", "pets", "quote_snapshot"])}
+		        "over_capacity_charge", "pets", "quote_snapshot", "ota_card_left_on"])}
 	folios = _guest_folio_sums(names)
 	# the rooms their group's bill pays (kamra.group_money)
 	from kamra.group_money import LIVE as IN_GROUP_LIVE
@@ -5552,7 +5564,10 @@ def _stay_balances(names: list, exact: bool = False, deposit_apart: bool = False
 		if name in unknown:
 			m["unknown"] = True
 		out[name] = m
-	from kamra.channel_payments import PAID_TO_PLATFORM, back_now, party_back
+	from kamra.channel_payments import PAID_TO_PLATFORM, back_now, left_uncharged, party_back
+	for name, r in resv.items():
+		if left_uncharged(r):  # left with its virtual card to charge, paid by the guest: what channel_payments.card_pending asks
+			out[name]["card_left"] = 1
 	for name, back in party_back([n for n, r in resv.items() if r.ota_collect in PAID_TO_PLATFORM]).items():
 		out[name]["guest_back"] = back
 		if now := back_now(name):
@@ -7744,9 +7759,10 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 	stay uncharged. Several at once from Today (bulk_stays), the end of day, a group and the automatic one go
 	through here (checkout.settle_and_check_out).
 
-	`give_back`: what of the money paid outside Kamra is to be given back, as the check-out sheet says it."""
+	`give_back`: what of the money paid outside Kamra is to be given back, as the check-out sheet says it; and, of a stay
+	whose guest paid what the platform's virtual card had to, that the card is still to charge and that goes back after."""
 	doc = frappe.get_doc("Reservation", reservation)
-	from kamra.channel_payments import card_asks, outside_asks
+	from kamra.channel_payments import CARD_LEFT_ON, card_asks, leaves_uncharged, left_uncharged_said, outside_asks
 	if card_asks(doc) or outside_asks(doc):
 		frappe.throw(_("Answer first, on the booking, whose card the payment was."))
 	from kamra.checkout import apply_early_departure, early_departure_plan
@@ -7773,6 +7789,8 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 	# applied, so the Deposit ledger doesn't keep a departed guest's money
 	from kamra.deposit import apply_held_to_bill
 	apply_held_to_bill(doc)
+	# its virtual card not charged, the guest having paid it: it stays to collect once they are gone (D-HR-170)
+	doc.set(CARD_LEFT_ON, frappe.utils.now_datetime() if leaves_uncharged(doc) else None)
 	doc.status = "Checked Out"
 	doc.flags.kamra_check_out = True  # passed the checks above (Reservation.validate)
 	doc.save(ignore_permissions=True)
@@ -7785,7 +7803,7 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 		out["credit_warnings"] = [
 			{"company": c["company"], "reasons": c["reasons"],
 			 "overridden": bool(c.get("overridden"))} for c in credit]
-	if back := to_give_back(doc, elsewhere):
+	if back := to_give_back(doc, elsewhere) + left_uncharged_said(doc):
 		out["give_back"] = back
 	return out
 

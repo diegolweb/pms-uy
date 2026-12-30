@@ -28,6 +28,7 @@
   "ota_free_cancel_until",
   "ota_card_declined_by",
   "ota_card_declined_on",
+  "ota_card_left_on",
   "ota_live_key",
   "idempotency_key",
   "hold_expires_on",
@@ -261,6 +262,14 @@
    "fieldname": "ota_card_declined_on",
    "fieldtype": "Datetime",
    "label": "Virtual card refused on",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "description": "When the stay left with the platform's virtual card not charged and paid by the guest: the card is still to charge, and what the guest paid goes back after",
+   "fieldname": "ota_card_left_on",
+   "fieldtype": "Datetime",
+   "label": "Left with the virtual card to charge on",
    "no_copy": 1,
    "read_only": 1
   },
@@ -1142,7 +1151,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-29 22:45:00.000000",
+ "modified": "2026-12-30 04:00:00.000000",
  "modified_by": "Administrator",
  "module": "Kamra",
  "name": "Reservation",

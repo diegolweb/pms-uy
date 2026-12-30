@@ -846,6 +846,7 @@ The link of {0} was already paid: give the payment back once it shows on the boo
 "{0}'s virtual card did not go through: {1} stays on the bill, to be claimed from {0}. Nothing is charged to the guest for it.","O cartão virtual da {0} não passou: {1} ficam na conta, a cobrar da {0}. Não se cobra nada do hóspede por isso."
 "This includes {0} still in credit on the bill of {1}: give it back only once.","Inclui {0} que constam a favor na conta de {1}: devolva-os uma única vez."
 "The guest paid {0}. Charge {1}{2:,.2f} to the virtual card, not to the guest.","O hóspede pagou ao {0}. Cobre {1}{2:,.2f} no cartão virtual, não do hóspede."
+"After that, {0}{1:,.2f} goes back to the guest.","Depois, {0}{1:,.2f} voltam para o hóspede."
 "What was charged to the virtual card of {0} goes back to that card, not to the guest.","O que foi cobrado no cartão virtual de {0} é devolvido a esse cartão, não ao hóspede."
 {0} changed this booking: the total set by hand ({1}) is no longer valid; it is now {2}.,{0} modificou esta reserva: o total definido manualmente ({1}) não vale mais; agora é {2}.
 {0} cancelled this booking and the guest is in house: the stay goes on. Talk to the guest and settle it with the platform.,{0} cancelou esta reserva e o hóspede está hospedado: a estadia continua. Fale com o hóspede e resolva com a plataforma.

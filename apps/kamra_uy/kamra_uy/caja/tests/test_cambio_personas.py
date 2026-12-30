@@ -646,6 +646,59 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 						frappe.local.document_cache = {}
 						self.now = 0
 
+	def test_en_un_grupo_de_tres_las_ventas_netas_de_comision_se_miran_juntas(self):
+		"""94B: con 2.555 en un movimiento por las tres de Airbnb (3.150 menos su comisión) se pedía devolver 455: la comisión de las
+		tres caía sobre la última. Lo que trae de más sobre dos o sobre las tres sí se dice."""
+		self.rooms.append(make_room(PROP, self.trp, "UY89-3"))
+		for main in (False, True):
+			for amount, over in ((2555, 0), (3210, 60), (2160, 60)):
+				with self.subTest(main=main, amount=amount):
+					frappe.db.savepoint("ut_94b")
+					try:
+						names = self.pair(False, main)
+						names += (self.sold("OTA", False, room=2, guest=frappe.db.get_value("Reservation", names[0], "guest")),)
+						frappe.db.set_value("Reservation", names[2], "group_booking", frappe.db.get_value("Reservation", names[0], "group_booking"))
+						self.in_caja(names[0], amount)
+						self.assertEqual(self.of_the_two(names), (over, over, over, 0))
+						for room, name in enumerate(names):
+							self.enters(name, room)
+						self.assertEqual(self.of_the_two(names), (over, over, over, 0))
+						*_first, last = self.leave_both(names)
+						self.assertIn("60", " ".join(last)) if over else self.assertIsNone(last)
+					finally:
+						frappe.db.rollback(save_point="ut_94b")
+						frappe.local.document_cache = {}
+						self.now = 0
+
+	def test_en_un_grupo_con_una_del_hotel_el_iva_que_no_se_apunto_se_pide(self):
+		"""94B: de residentes, 2.100 en la del hotel (las dos ventas, sin los 105 de su IVA) y 105 en la de Airbnb: Kamra decía que
+		sobraban 945 y faltan 105. Neta de comisión (1.155 + 850), ni falta ni sobra; 550 por los 1.050 de Airbnb, siguen siendo del huésped."""
+		for main in (False, True):
+			for amounts, resident, back, asks in (((2100, 105), True, 0, 105), ((2005, 105), True, 0, 0), ((2205, 105), True, 0, 0),
+			                                      ((1600, 0), False, 550, 0)):
+				with self.subTest(main=main, amounts=amounts):
+					frappe.db.savepoint("ut_94b")
+					try:
+						names = self.pair(resident, main, "Hotel")
+						for name, amount in zip(names, amounts):
+							if amount:
+								self.in_caja(name, amount, resident)
+						self.assertEqual(self.of_the_two(names), (back, back, back, asks))
+						self.enters(names[0])
+						self.enters(names[1], 1)
+						self.assertEqual(self.of_the_two(names), (back, back, back, asks))
+						if asks:
+							with self.assertRaisesRegex(frappe.ValidationError, "105"):
+								self.leave_both(names)
+						else:
+							first, last = self.leave_both(names)
+							self.assertIsNone(first)
+							self.assertIn("550", " ".join(last)) if back else self.assertIsNone(last)
+					finally:
+						frappe.db.rollback(save_point="ut_94b")
+						frappe.local.document_cache = {}
+						self.now = 0
+
 	def test_una_de_antes_de_subir_con_su_iva_pagado_justo_lo_dice_al_quitarlo(self):
 		"""90F-1: el parche tomaba los 105 del IVA que pagó el huésped por dinero de Airbnb: quitados después, Airbnb se apuntaba 945
 		y nadie los decía. Lo que ya sobraba (una seña de 50) sigue siendo de la plataforma."""
@@ -668,6 +721,45 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 				finally:
 					frappe.db.rollback(save_point="ut_92e")
 					frappe.local.document_cache = {}
+
+	def test_en_un_grupo_con_tarjeta_virtual_lo_que_falta_en_caja_no_incluye_lo_ya_pagado(self):
+		"""94A: la mitad del IVA (52,50) en la cuenta y la otra en Caja: la hoja proponía «Sí, lo incluye» y se le volvía a pedir."""
+		a = self.sold("Virtual card", True)
+		b = self.sold("Virtual card", True, room=1, guest=frappe.db.get_value("Reservation", a, "guest"))
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT 94A", "check_in_date": d(0),
+		                        "check_out_date": d(5)}).insert(ignore_permissions=True).name
+		for name in (a, b):
+			frappe.db.set_value("Reservation", name, "group_booking", group)
+		frappe.local.document_cache = {}
+		api.record_advance(a, 52.5, "Cash", reference="UT 94A")
+		money = {"amount": 52.5, "currency": "USD", "payment_method": "Efectivo"}
+		asked = saldo.asks_includes(frappe.get_doc("Reservation", a), money)
+		self.assertEqual((asked["paid"], asked["includes"]), (52.5, "No"))
+		# con el IVA entero, sí lo incluye, como siempre
+		self.assertEqual(saldo.asks_includes(frappe.get_doc("Reservation", a), {**money, "amount": 105})["includes"], "Sí")
+		self.in_caja(a, 52.5, True, virtual_card="No", includes_paid=asked["includes"])
+		self.assertEqual([(x["ficha"], x["enlace"]) for x in map(self.left, (a, b))], [(0.0, 0.0), (105.0, 105.0)])
+
+	def test_la_tarjeta_cobrada_en_caja_despues_de_salir_se_apunta_y_lo_del_huesped_se_devuelve(self):
+		"""94A: sale habiendo pagado él en efectivo lo de la tarjeta virtual, y la tarjeta se cobra luego en Caja («Sí»): Kamra la
+		seguía pidiendo y se podía cobrar dos veces."""
+		name = self.sold("Virtual card", False)
+		self.enters(name)
+		folio = frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"})
+		api.add_folio_payment(folio, "Cash", 1050, reference="UT 94A")
+		self.now = 5
+		frappe.db.set_value("Property", PROP, "business_date", d(5))
+		frappe.clear_document_cache("Property", PROP)
+		api.check_out(name)
+
+		def listed():
+			frappe.local.document_cache = {}
+			return [(r["state"], r["amount"]) for r in cp.to_collect(PROP)["rows"] if r["name"] == name]
+		self.assertEqual(listed(), [("left", 1050)])
+		self.in_caja(name, 1050, False, virtual_card="Sí")
+		self.assertEqual(listed(), [("refund", 1050)])
+		api.refund_folio_payment(folio, 1050, "Cash", "UT 94A")
+		self.assertEqual(listed(), [])
 
 	def test_dos_habitaciones_de_un_solo_huesped_cada_una_lo_suyo(self):
 		a = self.sold("OTA", True)
