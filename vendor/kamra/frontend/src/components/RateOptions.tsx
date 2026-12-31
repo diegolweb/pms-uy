@@ -54,6 +54,8 @@ interface Options {
   plain: { room_total: number; amount_after_tax: number; restriction?: string | null }
   plans: PlanRow[]
   voucher: { code: string; valid: boolean; discount?: number; kind?: string; value?: number; reason?: string } | null
+  /** the stay pays the whole room, for `guests`, because a smaller type is still left */
+  full_price?: { room_type: string; guests: number; smaller: string } | null
   /** the figures above (and a typed night price) include tax */
   tax_inclusive?: boolean
   /** ... and the room levy */
@@ -263,6 +265,16 @@ export function RateOptions({
       )}
       {!canSetPrice && lockedNote && <p className="text-xs text-zinc-400">{lockedNote}</p>}
 
+      {data.full_price && data.nights.some((x) => !isOverride(nightPrices[x.date], x.rate, digits)) && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          {t("The {type} is charged as a full room, for {n} guests, while a {smaller} is left for these dates.", {
+            type: data.full_price.room_type,
+            n: data.full_price.guests,
+            smaller: data.full_price.smaller,
+          })}
+        </p>
+      )}
+
       <ul className="divide-y divide-zinc-100 text-sm">
         {data.nights.map((x, i) => {
           const typed = isOverride(nightPrices[x.date], x.rate, digits)
@@ -326,7 +338,8 @@ export function RateOptions({
               )}
               {x.season && (
                 <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-800">
-                  {x.season.label} {seasonChange(x.season)}
+                  {/* a price the season sets: what it leaves for this room and party, not the one typed in it */}
+                  {x.season.label} {seasonChange({ ...x.season, value: x.after_season })}
                 </span>
               )}
               {x.demand && !typed && (

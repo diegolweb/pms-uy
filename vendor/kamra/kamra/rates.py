@@ -167,9 +167,11 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 	"""For the booking dialog: this stay night by night (BAR, season,
 	demand), the whole stay under each active rate plan against the plain
 	rate, and what the voucher would do. Each total is a real quote.
+	full_price: why a party smaller than the room pays it whole - the guests it
+	is priced for and the smaller room type still left - or None.
 	short_stay, booked_via: as in get_quote."""
 	assert_property_access(property)
-	from kamra.pricing import priced_party, quote, small_group_allows_stay, validate_voucher
+	from kamra.pricing import priced_party_why, quote, small_group_allows_stay, validate_voucher
 	rt = frappe.get_doc("Room Type", room_type)
 	if rt.property != property:
 		frappe.throw(_("That room type is not at this property."))
@@ -182,8 +184,9 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 	# each night at the party the stay is priced for, as quote() below prices
 	# it: the full room while a smaller room is free (HR-483)
 	smaller_rule = not (booked_via or "").strip()
-	pa, pc = priced_party(property, rt, int(adults), int(children), check_in_date, check_out_date,
-	                      short_stay=short) if smaller_rule else (int(adults), int(children))
+	pa, pc, smaller = priced_party_why(
+		property, rt, int(adults), int(children), check_in_date, check_out_date,
+		short_stay=short) if smaller_rule else (int(adults), int(children), None)
 	night_rows = [explain_night(property, rt, add_days(check_in_date, i), pa, pc,
 	                            small_ok=small_ok) for i in range(max(nights, 1))]
 
@@ -224,6 +227,10 @@ def rate_options(property: str, room_type: str, check_in_date: str, check_out_da
 			voucher = {"code": code, "valid": False, "reason": str(e)}
 	from kamra.pricing import rates_include_levy, rates_include_tax
 	return {"nights": night_rows, "plain": plain, "plans": plans, "voucher": voucher,
+	        "full_price": {
+	        	"room_type": rt.room_type_name, "guests": pa,
+	        	"smaller": frappe.get_cached_value("Room Type", smaller, "room_type_name"),
+	        } if smaller else None,
 	        # the basis of every nightly figure above (and of a typed night price)
 	        "tax_inclusive": bool(rates_include_tax(property)),
 	        "levy_inclusive": bool(rates_include_levy(property))}

@@ -97,6 +97,31 @@ class TestSmallerRoomPrice(AuditTestCase):
 		self.assertEqual(self.row(2)["quote"]["priced_guests"], 2)
 		self.assert_booked_as_searched(2, 100)
 
+	def test_2b_the_desk_is_told_why_two_guests_pay_the_whole_triple(self):
+		"""In a season that sets 190 for two, the triple's nights are 230 while a
+		double is left - here only by moving another booking - and the screen says
+		for how many and because of which room; with none left, 190 and no reason."""
+		frappe.get_doc({"doctype": "Season", "property": PROP, "season_name": "UT January",
+		                "room_type": self.trp, "start_date": self.ci, "end_date": self.co,
+		                "adjustment_type": "Absolute", "adjustment_value": 190,
+		                "priced_by_occupancy": 1, "extra_adult_price": 40, "child_price": 40,
+		                "priority": 10}).insert(ignore_permissions=True)
+		make_reservation(PROP, self.dbl, self.ci, d(21), room=self.doubles[0])
+		make_reservation(PROP, self.dbl, d(21), self.co, room=self.doubles[1])
+		self.assertEqual(api.rooms_to_sell(PROP, self.ci, self.co)[self.dbl]["by_moving"], True)
+
+		def told(adults=2, **kwargs):
+			opts = rates.rate_options(PROP, self.trp, self.ci, self.co, adults=adults, **kwargs)
+			return [n["after_season"] for n in opts["nights"]], opts["full_price"]
+
+		names = {rt: frappe.db.get_value("Room Type", rt, "room_type_name") for rt in (self.trp, self.dbl)}
+		self.assertEqual(told(), ([230, 230], {
+			"room_type": names[self.trp], "guests": 3, "smaller": names[self.dbl]}))
+		self.assertEqual(told(adults=3), ([230, 230], None))
+		self.assertEqual(told(booked_via="Booking.com"), ([190, 190], None))
+		make_reservation(PROP, self.dbl, self.ci, self.co)
+		self.assertEqual(told(), ([190, 190], None))
+
 	def test_3_a_double_that_cannot_take_the_stay_does_not_count(self):
 		frappe.get_doc({"doctype": "Season", "property": PROP, "season_name": "UT Double Min",
 		                "room_type": self.dbl, "start_date": self.ci, "end_date": self.co,

@@ -18,8 +18,8 @@ import {
   keyFor,
   type Quote,
 } from "../lib/api"
-import { pickDefaultRoomType } from "../lib/bookingDefaults"
-import { freeCounts, saleState, sellableRooms, type RoomSales } from "../lib/roomsToSell"
+import { pickRoomType } from "../lib/bookingDefaults"
+import { canSell, saleState, sellableRooms, type RoomSales } from "../lib/roomsToSell"
 import { Button } from "./ui/button"
 import { TimeSelect } from "./TimeSelect"
 import { cur, likelyNationality, useLocale, fmtAmount, withCur } from "../lib/money"
@@ -465,9 +465,11 @@ export function BookingDialog(props: {
     }
   }, [profile?.name, form.phone, options?.property?.country])
 
-  // When the desk did not pass a room type, keep auto-picking the cheapest
-  // type that has rooms for the selected dates until they change it (#549).
+  // When the desk did not pass a room type, Kamra picks it until they do: the
+  // cheapest that can be sold for the dates, left only while it cannot be (#549).
   const autoRoomType = useRef(!props.initial.room_type)
+  // the type Kamra puts when every one can be sold, "" once the desk picks
+  const [preferredType, setPreferredType] = useState("")
 
   useEffect(() => {
     const before = hotelToday()
@@ -567,7 +569,7 @@ export function BookingDialog(props: {
       ...(walkIn ? { ready_now: 1 } : {}),
     })
       .then((answer) => live && setSales(answer))
-      // unknown: no counts are shown and the first type is picked
+      // unknown: no counts are shown and the type on screen stays (the first, if none is)
       .catch(() => live && setSales({}))
     return () => {
       live = false
@@ -575,10 +577,22 @@ export function BookingDialog(props: {
   }, [form.check_in_date, checkOut, walkIn, badDate])
 
   useEffect(() => {
-    if (!autoRoomType.current || !options?.room_types.length || !sales) return
-    const pick = pickDefaultRoomType(options.room_types, freeCounts(sales))
-    setForm((f) => (f.room_type === pick ? f : { ...f, room_type: pick }))
+    if (!options?.room_types.length || !sales) return
+    const from = form.room_type
+    const party = { adults: form.adults, children: form.children, extra: extraGuests }
+    const pick = pickRoomType(options.room_types, sales, party, from, !autoRoomType.current)
+    if (!from) setPreferredType(pickRoomType(options.room_types, {}, party, ""))
+    if (pick === from) return
+    setForm((f) => ({ ...f, room_type: pick }))
+    // the price on screen is the other type's: none until this one's comes
+    setQuote(null)
   }, [options, sales])
+
+  // Kamra may still change the type for the dates just put: nothing is booked until it knows
+  const typePending = !!preferredType && !sales && !badDate
+  // said while another type stands in for the preferred one, known to have none left for these dates
+  const preferredGone = !!preferredType && form.room_type !== preferredType
+    && !!sales?.[preferredType] && !canSell(sales[preferredType])
 
   // a blacklisted guest needs an explicit, reasoned confirmation (Hotel
   // Admin only - the server enforces it); a multi-room group can't override
@@ -778,6 +792,8 @@ export function BookingDialog(props: {
         : { ...w, room: walkRooms[0]?.name ?? "" },
     )
   }, [walkIn, form.room_type, freeRooms, sales])
+
+  const typeLabel = (name: string) => options?.room_types.find((rt) => rt.name === name)?.room_type_name ?? name
 
   function saleSuffix(roomType: string): string {
     const sale = sales?.[roomType]
@@ -1209,7 +1225,7 @@ export function BookingDialog(props: {
   const { till, refresh: refreshTill } = useTill(undefined, walkIn)
   const tillClosed = walkIn && payAmount > 0 && !!till && !till.open
   const walkInBlocked =
-    blacklistBlocked ||
+    typePending || quoting || blacklistBlocked ||
     busy ||
     !form.guest_name ||
     !quote ||
@@ -1778,6 +1794,7 @@ export function BookingDialog(props: {
                     onChange={(e) => {
                       // a smaller room type leaves a party it cannot sleep
                       autoRoomType.current = false
+                      setPreferredType("")
                       const rt = options?.room_types.find(
                         (x) => x.name === e.target.value,
                       )
@@ -1820,6 +1837,21 @@ export function BookingDialog(props: {
                         })}
                       </p>
                     )}
+                  {preferredGone && (
+                    <p role="status" className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                      {t("No {before} is left for these dates: it is now {now}, at its own price.", {
+                        before: typeLabel(preferredType),
+                        now: roomTypeName,
+                      })}
+                    </p>
+                  )}
+                  {!sales?.[form.room_type]?.free && sales?.[form.room_type]?.by_moving && (
+                    <p className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                      {t("No {type} is free every night. You can book it without a room number and then move another booking to a different room to free one up.", {
+                        type: roomTypeName,
+                      })}
+                    </p>
+                  )}
                 </Field>
                 {walkIn && (
                   <Field label={t("Room")}>
@@ -3092,7 +3124,7 @@ export function BookingDialog(props: {
                 <>
                 <Button
                   className="w-full justify-center py-2.5 text-base"
-                  disabled={busy || !form.guest_name || !quote || badDate || pastCheckIn || badPhone || badEmail || badSlot || outDraft !== null || blacklistBlocked || creditBlocked || extraNeedsReason}
+                  disabled={busy || typePending || quoting || !form.guest_name || !quote || badDate || pastCheckIn || badPhone || badEmail || badSlot || outDraft !== null || blacklistBlocked || creditBlocked || extraNeedsReason}
                   onClick={() => submit()}
                 >
                   {busy ? t("Booking…") : t("Confirm booking")}
@@ -3108,7 +3140,7 @@ export function BookingDialog(props: {
                   <Button
                     variant="outline"
                     className="justify-center"
-                    disabled={busy || !form.guest_name || badDate || pastCheckIn || badPhone || badEmail || badSlot || outDraft !== null || blacklistBlocked || extraNeedsReason}
+                    disabled={busy || typePending || !form.guest_name || badDate || pastCheckIn || badPhone || badEmail || badSlot || outDraft !== null || blacklistBlocked || extraNeedsReason}
                     onClick={() => submit(true)}
                     title={t("Park this stay with no room; promote when inventory frees")}
                   >

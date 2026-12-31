@@ -1305,7 +1305,17 @@ def room_type_sellable(property: str, room_type: str, check_in_date, check_out_d
 
 def priced_party(property: str, rt, adults: int, children: int, check_in_date, check_out_date,
                  exclude: str | list | None = None, short_stay: bool = False) -> tuple[int, int]:
-	"""The (adults, children) the room nights of `rt` are priced for (HR-483):
+	"""The (adults, children) the room nights of `rt` are priced for: priced_party_why
+	without its reason."""
+	return priced_party_why(property, rt, adults, children, check_in_date, check_out_date,
+	                        exclude, short_stay)[:2]
+
+
+def priced_party_why(property: str, rt, adults: int, children: int, check_in_date, check_out_date,
+                     exclude: str | list | None = None,
+                     short_stay: bool = False) -> tuple[int, int, str | None]:
+	"""The (adults, children) the room nights of `rt` are priced for (HR-483), and
+	the smaller room type that makes it the full room (None when none does):
 	a type marked full_price_while_smaller_free prices a party smaller than it
 	sleeps as the full room, (full occupancy, 0), while a smaller room type
 	that sleeps the party can be sold for the stay; else the party itself.
@@ -1314,12 +1324,12 @@ def priced_party(property: str, rt, adults: int, children: int, check_in_date, c
 	guests = adults + children if cint(rt.get("children_within_base_occupancy")) else adults
 	full = full_occupancy(rt)
 	if not cint(rt.get("full_price_while_smaller_free")) or not full or guests >= full:
-		return adults, children
+		return adults, children, None
 	for smaller in smaller_room_types(property, rt):
 		if room_type_sellable(property, smaller, check_in_date, check_out_date,
 		                      adults, children, exclude, short_stay):
-			return full, 0
-	return adults, children
+			return full, 0, smaller
+	return adults, children, None
 
 
 class NightWithoutPrice(frappe.ValidationError):

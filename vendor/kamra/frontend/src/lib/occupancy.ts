@@ -15,6 +15,21 @@ export interface RoomCapacity {
   max_extra_beds?: number
 }
 
+/** Whether a room of this type sleeps the party, `extra` guests by arrangement
+ * on top. A limit of 0 is "unset", as in kamra.pricing.capacity_overflow. */
+export function sleepsParty(
+  rt: RoomCapacity,
+  party: { adults: number; children: number; extra?: number },
+) {
+  const within = (n: number, cap?: number) => !Number(cap) || n <= Number(cap)
+  return (
+    within(party.adults, rt.adults_capacity) &&
+    within(party.children, rt.children_capacity) &&
+    within(party.adults + party.children, rt.max_total_occupants) &&
+    (party.extra ?? 0) <= Number(rt.max_extra_beds || 0)
+  )
+}
+
 /** Hold a guest count inside its floor and, when there is one, its cap. */
 export function clampGuests(value: number, floor: number, cap: number) {
   const n = Number.isFinite(value) ? value : floor

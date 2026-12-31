@@ -47,11 +47,37 @@ class TestRoomsToSell(_Case):
 		saved = self.desk_books()["reservation"]
 		self.assertFalse(frappe.db.get_value("Reservation", saved, "room"))
 
+	def test_a_room_left_only_by_moving_another_booking(self):
+		"""Three doubles: a guest in house until day 6, a stay from 6 to 10 in the
+		second, one from 10 in the third. 4 to 10 has the third; 4 to 11 has none
+		free every night, but the 6 to 10 fits after the guest in house: the type
+		is still sold, as its price counts it (stays_left)."""
+		double = self.make_type("DSUP", "Double", ["401", "402", "403"])
+		inside = self.stay(room_type=double, room=self.room("401"), ci=self.day(0), co=self.day(6))
+		frappe.db.set_value("Reservation", inside.name, "status", "Checked In")
+		self.stay(room_type=double, room=self.room("402"), ci=self.day(6), co=self.day(10))
+		self.stay(room_type=double, room=self.room("403"), ci=self.day(10), co=self.day(12))
+
+		def told(co, **kwargs):
+			return api.rooms_to_sell(self.property, self.day(4), self.day(co), **kwargs)[double]
+
+		self.assertEqual(told(10), {"free": 1, "without_room": False, "by_moving": False})
+		self.assertEqual(told(11), {"free": 0, "without_room": True, "by_moving": True})
+		# a guest taking the room now needs one, not a promise
+		self.assertFalse(told(11, ready_now=1)["by_moving"])
+		# the two stays those moves make room for, sold: no more to move
+		self.stay(room_type=double, ci=self.day(4), co=self.day(11))
+		self.assertTrue(told(11)["by_moving"])
+		self.stay(room_type=double, ci=self.day(4), co=self.day(11))
+		self.assertEqual(told(11), {"free": 0, "without_room": False, "by_moving": False})
+
 	def test_the_overbooking_allowance_is_offered_without_a_room(self):
 		frappe.db.set_value("Room Type", self.room_type, "overbooking_pct", 50)
 		self.stay(room=self.room("101"))
 		self.stay(room=self.room("102"))
 		self.assertEqual(self.left(), (0, True))
+		# sold over its rooms, not by moving anybody
+		self.assertFalse(api.rooms_to_sell(self.property, self.ci, self.co)[self.room_type]["by_moving"])
 		self.assertTrue(self.desk_books()["reservation"])
 
 	def test_a_booked_villa_sells_out_its_member_rooms(self):

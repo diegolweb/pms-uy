@@ -11785,10 +11785,12 @@ def rooms_to_sell(property: str, check_in_date: str, check_out_date: str,
 	dates by the rules saving a booking applies. Stays with no room number
 	count, so a figure can be lower than the rooms available_rooms lists.
 	`without_room` is true when no room can be given for the whole stay but a
-	booking without a room number would still be accepted. Pass ready_now=1
-	for a guest taking the room now."""
+	booking without a room number would still be accepted. `by_moving`: it would,
+	and giving other rooms to stays still to arrive leaves one free every night
+	(stays_left, the count the price of a bigger room goes by: priced_party).
+	Pass ready_now=1 for a guest taking the room now: then never by moving."""
 	from kamra.kamra.doctype.reservation.reservation import uses_member_rooms
-	from kamra.siu.availability import can_save_without_room, free_to_sell
+	from kamra.siu.availability import can_save_without_room, free_to_sell, stays_left
 
 	assert_stay_length(check_in_date, check_out_date)
 	if getdate(check_out_date) < getdate(check_in_date):
@@ -11803,10 +11805,13 @@ def rooms_to_sell(property: str, check_in_date: str, check_out_date: str,
 		# its own can be booked, but has none to hand over
 		if cint(ready_now) and uses_member_rooms(property, room_type):
 			free = 0
+		without_room = not free and can_save_without_room(
+			property, room_type, check_in_date, check_out_date)
 		out[room_type] = {
 			"free": free,
-			"without_room": not free and can_save_without_room(
-				property, room_type, check_in_date, check_out_date),
+			"without_room": without_room,
+			"by_moving": bool(without_room and not cint(ready_now) and stays_left(
+				property, room_type, check_in_date, check_out_date) > 0),
 		}
 	return out
 

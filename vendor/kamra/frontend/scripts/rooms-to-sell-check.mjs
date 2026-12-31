@@ -16,8 +16,7 @@ const load = (path) => {
   new Function("exports", code)(mod)
   return mod
 }
-const { saleState, sellableRooms, freeCounts } = load("../src/lib/roomsToSell.ts")
-const { pickDefaultRoomType } = load("../src/lib/bookingDefaults.ts")
+const { saleState, sellableRooms, canSell } = load("../src/lib/roomsToSell.ts")
 
 const open = { free: 2, without_room: false }
 const noRoom = { free: 0, without_room: true }
@@ -39,16 +38,9 @@ assert.deepEqual(sellableRooms(rooms, sold), [], "sold to stays with no room num
 assert.deepEqual(sellableRooms(rooms, noRoom), [], "a walk-in needs a room now")
 assert.deepEqual(sellableRooms(rooms, undefined), rooms, "unknown: leave the list")
 
-const types = [{ name: "cheap" }, { name: "mid" }]
-assert.equal(
-  pickDefaultRoomType(types, freeCounts({ cheap: sold, mid: open })),
-  "mid",
-  "skip a sold type",
-)
-assert.equal(
-  pickDefaultRoomType(types, freeCounts({})),
-  "cheap",
-  "no answer: still pick a type",
-)
+assert.equal(canSell(open), true)
+assert.equal(canSell({ ...noRoom, by_moving: true }), true, "a room is left by moving another booking")
+assert.equal(canSell(noRoom), false)
+assert.equal(canSell(undefined), false)
 
 console.log("rooms-to-sell-check: ok")

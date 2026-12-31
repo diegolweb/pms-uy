@@ -8573,5 +8573,8 @@
   "This browser cannot open this photo. Save it as JPG and choose it again.": "Este navegador não abre esta foto. Salve como JPG e escolha de novo.",
   "5 images at a time at most.": "No máximo 5 imagens por vez.",
   "The image is no longer on WhatsApp: open it on the phone.": "A imagem não está mais no WhatsApp: abra no celular.",
-  "More than 24 hours have passed since their last message: WhatsApp does not let you send images.": "Já se passaram mais de 24 horas desde a última mensagem: o WhatsApp não deixa enviar imagens."
+  "More than 24 hours have passed since their last message: WhatsApp does not let you send images.": "Já se passaram mais de 24 horas desde a última mensagem: o WhatsApp não deixa enviar imagens.",
+  "No {before} is left for these dates: it is now {now}, at its own price.": "Não há mais quarto {before} para estas datas: agora é {now}, com o preço dele.",
+  "No {type} is free every night. You can book it without a room number and then move another booking to a different room to free one up.": "Nenhum quarto {type} está livre em todas as noites. É possível reservar sem número de quarto e, depois, mudar outra reserva de quarto para liberar um.",
+  "The {type} is charged as a full room, for {n} guests, while a {smaller} is left for these dates.": "O quarto {type} é cobrado inteiro, para {n} pessoas, enquanto houver um {smaller} para estas datas."
 }
