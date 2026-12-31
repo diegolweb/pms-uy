@@ -1168,6 +1168,33 @@ class TestDiferenciaDePlataforma(tf.TestFactura):
 						self.in_caja(name, amount, True)
 				self.as_said(names, 0, asks)
 
+	def test_a_la_venta_de_airbnb_le_falta_la_comision_y_ademas_una_persona(self):
+		"""96A2: una del hotel, otra de Airbnb y una persona de más (200) en una de las dos, con un movimiento por todo. Con 1.900 decía que
+		se devolvieran 650, o pedía 400 si se apuntaba en la de Airbnb: faltan 200. Quitada después de pagar 2.100, son del huésped."""
+		for extra, paid_in in product((0, 1), (0, 1)):
+			for resident, amount, gone, asks, back in ((False, 1900, False, 200, 0), (False, 2100, False, 0, 0), (True, 1900, False, 430, 0),
+			                                           (True, 2005, False, 325, 0), (False, 2100, True, 0, 200)):
+				with self.anew(extra=extra, paid_in=paid_in, resident=resident, amount=amount, gone=gone):
+					names = self.of_group("HO", resident)
+					self.charge(names[extra])
+					self.in_caja(names[paid_in], amount, resident)
+					if gone:
+						now = self.as_user(tf.DESK_USER, party_change.party_preview, names[extra], 2)["current_amount"]
+						self.as_user(tf.DESK_USER, party_change.change_party, names[extra], 2, expected_total=now, extra_amount=0, expected_extra=200)
+						if not extra:  # el precio de la del hotel bajó: su registro, que Frappe no guarda en las pruebas
+							frappe.get_doc({"doctype": "Version", "ref_doctype": "Reservation", "docname": names[0], "data": json.dumps({
+								"changed": [["amount_after_tax", "US$ 1250.00", "US$ 1050.00"]]})}).insert(ignore_permissions=True)
+					for housed in (False, True):
+						for i, name in enumerate(names if housed else ()):
+							self.enters(name, i)
+						self.assertEqual(self.of_the_two(names), (back, back, back, asks), housed)
+					for order in (names, names[::-1]):
+						frappe.db.savepoint("ut_96a_out")
+						self.assertEqual(self.all_leave(order), (asks, back, 0))
+						frappe.db.rollback(save_point="ut_96a_out")
+						frappe.local.document_cache = {}
+						self.now = 0
+
 	def test_la_lista_dice_lo_pagado_en_caja_por_quien_ya_no_viene_a_una_de_la_plataforma(self):
 		"""96A, 13: una de Airbnb suelta, con 200 de una persona más en Caja y quitada: la ficha los devolvía y la lista callaba."""
 		name, paid = self.gone("OTA", paid_in="caja")

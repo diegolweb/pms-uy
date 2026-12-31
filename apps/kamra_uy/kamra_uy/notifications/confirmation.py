@@ -682,16 +682,18 @@ def texto_si_plataforma(res, html: str, idioma: str) -> str | None:
 	return expedia.sin_signos(texto, idioma, res.get("property")) if expedia.es_su_reserva(res) else texto
 
 
-def encolar(mail: dict, res):
+def encolar(mail: dict, res, ref: tuple[str, str] | None = None, attachments: list[dict] | None = None):
 	"""Encola el correo `mail` (de compose, compose_pago o enlace.compose) al huésped de `res`, desde el correo de la
 	Property y con las respuestas a él; con su «texto» (HR-425), en una sola parte text/plain; con su «llano» (HR-454), la
 	parte de texto lleva los enlaces, que la de Frappe pierde. CorreoNoValido si la dirección no vale: Frappe no la
-	encola, no lanza y deja la dirección en el Error Log."""
+	encola, no lanza y deja la dirección en el Error Log. `ref`: el documento del que es el correo, si no es la reserva;
+	`attachments`: sus adjuntos (la factura, fiscal/envio.py), que se pierden si va con «texto»."""
+	doctype, nombre = ref or ("Reservation", res.name)
 	if not validate_email_address(mail["to"]):
 		raise CorreoNoValido
 	cola = frappe.sendmail(recipients=[mail["to"]], subject=mail["subject"], message=mail["message"],
-	                       sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype="Reservation",
-	                       reference_name=res.name, message_id=mail.get("message_id"))
+	                       sender=mail["sender"], reply_to=mail["reply_to"], reference_doctype=doctype,
+	                       reference_name=nombre, message_id=mail.get("message_id"), attachments=attachments)
 	if mail.get("texto"):
 		correo.solo_texto(cola, mail["texto"])
 	elif mail.get("llano"):
@@ -926,7 +928,7 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 
 	partes = []
 	# HR-417: la copia al hotel de una cancelación dice arriba del todo, bien visible, que está cancelada y cuándo, en
-	# lugar del «Reserva confirmada», el saludo, la entrada y la factura (que es del check-in) del correo del huésped
+	# lugar del «Reserva confirmada», el saludo, la entrada y la línea de la factura del correo del huésped
 	if datos.get("cancelada"):
 		partes.append(f'<h1 style="margin:0 0 8px 0;font-size:24px;line-height:32px;">'
 		              f'{escape(texts.BORRADORES[idioma]["cancelada"])}</h1>'
@@ -957,7 +959,7 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		lineas = "<br>".join(escape(x) for x in datos["solicitudes"].splitlines())
 		partes.append(f'<h2 style="margin:0 0 4px 0;font-size:18px;line-height:24px;">{escape(SOLICITUDES)}</h2>'
 		              f'<p data-solicitudes style="margin:0 0 16px 0;">{lineas}</p>')
-	# HR-427 (D-HR-112): al huésped ya alojado, su pago sin «Reserva confirmada», la factura (ya es la del check-in),
+	# HR-427 (D-HR-112): al huésped ya alojado, su pago sin «Reserva confirmada», la línea de la factura,
 	# el IVA de la reserva ni la hora del check-in
 	alojado = bool(datos.get("alojado"))
 	al_huesped = not datos.get("cancelada") and not datos.get("retenida") and not cambio
@@ -972,7 +974,7 @@ def render(datos: dict, idioma: str) -> tuple[str, str]:
 		'<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
 		'style="border-collapse:collapse;margin:16px 0 24px 0;">' + "".join(_fila(*f) for f in filas) + "</table>",
 	]
-	# el correo es el aviso del pago, no un comprobante fiscal (23-11, el fundador): la factura, siempre en el check-in;
+	# el correo es el aviso del pago, no un comprobante fiscal (23-11, el fundador): la factura llega por correo (101B);
 	# que lo pagado es el total, solo si se pagó todo (la misma condición que la fila «Total · Pagado»)
 	pago = [t["pagado_total"]] if pagado_todo else []
 	for frase in datos.get("nota") or ():  # HR-473: quién cobra, y que el enlace se pide

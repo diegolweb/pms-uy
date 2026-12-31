@@ -4711,7 +4711,7 @@ def _guest_left(res, folio) -> float | None:
 	what the stay's other bills ask for. None on any other stay, on one whose bill
 	cannot be worked out, and on a bill that is not the one check-out charges the
 	card on (checkout.checkout_context): its balance says it."""
-	from kamra.channel_payments import VIRTUAL_CARD, guest_part
+	from kamra.channel_payments import VIRTUAL_CARD, guest_part, paid_outside_now
 	if res.get("ota_collect") != VIRTUAL_CARD:
 		return None
 	bills = frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": "Guest", "status": ("!=", "Closed")},
@@ -4719,7 +4719,9 @@ def _guest_left(res, folio) -> float | None:
 	account = stay_account(res.name, with_group=False) if bills and bills[0].name == folio.name else None
 	if not account:
 		return None
-	return max(0.0, round(guest_part(res, account["due"]) - sum(max(0.0, flt(b.balance)) for b in bills[1:]), 2))
+	left = max(0.0, round(guest_part(res, account["due"]) - sum(max(0.0, flt(b.balance)) for b in bills[1:]), 2))
+	# nor what another room's money in Caja Mayor pays of it, which a link refuses to ask (97G)
+	return min(left, outside["left"]) if left and (outside := paid_outside_now(res)) else left
 
 
 def _folio_statement(lines: list, payments: list) -> list[dict]:
@@ -7997,6 +7999,7 @@ def availability_calendar(property: str, start_date: str | None = None, days: in
 	from kamra.group_blocks import block_hold_by_night
 	from kamra.kamra.doctype.reservation.reservation import villa_locked_nights
 	from kamra.pricing import occupancy_rate, season_adjust
+	from kamra.public_api import ROOM_TYPE_ORDER
 	from kamra.siu.availability import (capacity_by_night, has_active_sius,
 	                                    unsold_by_night)
 
@@ -8008,7 +8011,7 @@ def availability_calendar(property: str, start_date: str | None = None, days: in
 		"Room Type",
 		filters={"property": property, "disabled": 0},
 		fields=["name", "room_type_name", "base_price"],
-		order_by="base_price asc",
+		order_by=ROOM_TYPE_ORDER,
 	)
 	from frappe.utils import getdate
 

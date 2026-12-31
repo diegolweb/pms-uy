@@ -76,7 +76,9 @@ def test_the_sweep_has_who_starts_it() -> None:
                                                                   # de que la pida un convertidor (≤ 5 min tras el cambio)
                                                                   "kamra_uy.fiscal.fx.warm",
                                                                   # 85B: el agradecimiento tras la salida
-                                                                  "kamra_uy.notifications.gracias.sweep"]
+                                                                  "kamra_uy.notifications.gracias.sweep",
+                                                                  # 101B: la factura, por correo
+                                                                  "kamra_uy.fiscal.envio.sweep"]
 
 
 def test_every_hooked_handler_exists() -> None:

@@ -67,7 +67,7 @@ def test_the_receipt_says_issuer_payer_date_amount_what_was_charged_in_pesos_and
         "Concepto": "Pago de la reserva RES-0042, estadía del 08/01/2027 al 11/01/2027",
         "Importe": "US$ 390", "Cobrado en pesos": "$ 15.876,90",
     }
-    assert v["aviso"] == "Este recibo no es una factura. La factura se emite en el check-in."
+    assert v["aviso"] == "Este recibo no es una factura. La factura te llega por correo."
 
 
 def test_charged_in_the_link_currency_adds_nothing() -> None:
@@ -90,12 +90,12 @@ def test_a_refund_note_has_the_amount_negative_and_names_the_receipt_it_refunds(
 
 
 @pytest.mark.parametrize("lang", ["pt", "en"])
-def test_every_language_has_every_text_and_says_the_invoice_comes_at_check_in(lang) -> None:
+def test_every_language_has_every_text_and_says_the_invoice_comes_by_email(lang) -> None:
     from kamra_uy.receipts.texts import TEXTOS
 
     assert set(TEXTOS[lang]) == set(TEXTOS["es"])
     v = model.view({**RECEIPT, "language": lang})
-    assert "check-in" in v["aviso"] and "RES-0042" in dict(v["filas"])[TEXTOS[lang]["concepto"]]
+    assert ("e-mail" if lang == "pt" else "by email") in v["aviso"] and "RES-0042" in dict(v["filas"])[TEXTOS[lang]["concepto"]]
 
 
 def test_a_receipt_without_rut_or_payer_still_has_its_issuer() -> None:

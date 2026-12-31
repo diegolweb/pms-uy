@@ -27,11 +27,13 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 
 import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime, getdate, now_datetime, nowdate
+from redis.exceptions import RedisError
 
 from kamra import chat_images
 from kamra.authz import require_perm
@@ -46,6 +48,7 @@ PREVIEW_CHARS = 140
 SENDERS = ("guest", "property", "system")
 _OFF = "kamra:ota_msgs_off:{connection}"
 _LIVE = "kamra:ota_msgs_live:{connection}"
+_LIVE_WAIT = 10  # seconds a list waits for the previews another one is asking for
 _ERROR = "kamra:ota_msgs_error:{connection}"
 # the Airbnb listings Channex maps to the hotel, per connection and channel (HR-409)
 _LISTINGS = "kamra:channex_airbnb_listings:{connection}:{channel}"
@@ -724,11 +727,30 @@ def _preview(item: dict) -> str:
 def _live(conn) -> dict:
 	"""Page 1 of Channex's thread list, for the previews (never stored, kept
 	20 s in the cache): {"off": the messages app is missing, "previews"}."""
-	from kamra.channels import channex
 	key = _LIVE.format(connection=conn.name)
 	cached = frappe.cache.get_value(key)
 	if cached is not None:
 		return cached
+	# every open Message Center asks at the same moment (realtime.messages_changed): one asks Channex, the rest wait for it
+	try:
+		turn = frappe.cache.lock(frappe.cache.make_key(key + ":turn"), timeout=30, blocking_timeout=_LIVE_WAIT)
+		mine = turn.acquire()
+	except RedisError:
+		return _ask_live(conn, key)  # no cache, no turns: each one asks, as before
+	try:
+		cached = frappe.cache.get_value(key, use_local_cache=False)
+		if cached is not None:
+			return cached
+		# Channex is slow today: the list does not wait any longer, it comes with no previews this time
+		return _ask_live(conn, key) if mine else {"off": False, "previews": {}}
+	finally:
+		if mine:
+			with suppress(RedisError):  # it ran out meanwhile, or the cache is gone
+				turn.release()
+
+
+def _ask_live(conn, key: str) -> dict:
+	from kamra.channels import channex
 	try:
 		rows, _meta = channex.fetch_message_threads(conn, page=1)
 	except channex.ChannexMessagingOff:

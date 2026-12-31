@@ -12,12 +12,12 @@ PAQUETE = Path(__file__).resolve().parents[2] / "kamra_uy"
 NUEVOS_DEL_CORREO = ("asunto", "saludo", "intro", "horario", "ayuda", "despedida", "pagado_total", "factura",
                      "recibo")
 
-# 23-11, lo pidió el fundador: el correo es el aviso del pago, no un comprobante fiscal; la factura se hace siempre en el
-# check-in. «pagado_total» solo sale si se pagó todo (confirmation.render); «factura», siempre.
+# 23-11, lo pidió el fundador: el correo es el aviso del pago, no un comprobante fiscal; la factura llega por correo
+# (101B, 31-12). «pagado_total» solo sale si se pagó todo (confirmation.render); «factura», siempre.
 PAGO_Y_FACTURA = {
-	"es": ("Pagaste el total de tu estadía.", "La factura te la entregamos en el check-in."),
-	"pt": ("Você pagou o total da sua estadia.", "A fatura é entregue no check-in."),
-	"en": ("You have paid the full amount of your stay.", "We will give you the invoice at check-in."),
+	"es": ("Pagaste el total de tu estadía.", "La factura te llega por correo."),
+	"pt": ("Você pagou o total da sua estadia.", "A fatura chega por e-mail."),
+	"en": ("You have paid the full amount of your stay.", "Your invoice will arrive by email."),
 }
 
 
@@ -120,7 +120,7 @@ def test_ningun_fichero_de_kamra_uy_marca_un_texto_como_pendiente_del_fundador()
 	assert malos == []
 
 
-def test_el_correo_dice_que_la_factura_se_entrega_en_el_check_in() -> None:
+def test_el_correo_dice_que_la_factura_llega_por_correo() -> None:
 	for idioma, (pagado_total, factura) in PAGO_Y_FACTURA.items():
 		assert texts.TEXTOS[idioma]["pagado_total"] == pagado_total, idioma
 		assert texts.TEXTOS[idioma]["factura"] == factura, idioma

@@ -38,6 +38,19 @@ def _logo(m: dict | None) -> str:
 	return f'<img class="logo" src="{escape(m["urls"]["logo"])}" alt="{escape(m["nombre"])}">'
 
 
+def datos(row) -> dict:
+	"""Los del comprobante emitido, que da core (`getCfePrint`). CoreError si no contesta."""
+	_, client = connector.client_for(row.property, timeout=ESPERA)
+	return client.get(f"/v1/fiscal/cfe/{row.core_cfe_id}/print")
+
+
+def hoja_de(row, data: dict, m: dict | None) -> dict:
+	"""Lo que pinta factura.html, aquí y en el PDF que va por correo (fiscal/envio.py)."""
+	domicilio = frappe.db.get_value("Property", row.property, "address_line") or ""
+	return {"found": True, "title": f'{hoja.TIPOS[data["type_code"]]} {data["serie"]}-{data["number"]}',
+	        "body": hoja.hojas(data, _logo(m), domicilio), "pila": m["fuente"]["pila"] if m else "sans-serif"}
+
+
 def get_context(context):
 	from kamra.authz import assert_property_access
 
@@ -60,12 +73,9 @@ def get_context(context):
 	if not model.print_url(row):
 		return aviso(texts.PRINT_NOT_OURS, 404)
 	try:
-		_, client = connector.client_for(row.property, timeout=ESPERA)
-		data = client.get(f"/v1/fiscal/cfe/{row.core_cfe_id}/print")
+		data = datos(row)
 	except CoreError as e:
 		frappe.logger("kamra_uy").warning(f"la hoja de {row.name} no salió: {e.code} ({e.status})")
 		return aviso(texts.PRINT_LATER, 503)
-	domicilio = frappe.db.get_value("Property", row.property, "address_line") or ""
-	context.update({"found": True, "title": f'{hoja.TIPOS[data["type_code"]]} {data["serie"]}-{data["number"]}',
-	                "body": hoja.hojas(data, _logo(m), domicilio)})
+	context.update(hoja_de(row, data, m))
 	return context

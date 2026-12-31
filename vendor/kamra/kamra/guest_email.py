@@ -25,7 +25,7 @@ RELAY_DOMAINS = ("guest.booking.com", "guest.airbnb.com", "reply.airbnb.com", "e
 
 
 def is_relay(email: str | None) -> bool:
-	domain = str(email or "").strip().lower().rpartition("@")[2]
+	domain = str(email or "").strip().lower().rpartition("@")[2].rstrip(".")
 	return any(domain == d or domain.endswith(f".{d}") for d in RELAY_DOMAINS)
 
 

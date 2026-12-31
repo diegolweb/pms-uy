@@ -578,6 +578,13 @@ class GroupBillPaysRoomsTestCase(AuditTestCase):
 			api.check_out(second, close_bills=1)
 		self.assertEqual((self.field(second, "status"), status(own[second])), ("Checked Out", "Open"))
 		self.assertTrue(frappe.db.exists("Error Log", {"method": ("like", f"%{own[second]}%")}))
+		# one that waited too long for another stays open too; only a transaction the database dropped goes up, to be made again
+		with patch("kamra.folio.close_folio", side_effect=frappe.QueryTimeoutError("UT waited")):
+			checkout.close_settled_bills(frappe.get_doc("Reservation", second))
+		self.assertEqual(status(own[second]), "Open")
+		with patch("kamra.folio.close_folio", side_effect=frappe.QueryDeadlockError("UT dropped")), \
+				self.assertRaises(frappe.QueryDeadlockError):
+			checkout.close_settled_bills(frappe.get_doc("Reservation", second))
 		api.check_out(first, close_bills=1)
 		owes.insert(ignore_permissions=True)
 		checkout.close_settled_bills(frappe.get_doc("Reservation", first))

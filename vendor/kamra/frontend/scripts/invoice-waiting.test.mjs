@@ -219,3 +219,58 @@ test("with the invoicing service down, it can be issued as the message says, onc
   await lacking.getByLabel("City").fill("Rosario")
   assert.equal(await issue.isDisabled(), false)
 })
+
+test("the invoice is emailed to the address offered; a platform's booking needs the guest's own; unticked, it is not", async () => {
+  const generate = async (mail) => {
+    const sent = []
+    const page = await opened({
+      movement: movement({ can_invoice: true }), mode: "generate",
+      server: (what, given) => {
+        if (what === "generate") sent.push(given)
+        return what === "preview"
+          ? { cfe_type: "e-ticket", lines: [{ rate: "10", amount: "70.00" }], buyer: { name: "Ana" }, needs: [], amount: "70.00", mail }
+          : what === "generate" ? movement({ invoice: invoice({ mail: { to: given.mail_to ?? null, state: given.mail_to ? "waiting" : "none", at: null } }) }) : null
+      },
+    })
+    const box = page.getByRole("checkbox", { name: "Email the invoice" })
+    await box.waitFor()
+    return { page, sent, box, email: page.getByLabel("Email", { exact: true }), issue: page.getByRole("button", { name: "Issue invoice", exact: true }) }
+  }
+  const direct = await generate({ to: "ana@example.com", platform: null })
+  assert.deepEqual([await direct.box.isChecked(), await direct.email.inputValue()], [true, "ana@example.com"])
+  await direct.issue.click()
+  await direct.page.getByText("It will be sent to ana@example.com a few minutes after it is issued.").waitFor()
+  assert.deepEqual(direct.sent, [{ name: "CM-00001", mail_to: "ana@example.com" }])
+
+  const platform = await generate({ to: "", platform: "Booking.com" })
+  assert.deepEqual([await platform.page.getByText(/This booking is from Booking\.com/).count(), await platform.issue.isDisabled()], [1, true])
+  await platform.email.fill("ana@")
+  // half an address: the button is off, so nothing "goes out on its own" yet
+  assert.deepEqual([await platform.issue.isDisabled(), await platform.page.getByText("Type an email or untick the box.").count(),
+    await platform.page.getByText(/^It goes out on its own/).count()], [true, 1, 0])
+  await platform.email.fill("ana@example.com")
+  assert.equal(await platform.issue.isDisabled(), false)
+  await platform.box.uncheck()
+  assert.equal(await platform.email.count(), 0)
+  await platform.issue.click()
+  await platform.page.getByText("Not sent by email.").waitFor()
+  assert.deepEqual(platform.sent, [{ name: "CM-00001" }])
+})
+
+test("an email corrected too late says where the previous one went; with the guest's data erased, only that it was sent", async () => {
+  const at = "2026-12-31 11:20:00"
+  const sent = (mail) => movement({ invoice: invoice({ mail: { state: "sent", at, ...mail } }) })
+  const page = await opened({
+    movement: sent({ to: "wrong@example.com" }), mode: "view",
+    server: (what, given) => (what === "send_mail" ? sent({ to: given.email, state: "sending", earlier: "wrong@example.com" }) : null),
+  })
+  await page.getByRole("button", { name: "Resend" }).click()
+  await page.getByLabel("Email", { exact: true }).fill("ana@example.com")
+  await page.getByRole("button", { name: "Send by email" }).click()
+  await page.getByText("Being sent to ana@example.com").waitFor()
+  assert.equal(await page.getByText("The previous email had already gone out to wrong@example.com.").count(), 1)
+
+  const erased = await opened({ movement: sent({ to: null }), mode: "view", server: () => null })
+  await erased.getByText(/^Invoice sent on .*2026/).waitFor()
+  assert.equal(await erased.getByText("Not sent by email.").count(), 0)
+})

@@ -40,6 +40,16 @@ export interface CashWaiting {
   reason?: string | null
 }
 
+/** An invoice's email: who it goes to and how far it got ("none", nobody asked
+ *  for it; "waiting", it goes out on its own once issued; "sent", at `at`). */
+export interface InvoiceMail {
+  to: string | null
+  state: "none" | "waiting" | "sending" | "sent" | "failed"
+  at: string | null
+  /** only in the reply to "send": the other address the previous email had already gone out to */
+  earlier?: string
+}
+
 export interface CashInvoice extends CashWaiting {
   state: "pending" | "issued" | "needs_attention"
   uy_cfe: string
@@ -55,6 +65,8 @@ export interface CashInvoice extends CashWaiting {
   currency: CashCurrency
   cae: string | null
   dgi_status: string | null
+  /** null when it cannot be emailed (made by hand, or never issued), and on a sale of several invoices: each has its own */
+  mail?: InvoiceMail | null
   /** only when the sale went out in several invoices (a stay across the VAT
    *  change, HR-500): each one; the fields above are the whole sale's */
   parts?: CashInvoicePart[]
@@ -213,8 +225,16 @@ export const EMPTY_BUYER: Buyer = {
   address: null, city: null, state: null, address_country: null,
 }
 
+/** Who the invoice is offered to be emailed to; `platform`: the booking's own
+ *  address is that platform's, so there is none to offer. */
+export interface MailOffer {
+  to: string
+  platform: string | null
+}
+
 export interface InvoicePreview {
   cfe_type: string
+  mail?: MailOffer
   /** some line is an export one (a foreign guest): the copy of the document is
    *  kept with the invoice, whatever its type */
   export: boolean
@@ -308,8 +328,14 @@ export const movementHistory = (name: string) => get<HistoryEntry[]>(`${API}.his
 
 export const invoicePreview = (name: string) => get<InvoicePreview>(`${FACTURA}.preview`, { name })
 
-export const generateInvoice = (name: string, buyer?: Buyer) =>
-  post<Movement>(`${FACTURA}.generate`, buyer ? { name, buyer: JSON.stringify(buyer) } : { name })
+export const generateInvoice = (name: string, buyer?: Buyer, mailTo?: string) =>
+  post<Movement>(`${FACTURA}.generate`, {
+    name, ...(buyer && { buyer: JSON.stringify(buyer) }), ...(mailTo && { mail_to: mailTo }),
+  })
+
+/** Emails an issued invoice now; one still waiting to go out only changes its address. */
+export const sendInvoiceMail = (uyCfe: string, email: string) =>
+  post<Movement>(`${FACTURA}.send_mail`, { uy_cfe: uyCfe, email })
 
 /** The serie and number of a document made by hand in Factura Express's
  *  portal: the invoice or one of its credit notes (`issued_at` as the desk
@@ -377,7 +403,7 @@ export const needsBuyer = (e: unknown) => (e as { status?: number }).status === 
 /** The invoicing service does not answer: there is no preview, but the invoice
  *  can be issued and goes out on its own when it is back. What is already known
  *  of its buyer, and what the law asks of them and is missing. */
-export function serviceDown(e: unknown): { buyer?: Buyer; needs?: BuyerField[] } | null {
+export function serviceDown(e: unknown): { buyer?: Buyer; needs?: BuyerField[]; mail?: MailOffer } | null {
   const body = errorBody(e)
   return body.exc_type === "CoreDown" ? body : null
 }

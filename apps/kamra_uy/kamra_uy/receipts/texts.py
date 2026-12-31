@@ -1,8 +1,8 @@
 """Los textos del recibo del hotel (HR-349, D-HR-74), en es, pt y en. Sin frappe.
 
 El recibo es lo que el hotel entrega al cobrar una reserva antes del check-in (la web, el enlace de pago o recepción):
-no es un CFE, y la factura se emite en el check-in (D-HR-74, respuesta 4 del estudio contable). También el enlace que
-paga el huésped ya alojado (HR-427, D-HR-112): su «La factura se emite en el check-in» sigue siendo cierto. La devolución de un
+no es un CFE: la factura se hace aparte y llega por correo (101B). También el enlace que paga el huésped ya alojado
+(HR-427, D-HR-112). La devolución de un
 pago con recibo deja su constancia, con el importe negativo.
 
 Aprobados con todos los textos (D-HR-48, 22-11): lo que no le guste al fundador se cambia después. Aquí no va ningún
@@ -29,7 +29,7 @@ TEXTOS = {
 		"importe": "Importe",
 		"cobrado": "Cobrado en {moneda}",
 		"devuelto": "Devuelto en {moneda}",
-		"aviso_recibo": "Este recibo no es una factura. La factura se emite en el check-in.",
+		"aviso_recibo": "Este recibo no es una factura. La factura te llega por correo.",
 		"aviso_devolucion": "Esta constancia no es un comprobante fiscal.",
 		"no_encontrado": "No encontramos este recibo. Revisa el enlace del correo o escríbenos.",
 	},
@@ -49,7 +49,7 @@ TEXTOS = {
 		"importe": "Valor",
 		"cobrado": "Cobrado em {moneda}",
 		"devuelto": "Devolvido em {moneda}",
-		"aviso_recibo": "Este recibo não é uma fatura. A fatura é emitida no check-in.",
+		"aviso_recibo": "Este recibo não é uma fatura. A fatura chega por e-mail.",
 		"aviso_devolucion": "Este comprovante não é um documento fiscal.",
 		"no_encontrado": "Não encontramos este recibo. Confira o link do e-mail ou fale com a gente.",
 	},
@@ -69,7 +69,7 @@ TEXTOS = {
 		"importe": "Amount",
 		"cobrado": "Charged in {moneda}",
 		"devuelto": "Refunded in {moneda}",
-		"aviso_recibo": "This receipt is not an invoice. The invoice is issued at check-in.",
+		"aviso_recibo": "This receipt is not an invoice. Your invoice will arrive by email.",
 		"aviso_devolucion": "This note is not a tax document.",
 		"no_encontrado": "We couldn't find this receipt. Check the link in the email or contact us.",
 	},

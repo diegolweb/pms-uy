@@ -35,7 +35,7 @@ a mano (el doctype solo se lee y se imprime).
 El número y la fecha (la de la línea de pago), el emisor (`legal_name` y `gstin` de la Property: la razón social y el
 RUT; sin razón social, el nombre de la Property), el pagador (el huésped de la reserva), el concepto («Pago de la
 reserva N, estadía del dd/mm/aaaa al dd/mm/aaaa»), el importe y la moneda del enlace y, si Mercado Pago cobró en pesos
-(D-HR-68), lo cobrado en pesos. Y el aviso: «Este recibo no es una factura. La factura se emite en el check-in.» Es una
+(D-HR-68), lo cobrado en pesos. Y el aviso: «Este recibo no es una factura. La factura te llega por correo.» Es una
 foto del momento del cobro: si después cambia la Property o la reserva, el recibo no cambia.
 
 ## Dónde se ve

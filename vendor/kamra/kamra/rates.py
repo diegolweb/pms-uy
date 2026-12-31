@@ -123,6 +123,7 @@ def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
 		rates_include_tax,
 		small_group_allows_stay,
 	)
+	from kamra.public_api import ROOM_TYPE_ORDER
 	from kamra.seasons import priced_by_person
 	start = getdate(from_date) if from_date else getdate(frappe.utils.nowdate())
 	days = max(1, min(int(days or 14), 31))
@@ -130,7 +131,7 @@ def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
 	occ = {str(d): forecast_occupancy(property, d) for d in dates}
 	rows = []
 	for rt in frappe.get_all("Room Type", filters={"property": property, "disabled": 0},
-	                         pluck="name", order_by="base_price asc"):
+	                         pluck="name", order_by=ROOM_TYPE_ORDER):
 		doc = frappe.get_doc("Room Type", rt)
 		rules = _stay_rules(property, rt, dates[0], dates[-1])
 		# where more guests pay more, the price of each party above the base too

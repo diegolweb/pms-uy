@@ -130,6 +130,8 @@ class TestHousePeople(AuditTestCase):
 		frappe.set_user(ensure_user("ut-search-revenue@example.com", ["Revenue Manager"]))  # nosemgrep: frappe-setuser
 		self.assertEqual(search(PROP_A, "iara"), [res.name])
 		self.assertEqual([search(PROP_A, text) for text in contact], [[]] * 4)
+		frappe.set_user(ensure_user("ut-search-night@example.com", ["Night Auditor"]))  # nosemgrep: frappe-setuser
+		self.assertEqual([search(PROP_A, text) for text in ("luiz munoz", *contact)], [[res.name], [], [], [], []])
 		frappe.set_user(ensure_user("ut-search-maid@example.com", ["Housekeeping"]))  # nosemgrep: frappe-setuser
 		with self.assertRaises(frappe.PermissionError):
 			search(PROP_A, "iara")

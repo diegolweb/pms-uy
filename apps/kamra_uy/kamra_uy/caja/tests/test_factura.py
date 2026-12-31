@@ -6,29 +6,35 @@ tasas las pone el core simulado, como haría core. Una prueba por comportamiento
 from __future__ import annotations
 
 import base64
+import email
 import io
 import json
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
+from email import policy
 from decimal import Decimal
 from itertools import product
 from unittest.mock import patch
 
 import frappe
 import requests
-from frappe.utils import add_days
+from frappe.email.queue import get_queue
+from frappe.utils import add_days, add_to_date, now_datetime
 from PIL import Image
-from kamra import guest_documents
+from kamra import guest_documents, guest_email
+from kamra.privacy import erase_guest
 from kamra.tests.audit_fixtures import d, ensure_user, make_guest, make_reservation, make_room
 
 from kamra_uy.booking import residence
 from kamra_uy.caja import api, factura, rules
 from kamra_uy.core.client import CoreError
-from kamra_uy.fiscal import agency, connector, fx, model, sync
+from kamra_uy.fiscal import agency, connector, envio, fx, model, sync
 from kamra_uy.fiscal.tests.test_connector import FiscalCase, _Resp
 from kamra_uy.fiscal.tests.test_forfeit_flow import ForfeitCore
-from kamra_uy.payments.tests.fixtures import PROP
+from kamra_uy.fiscal.tests.test_hoja import printed
+from kamra_uy.notifications import cola
+from kamra_uy.payments.tests.fixtures import OTHER, PROP, make_uy_property
 from kamra_uy.pure import bcu, uy_tax
 
 ASKS_BCU = fx.fiscal_rate  # la de verdad: FiscalCase la sustituye
@@ -1298,3 +1304,225 @@ class TestFactura(FiscalCase):
 		name = self.crossing(amount="115.60")
 		self.assertEqual([p["amount"] for p in self.as_user(DESK_USER, factura.preview, name)["parts"]], ["55.06", "60.54"])
 		self.assertEqual([p["total"] for p in self.generate(name)["invoice"]["parts"]], ["55.06", "60.54"])
+
+	# --- por correo, sola (101B): una vez y solo a quien toca; la factura no se entera --------------------------------------
+
+	TO = "ut-factura@example.com"
+
+	def outbox(self) -> None:
+		"""Una cuenta saliente para que Frappe encole, y un core que da la hoja (getCfePrint) mientras `self.printing`."""
+		frappe.local.outgoing_email_account = {}
+		self.addCleanup(setattr, frappe.local, "outgoing_email_account", {})
+		for name in frappe.get_all("Email Account", {"default_outgoing": 1}, pluck="name"):
+			frappe.db.set_value("Email Account", name, "default_outgoing", 0)
+		frappe.get_doc({"doctype": "Email Account", "email_account_name": "UT Factura", "email_id": "hotel-ut@example.com",
+		                "enable_outgoing": 1, "default_outgoing": 1, "smtp_server": "smtp.example.com",
+		                "no_smtp_authentication": 1}).insert(ignore_permissions=True)
+		self.printing = True  # core contesta getCfePrint
+		real = self.core.request
+
+		def request(method, url, data=None, headers=None, timeout=None):
+			if not url.endswith("/print"):
+				return real(method, url, data=data, headers=headers, timeout=timeout)
+			if not self.printing:
+				raise OSError("core is down")
+			cfe = self.core.cfes[url.split("/")[-2]]
+			return _Resp(200, {**printed(101), "serie": cfe["serie"], "number": cfe["number"]})
+		self._stack.enter_context(patch.object(self.core, "request", request))
+
+	def issue(self, name: str, to: str | None = TO, user: str = DESK_USER) -> dict:
+		return self.as_user(user, factura.generate, name, None, to)
+
+	def told(self, row: str, minutes: int = 0, **over) -> None:
+		"""Lo que core cuenta de la factura: emitida por Gsoft hace `minutes`."""
+		at = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+		frappe.db.set_value("UY CFE", row, {"issued_via": "provider", "dgi_status": "pending", "issued_at": at, **over})
+
+	def mails(self, *rows: str) -> list[tuple]:
+		"""(a quién, asunto, adjuntos) de cada correo de esas facturas."""
+		out = []
+		for name in frappe.get_all("Email Queue", {"reference_doctype": "UY CFE", "reference_name": ["in", rows]},
+		                           pluck="name", order_by="creation asc, name asc"):
+			doc = frappe.get_doc("Email Queue", name)
+			msg = email.message_from_string(doc.message, policy=policy.default)
+			files = [(p.get_filename(), p.get_payload(decode=True)[:4]) for p in msg.walk() if p.get_filename()]
+			out.append(([x.recipient for x in doc.recipients], str(msg["Subject"]), files))
+		return out
+
+	def test_it_goes_out_once_and_only_when_it_is_time(self):
+		self.outbox()
+		row = self.issue(self.movement(self.booking())["name"])["invoice"]["uy_cfe"]
+		self.assertEqual(frappe.db.get_value("UY CFE", row, "mail_to"), self.TO)
+		for why, minutes, over in (("pendiente", 60, {"status": "Pending"}), ("contingencia", 60, {"core_status": "contingency"}),
+		                           ("a mano", 60, {"issued_via": "portal"}), ("recién emitida", 5, {}),
+		                           ("rechazada", 60, {"core_status": "rejected", "dgi_status": "rejected"})):
+			with self.subTest(why):
+				self.told(row, minutes, **over)
+				envio.sweep()
+				self.assertEqual(self.mails(row), [])
+				frappe.db.set_value("UY CFE", row, {"status": "Sent", "core_status": "issued"})
+		for start, why, minutes, over in ((10, "aceptada", 0, {"dgi_status": "accepted"}),
+		                                  (20, "sin respuesta en 15 minutos", 16, {})):
+			with self.subTest(why):
+				row = self.issue(self.movement(self.booking(start=start))["name"])["invoice"]["uy_cfe"]
+				self.told(row, minutes, **over)
+				envio.sweep()
+				serie, number, core_id = frappe.db.get_value("UY CFE", row, ["serie", "number", "core_cfe_id"])
+				[(to, subject, files)] = self.mails(row)
+				self.assertEqual((to, files), ([self.TO], [(f"Factura {serie}-{number}.pdf", b"%PDF")]))
+				self.assertTrue(subject.endswith(f": {serie}-{number}"), subject)
+				# el aviso repetido de core, el sondeo y otra pasada no mandan otra
+				self.core.cfes[core_id].update(updated_at="2099-01-01T00:00:00Z", dgi_status="accepted", issued_via="provider")
+				connector.refresh(row)
+				sync.sweep()
+				envio.sweep()
+				self.assertEqual(len(self.mails(row)), 1)
+
+	def test_a_platform_address_never_gets_it_and_no_other_mail_changes(self):
+		self.outbox()
+		relay = f"ut.123@{guest_email.RELAY_DOMAINS[0]}"
+		own = make_guest("UT Plataforma", email="ut-ota@example.com")
+		cases = {"relevo": (make_guest("UT Relevo", email=relay), {}),
+		         "la que mandó la plataforma": (own, {guest_email.GUEST_EMAIL_FIELD: "ut-ota@example.com"})}
+		for start, (why, (guest, extra)) in enumerate(cases.items(), 1):
+			with self.subTest(why):
+				res = make_reservation(PROP, self.rt, d(10 * start), d(10 * start + 2), guest=guest, source="OTA",
+				                       channel="Booking.com", **extra)
+				before = guest_email.of_booking(res)
+				name = self.movement(res.name)["name"]
+				self.assertEqual(self.as_user(DESK_USER, factura.preview, name)["mail"], {"to": "", "platform": "Booking.com"})
+				mark = len(self.sent())
+				with self.assertRaisesRegex(factura.Unprocessable, "el de la plataforma"):
+					self.issue(name, relay)
+				self.assertEqual((self.sent()[mark:], self.rows(name)), ([], []))
+				self.issue(name)
+				self.assertEqual(guest_email.of_booking(frappe.get_doc("Reservation", res.name)), before)
+		direct = self.movement(self.booking(start=40, email="ut-directa@example.com"))["name"]
+		self.assertEqual(self.as_user(DESK_USER, factura.preview, direct)["mail"],
+		                 {"to": "ut-directa@example.com", "platform": None})
+
+	def test_a_mail_that_fails_leaves_the_invoice_alone_and_the_next_round_sends_it(self):
+		self.outbox()
+		name = self.movement(self.booking())["name"]
+		row = self.issue(name)["invoice"]["uy_cfe"]
+		self.told(row, 16)
+		frappe.cache.delete_value(f"kamra_uy:factura_por_correo:{row}")  # el nombre se repite de una prueba a otra
+		before = (self.rows(name), self.seen(name))
+		mine = {"method": envio.LOG_TITLE, "reference_name": row}
+		old = frappe.get_all("Error Log", mine, pluck="name")  # los de otra corrida: el registro no se deshace
+
+		def broken(*_a, **_k):
+			raise RuntimeError(self.TO)
+		with patch.object(frappe, "sendmail", broken):
+			envio.sweep()
+		self.assertEqual(((self.rows(name), self.seen(name)), self.mails(row)), (before, []))
+		self.printing = False
+		envio.sweep()
+		self.assertEqual(((self.rows(name), self.seen(name)), self.mails(row)), (before, []))
+		logs = [e.error for e in frappe.get_all("Error Log", mine, ["name", "error"]) if e.name not in old]
+		self.assertEqual((len(logs), self.TO in logs[0]), (1, False))
+		self.printing = True
+		envio.sweep()
+		self.assertEqual(len(self.mails(row)), 1)
+		# un día entero sin poder: se deja, y se dice
+		late = self.issue(self.movement(self.booking(start=10))["name"])["invoice"]["uy_cfe"]
+		self.told(late, 25 * 60)
+		with patch.object(frappe, "sendmail", broken):
+			envio.sweep()
+		self.assertEqual(frappe.db.get_value("UY CFE", late, "mail_failed"), 1)
+		envio.sweep()
+		self.assertEqual(self.mails(late), [])
+
+	def test_two_invoices_are_two_mails_each_with_its_number(self):
+		self.outbox()
+		parts = self.issue(self.crossing())["invoice"]["parts"]
+		for part in parts:
+			self.assertEqual((part["mail"]["to"], part["mail"]["state"]), (self.TO, "waiting"))
+			self.told(part["uy_cfe"], 16)
+		envio.sweep()
+		sent = self.mails(*(p["uy_cfe"] for p in parts))
+		self.assertEqual(sorted(files[0][0] for _to, _subject, files in sent),
+		                 sorted(f"Factura {p['serie']}-{p['number']}.pdf" for p in parts))
+
+	def test_sending_it_again_goes_to_the_new_address_and_only_who_may_can(self):
+		self.outbox()
+		name = self.movement(self.booking())["name"]
+		row = self.issue(name)["invoice"]["uy_cfe"]
+		self.told(row, 1)
+		out = self.as_user(DESK_USER, factura.send_mail, row, "ut-antes@example.com")  # aún no le toca: solo cambia a quién
+		self.assertEqual((out["invoice"]["mail"], self.mails(row)),
+		                 ({"to": "ut-antes@example.com", "state": "waiting", "at": None}, []))
+		self.told(row, 16)
+		envio.sweep()
+		first = frappe.db.get_value("UY CFE", row, "mail_queue")
+		frappe.db.set_value("Email Queue", first, "status", "Error")
+		self.assertEqual(self.seen(name)["invoice"]["mail"]["state"], "failed")
+		for _ in range(2):  # el doble clic
+			out = self.as_user(DESK_USER, factura.send_mail, row, "ut-nueva@example.com")
+		self.assertEqual([to for to, *_ in self.mails(row)], [["ut-antes@example.com"], ["ut-nueva@example.com"]])
+		self.assertEqual((out["invoice"]["mail"]["to"], out["invoice"]["mail"]["state"]), ("ut-nueva@example.com", "sending"))
+		self.assertEqual(frappe.db.get_value("Email Queue", first, "retry"), cola.CALLADO)  # la que cayó ya no se reintenta
+
+		make_uy_property(OTHER)
+		cleaner = ensure_user("caja-factura-limpieza-ut@example.com", ["Housekeeping"])
+		elsewhere = ensure_user("caja-factura-otra-ut@example.com", ["Front Desk"])
+		frappe.get_doc({"doctype": "User Permission", "user": elsewhere, "allow": "Property",
+		                "for_value": OTHER}).insert(ignore_permissions=True)
+		for user in (cleaner, elsewhere):
+			with self.subTest(user), self.assertRaises(frappe.PermissionError):
+				self.as_user(user, factura.send_mail, row, self.TO)
+		frappe.db.set_value("UY CFE", row, "issued_via", "portal")
+		with self.assertRaisesRegex(factura.Unprocessable, "no se puede enviar por correo"):
+			self.as_user(DESK_USER, factura.send_mail, row, self.TO)
+		self.assertEqual(len(self.mails(row)), 2)
+
+	def test_correcting_the_address_with_the_mail_still_queued_sends_one_and_to_the_right_place(self):
+		self.outbox()
+		name = self.movement(self.booking())["name"]
+		row = self.issue(name)["invoice"]["uy_cfe"]
+		self.told(row, 16)
+		envio.sweep()
+		right, other = (f"ut-{frappe.generate_hash(length=8)}@example.com" for _ in range(2))
+
+		def leaving() -> list[str]:
+			"""A quién le escribe la próxima vuelta de la cola de Frappe."""
+			mine = {"reference_doctype": "UY CFE", "reference_name": row}
+			frappe.db.set_value("Email Queue", mine, "creation", add_to_date(now_datetime(), minutes=-1), update_modified=False)
+			mine = frappe.get_all("Email Queue", mine, pluck="name")
+			return [frappe.db.get_value("Email Queue Recipient", {"parent": q.name}, "recipient") for q in get_queue() if q.name in mine]
+
+		self.assertEqual(leaving(), [self.TO])
+		out = self.as_user(DESK_USER, factura.send_mail, row, right)["invoice"]["mail"]
+		self.assertEqual((leaving(), out["to"], out["state"], out.get("earlier")), ([right], right, "sending", None))
+		# el que está saliendo en ese instante ya no se para: se dice, y si ese intento falla no se repite
+		queued = frappe.db.get_value("UY CFE", row, "mail_queue")
+		frappe.db.set_value("Email Queue", queued, "status", "Sending")
+		out = self.as_user(DESK_USER, factura.send_mail, row, other)["invoice"]["mail"]
+		self.assertEqual((out["to"], out["state"], out.get("earlier")), (other, "sending", right))
+		self.assertEqual(frappe.db.get_value("Email Queue", queued, "status"), "Sending")
+		frappe.db.set_value("Email Queue", queued, {"status": "Not Sent", "retry": 1})
+		self.assertEqual(leaving(), [other])
+
+	def test_erasing_a_guest_forgets_where_their_invoices_went_and_nobody_elses(self):
+		self.outbox()
+		mine, waiting, other = (self.booking(start=start) for start in (0, 10, 20))
+		guest = frappe.db.get_value("Reservation", mine, "guest")
+		frappe.db.set_value("Reservation", waiting, "guest", guest)
+		names = [self.movement(res)["name"] for res in (mine, waiting, other)]
+		rows = [self.issue(name)["invoice"]["uy_cfe"] for name in names]
+		self.told(rows[0], 16)
+		envio.sweep()
+		self.assertEqual(len(self.mails(rows[0])), 1)
+		queued = frappe.db.get_value("UY CFE", rows[0], "mail_queue")
+		frappe.db.set_value("Email Queue", queued, "status", "Sent")
+		at = self.seen(names[0])["invoice"]["mail"]["at"]
+		erase_guest(guest)
+		# la que salió, salió: con su fecha y sin la dirección; la que no llegó a salir, no
+		self.assertEqual(self.seen(names[0])["invoice"]["mail"], {"to": None, "state": "sent", "at": at})
+		self.assertEqual(self.seen(names[1])["invoice"]["mail"]["state"], "none")
+		frappe.db.set_value("Email Queue", queued, "status", "Error")
+		self.assertEqual(self.seen(names[0])["invoice"]["mail"]["state"], "none")
+		self.assertEqual([frappe.db.get_value("UY CFE", row, "mail_to") for row in rows], [None, None, self.TO])
+		self.told(rows[1], 16)
+		envio.sweep()
+		self.assertEqual(self.mails(rows[1]), [])  # la que esperaba ya no sale

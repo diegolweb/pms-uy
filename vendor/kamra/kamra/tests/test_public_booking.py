@@ -4,7 +4,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, nowdate
 
-from kamra.public_api import search_stay, showcase
+from kamra.public_api import search_rooms, search_stay, showcase
 
 
 class PublicBookingTestCase(IntegrationTestCase):
@@ -49,6 +49,20 @@ class PublicBookingTestCase(IntegrationTestCase):
 		data = showcase(self.property)
 		rt = [r for r in data["room_types"] if r["name"] == self.room_type][0]
 		self.assertEqual(rt["max_total_occupants"], 4)
+
+	def test_room_types_come_smallest_first_whatever_ties_on_price(self):
+		"""Three types at the same price came out in any order: the Doble
+		Superior, third, after the Triple."""
+		frappe.db.set_value("Room Type", self.room_type, "disabled", 1)
+		for code, name, price, sleeps in (("A", "Triple", 90, 3), ("B", "Apartamento", 140, 4),
+		                                  ("C", "Doble Superior", 90, 2), ("D", "Doble", 90, 2)):
+			frappe.get_doc({"doctype": "Room Type", "property": self.property, "room_type_code": code,
+				"room_type_name": name, "base_price": price, "adults_capacity": sleeps}).insert(
+				ignore_permissions=True)
+		good = ["Doble", "Doble Superior", "Triple", "Apartamento"]
+		self.assertEqual([r["room_type_name"] for r in showcase(self.property)["room_types"]], good)
+		self.assertEqual([frappe.db.get_value("Room Type", t["room_type"], "room_type_name")
+			for t in search_rooms(self.property, self.ci, self.co, 2)["types"]], good)
 
 	def test_free_meal_plan_is_the_room_only_rate(self):
 		ep = frappe.get_doc({"doctype": "Meal Plan", "property": self.property,

@@ -449,8 +449,8 @@ class TestConfirmationMail(CobrosCase):
 		self.assertNotIn(t["pagado_total"], mail["html"])
 		self.assertIn(f'>{t["factura"]}<', mail["html"])
 
-	def test_a_full_payment_says_so_and_that_the_invoice_comes_at_check_in(self):
-		# el correo es el aviso del pago, no un comprobante fiscal: la factura se hace siempre en el check-in
+	def test_a_full_payment_says_so_and_that_the_invoice_comes_by_email(self):
+		# el correo es el aviso del pago, no un comprobante fiscal: la factura llega aparte, por correo (101B)
 		for idioma, check_in in (("es", 20), ("pt", 30), ("en", 40)):
 			with self.subTest(idioma=idioma):
 				res = self.book(idioma, check_in=check_in)["reservation"]

@@ -19,7 +19,7 @@ _TEXTS = ("r.guest_name", "g.full_name", "rt.room_type_name", "r.channel", "c.co
 
 
 @frappe.whitelist()
-@require_perm("Reservation", "view_stays")
+@require_perm("Reservation", "read")  # as the list it searches: the night auditor has it too
 @reads_only
 def search(property: str, query: str, status: str | None = None, from_date: str | None = None,
            to_date: str | None = None, among: list | str | None = None) -> list:

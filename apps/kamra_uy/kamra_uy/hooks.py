@@ -114,7 +114,9 @@ scheduler_events = {
 		"*/5 * * * *": ["kamra_uy.fiscal.sync.sweep", "kamra_uy.fiscal.forfeit.sweep", "kamra_uy.receipts.issue.sweep",
 		                "kamra_uy.fiscal.fx.warm",
 		                # 85B: el agradecimiento, una hora después de la salida (kamra_uy/notifications/gracias.py)
-		                "kamra_uy.notifications.gracias.sweep"],
+		                "kamra_uy.notifications.gracias.sweep",
+		                # 101B: la factura, por correo, unos minutos después de emitirse (kamra_uy/fiscal/envio.py)
+		                "kamra_uy.fiscal.envio.sweep"],
 	},
 	# HR-314: las consultas del formulario de contacto de la web, fuera de la cola de correo en cuanto salen
 	# (kamra_uy/contact/form.py)
@@ -325,8 +327,9 @@ website_route_rules = [
 kamra_platform_message_text = ["kamra_uy.notifications.expedia.message_text"]
 
 # HR-349: los recibos de la reserva, en sus conexiones del escritorio (kamra_uy/receipts/issue.py)
-# 86C: al borrar los datos de un huésped, lo que guarda de él el registro del Ministerio del Interior
-kamra_guest_erased = ["kamra_uy.guest_register.on_guest_erased"]
+# Al borrar los datos de un huésped: lo que guarda de él el registro del Ministerio del Interior (86C) y el correo al que
+# fueron sus facturas (101C)
+kamra_guest_erased = ["kamra_uy.guest_register.on_guest_erased", "kamra_uy.fiscal.envio.on_guest_erased"]
 
 override_doctype_dashboards = {"Reservation": ["kamra_uy.receipts.issue.reservation_dashboard"]}
 

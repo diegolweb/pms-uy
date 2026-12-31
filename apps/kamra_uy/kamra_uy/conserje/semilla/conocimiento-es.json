@@ -176,7 +176,7 @@
  },
  {
   "question": "¿Me dan factura?",
-  "answer": "La factura te la entregamos en el check-in.",
+  "answer": "La factura te llega por correo.",
   "reference": "apps/kamra_uy/kamra_uy/notifications/texts.py:49"
  },
  {

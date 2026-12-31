@@ -208,6 +208,7 @@ export default function MessageCenter() {
     if (!active || !key || sending.current || chat.sending) return
     const sent = () => draftSent(active, draft)
     if (chat.images.length) {
+      setFailed(null) // the text that did not go is in this send too: the tray says what stops it
       await inbox.sendImages(key, chat, draft, sent)
       return assistant.reload()
     }

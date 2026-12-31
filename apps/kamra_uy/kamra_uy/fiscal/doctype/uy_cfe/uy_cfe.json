@@ -44,6 +44,12 @@
   "total",
   "source_currency",
   "source_fx_rate",
+  "section_mail",
+  "mail_to",
+  "mail_sent_on",
+  "column_break_mail",
+  "mail_queue",
+  "mail_failed",
   "section_detail",
   "document_copy",
   "reason",
@@ -310,6 +316,41 @@
    "read_only": 1
   },
   {
+   "fieldname": "section_mail",
+   "fieldtype": "Section Break",
+   "label": "Por correo"
+  },
+  {
+   "description": "A quién se manda la factura, en PDF, unos minutos después de emitirse (101B). Vacío: no se manda. No se guarda en ningún otro sitio.",
+   "fieldname": "mail_to",
+   "fieldtype": "Data",
+   "label": "Correo",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mail_sent_on",
+   "fieldtype": "Datetime",
+   "label": "Enviada el",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_mail",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "mail_queue",
+   "fieldtype": "Data",
+   "label": "En la cola de correo (Email Queue)",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "mail_failed",
+   "fieldtype": "Check",
+   "label": "No se pudo enviar",
+   "read_only": 1
+  },
+  {
    "fieldname": "section_detail",
    "fieldtype": "Section Break",
    "label": "Detalle"
@@ -362,7 +403,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-26 18:00:00.000000",
+ "modified": "2026-12-31 04:30:00.000000",
  "modified_by": "Administrator",
  "module": "Fiscal",
  "name": "UY CFE",

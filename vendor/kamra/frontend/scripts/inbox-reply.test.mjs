@@ -128,14 +128,15 @@ afterEach(() => Promise.all(contexts.splice(0).map((c) => c.close())))
 
 /** The inbox open on Ana. `server.rows` is the list, `server.hold` the thread
  *  whose messages wait for `server.release()`, `server.fail` the one whose
- *  messages do not come, `server.sent` what went out, `server.images` the
+ *  messages do not come, `server.refuse` what the channel says to whatever is
+ *  sent, `server.sent` what went out, `server.images` the
  *  pictures (each waits for `server.releaseImage()` with `holdImages`). With `css` it is painted
  *  as in the panel, `width` px wide; `more` follows Ana's "I am Ana". `other` is the
  *  list of the channel that is not `screen` (none: the server says null);
  *  `server.calls`, every method asked. */
 async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/${screen}`, more = "", css = "", width = 1280 } = {}) {
   const server = {
-    rows, sent: [], hold: null, release: null, fail: null, images: [], holdImages: false, releaseImage: null, calls: [],
+    rows, sent: [], hold: null, release: null, fail: null, refuse: null, images: [], holdImages: false, releaseImage: null, calls: [],
   }
   const context = await browser.newContext({ locale: "en-GB", viewport: { width, height: 800 } })
   contexts.push(context)
@@ -166,6 +167,12 @@ async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/
     const named = Object.keys(INBOXES).find((s) => Object.values(INBOXES[s]).includes(method)) ?? screen
     const inbox = INBOXES[named]
     server.calls.push(method)
+    if (server.refuse && [inbox.reply, inbox.image].includes(method)) {
+      return route.fulfill({
+        status: 502, contentType: "application/json",
+        body: JSON.stringify({ exc_type: "AssistantChannelError", _server_messages: JSON.stringify([JSON.stringify({ message: server.refuse })]) }),
+      })
+    }
     switch (method) {
       case "kamra.api.whoami":
         return reply({
@@ -375,6 +382,21 @@ test("Ana on WhatsApp and Bruno on Airbnb: nothing written, chosen or on its way
   assert.ok(!server.calls.includes("kamra.channel_messages.reply_image"))
   assert.equal(server.sent.length, 1)
   assert.equal(await box.inputValue(), "Bruno, one moment")
+
+  // Meta refuses Ana's text and then a picture with it: said once, by the picture, and the text is still there
+  await show("Ana")
+  server.refuse = "Meta does not deliver to this number"
+  await box.fill("Ana, are you there?")
+  await send()
+  const refusal = page.getByText(server.refuse)
+  await refusal.waitFor()
+  await paste()
+  await tray.waitFor()
+  await send()
+  await page.getByRole("button", { name: "Retry" }).waitFor()
+  assert.equal(await refusal.count(), 1)
+  assert.equal(await page.getByRole("alert").filter({ hasText: server.refuse }).count(), 1)
+  assert.deepEqual([await box.inputValue(), await tray.count()], ["Ana, are you there?", 1])
 })
 
 // Whoever answers an Airbnb inquiry sees what the guest picked there; no one

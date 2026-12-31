@@ -182,9 +182,9 @@ def close_settled_bills(res) -> None:
 		frappe.db.savepoint("kamra_close_bill")
 		try:
 			_close_folio(f.name, res.property)
-		except LOST:
+		except frappe.QueryDeadlockError:
 			raise  # the check-out went with it: the whole of it again (retry_lost_race)
-		except Exception:
+		except Exception:  # one that waited too long too: the database drops only what waited
 			frappe.db.rollback(save_point="kamra_close_bill")
 			del frappe.local.message_log[said:]
 			frappe.log_error(title=f"Bill left open at check-out: {f.name}", message=guest_traceback(res))

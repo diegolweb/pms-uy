@@ -8,9 +8,9 @@ FUENTES:
   momento de la reserva», D-HR-47). Si cambian allí, cambian aquí (la guarda es
   kamra_uy/tests/test_confirmation_mail.py).
 - Los nuevos del correo (asunto, saludo, entrada, horario, ayuda, despedida, y pagado_total y factura, que pidió el
-  fundador el 23-11: el correo es el aviso del pago y la factura se entrega en el check-in; y recibo, HR-349: el enlace
-  al recibo del hotel de ese pago, D-HR-74): fuente «D-HR-48». Lo que
-  no le guste al fundador se cambia después.
+  fundador el 23-11: el correo es el aviso del pago y no una factura, que desde el 31-12 llega por correo (101B); y
+  recibo, HR-349: el enlace al recibo del hotel de ese pago, D-HR-74): fuente «D-HR-48». Lo que no le guste al fundador
+  se cambia después.
 
 Aquí no va ningún dato del hotel (kamra_uy se publica como AGPL): el nombre, la dirección y el contacto salen de la
 Property. Español neutro, portugués de Brasil con «você», inglés internacional; «check-in» y «check-out» se quedan así.
@@ -48,7 +48,7 @@ TEXTOS = {
 		"despedida": "Te esperamos en {hotel}.",
 		# el aviso del pago no es un comprobante fiscal (23-11, el fundador): «pagado_total» solo si se pagó todo
 		"pagado_total": "Pagaste el total de tu estadía.",
-		"factura": "La factura te la entregamos en el check-in.",
+		"factura": "La factura te llega por correo.",
 		"recibo": "El recibo de tu pago es el {numero}.",
 	},
 	"pt": {
@@ -73,7 +73,7 @@ TEXTOS = {
 		"ayuda": "Se você precisar alterar algo na sua reserva, fale com a gente.",
 		"despedida": "Esperamos você no {hotel}.",
 		"pagado_total": "Você pagou o total da sua estadia.",
-		"factura": "A fatura é entregue no check-in.",
+		"factura": "A fatura chega por e-mail.",
 		"recibo": "O recibo do seu pagamento é o {numero}.",
 	},
 	"en": {
@@ -97,7 +97,7 @@ TEXTOS = {
 		"ayuda": "If you need to change anything in your booking, get in touch.",
 		"despedida": "We look forward to welcoming you at {hotel}.",
 		"pagado_total": "You have paid the full amount of your stay.",
-		"factura": "We will give you the invoice at check-in.",
+		"factura": "Your invoice will arrive by email.",
 		"recibo": "Your payment receipt is {numero}.",
 	},
 }
@@ -783,5 +783,63 @@ GRACIAS_CHAT = {
 		"notas": {"Booking.com": "Booking.com will also write to you in a couple of days to ask for it."},
 		"sugerencias": "If you have a suggestion too, just reply to this message: we read everything.",
 		"despedida": "We hope to see you again soon! The {hotel} team",
+	},
+}
+
+# 101B (el fundador, 31-12): la factura, por correo y en PDF, unos minutos después de emitirse (kamra_uy/fiscal/envio.py).
+# Al huésped, de tú y en el idioma de su reserva; a una empresa con RUT (`empresa`), de usted y en español: es uruguaya.
+# El nombre del comprobante (e-Ticket, e-Factura…) es el oficial de la DGI y no se traduce.
+FACTURA_FUENTE = "101B"
+FACTURA = {
+	"es": {
+		"asunto": "Tu factura de {hotel}: {numero}",
+		"saludo": "Hola, {nombre}:",
+		"saludo_sin_nombre": "Hola:",
+		"entrada": "Te enviamos tu factura. Está adjunta a este correo, en PDF.",
+		"comprobante": "Comprobante",
+		"numero": "Número",
+		"fecha": "Fecha",
+		"total": "Total",
+		"duda": "Si ves algún error o tienes alguna duda, responde a este correo.",
+		"firma": "El equipo de {hotel}",
+		"adjunto": "Factura {numero}.pdf",
+	},
+	"empresa": {
+		"asunto": "Factura de {hotel}: {numero}",
+		"saludo_sin_nombre": "Estimado cliente:",
+		"entrada": "Le enviamos la factura a nombre de {empresa}. Está adjunta a este correo, en PDF.",
+		"comprobante": "Comprobante",
+		"numero": "Número",
+		"fecha": "Fecha",
+		"total": "Total",
+		"duda": "Si ve algún error o tiene alguna duda, responda a este correo.",
+		"firma": "El equipo de {hotel}",
+		"adjunto": "Factura {numero}.pdf",
+	},
+	"pt": {
+		"asunto": "Sua fatura do {hotel}: {numero}",
+		"saludo": "Olá, {nombre}!",
+		"saludo_sin_nombre": "Olá!",
+		"entrada": "Enviamos a sua fatura em anexo, em PDF.",
+		"comprobante": "Documento",
+		"numero": "Número",
+		"fecha": "Data",
+		"total": "Total",
+		"duda": "Se encontrar algum erro ou tiver alguma dúvida, é só responder a este e-mail.",
+		"firma": "Equipe do {hotel}",
+		"adjunto": "Fatura {numero}.pdf",
+	},
+	"en": {
+		"asunto": "Your invoice from {hotel}: {numero}",
+		"saludo": "Hi {nombre},",
+		"saludo_sin_nombre": "Hi there,",
+		"entrada": "Your invoice is attached to this email as a PDF.",
+		"comprobante": "Document",
+		"numero": "Number",
+		"fecha": "Date",
+		"total": "Total",
+		"duda": "If you spot a mistake or have any questions, just reply to this email.",
+		"firma": "The {hotel} team",
+		"adjunto": "Invoice {numero}.pdf",
 	},
 }

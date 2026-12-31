@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
-from kamra import api, channel_payments, checkout, night_audit, payments
+from kamra import api, channel_payments, checkout, night_audit, party_change, payments
 from kamra.tests.audit_fixtures import d
 
 from kamra_uy.caja import api as caja
@@ -729,6 +729,288 @@ class TestDinero74A(base.TestDinero73D):
 		self.assertEqual(api.reservation_detail(gone)["money"]["group_owes"], 100.0)
 		self.assertEqual(self.leaves_paid(pays)[0], 500.0)
 		self.assertEqual(self.asked(pays, gone), [0.0, 0.0])
+
+	def test_with_a_virtual_card_beside_them_the_fee_of_the_cancelled_one_is_asked_once(self):
+		"""97A: con una de tarjeta virtual al lado, el cargo lo decían la que queda y la cancelada; con ello en Caja, solo la cancelada."""
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 30, "cancellation_fee": "First Night"})
+		frappe.clear_document_cache("Property", PROP)
+		pays, gone, card = self.rooms_of(3)
+		for name in (pays, gone, card):
+			frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+		api.cancel_reservation(gone, reason="UT")
+		frappe.set_user("Administrator")
+		api.set_group_master(frappe.db.get_value("Reservation", pays, "group_booking"), pays)
+		self.assertEqual(self.asked(gone), [100.0])  # por llegar, lo pide ella
+		self.enter(pays, card)
+		self.assertEqual(self.asked(pays, gone), [300.0, 0.0])
+		self.assertEqual(api.reservation_detail(gone)["money"]["group_owes"], 100.0)
+		caja.save_movement(json.dumps({"reservation": pays, "amount": "300.00", "currency": "USD", "payment_method": "Efectivo",
+		                               "includes_paid": "No"}))
+		self.assertEqual(self.asked(pays, gone), [0.0, 0.0])
+
+	def test_the_answer_put_right_after_it_left_is_asked_of_the_one_still_in(self):
+		"""97C: 100 de seña en Kamra y 180 en Caja, y la otra pagada. Con la primera fuera, «No» pasa a «Sí»: faltan 20, y no se pedían."""
+		self.rate_of = 1.0
+		gone, stays = self.rooms_of(2)
+		for name in (gone, stays):
+			frappe.db.set_value("Reservation", name, {"ota_collect": "Hotel", "channel": "Booking.com"})
+		self.enter(gone, stays)
+		mine = frappe.db.get_value("Folio", {"reservation": gone, "folio_type": "Guest"})
+		api.add_folio_payment(mine, "Cash", 100.0, kind="Payment")
+		move, _other = (caja.save_movement(json.dumps({"reservation": name, "amount": amount, "currency": "USD", "payment_method": "Efectivo",
+		                                               "includes_paid": "No"}))["name"] for name, amount in ((gone, "180.00"), (stays, "200.00")))
+		self.until(2)
+		self.leaves_paid(gone)
+		was = frappe.get_all("Folio Payment", filters={"parent": mine}, fields=["mode", "amount"], order_by="idx")
+		self.put(move, 180.0, includes_paid="Sí", paid_before="100.00")
+		self.assertEqual(self.asked(stays), [20.0])
+		self.put(move, 180.0, includes_paid="No", paid_before="100.00")
+		self.assertEqual(self.asked(stays), [0.0])
+		self.put(move, 180.0, includes_paid="Sí", paid_before="100.00")
+		self.assertEqual(self.leaves_paid(stays)[0], 20.0)
+		self.assertEqual(self.asked(gone, stays), [0.0, 0.0])
+		self.assertEqual(frappe.get_all("Folio Payment", filters={"parent": mine}, fields=["mode", "amount"], order_by="idx"), was)
+
+	def test_what_lacks_the_first_to_leave_is_paid_by_the_one_still_to_come(self):
+		"""97B: 150 y 250 en Caja por dos de 200. La primera se iba antes de llegar la otra y pedía 50; con principal, a la otra le
+		sobraban 50 que hacían falta. Faltando 50 de verdad, se piden una vez."""
+		self.rate_of = 1.0
+		for main, second, lacks in ((False, 250, 0.0), (True, 250, 0.0), (True, 200, 50.0)):
+			with self.subTest(main=main, second=second):
+				frappe.db.savepoint("ut_97b")
+				first, later = self.rooms_of(2)
+				if main:
+					api.set_group_master(frappe.db.get_value("Reservation", first, "group_booking"), first)
+				for name, amount in ((first, 150), (later, second)):
+					frappe.db.set_value("Reservation", name, {"ota_collect": "Hotel", "channel": "Booking.com"})
+					caja.save_movement(json.dumps({"reservation": name, "amount": f"{amount}.00", "currency": "USD",
+					                               "payment_method": "Efectivo", "includes_paid": "No"}))
+				self.enter(first)
+				self.until(2)
+				self.assertEqual(self.leaves_paid(first)[0], 0.0)
+				self.assertEqual((self.asked(later), self.over(later)), ([lacks], ({}, 0)))
+				api.cancel_reservation(later, reason="UT", waive_fee=1)
+				self.assertEqual(self.over(later)[1], 150.0 + second - 200.0)  # lo que pagó de la primera no vuelve
+				frappe.db.rollback(save_point="ut_97b")
+				self.day(0)
+
+	def test_the_guest_s_money_beside_virtual_cards_is_told_until_it_is_given_back(self):
+		"""97D: dos de tarjeta virtual ya cobradas y 40 del huésped en Caja. «Ya se le devolvió» decía que no quedaba nada y, con las
+		dos fuera, nadie decía los 40."""
+		self.rate_of = 1.0
+		one, two = self.rooms_of(2)
+		frappe.db.set_value("Reservation", {"name": ("in", (one, two))}, {"ota_collect": "Virtual card", "channel": "Booking.com"})
+		self.enter(one, two)
+		for name in (one, two):
+			api.add_folio_payment(frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"}), "Card", 200.0, reference="VC",
+			                      idempotency_key=f"{channel_payments.VIRTUAL_CARD_KEY}{name}", kind="Payment")
+		move = caja.save_movement(json.dumps({"reservation": one, "amount": "40.00", "currency": "USD", "payment_method": "Efectivo",
+		                                      "includes_paid": "No"}))["name"]
+
+		def told():
+			return [(said.get("amount"), said.get("movement"), listed) for said, listed in (self.over(one), self.over(two))]
+
+		def marked():
+			frappe.db.savepoint("ut_97d")
+			caja.given_back(move)
+			self.assertEqual(frappe.db.get_value(rules.DOCTYPE, move, "given_back"), 40.0)
+			self.assertEqual(told(), [(None, None, 0)] * 2)
+			self.assertRaises(rules.CajaConflict, caja.given_back, move)
+			frappe.db.rollback(save_point="ut_97d")
+
+		self.assertEqual(told(), [(None, None, 0), (40.0, move, 40.0)])
+		marked()
+		self.until(2)
+		for name in (one, two):
+			self.leaves_paid(name)
+		self.assertEqual(told(), [(40.0, move, 40.0), (None, None, 0)])
+		marked()
+
+	def paid_in_caja(self, name: str, amount: float, says: str = "No") -> str:
+		return caja.save_movement(json.dumps({"reservation": name, "amount": f"{amount:.2f}", "currency": "USD", "payment_method": "Efectivo",
+		                                      "includes_paid": says}))["name"]
+
+	def by_card(self, name: str, extras: float = 0.0) -> str:
+		"""Su tarjeta virtual, ya cobrada, y lo que consume su huésped. Su cuenta."""
+		folio = frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"})
+		api.add_folio_payment(folio, "Card", 200.0, reference="VC", kind="Payment", idempotency_key=f"{channel_payments.VIRTUAL_CARD_KEY}{name}")
+		if extras:
+			api.add_folio_charge(folio, "Misc", "UT", extras)
+		return folio
+
+	def test_what_the_main_room_left_unpaid_is_told_once_beside_a_virtual_card(self):
+		"""97F: con una de tarjeta virtual en casa y la principal ya fuera con 10 sin pagar, los 10 de más de la que llega se devolvían,
+		y el cargo de una cancelada lo decían ella y la que llega."""
+		self.rate_of = 1.0
+		frappe.db.set_value("Property", PROP, {"free_cancel_days": 30, "cancellation_fee": "First Night"})
+		frappe.clear_document_cache("Property", PROP)
+		frappe.copy_doc(frappe.get_doc("Room", self.rooms[0])).update({"room_number": "S9"}).insert(ignore_permissions=True)  # la cuarta
+		for cancels, lacks in ((False, 0.0), (True, 100.0)):
+			with self.subTest(cancels=cancels):
+				frappe.db.savepoint("ut_97f")
+				main, later, card, *gone = self.rooms_of(3 + cancels)
+				for name in (main, later, card, *gone):
+					frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+				api.set_group_master(frappe.db.get_value("Reservation", main, "group_booking"), main)
+				for name in (main, card):
+					api.check_in(name, room=frappe.db.get_value("Reservation", name, "room"))
+				self.by_card(card)
+				for name in gone:
+					api.cancel_reservation(name, reason="UT")
+				self.paid_in_caja(later, 210.0)
+				self.paid_in_caja(main, 190.0)
+				self.until(2)
+				self.leaves_paid(main)
+				self.assertEqual(sum(r["amount"] for r in channel_payments.to_collect(PROP)["rows"] if r["name"] in (main, later, card, *gone)), lacks)
+				self.assertEqual([self.over(n) for n in (later, card)], [({}, 0)] * 2)
+				self.assertEqual(self.asked(later), [lacks])
+				frappe.db.rollback(save_point="ut_97f")
+				self.day(0)
+
+	def test_a_sale_of_the_platform_recorded_net_pays_and_owes_what_it_should(self):
+		"""97F: una del hotel y otra de Airbnb, de 200, que llega neta de sus 40. Con 190 y 170, se pedían otra vez los 10 que la de Airbnb
+		trae de más; con todo en uno y una persona más, 350 decía que sobraba, y faltan 50."""
+		self.rate_of = 1.0
+		frappe.db.set_value("Room Type", self.rt, {"adults_capacity": 3, "max_total_occupants": 3})
+		for extra, paid, asks in ((0, (190.0, 170.0), [0.0, 0.0]), (40, (350.0, 0), [10.0, 40.0])):
+			with self.subTest(paid):
+				frappe.db.savepoint("ut_97f")
+				names = self.rooms_of(2)
+				frappe.db.set_value("Reservation", names[0], {"ota_collect": "Hotel", "channel": "Booking.com"})
+				frappe.db.set_value("Reservation", names[1], {"ota_collect": "OTA", "channel": "Airbnb", "source": "OTA",
+				                                                 "commission_amount": 40})
+				if extra:
+					now = party_change.party_preview(names[1], 3)["current_amount"]
+					party_change.change_party(names[1], 3, expected_total=now, extra_amount=extra, expected_extra=0)
+				for name, amount in zip(names, paid, strict=True):
+					if amount:
+						self.paid_in_caja(name, amount)
+				self.enter(*names)
+				self.assertEqual([self.dues(n)[:2] for n in names], [[x, x] for x in asks])
+				self.assertEqual([self.over(n) for n in names], [({}, 0)] * 2)
+				self.until(2)
+				self.assertEqual([self.leaves_paid(n)[0] for n in names], asks)
+				frappe.db.rollback(save_point="ut_97f")
+				self.day(0)
+
+	def test_with_a_group_gone_what_is_over_in_the_one_that_paid_at_the_hotel_is_listed(self):
+		"""97F: una de tarjeta virtual con 20 de extras pagados y otra del hotel con 10 de más, las dos fuera: la ficha los decía y la
+		lista no."""
+		self.rate_of = 1.0
+		card, pays = self.rooms_of(2)
+		for name in (card, pays):
+			frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+		self.enter(card, pays)
+		self.by_card(card, 20.0)
+		self.paid_in_caja(card, 20.0)
+		self.paid_in_caja(pays, 210.0)
+		self.until(2)
+		for name in (card, pays):
+			self.leaves_paid(name)
+		said, listed = self.over(pays)
+		self.assertEqual((said.get("amount"), listed, self.over(card)), (10.0, 10.0, ({}, 0)))
+
+	def test_what_another_room_paid_of_the_extras_is_not_asked_again(self):
+		"""97G: 100 de extras de una con la tarjeta virtual ya cobrada, pagados en Caja en la otra habitación. La ficha, «Hoy», «Por
+		cobrar» y el enlace los pedían, y la salida no. Con 60, se piden 40."""
+		self.rate_of = 1.0
+		for amount, lacks in ((300.0, 0.0), (260.0, 40.0)):
+			with self.subTest(amount):
+				frappe.db.savepoint("ut_97g")
+				card, pays = self.rooms_of(2)
+				for name in (card, pays):
+					frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+				self.enter(card, pays)
+				folio = self.by_card(card, 100.0)
+				self.paid_in_caja(pays, amount)
+				self.assertEqual((self.asked(card, pays), self.dues(card)), ([lacks, 0.0], [lacks] * 3))
+				self.assertEqual(api.folio_invoice(folio)["stay"]["guest_due"], lacks)
+				self.assertRaisesRegex(frappe.ValidationError, "left to pay", api.folio_payment_link, folio, lacks + 1)
+				self.until(2)
+				self.assertEqual([self.leaves_paid(n)[0] for n in (card, pays)], [lacks, 0.0])
+				frappe.db.rollback(save_point="ut_97g")
+				self.day(0)
+
+	def test_what_another_room_paid_of_the_extras_is_not_asked_before_the_card_is_charged(self):
+		"""97H: la misma historia con la tarjeta virtual aún sin cobrar. El enlace pedía otra vez los 100 de extras ya pagados en Caja
+		en la otra habitación, y el que ya estaba enviado seguía abierto: el huésped los pagaba dos veces."""
+		self.rate_of = 1.0
+		card, pays = self.rooms_of(2)
+		for name in (card, pays):
+			frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+		self.enter(card, pays)
+		folio = frappe.db.get_value("Folio", {"reservation": card, "folio_type": "Guest"})
+		api.add_folio_charge(folio, "Misc", "UT", 100.0)
+		payments._record_open(frappe.get_doc("Folio", folio), "ut-97h", "https://pago.example/ut", 100.0, "USD", "Booking deposit")
+		frappe.db.set_value("Folio", folio, {"payment_link_id": "ut-97h", "payment_link_amount": 100.0})
+
+		def annul(link, **kw):
+			frappe.db.set_value(payments.RECORD, {"link_id": link}, "state", "Annulled")
+			return {}
+
+		with patch.object(payments, "annul_link", side_effect=annul):
+			self.assertEqual(payments.close_links_over(folio), [])  # nadie los pagó aún: el enlace vale
+			self.paid_in_caja(pays, 300.0)
+			self.assertRaisesRegex(frappe.ValidationError, "to the virtual card, not to the guest", api.folio_payment_link, folio, 100)
+			self.assertEqual(payments.close_links_over(folio), ["ut-97h"])
+		self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": "ut-97h"}, "state"), "Annulled")
+		self.by_card(card)
+		self.assertEqual((self.asked(card, pays), self.dues(card)), ([0.0, 0.0], [0.0] * 3))  # y, cobrada la tarjeta, tampoco
+
+	def test_the_amount_and_the_answer_put_right_at_once_after_it_left_are_asked_of_the_one_still_in(self):
+		"""97G: como en el 97C, pero de 200 y «No» a 150 y «Sí» en el mismo guardado, o con «Sí» de antes: faltan 50, y no se pedían."""
+		self.rate_of = 1.0
+		for says in ("No", "Sí"):
+			with self.subTest(says):
+				frappe.db.savepoint("ut_97g")
+				gone, stays = self.rooms_of(2)
+				for name in (gone, stays):
+					frappe.db.set_value("Reservation", name, {"ota_collect": "Hotel", "channel": "Booking.com"})
+				self.enter(gone, stays)
+				api.add_folio_payment(frappe.db.get_value("Folio", {"reservation": gone, "folio_type": "Guest"}), "Cash", 100.0, kind="Payment")
+				move = self.paid_in_caja(gone, 200.0, says)
+				self.paid_in_caja(stays, 200.0)
+				self.until(2)
+				self.leaves_paid(gone)
+				self.put(move, 150.0, includes_paid="Sí", paid_before="100.00")
+				self.assertEqual(self.asked(stays), [50.0])
+				self.put(move, 200.0, includes_paid="Sí", paid_before="100.00")
+				self.assertEqual(self.asked(stays), [0.0])
+				self.put(move, 150.0, includes_paid="Sí", paid_before="100.00")
+				self.assertEqual(self.leaves_paid(stays)[0], 50.0)
+				frappe.db.rollback(save_point="ut_97g")
+				self.day(0)
+
+	def test_what_is_over_is_marked_where_it_is_and_nobody_is_asked_for_it(self):
+		"""97E: dos de tarjeta virtual ya cobradas, en casa, con 100 de extras cada una. «Ya se le devolvió» apuntaba lo que sobraba en
+		el movimiento de la primera, que tenía lo suyo justo: pasaba a deberlo, y a la segunda se le seguía devolviendo."""
+		self.rate_of = 1.0
+		for amounts in ((100.0, 140.0), (140.0, 100.0), (130.0, 140.0)):
+			with self.subTest(amounts):
+				frappe.db.savepoint("ut_97e")
+				names = self.rooms_of(2)
+				frappe.db.set_value("Reservation", {"name": ("in", names)}, {"ota_collect": "Virtual card", "channel": "Booking.com"})
+				self.enter(*names)
+				moves = []
+				for name, amount in zip(names, amounts, strict=True):
+					folio = frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"})
+					api.add_folio_payment(folio, "Card", 200.0, reference="VC", kind="Payment",
+					                      idempotency_key=f"{channel_payments.VIRTUAL_CARD_KEY}{name}")
+					api.add_folio_charge(folio, "Misc", "UT", 100.0)
+					moves.append(caja.save_movement(json.dumps({"reservation": name, "amount": f"{amount:.2f}", "currency": "USD",
+					                                            "payment_method": "Efectivo", "includes_paid": "No"}))["name"])
+				said, listed = self.over(names[1])
+				self.assertEqual((said["amount"], listed), (sum(amounts) - 200.0,) * 2)
+				caja.given_back(said["movement"])
+				self.assertEqual([frappe.db.get_value(rules.DOCTYPE, m, "given_back") for m in moves], [x - 100.0 for x in amounts])
+				self.assertEqual([self.over(n) for n in names], [({}, 0)] * 2)
+				self.assertEqual([self.dues(n)[:2] for n in names], [[0.0] * 2] * 2)
+				for move in moves:
+					self.assertRaises(rules.CajaConflict, caja.given_back, move)
+				self.until(2)
+				self.assertEqual([self.leaves_paid(n) for n in names], [(0.0, 0.0, 0.0)] * 2)
+				frappe.db.rollback(save_point="ut_97e")
+				self.day(0)
 
 	def test_what_was_missing_and_kamra_took_is_not_part_of_the_amount_it_goes_back_to(self):
 		(pays, other), move = self.paid_by_the_first(2)

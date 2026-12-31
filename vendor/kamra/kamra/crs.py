@@ -50,6 +50,7 @@ def crs_search(check_in_date: str, check_out_date: str,
 	"""Find a room across the chain: for every property the user can access,
 	the room types with space for these dates and their all-in rate."""
 	from kamra.pricing import quote
+	from kamra.public_api import ROOM_TYPE_ORDER
 	from kamra.siu.availability import free_to_sell
 
 	assert_stay_length(check_in_date, check_out_date)
@@ -61,7 +62,7 @@ def crs_search(check_in_date: str, check_out_date: str,
 			filters={"property": prop, "disabled": 0},
 			fields=["name", "room_type_name", "base_price",
 			        "adults_capacity", "children_capacity"],
-			order_by="base_price asc")
+			order_by=ROOM_TYPE_ORDER)
 		room_types = []
 		for rt in rts:
 			# capacity gate: skip a type that can't sleep the party

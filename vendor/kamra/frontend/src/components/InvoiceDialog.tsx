@@ -17,6 +17,9 @@
       holds (total less credited), and its reason. When what was refunded in
       Kamra does not say whose money the note is, the server asks how much was
       given back to the guest by hand, and the note is issued with the answer.
+    The invoice is emailed on its own, as a PDF, once issued: "generate" offers
+    the box ticked with the guest's own address (never a platform's), and "view"
+    says how it went and sends it again (101B).
     Every action returns the Movement, which the caller takes as the new state. */
 
 import { useEffect, useRef, useState } from "react"
@@ -25,7 +28,8 @@ import InvoiceVatNote from "./InvoiceVatNote"
 import { Button } from "./ui/button"
 import { useT, useUILanguage } from "../lib/i18n"
 import { fmtAmount } from "../lib/money"
-import { listDate } from "../lib/localDates"
+import { listDate, listStamp } from "../lib/localDates"
+import { isEmailComplete } from "../lib/email"
 import { countryName, useCountries } from "../lib/countries"
 import { useEscapeLayer } from "../lib/escapeLayer"
 import {
@@ -44,6 +48,7 @@ import {
   methodName,
   needsBuyer,
   recordManual,
+  sendInvoiceMail,
   serviceDown,
   unverified,
   type Buyer,
@@ -52,7 +57,9 @@ import {
   type CashInvoice,
   type CashInvoicePart,
   type CashWaiting,
+  type InvoiceMail,
   type InvoicePreview,
+  type MailOffer,
   type Movement,
 } from "../lib/caja"
 
@@ -73,6 +80,13 @@ const DOC_LABELS: Record<string, string> = {
 const STATE_LABELS: Record<string, string> = {
   pending: "Invoice pending", issued: "Issued", needs_attention: "Needs attention",
 }
+
+/** What the DGI answered of an invoice. */
+const DGI_LABELS: Record<string, string> = {
+  accepted: "Accepted by the DGI", pending: "Pending", rejected: "Rejected by the DGI",
+}
+
+const isEmail = (email: string) => !!email.trim() && isEmailComplete(email)
 
 /** A credit note waiting for its number is not an "invoice pending". */
 const noteState = (n: CashCreditNote) => (n.state === "pending" ? "Pending" : STATE_LABELS[n.state] ?? n.state)
@@ -183,6 +197,51 @@ function RecordManual(props: { uyCfe: string; onDone: (m: Movement, alreadyIssue
   )
 }
 
+/** How an invoice's email went; it can be sent again, or to another address. */
+function MailLine(props: { mail: InvoiceMail; busy: boolean; onSend: (email: string, done: () => void) => void }) {
+  const { t } = useT()
+  const lang = useUILanguage()
+  const [email, setEmail] = useState<string | null>(null)
+  const { to, state, at, earlier } = props.mail // no `to`: the guest's data were erased
+  if (email !== null) {
+    return (
+      <div data-testid="invoice-mail" className="space-y-2 rounded-lg border border-zinc-200 p-3">
+        <label className="block">
+          <span className="mb-1 block text-xs text-zinc-500">{t("Email")}</span>
+          <input type="email" autoFocus autoComplete="off" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={props.busy} onClick={() => setEmail(null)}>{t("Cancel")}</Button>
+          <Button disabled={props.busy || !isEmail(email)} onClick={() => props.onSend(email.trim(), () => setEmail(null))}>
+            {props.busy ? t("Sending…") : t("Send by email")}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  const says = {
+    none: t("Not sent by email."),
+    waiting: t("It will be sent to {email} a few minutes after it is issued.", { email: to ?? "" }),
+    sending: to ? t("Being sent to {email}", { email: to }) : t("Sending…"),
+    sent: to
+      ? t("Invoice sent to {email} on {date}", { email: to, date: listStamp(at, lang) })
+      : t("Invoice sent on {date}", { date: listStamp(at, lang) }),
+    failed: t("It could not be sent to {email}. Check the address and resend it.", { email: to ?? "" }),
+  }[state]
+  const color = state === "sent" ? "text-emerald-700" : state === "failed" ? "text-rose-700" : "text-zinc-600"
+  return (
+    <div data-testid="invoice-mail" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 p-3">
+      <div className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
+        <p className={color}>{says}</p>
+        {earlier && <p className="text-amber-700">{t("The previous email had already gone out to {email}.", { email: earlier })}</p>}
+      </div>
+      <Button variant="outline" disabled={props.busy} onClick={() => setEmail(to ?? "")}>
+        {t(state === "none" ? "Send by email" : state === "waiting" ? "Change the email" : "Resend")}
+      </Button>
+    </div>
+  )
+}
+
 function PrintInvoice(props: { url: string; label?: string }) {
   const { t } = useT()
   return (
@@ -224,6 +283,9 @@ export default function InvoiceDialog(props: {
   // no preview because the invoicing service is down: it can be issued anyway
   const [down, setDown] = useState<{ needs?: BuyerField[] } | null>(null)
   const [found, setFound] = useState(false)
+  // the invoice's email: the box, ticked, and the address, the one offered until it is typed over
+  const [mail, setMail] = useState<(MailOffer & { on: boolean }) | null>(null)
+  const offerMail = (offer?: MailOffer) => offer && setMail((now) => now ?? { ...offer, on: true })
   const sending = useRef(false)
   const inv = m.invoice
   const manual = !m.reservation
@@ -242,11 +304,13 @@ export default function InvoiceDialog(props: {
     try {
       const p = await invoicePreview(m.name)
       setPre(p)
+      offerMail(p.mail)
       setBuyer((b) => ({ ...p.buyer, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v)) }))
     } catch (e) {
       const known = serviceDown(e)
       if (!known) return setError((e as Error).message)
       setDown(known)
+      offerMail(known.mail)
       if (known.buyer) setBuyer((b) => ({ ...known.buyer!, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v)) }))
     }
   }
@@ -379,7 +443,7 @@ export default function InvoiceDialog(props: {
         <dt className="text-zinc-500">CAE</dt>
         <dd>{i.cae || "—"}</dd>
         <dt className="text-zinc-500">{t("DGI state")}</dt>
-        <dd>{i.dgi_status || "—"}</dd>
+        <dd>{i.dgi_status ? t(DGI_LABELS[i.dgi_status] ?? i.dgi_status) : "—"}</dd>
       </dl>
       {i.qr_url && (
         <a href={i.qr_url} target="_blank" rel="noreferrer"
@@ -388,6 +452,9 @@ export default function InvoiceDialog(props: {
         </a>
       )}
       {i.state !== "issued" && waiting(i)}
+      {i.mail && (
+        <MailLine mail={i.mail} busy={busy} onSend={(email, done) => void run(() => sendInvoiceMail(i.uy_cfe, email), done)} />
+      )}
       {i.state !== "issued" && canRecord(i) && recordNumber(i.uy_cfe)}
       {"rates" in i && i.pdf_url && <PrintInvoice url={i.pdf_url} />}
     </>
@@ -601,6 +668,37 @@ export default function InvoiceDialog(props: {
                 </div>
               )}
 
+              {mail && (
+                <div data-testid="invoice-mail" className="space-y-2 rounded-lg border border-zinc-200 p-3">
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" className="size-4 accent-brand-600" checked={mail.on}
+                      onChange={(e) => setMail({ ...mail, on: e.target.checked })} />
+                    {t("Email the invoice")}
+                  </label>
+                  {mail.on && mail.platform && (
+                    <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+                      {t("This booking is from {channel}: its email is the platform's and the invoice can't go there. Type the guest's own email or untick the box.", {
+                        channel: mail.platform,
+                      })}
+                    </p>
+                  )}
+                  {mail.on && (
+                    <>
+                      <label className="block">
+                        <span className="mb-1 block text-xs text-zinc-500">{t("Email")}</span>
+                        <input type="email" autoComplete="off" className={inputCls} value={mail.to}
+                          onChange={(e) => setMail({ ...mail, to: e.target.value })} />
+                      </label>
+                      <p className="text-xs text-zinc-500">
+                        {t((mail.platform && !mail.to.trim()) || isEmail(mail.to)
+                          ? "It goes out on its own, as a PDF, a few minutes after it is issued."
+                          : "Type an email or untick the box.")}
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+
               <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
                 {t("An issued invoice is never deleted or changed; it can only be cancelled with a credit note.")}
               </p>
@@ -699,10 +797,11 @@ export default function InvoiceDialog(props: {
             <>
               <Button variant="outline" disabled={busy} onClick={props.onClose}>{t("Cancel")}</Button>
               <Button
-                disabled={busy || !(pre || down) || missing.length > 0 || (company && !/^\d{12}$/.test(buyer.rut ?? ""))}
+                disabled={busy || !(pre || down) || missing.length > 0 || (company && !/^\d{12}$/.test(buyer.rut ?? ""))
+                  || (!!mail?.on && !isEmail(mail.to))}
                 onClick={() =>
                   void run(
-                    () => generateInvoice(m.name, needs.size || company ? buyer : undefined),
+                    () => generateInvoice(m.name, needs.size || company ? buyer : undefined, mail?.on ? mail.to.trim() : undefined),
                     () => setMode("view"),
                   )
                 }

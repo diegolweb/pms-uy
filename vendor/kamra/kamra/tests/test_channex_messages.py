@@ -11,6 +11,7 @@ from unittest.mock import patch
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, nowdate
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from kamra import channel_messages as cmsg
 from kamra.channels import channex
@@ -199,6 +200,27 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertEqual([b.subject for b in self.bells()][1:],
 		                 ["New message from Expedia: Guest from Expedia"])
 		self.assertEqual(frappe.db.get_value(cmsg.DT, self.th("1"), "notified_count"), 4)
+
+		# the desks ask for the list at once: while another asks Channex, this one waits its turn, and the list comes anyway,
+		# also when the turn does not come or the cache is down
+		live = cmsg._LIVE.format(connection=self.conn.name)
+		name = frappe.cache.make_key(live + ":turn")
+
+		def listed() -> tuple[int, int]:
+			frappe.cache.delete_value(live)
+			before = len(self.fake.calls)
+			with patch.object(channex, "_request", side_effect=self.fake):
+				return len(cmsg.threads(property=self.property)["threads"]), len(self.fake.calls) - before
+		other = frappe.cache.lock(name, timeout=30)
+		self.assertTrue(other.acquire(blocking=False))
+		self.assertTrue(frappe.cache.exists(live + ":turn"))
+		with patch.object(cmsg, "_LIVE_WAIT", 0.1):
+			self.assertEqual(listed(), (2, 0))
+		other.release()
+		self.assertEqual(listed(), (2, 1))
+		self.assertFalse(frappe.cache.exists(live + ":turn"))  # and leaves it to the next one
+		with patch.object(frappe.cache, "lock", side_effect=RedisConnectionError("UT down")):
+			self.assertEqual(listed(), (2, 1))
 
 		# a thread that cannot be indexed is logged with ids only
 		self.fake.thread(self.th("3"), count=1)

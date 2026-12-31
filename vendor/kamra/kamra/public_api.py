@@ -23,6 +23,10 @@ from kamra.token_limit import rate_limit_token
 MOST_AGES = 50
 MOST_EXTRAS = 50
 
+# The order every list of room types is shown in: the smallest room first, then the cheapest, then by name, so types
+# at the same price never come out in whatever order the database gives.
+ROOM_TYPE_ORDER = "adults_capacity asc, base_price asc, room_type_name asc"
+
 
 def _room_type_filters(property: str, listing_slug: str | None = None,
                        location_slug: str | None = None) -> dict:
@@ -220,7 +224,7 @@ def catalog_index(property_slug: str | None = None):
 	room_types = []
 	for rt_name in frappe.get_all(
 		"Room Type", filters={"property": property_name, "disabled": 0},
-		pluck="name", order_by="base_price asc",
+		pluck="name", order_by=ROOM_TYPE_ORDER,
 	):
 		room_types.append(_room_type_payload(frappe.get_doc("Room Type", rt_name)))
 	locations = _build_locations(prop, room_types)
@@ -382,7 +386,7 @@ def showcase(property: str, listing_slug: str | None = None,
 	for rt_name in frappe.get_all(
 		"Room Type",
 		filters=_room_type_filters(property, listing_slug, location_slug),
-		pluck="name", order_by="base_price asc",
+		pluck="name", order_by=ROOM_TYPE_ORDER,
 	):
 		room_types.append(_room_type_payload(frappe.get_doc("Room Type", rt_name)))
 
@@ -514,7 +518,7 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 	for rt in frappe.get_all(
 		"Room Type",
 		filters=_room_type_filters(property, listing_slug, location_slug),
-		pluck="name", order_by="base_price asc",
+		pluck="name", order_by=ROOM_TYPE_ORDER,
 	):
 		left = (len(ready_rooms(property, rt, check_in_date, check_out_date, exclude=mine)) if now
 		        else stays_left(property, rt, check_in_date, check_out_date, exclude=mine))
@@ -739,7 +743,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 	policy, tiers = {f: prop.get(f) for f in sold_terms.POLICY_FIELDS}, sold_terms.tiers_of(property)
 	types = []
 	for rt in frappe.get_all("Room Type", filters=_room_type_filters(property), pluck="name",
-	                         order_by="base_price asc"):
+	                         order_by=ROOM_TYPE_ORDER):
 		rtd = frappe.get_cached_doc("Room Type", rt)
 		row = {"room_type": rt, "free": 0, "sleeps": _sleeps(rtd), "by_guests": {}, "stay_rules": {},
 		       "late_cancel_days": None, "arrives_now": now}
@@ -2155,8 +2159,8 @@ def _hand_over_advance(doc, before, new: str, live: list) -> None:
 
 def _rooms_said(rooms: list) -> list[dict]:
 	"""The rooms of a booking as the page lists them: per room type, in the order
-	search_rooms lists the types (by price), how many, each one's guests and
-	their price together."""
+	search_rooms lists the types (ROOM_TYPE_ORDER), how many, each one's guests
+	and their price together."""
 	out: dict[str, dict] = {}
 	for r in rooms:
 		row = out.setdefault(r.room_type, {
@@ -2166,8 +2170,11 @@ def _rooms_said(rooms: list) -> list[dict]:
 		row["count"] += 1
 		row["guests"].append(cint(r.adults) + cint(r.children))
 		row["amount"] = round(row["amount"] + float(r.amount_after_tax or 0), 2)
-	return sorted(out.values(), key=lambda row: (
-		float(frappe.get_cached_value("Room Type", row["room_type"], "base_price") or 0), row["room_type"]))
+
+	def place(row):
+		sleeps, price = frappe.get_cached_value("Room Type", row["room_type"], ["adults_capacity", "base_price"])
+		return cint(sleeps), float(price or 0), row["room_type_name"] or ""
+	return sorted(out.values(), key=place)
 
 
 def _group_totals(rooms: list) -> dict:

@@ -579,10 +579,14 @@ def save_movement(data, confirm_mismatch=False):
 		_settle_saved(movement)  # en la misma transacción: si choca, se repite entero o no se guarda nada (HR-521)
 	# confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
 	frappe.db.commit()
-	if due_now or movement.reservation and said != (cstr(movement.includes_paid), flt(movement.paid_before, 2)):
+	answered = movement.reservation and said != (cstr(movement.includes_paid), flt(movement.paid_before, 2))
+	if due_now or answered:
 		from kamra_uy.caja import saldo
 
-		saldo.note_stay_due(movement, answered=not due_now)
+		# de una que ya salió, también con el monto cambiado: con «Sí», nuevo o de antes, lo que no le alcanza se pide (97G)
+		gone = due_now and was and was[0] == movement.reservation and (answered or movement.includes_paid == rules.YES) \
+			and frappe.db.get_value("Reservation", movement.reservation, "status") == saldo.GONE
+		saldo.note_stay_due(movement, answered=bool(gone or not due_now))
 	return _read_saved(movement)
 
 
