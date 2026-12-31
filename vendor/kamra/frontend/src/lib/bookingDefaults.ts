@@ -1,6 +1,9 @@
 import { sleepsParty, type RoomCapacity } from "./occupancy"
 import { canSell, type RoomSales } from "./roomsToSell"
 
+/** How many guests a type sleeps, as the price counts a smaller room left (kamra.pricing.full_occupancy). */
+export const roomSize = (rt?: RoomCapacity) => Number(rt?.max_total_occupants || rt?.adults_capacity) || 0
+
 /** The room type New booking shows for the selected dates (#549).
  *
  * `roomTypes` must already be cheapest-first (then name). A type picked by
@@ -18,13 +21,26 @@ export function pickRoomType(
   byHand = false,
 ): string {
   if (byHand) return current
-  // smallest first, as the price counts a smaller room left (kamra.pricing.full_occupancy); then the server's order
-  const size = (rt: RoomCapacity) => Number(rt.max_total_occupants || rt.adults_capacity) || 0
-  const fitting = roomTypes.filter((rt) => sleepsParty(rt, party)).sort((a, b) => size(a) - size(b))
+  // smallest first, then the server's order
+  const fitting = roomTypes.filter((rt) => sleepsParty(rt, party)).sort((a, b) => roomSize(a) - roomSize(b))
   return (
     fitting.find((rt) => canSell(sales[rt.name]))?.name ||
     current ||
     (fitting[0] ?? roomTypes[0])?.name ||
     ""
   )
+}
+
+/** Whether to say that the type Kamra puts first has none left and another stands
+ * in for it: only for one that sleeps more. Between two that sleep the same there
+ * is nothing to explain, and with few of each it would nearly always be there.
+ * Nor for one with none left either: with the hotel full it stands in for nothing. */
+export function biggerStandsIn(
+  roomTypes: (RoomCapacity & { name: string })[],
+  sales: RoomSales | null,
+  preferred: string,
+  current: string,
+): boolean {
+  const size = (name: string) => roomSize(roomTypes.find((rt) => rt.name === name))
+  return !!sales?.[preferred] && !canSell(sales[preferred]) && canSell(sales[current]) && size(current) > size(preferred)
 }

@@ -917,6 +917,8 @@ export const createBooking = (
     marketing_consent?: number
     market_segment?: string
     idempotency_key?: string
+    /** the total on screen: at another one the server saves nothing and says the new one */
+    expected_total?: number
   },
 ) =>
   call<{

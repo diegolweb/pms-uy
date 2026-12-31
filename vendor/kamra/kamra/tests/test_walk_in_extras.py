@@ -82,8 +82,35 @@ class TestWalkInExtras(IntegrationTestCase):
 			self.assertEqual([(flt(r.amount), r.mode) for r in rows()], [(100, "Cash")])
 		self.assertEqual(frappe.db.count("Reservation", {"property": self.prop}), 1)
 
+	def test_a_card_payment_keeps_its_network_and_last_digits(self):
+		frappe.db.set_value("Property", self.prop, "require_cashier_pin", 0)
+		with patch("kamra.cashier.require_open_session", return_value=None):
+			out = self.walk_in(payment_amount=100, payment_mode="Card", payment_card_network="Visa", payment_card_last4="4242")
+		self.assertEqual(
+			frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": out["folio"]},
+			               fields=["mode", "card_network", "card_last4"]),
+			[{"mode": "Card", "card_network": "Visa", "card_last4": "4242"}])
+
 	def test_an_arrival_with_nothing_collected_does_not_take_a_payment_in_silence(self):
 		first = self.walk_in(idempotency_key="ut-walk-k2")
 		with patch("kamra.cashier.require_open_session", return_value=None), self.assertRaisesRegex(frappe.ValidationError, "Collected: "):
 			self.walk_in(payment_amount=100, payment_mode="Cash", idempotency_key="ut-walk-k2")
 		self.assertEqual(self.walk_in(idempotency_key="ut-walk-k2")["reservation"], first["reservation"])
+
+	def test_at_another_total_than_the_one_shown_nothing_is_booked_nor_collected(self):
+		frappe.db.set_value("Room Type", self.rt, "tax_percent", 0)
+		frappe.clear_document_cache("Room Type", self.rt)
+		shown = self.quote()["amount_after_tax"]
+		frappe.db.set_value("Room Type", self.rt, "base_price", 4500)
+		frappe.clear_document_cache("Room Type", self.rt)
+		pay = {"payment_mode": "Cash", "payment_amount": shown}
+		held = frappe.db.count("Folio Payment")
+		frappe.db.savepoint("request")
+		self.assertRaises(api.PriceConfirmationRequired, self.walk_in, expected_total=shown, **pay)
+		frappe.db.rollback(save_point="request")
+		self.assertFalse(frappe.db.exists("Reservation", {"property": self.prop}))
+		self.assertEqual(frappe.db.count("Folio Payment"), held)
+		now = self.quote()["amount_after_tax"]
+		self.assertGreater(now, shown)
+		out = self.walk_in(expected_total=now, **pay)
+		self.assertEqual((out["amount_after_tax"], out["paid"]), (now, shown))

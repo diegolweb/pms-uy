@@ -596,6 +596,21 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 		self.assertEqual([(self.file_of(n), frappe.db.get_value("WhatsApp Message", n, "media_file") or "",
 		                   os.path.exists(f.get_full_path())) for n, f in zip(names, files, strict=True)], [(None, "", False)] * 2)
 
+	def test_the_same_photo_sent_twice_is_kept_both_times_and_one_outlives_the_other(self):
+		with patch.object(frappe, "enqueue"):
+			names = [frappe.db.get_value("WhatsApp Message", {"meta_message_id": self.message(
+				NUMBER, "image", image={"id": f"66{i}", "mime_type": "image/jpeg"})["id"]}) for i in range(2)]
+		with patch.object(frappe.db, "commit"), patch.object(frappe.db, "rollback"), self.received(photo((90, 70))):
+			frappe.set_user("Guest")  # nosemgrep: frappe-setuser -- the job runs as who Meta calls as
+			try:
+				self.assertEqual(whatsapp.keep_images(names), [])
+			finally:
+				frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		first, second = map(self.file_of, names)
+		self.assertEqual((first.is_private, second.is_private, first.content_hash), (1, 1, second.content_hash))
+		first.delete(ignore_permissions=True)
+		self.assertTrue(self.file_of(names[1]).get_content())
+
 	def test_a_photo_of_the_history_is_one_message_whatever_comes_first(self):
 		at = str(int(add_to_date(now_datetime(), days=-10).timestamp()))
 		meta = {"metadata": {"phone_number_id": self.wa_id, "display_phone_number": "59829000388"}}

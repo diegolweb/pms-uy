@@ -6,6 +6,7 @@ no LLM ever computes money. Resolution order per night:
   -> rate-plan modifier -> meal plan -> voucher discount -> tax.
 """
 
+from contextlib import contextmanager
 from decimal import Decimal
 
 import frappe
@@ -1263,6 +1264,24 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date,
 	return None, None
 
 
+@contextmanager
+def arriving_now(property: str, check_in_date, arriving=True):
+	"""Prices what it wraps for a guest at the desk with no booking, who takes the
+	room now (D-HR-232): room_type_sellable counts only the smaller rooms that can be
+	given right then, as for the web past midnight. Only for an arrival on the
+	hotel's day, by its clock: a later stay is a booking like any other; and not for
+	an agent, which books none."""
+	from kamra.api import agent_channel
+	from kamra.business_date import hotel_today
+	before = frappe.flags.get("kamra_arrives_now")
+	if cint(arriving) and not agent_channel() and getdate(check_in_date) == getdate(hotel_today(property)):
+		frappe.flags.kamra_arrives_now = (property, str(getdate(check_in_date)))
+	try:
+		yield
+	finally:
+		frappe.flags.kamra_arrives_now = before
+
+
 def room_type_sellable(property: str, room_type: str, check_in_date, check_out_date,
                        adults: int, children: int, exclude: str | list | None = None,
                        short_stay: bool = False) -> bool:
@@ -1275,9 +1294,10 @@ def room_type_sellable(property: str, room_type: str, check_in_date, check_out_d
 	the block was priced before it was held."""
 	from kamra.siu.availability import ready_rooms, stays_left
 	stay = (property, room_type, check_in_date, check_out_date)
-	if frappe.flags.get("kamra_web_arrives_now") == (property, str(getdate(check_in_date))):
-		# the web sells the night in course only in a room ready to walk into (public_api._arriving_now): one
-		# free but dirty is not offered, so it does not make the guest pay the bigger one whole
+	if frappe.flags.get("kamra_arrives_now") == (property, str(getdate(check_in_date))):
+		# who arrives now, on the web past midnight (public_api._arriving_now) or at the desk (arriving_now), needs a
+		# room ready to walk into: one free but dirty, or only by moving a booking, is not a room to give them, so it
+		# does not make them pay the bigger one whole
 		if not ready_rooms(*stay, exclude=exclude):
 			return False
 	elif stays_left(*stay, exclude=exclude, for_group=frappe.flags.get("kamra_group_being_booked")) <= 0:

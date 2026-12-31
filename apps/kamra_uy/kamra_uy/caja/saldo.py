@@ -960,22 +960,40 @@ def _settle_with_another(res, movements: list, own=None) -> list[str]:
 	_lock_group(res.group_booking)
 	owes = mine()
 	_bill, lacks = _group_lacks(res.group_booking)
+	# de una por llegar que paga el grupo, lo que debe ya lleva su parte de lo que le falta a esa cuenta (la principal, todo): restado
+	# otra vez, se pedían en mano 105 ya pagados. Y lo que falta se resta una vez entre todos los movimientos, no a cada uno: es la
+	# cuenta de las pantallas (`kamra.channel_payments._outside_in_groups`, 106C)
+	parts = _group_parts(res.group_booking) if lacks > CENT else {}
+	# y si no alcanza para todas, lo que las pantallas dicen que le toca a esta: reparten por orden, no a la que sale antes
+	reach = _paid_by_mates(res) if lacks > CENT and not own else None
 	lines = []
 	for movement in movements:
 		account = stay_account(movement.reservation, with_group=False) if movement.name in worth else None
 		if not account and movement.status not in ENDED or movement.name not in worth:
 			continue
 		amount, margin = worth[movement.name]
-		left = amount - _posted(movement) - _owes_of_its_money(movement, account) - lacks \
+		left = amount - _posted(movement) - _owes_of_its_money(movement, account) + parts.get(movement.reservation, 0.0) \
 			- _included(movement, res.group_booking, amount, margin) - _given(movement, amount)
+		pays = min(lacks, max(0.0, left))
+		lacks, left = lacks - pays, left - pays
 		kept = min(short, max(0.0, left))
 		short, left = short - kept, left - kept
 		for folio, owed in owes.items():
-			pays = max(0.0, round(min(owed, left), 2))
+			pays = max(0.0, round(min(owed, left, owed if reach is None else reach), 2))
 			lines.append(_settle_folio(folio, movement, amount=pays))
 			owes[folio] -= pays
 			left -= pays
+			reach = None if reach is None else reach - pays
 	return [line for line in lines if line]
+
+
+def _paid_by_mates(res) -> float:
+	"""Lo que el dinero de Caja Mayor de las otras habitaciones del grupo paga de lo de esta, la cifra de las pantallas."""
+	from kamra.channel_payments import _OUTSIDE_COUNTS, _outside_in_groups
+
+	rooms = {r.name: r for r in frappe.get_all("Reservation", filters={"group_booking": res.group_booking}, fields=[
+		"name", "status", "ota_collect", "group_booking", "booked_check_out_date", "check_out_date"])}
+	return flt(_outside_in_groups({}, rooms, paid_outside_of(list(rooms), ask=True), _OUTSIDE_COUNTS).get(res.name))
 
 
 def _refund_due(res, position: dict) -> float:
@@ -1039,6 +1057,14 @@ def _group_lacks(group: str) -> tuple[str | None, float]:
 	if not position:
 		return None, 0.0
 	return (position.bill.name if position.bill else None) or None, position.unpaid()
+
+
+def _group_parts(group: str) -> dict:
+	"""{habitación por llegar que paga la cuenta del grupo: su parte de lo que le falta} (`group_share` de `api._stay_balances`)."""
+	from kamra import group_money
+
+	position = group_money.in_the_end(group)
+	return position._parts() if position else {}
 
 
 def _lock_group(group: str) -> None:

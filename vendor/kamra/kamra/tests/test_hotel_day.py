@@ -15,6 +15,7 @@ from kamra.folio import open_folio, run_night_audit
 from kamra.kamra.doctype.reservation.reservation import InventoryRefused
 from kamra.night_audit import check_arrivals_pending, check_departures_due
 from kamra.scripts import seed_history
+from kamra.siu.availability import ready_rooms
 from kamra.tests.audit_fixtures import (
 	PROP_A,
 	PROP_B,
@@ -404,6 +405,7 @@ class TestArrivingNow(AuditTestCase):
 		offered = lambda **kw: {r.name for r in api.free_rooms(PROP_B, self.dbl, TODAY, d(3), **kw)}  # noqa: E731
 		seed_history.at(TODAY, 6, 30)
 		self.assertEqual(offered(ready_now=1), {self.room["D2"]})
+		self.assertEqual(ready_rooms(PROP_B, self.dbl, TODAY, d(3)), [self.room["D2"]])
 		self.assertEqual(offered(), {self.room["D1"], self.room["D2"]})  # for whoever comes at 14:00, it is free
 		self.assertEqual(api.rooms_to_sell(PROP_B, TODAY, d(3), ready_now=1)[self.dbl]["free"], 1)
 		api.check_in(coming.name)

@@ -84,6 +84,8 @@ export function RateOptions({
   showNote = true,
   plansLocked = false,
   bookedVia,
+  arriving,
+  asked,
 }: {
   roomType: string
   checkIn: string
@@ -111,6 +113,10 @@ export function RateOptions({
   plansLocked?: boolean
   /** the site the booking was sold on: priced as its booking is saved */
   bookedVia?: string
+  /** a walk-in, who takes the room now: priced as its booking is saved */
+  arriving?: boolean
+  /** goes up to have the nights read again: their price moved (BookingDialog) */
+  asked?: number
 }) {
   const { t } = useT()
   const [data, setData] = useState<Options | null>(null)
@@ -133,6 +139,7 @@ export function RateOptions({
         meal_plan: mealPlan || undefined,
         voucher_code: voucher || undefined,
         booked_via: bookedVia || undefined,
+        arriving: arriving ? 1 : undefined,
         // New booking may go below the minimum of nights: none is a refusal here, nor changes a price
         short_stay: 1,
       })
@@ -148,7 +155,7 @@ export function RateOptions({
       live = false
       clearTimeout(h)
     }
-  }, [roomType, checkIn, checkOut, adults, children, mealPlan, voucher, bookedVia, t])
+  }, [roomType, checkIn, checkOut, adults, children, mealPlan, voucher, bookedVia, arriving, asked, t])
 
   if (err) return <p className="text-xs text-zinc-400">{translate(err)}</p>
   if (!data) return null

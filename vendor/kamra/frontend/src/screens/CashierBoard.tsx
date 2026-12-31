@@ -142,7 +142,7 @@ export default function CashierBoard() {
           amount: Number(bankAmt[office] || 0),
           pin,
         })
-        setBankAmt({ ...bankAmt, [office]: "" })
+        setBankAmt((now) => ({ ...now, [office]: "" }))
       }),
     )
   const save = () =>

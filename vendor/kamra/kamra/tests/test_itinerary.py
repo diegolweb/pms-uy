@@ -353,6 +353,9 @@ class TripAdvanceTestCase(_TripBase):
 		self.assertEqual(again["idempotent_replay"], 1)
 		self.assertAlmostEqual(again["advance_paid"], first["advance_paid"])
 		self.assertAlmostEqual(first["advance_paid"], owed)
+		# what the trip's screen looks for after a cut, on each stay's bill
+		for leg in itn["legs"]:
+			self.assertIn("ut-trip-k", [p.get("idempotency_key") for p in api.get_folio(leg["reservation"])["payments"]])
 		# the full amount twice under different keys: nothing is owed now
 		with self.assertRaises(frappe.ValidationError):
 			crs.record_trip_advance(itn["name"], owed, idempotency_key="ut-trip-k2")

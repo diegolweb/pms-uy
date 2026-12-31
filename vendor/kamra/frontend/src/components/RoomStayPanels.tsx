@@ -293,7 +293,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
         (await call<FolioDoc | null>("kamra.api.get_folio", { reservation: stay.name }))?.payments ?? [])) return OTHER_PAID_BEFORE
       const { before } = await postOnce(unanswered, "kamra.api.add_folio_payment", asked, mark)
       forget(unanswered, asked, mark)
-      setPay({ ...pay, amount: "", reference: "", network: "", last4: "" })
+      setPay((p) => ({ ...p, amount: "", reference: "", network: "", last4: "" }))
       leaveEmpty.current = before
       if (before) return PAID_BEFORE
     }, t("Payment recorded."))
@@ -523,7 +523,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
               }
               const { before } = await postOnce(unanswered, "kamra.api.post_stay_charge", asked)
               forget(unanswered, asked)
-              setCharge({ ...charge, description: "", amount: "", is_alcohol: false })
+              setCharge((c) => ({ ...c, description: "", amount: "", is_alcohol: false }))
               if (before) return CHARGED_BEFORE
             }, t("Charge posted."))
           }

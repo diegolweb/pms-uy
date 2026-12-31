@@ -429,10 +429,12 @@ def _image(name: str) -> bytes:
 
 def _keep_image(name: str, image: bytes) -> None:
 	"""The photo of a message (clean, chat_images), in a private file that hangs from it: who may open the conversation
-	may open it (authz.file_has_permission)."""
-	from frappe.utils.file_manager import save_file
-	kept = save_file(fname=f"whatsapp-{name}.jpg", content=image, dt="WhatsApp Message", dn=name, df="media_file",
-	                 is_private=1, folder="Home/Attachments")
+	may open it (authz.file_has_permission). By its content, never by the address of another photo with the same bytes,
+	which who Meta calls as may not open (authz.GuestFiles): the same picture sent twice was refused the first time."""
+	kept = frappe.get_doc({
+		"doctype": "File", "file_name": f"whatsapp-{name}.jpg", "content": image, "is_private": 1,
+		"attached_to_doctype": "WhatsApp Message", "attached_to_name": name, "attached_to_field": "media_file",
+	}).insert(ignore_permissions=True)
 	frappe.db.set_value("WhatsApp Message", name, "media_file", kept.file_url, update_modified=False)
 
 

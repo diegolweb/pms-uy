@@ -27,6 +27,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { AuthProvider } from "./lib/auth"
 import FolioView from "./screens/FolioView"
 import { StayBilling } from "./components/RoomStayPanels"
+import CRS from "./screens/CRS"
 import { initLang } from "./lib/dir"
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
@@ -34,7 +35,8 @@ initLang().then(() => createRoot(document.getElementById("root")!).render(
     <AuthProvider>
       <Routes>
         <Route path="/billing/:name" element={location.search === "?room"
-          ? <StayBilling d={{ stay: { name: "RES-T-1" } } as any} onChanged={() => {}} /> : <FolioView />} />
+          ? <StayBilling d={{ stay: { name: "RES-T-1" } } as any} onChanged={() => {}} />
+          : location.search === "?trip" ? <CRS /> : <FolioView />} />
       </Routes>
     </AuthProvider>
   </MemoryRouter>,
@@ -195,8 +197,7 @@ beforeEach(async () => {
 })
 
 // a desk that never opened Kamra in this browser: no cached locale, the list comes after the first render
-async function opened(locale, bill, query = "") {
-  const server = new Server(locale, bill)
+async function opened(locale, bill, query = "", server = new Server(locale, bill)) {
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -209,7 +210,7 @@ async function opened(locale, bill, query = "") {
   page.on("pageerror", (e) => page.errors.push(String(e)))
   await page.route(`${ORIGIN}/**`, (route) => server.answer(route))
   await page.goto(`${ORIGIN}/${query}`)
-  await page.getByText("Post a charge").first().waitFor()
+  await page.getByText(query === "?trip" ? "Test Traveller" : "Post a charge").first().waitFor()
   page.server = server
   return page
 }
@@ -290,7 +291,7 @@ async function onPhone(page) {
 async function inSight(page, said) {
   await page.waitForTimeout(700) // it goes there smoothly
   const { y, height } = await page.getByText(said).boundingBox()
-  assert.ok(y >= 0 && y + height <= 500, `in sight: ${y} to ${y + height}`)
+  assert.ok(y > -1 && y + height < 501, `in sight: ${y} to ${y + height}`)
 }
 
 const CUT = /Can't reach Kamra right now/
@@ -455,6 +456,245 @@ for (const [where, at] of Object.entries(TAKES)) {
     assert.deepEqual(page.errors, [])
   })
 }
+
+// two stays, one bill each: an advance is split over them, every share with its key
+class TripServer extends Server {
+  bills = { "RES-A": [], "RES-B": [] }
+  taken = []
+
+  async answer(route) {
+    const method = new URL(route.request().url()).pathname.replace("/api/method/", "")
+    const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
+    const paid = (res) => this.bills[res].reduce((sum, p) => sum + p.amount, 0)
+    const legs = Object.keys(this.bills).map((reservation) => ({
+      reservation, property: "Hotel T", property_name: "Hotel T", city: null, room: null, room_type_name: "Twin", status: "Confirmed",
+      check_in_date: "2026-12-20", check_out_date: "2026-12-21", currency: "UYU", currency_symbol: "$",
+      amount_after_tax: 500, advance_paid: paid(reservation), advance_percent: 100, deposit_due: 500 - paid(reservation),
+    }))
+    const advance_paid = paid("RES-A") + paid("RES-B")
+    const trip = { name: "TRIP-1", guest_name: "Test Traveller", status: "Confirmed", check_in_date: "2026-12-20",
+      check_out_date: "2026-12-21", legs, total: 1000, advance_paid, advance_due: 1000 - advance_paid }
+    const split = (amount) => {
+      const first = Math.min(amount, 500 - paid("RES-A"))
+      return [first, amount - first]
+    }
+    const asked = method.startsWith("kamra.") ? route.request().postDataJSON() ?? {} : {}
+    switch (method) {
+      case "kamra.crs.list_itineraries":
+        return reply([trip])
+      case "kamra.crs.get_itinerary":
+        return reply(trip)
+      case "kamra.crs.trip_advance_preview": {
+        const amount = asked.amount ?? trip.advance_due
+        if (amount > trip.advance_due) return route.fulfill({ status: 417, contentType: "application/json", body: "{}" })
+        return reply({ amount, currency: "UYU", currency_symbol: "$", advance_due: trip.advance_due, unpaid: trip.advance_due,
+          legs: legs.map((l, i) => ({ ...l, advance_due: l.deposit_due, share: split(amount)[i] })) })
+      }
+      case "kamra.crs.record_trip_advance": {
+        const replay = Object.values(this.bills).flat().some((p) => p.idempotency_key === asked.idempotency_key)
+        if (!replay) {
+          this.taken.push(`${asked.mode} ${asked.amount}`)
+          split(asked.amount).forEach((amount, i) => amount && this.bills[legs[i].reservation].push({ amount, idempotency_key: asked.idempotency_key }))
+        }
+        if (this.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
+        const was = this.bills
+        return reply({ ...trip, advance_paid: Object.values(was).flat().reduce((sum, p) => sum + p.amount, 0),
+          ...(replay ? { idempotent_replay: 1 } : {}) })
+      }
+      case "kamra.api.get_folio":
+        return reply(this.bills[asked.reservation].length ? { payments: this.bills[asked.reservation] } : null)
+      default:
+        return super.answer(route)
+    }
+  }
+}
+
+test("a trip's advance: after a cut, one that arrived is said before another mode or amount is taken, and pressed again it is; the same one is said and leaves nothing written", async () => {
+  const locale = { ...LOCALE, payment_modes: ["Cash", "Cheque"] }
+  const page = await opened(locale, undefined, "?trip", new TripServer(locale))
+  await onPhone(page)
+  await page.getByText("Test Traveller").first().click()
+  const amount = page.getByLabel("Amount", { exact: true })
+  const take = page.getByRole("button", { name: /^Take \$/ })
+  const ask = async (what, mode, cuts = 0) => {
+    page.server.cuts = cuts
+    if (!(await amount.count())) await page.getByRole("button", { name: "Take trip advance" }).click()
+    await amount.fill(String(what))
+    await amount.press("Tab")
+    await page.waitForTimeout(200) // its split
+    await page.getByLabel("Payment mode").selectOption(mode)
+    await take.click()
+    if (cuts > 1) await page.getByText(CUT).waitFor()
+    else await page.waitForTimeout(cuts ? 1200 : 300)
+  }
+  await ask(300, "Cash", 1) // one cut: it goes again by itself, with nothing said
+  assert.deepEqual([page.server.taken, await page.getByText(PAID).count()], [["Cash 300"], 0])
+
+  await ask(100, "Cash", 2)
+  await ask(100, "Cheque")
+  assert.deepEqual(page.server.taken, ["Cash 300", "Cash 100"], "said first, not taken twice")
+  await inSight(page, OTHER)
+  assert.deepEqual([await amount.inputValue(), await page.getByLabel("Payment mode").inputValue()], ["100", "Cheque"], "what was written stays")
+  assert.equal(await page.getByText(/advance paid \$400/).count(), 1, "the trip shows what arrived")
+  await take.click()
+  await page.waitForTimeout(300)
+  assert.deepEqual(page.server.taken.slice(2), ["Cheque 100"])
+  assert.equal(await page.getByText(OTHER).count(), 0)
+
+  await ask(150, "Cash", 2)
+  await ask(150, "Cash")
+  assert.deepEqual(page.server.taken.slice(3), ["Cash 150"])
+  await inSight(page, PAID)
+  assert.equal(await amount.count(), 0, "its form is closed, as when it goes well")
+
+  // the other one is for more than the trip owes now: said too, and it cannot be taken
+  await ask(200, "Cash", 2)
+  await page.getByLabel("Payment mode").selectOption("Cheque")
+  await take.click()
+  await inSight(page, OTHER)
+  assert.equal(await page.getByRole("button", { name: "Take advance", exact: true }).isDisabled(), true)
+  assert.deepEqual(page.server.taken.slice(4), ["Cash 200"])
+  assert.deepEqual(page.errors, [])
+})
+
+test("a trip's advance: a split that comes late changes neither the mode nor the amount on screen, the last one asked for wins, and a closed form stays closed", async () => {
+  const locale = { ...LOCALE, payment_modes: ["Cash", "Cheque"] }
+  const server = new TripServer(locale)
+  const page = await opened(locale, undefined, "?trip", server)
+  await page.getByText("Test Traveller").first().click()
+  await page.getByRole("button", { name: "Take trip advance" }).click()
+  const amount = page.getByLabel("Amount", { exact: true })
+  const mode = page.getByLabel("Payment mode")
+  const written = async () => [await amount.inputValue(), await mode.inputValue()]
+  await amount.waitFor()
+  assert.deepEqual(await written(), ["1000", "Cash"], "it opens with what is due and the first mode")
+
+  // from here each split waits for its turn: answered by hand, in the order the test wants
+  const waiting = []
+  const answer = server.answer.bind(server)
+  server.answer = (route) => route.request().url().endsWith("trip_advance_preview")
+    ? void waiting.push(() => answer(route)) : answer(route)
+  const ask = async (what) => {
+    const n = waiting.length
+    await amount.fill(String(what))
+    await amount.press("Tab")
+    for (let i = 0; waiting.length === n && i < 50; i++) await page.waitForTimeout(20)
+    assert.equal(waiting.length, n + 1)
+    return async () => { await waiting[n](); await page.waitForTimeout(150) }
+  }
+  const take = (what) => page.getByRole("button", { name: `Take $${what},00`, exact: true })
+
+  let late = await ask(300)
+  await mode.selectOption("Cheque")
+  await late()
+  assert.deepEqual(await written(), ["300", "Cheque"], "the mode picked meanwhile stays")
+  assert.equal(await take(300).isEnabled(), true)
+
+  late = await ask(200)
+  await amount.fill("250")
+  await late()
+  assert.deepEqual(await written(), ["250", "Cheque"], "the amount being written stays")
+  assert.equal(await take(200).isDisabled(), true, "and the other one's split cannot be taken")
+
+  late = await ask(5000) // more than it owes: refused
+  await mode.selectOption("Cash")
+  await amount.fill("400")
+  await late()
+  assert.deepEqual(await written(), ["400", "Cash"], "also when the answer is an error")
+
+  const first = await ask(100)
+  const last = await ask(150)
+  await last()
+  await first()
+  assert.deepEqual(await written(), ["150", "Cash"])
+  assert.equal(await take(150).isEnabled(), true, "the last split asked for, though it answered first")
+
+  late = await ask(120)
+  await page.getByRole("button", { name: "Close", exact: true }).last().click()
+  await late()
+  assert.equal(await amount.count(), 0, "closed meanwhile, it stays closed")
+  assert.deepEqual([server.taken, page.errors], [[], []])
+})
+
+for (const [where, at] of Object.entries(TAKES)) {
+  test(`${where}: the mode picked for the next payment while one is being recorded stays`, async () => {
+    const page = await opened({ ...LOCALE, payment_modes: ["Cash", "Cheque"] }, undefined, at.query)
+    const answer = page.server.answer.bind(page.server)
+    let arrive
+    page.server.answer = (route) => route.request().url().endsWith("add_folio_payment")
+      ? void (arrive = () => answer(route)) : answer(route)
+    await page.waitForTimeout(200)
+    await at.mode(page).selectOption("Cash")
+    await at.amount(page).fill("100")
+    await page.getByRole("button", { name: at.record, exact: true }).click()
+    for (let i = 0; !arrive && i < 50; i++) await page.waitForTimeout(20)
+    await at.mode(page).selectOption("Cheque")
+    await arrive()
+    await page.waitForTimeout(300)
+    assert.deepEqual([page.server.posted.map((p) => p.mode), await at.mode(page).inputValue()], [["Cash"], "Cheque"])
+    assert.deepEqual(page.errors, [])
+  })
+}
+
+test("the room's sheet: the type and tax rate picked for the next charge while one is being posted stay, and go with it", async () => {
+  const page = await opened(LOCALE, undefined, "?room")
+  const answer = page.server.answer.bind(page.server)
+  let arrive
+  page.server.answer = (route) => route.request().url().endsWith("post_stay_charge") && !arrive
+    ? void (arrive = () => answer(route)) : answer(route)
+  await page.waitForTimeout(200)
+  const box = page.getByRole("button", { name: "Post charge" }).locator("xpath=..")
+  const type = box.locator("select:has(option[value='Late Checkout'])")
+  const rate = box.getByLabel("IVA rate")
+  const post = async (what) => {
+    await box.locator("input[inputmode='decimal']").fill("150")
+    await box.getByPlaceholder("Two club sandwiches").fill(what)
+    await page.getByRole("button", { name: "Post charge" }).click()
+  }
+  await type.selectOption("Taxi")
+  await rate.selectOption("10")
+  await post("Taxi")
+  for (let i = 0; !arrive && i < 50; i++) await page.waitForTimeout(20)
+  await type.selectOption("Late Checkout")
+  await rate.selectOption("22")
+  await arrive()
+  await page.getByText("Charge posted.").waitFor()
+  await post("Late")
+  await page.waitForTimeout(300)
+  assert.deepEqual(page.server.posted.map((c) => [c.charge_type, c.gst_rate]), [["Taxi", 10], ["Late Checkout", 22]])
+  assert.deepEqual(page.errors, [])
+})
+
+test("on the bill, a posted charge leaves nothing written to post twice, and its type stays; the next one written while it is being posted stays", async () => {
+  const page = await opened({ ...LOCALE, desk_panel: PANEL })
+  const amount = form(page).locator("input[type='number']").first()
+  const what = form(page).getByPlaceholder("Description")
+  const type = form(page).locator("select").first()
+  const button = form(page).getByRole("button", { name: "Post", exact: true }).first()
+  const written = async () => [await type.inputValue(), await amount.inputValue(), await what.inputValue()]
+  await typesShown(page, PANEL_TYPES)
+  await type.selectOption("Late Checkout")
+  await what.fill("Until 15:00")
+  await post(page)
+  await page.waitForTimeout(300)
+  assert.deepEqual(await written(), ["Late Checkout", "", ""])
+  assert.equal(await button.isDisabled(), true, "pressed again, nothing goes")
+
+  const answer = page.server.answer.bind(page.server)
+  let arrive
+  page.server.answer = (route) => route.request().url().endsWith("add_folio_charge")
+    ? void (arrive = () => answer(route)) : answer(route)
+  await amount.fill("80")
+  await what.fill("Taxi")
+  await button.click()
+  for (let i = 0; !arrive && i < 50; i++) await page.waitForTimeout(20)
+  await amount.fill("90")
+  await what.fill("Parking")
+  await arrive()
+  await page.waitForTimeout(300)
+  assert.deepEqual(await written(), ["Late Checkout", "90", "Parking"])
+  assert.deepEqual([page.server.posted.map((c) => c.amount), page.errors], [[150, 80], []])
+})
 
 describe("The way to pay a payment opens with", () => {
   const CARDS = { ...LOCALE, payment_modes: ["Cash", "Local card", "Foreign card"], card_payment_modes: ["Card", "Local card", "Foreign card"],

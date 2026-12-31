@@ -6651,7 +6651,7 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
             levy_exempt: int = 0,
             email: str | None = None,
             tax_resident: str | None = None,
-            short_stay: int = 0):
+            short_stay: int = 0, expected_total: float | None = None):
 	"""Walk-in in one step: book, register the ID, check into the chosen
 	room and take the money - the counter flow that used to be four screens.
 
@@ -6675,7 +6675,11 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 	the extra guests by arrangement (over_capacity_*), pets and an exempt
 	stay (levy_exempt): the stay saved is the one the desk was quoted. email
 	goes on the guest's profile and tax_resident prices the nights, as in
-	create_booking; short_stay books below the minimum of nights, as there."""
+	create_booking; short_stay books below the minimum of nights, as there. A
+	bigger room costs a small party its full price only while a smaller one can
+	be given right now (pricing.arriving_now, D-HR-232). expected_total: the total
+	the desk was shown; at another one nothing is booked nor collected, as in
+	create_booking."""
 	from kamra.crs import assert_property_access
 	from kamra.localization import pack_for, payment_modes, validate_id_type
 	assert_property_access(property)
@@ -6710,26 +6714,28 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 		require_cashier_pin(property, pin)
 		require_open_session(property)
 
-	booked = create_booking(
-		property=property, room_type=room_type,
-		check_in_date=check_in_date, check_out_date=check_out_date,
-		guest_name=guest_name, phone=phone, guest=guest,
-		adults=adults, children=children, meal_plan=meal_plan,
-		rate_plan=rate_plan,
-		voucher_code=voucher_code, company=company,
-		booking_type="Corporate" if company else "Individual",
-		source="Walk-in", room=room, assign_room=0,
-		idempotency_key=idempotency_key,
-		check_in_time=check_in_time, check_out_time=check_out_time,
-		blacklist_override_reason=blacklist_override_reason,
-		credit_override_reason=credit_override_reason,
-		booked_via=booked_via, ota_ref=ota_ref, ota_total=ota_total,
-		ota_commission_pct=ota_commission_pct, night_prices=night_prices,
-		over_capacity_reason=over_capacity_reason,
-		over_capacity_guests=over_capacity_guests,
-		over_capacity_charge=over_capacity_charge, pets=pets,
-		levy_exempt=levy_exempt, email=email, tax_resident=tax_resident,
-		short_stay=short_stay)
+	from kamra.pricing import arriving_now
+	with arriving_now(property, check_in_date):
+		booked = create_booking(
+			property=property, room_type=room_type,
+			check_in_date=check_in_date, check_out_date=check_out_date,
+			guest_name=guest_name, phone=phone, guest=guest,
+			adults=adults, children=children, meal_plan=meal_plan,
+			rate_plan=rate_plan,
+			voucher_code=voucher_code, company=company,
+			booking_type="Corporate" if company else "Individual",
+			source="Walk-in", room=room, assign_room=0,
+			idempotency_key=idempotency_key,
+			check_in_time=check_in_time, check_out_time=check_out_time,
+			blacklist_override_reason=blacklist_override_reason,
+			credit_override_reason=credit_override_reason,
+			booked_via=booked_via, ota_ref=ota_ref, ota_total=ota_total,
+			ota_commission_pct=ota_commission_pct, night_prices=night_prices,
+			over_capacity_reason=over_capacity_reason,
+			over_capacity_guests=over_capacity_guests,
+			over_capacity_charge=over_capacity_charge, pets=pets,
+			levy_exempt=levy_exempt, email=email, tax_resident=tax_resident,
+			short_stay=short_stay, expected_total=expected_total)
 	reservation = booked["reservation"]
 	folio_filter = {"reservation": reservation, "folio_type": "Guest"}
 
@@ -6777,7 +6783,8 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 		if amount:
 			folio = record_advance(reservation, amount, mode=payment_mode,
 			                       reference=payment_reference, pin=pin,
-			                       idempotency_key=idempotency_key)["folio"]
+			                       idempotency_key=idempotency_key, card_network=payment_card_network,
+			                       card_last4=payment_card_last4)["folio"]
 		return {
 			"reservation": reservation, "room": room,
 			"room_number": frappe.db.get_value("Room", room, "room_number"),
@@ -9408,6 +9415,21 @@ def _require_shown_total(property: str, preview: dict, expected_total) -> None:
 			exc=PriceConfirmationRequired, title=_("Confirm the new price"))
 
 
+def _require_quoted_total(doc, expected_total) -> None:
+	"""A booking just inserted costs what the desk was shown: refused otherwise, and
+	the request that fails takes the booking with it. Nothing on the way here
+	commits."""
+	if expected_total is None or abs(flt(doc.amount_after_tax) - doc._money_digits(flt(expected_total))) < 0.05:
+		return  # both in the money's decimals: a few cents of rounding never turn a booking away
+	from kamra.localization import money_text
+	frappe.throw(
+		_("The price changed while you were making this booking: it is now {0}, not {1}. "
+		  "Check it and confirm again.").format(
+			money_text(doc.property, flt(doc.amount_after_tax)),
+			money_text(doc.property, flt(expected_total))),
+		exc=PriceConfirmationRequired, title=_("Confirm the new price"))
+
+
 def _paid_on_stay(res, folio=None) -> float:
 	"""What the guest has paid on their own bill, or ahead while there is none."""
 	folio = folio or _guest_folio_sums([res.name]).get(res.name)
@@ -10218,12 +10240,13 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 
 	tax_resident ("1" / "0"): where the guest lives, where the country
 	taxes by it (kamra.localization.quote_residence). arriving=1: a walk-in,
-	whose check-in comes right after; with `guest`, the profile it is booked
+	whose check-in comes right after, priced as walk_in saves it
+	(pricing.arriving_now); with `guest`, the profile it is booked
 	under (none: a new one), the answer says what that check-in will add for want
 	of the document's photo, where the country does so (`photo_missing_tax`)."""
 	from kamra.booking_refs import (resolve_meal_plan, resolve_rate_plan,
 	                                resolve_room_type)
-	from kamra.pricing import quote, stay_minimum
+	from kamra.pricing import arriving_now, quote, stay_minimum
 
 	assert_stay_length(check_in_date, check_out_date)
 	# agents name things the way staff do ("Deluxe", "breakfast"); resolve
@@ -10234,17 +10257,18 @@ def get_quote(property: str, room_type: str, check_in_date: str,
 	typed = _check_night_prices(
 		property, room_type, check_in_date, check_out_date, night_prices,
 		voucher_code=voucher_code, rate_plan=rate_plan, company=company)
-	q = quote(property, room_type, check_in_date, check_out_date,
-	          int(adults), int(children), meal_plan or None,
-	          rate_plan or None, voucher_code or None,
-	          over_capacity_charge=float(over_capacity_charge or 0),
-	          pets=int(pets or 0), company=company or None,
-	          check_in_time=check_in_time or None,
-	          check_out_time=check_out_time or None,
-	          night_prices=[{"date": d, "price": str(p)} for d, p in typed.items()],
-	          levy_exempt=bool(int(levy_exempt or 0)),
-	          short_stay=bool(cint(short_stay)) and not agent_channel(),
-	          smaller_room_rule=not (booked_via or "").strip())
+	with arriving_now(property, check_in_date, arriving):
+		q = quote(property, room_type, check_in_date, check_out_date,
+		          int(adults), int(children), meal_plan or None,
+		          rate_plan or None, voucher_code or None,
+		          over_capacity_charge=float(over_capacity_charge or 0),
+		          pets=int(pets or 0), company=company or None,
+		          check_in_time=check_in_time or None,
+		          check_out_time=check_out_time or None,
+		          night_prices=[{"date": d, "price": str(p)} for d, p in typed.items()],
+		          levy_exempt=bool(int(levy_exempt or 0)),
+		          short_stay=bool(cint(short_stay)) and not agent_channel(),
+		          smaller_room_rule=not (booked_via or "").strip())
 	if isinstance(q, dict):
 		q["minimum_nights"] = stay_minimum(
 			property, room_type, rate_plan or None, check_in_date, check_out_date, company or None)
@@ -10772,7 +10796,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
                    market_segment: str | None = None,
                    night_prices=None, tax_resident=None,
                    email: str | None = None, voucher_share: float = 0,
-                   short_stay: int = 0):
+                   short_stay: int = 0, expected_total: float | None = None):
 	"""One-call booking: attach to an existing guest profile when given,
 	else reuse a profile whose phone and full name both match (a
 	blacklisted phone always resolves to its profile) / create one.
@@ -10819,7 +10843,13 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 
 	email: the guest's, kept on their profile before the stay is saved (a
 	confirmation goes out with it). One the desk typed replaces the profile's;
-	an agent's only fills an empty one; blank changes nothing."""
+	an agent's only fills an empty one; blank changes nothing.
+
+	expected_total: the amount_after_tax the desk was shown (get_quote). A booking
+	that comes out at another one - a room sold, freed or cleaned meanwhile - is
+	refused and nothing of it is kept. Left out, it is saved at whatever it
+	costs. A booking already made with the same idempotency_key is given back
+	whatever this says."""
 	from kamra.crs import assert_property_access
 	from kamra.kamra.doctype.reservation.reservation import lock_property_for_inventory
 	from kamra.reservation_state import find_by_idempotency, lock_sius_for_booking
@@ -11168,6 +11198,7 @@ def create_booking(property: str, room_type: str, check_in_date: str,
 		_record_night_prices(doc, typed)
 	if desk_hold:
 		_settle_desk_hold(doc)
+	_require_quoted_total(doc, expected_total)
 
 	from kamra.savings import log_action
 	log_action(
@@ -11827,21 +11858,23 @@ def in_house_rooms(property: str) -> set[str]:
 		pluck="room"))
 
 
-def awaited_rooms(property: str) -> set[str]:
+def awaited_rooms(property: str, exclude: str | list | None = None) -> set[str]:
 	"""Rooms of the stays booked on the web past midnight to walk in right then
 	(business_date.booked_to_arrive_now) that leave today and are still to come:
-	theirs until its check-out hour, though the hotel's day has turned."""
+	theirs until its check-out hour, though the hotel's day has turned. `exclude`: as
+	in siu.availability.ready_rooms."""
 	from kamra.business_date import booked_to_arrive_now
 	from kamra.folio import audit_clock
 	from kamra.no_show import _as_time
 	from kamra.reservation_state import EXPECTED_STATUSES
+	from kamra.siu.availability import left_out
 	out = _as_time(frappe.db.get_value("Property", property, "checkout_time"))
 	if out and audit_clock(property).time() >= out:
 		return set()
 	return {r.room for r in frappe.get_all(
 		"Reservation",
 		filters={"property": property, "status": ("in", EXPECTED_STATUSES), "source": "Website",
-		         "room": ("is", "set"), "check_out_date": nowdate()},
+		         "room": ("is", "set"), "check_out_date": nowdate(), **left_out(exclude)},
 		fields=["room", "source", "creation", "check_in_date"]) if booked_to_arrive_now(r)}
 
 

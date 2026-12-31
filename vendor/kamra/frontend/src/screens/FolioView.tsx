@@ -411,8 +411,9 @@ export default function FolioView() {
   asCard.current = toVirtualCard
   // the keys of the charge, payment or refund asked for and not answered yet (keyFor)
   const unanswered = useRef<Record<string, string>>({})
-  // what the next reading of the bill leaves in the payment's form instead of proposing what is owed: what the desk typed, or nothing
-  const formAfter = useRef<"typed" | "empty" | null>(null)
+  // what reading the bill again leaves in the payment's form instead of proposing what is owed: what the desk typed, or
+  // nothing (it was already recorded). Until a payment is recorded, another currency is picked or another bill is opened
+  const formKeeps = useRef<{ bill: string; amount: "typed" | "empty" } | null>(null)
   const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string; row: string; currency: string } | null>(null)
   const [showCancel, setShowCancel] = useState(false)
   const [cancelReason, setCancelReason] = useState("")
@@ -466,8 +467,6 @@ export default function FolioView() {
 
   const load = useCallback(() => {
     let got = false
-    const after = formAfter.current
-    formAfter.current = null
     if (name)
       call<InvoiceData>("kamra.api.folio_invoice", { folio: name })
         .then((d) => {
@@ -478,7 +477,8 @@ export default function FolioView() {
           const siblingsOf = () => d.stay.reservation
             ? call<SiblingFolio[]>("kamra.api.reservation_folios", { reservation: d.stay.reservation })
             : []
-          if (after === "typed") return siblingsOf()
+          const keeps = formKeeps.current?.bill === name ? formKeeps.current.amount : null
+          if (keeps === "typed") return siblingsOf()
           // the virtual card's part is asked first, on its own: it opens with a card, not with cash, and marked as charged
           // to it, or check-out would ask for it again (once a payment: then it is the desk's pick). The rest is the guest's
           const card = d.stay.virtual_card_due ?? 0
@@ -490,7 +490,7 @@ export default function FolioView() {
           const due = cardAsked && (first || asCard.current || !(guest > 0)) ? card : guest
           setPayment((p) => {
             const currency = first ? "" : p.currency  // a card is charged in the hotel's
-            return { ...p, currency, amount: currency || after === "empty" || !(due > 0) ? "" : String(due) }
+            return { ...p, currency, amount: currency || keeps === "empty" || !(due > 0) ? "" : String(due) }
           })
           if (first) {
             cardProposed.current = name
@@ -511,7 +511,10 @@ export default function FolioView() {
         })
   }, [name, fromCardRow])
 
-  useEffect(load, [load])
+  useEffect(() => {
+    formKeeps.current = null
+    load()
+  }, [load])
   useEffect(() => {
     call<{ name: string; description: string }[]>("kamra.ledger.list_reason_codes", { category: "Adjust" })
       .then(setAdjustCodes).catch(() => {})
@@ -672,13 +675,13 @@ export default function FolioView() {
       const mark = marked ? VIRTUAL_CARD_KEY : ""
       if (await landedMeanwhile(unanswered, asked, mark, async () =>
         (await call<InvoiceData>("kamra.api.folio_invoice", { folio: folio.name })).folio.payments)) {
-        formAfter.current = "typed"
+        formKeeps.current = { bill: folio.name, amount: "typed" }
         return setError(OTHER_PAID_BEFORE)
       }
       const { before } = await postOnce(unanswered, "kamra.api.add_folio_payment", asked, mark)
       forget(unanswered, asked, mark)
+      formKeeps.current = before ? { bill: folio.name, amount: "empty" } : null
       if (before) {
-        formAfter.current = "empty"
         setError(PAID_BEFORE)
         setPayment((p) => ({ ...p, amount: "", reference: "" }))
       }
@@ -2100,10 +2103,10 @@ export default function FolioView() {
                     }
                     const { before } = await postOnce(unanswered, "kamra.api.add_folio_charge", asked)
                     forget(unanswered, asked)
-                    if (before) {
-                      setError(CHARGED_BEFORE)
-                      setCharge((c) => ({ ...c, description: "", amount: "", is_alcohol: false }))
-                    }
+                    if (before) setError(CHARGED_BEFORE)
+                    // pressed again it would post the same one twice; one written meanwhile is another, and stays
+                    setCharge((c) => c.amount === charge.amount && c.description === charge.description
+                      ? { ...c, description: "", amount: "", is_alcohol: false } : c)
                   })
                 }
               >
@@ -2320,6 +2323,7 @@ export default function FolioView() {
                     const currency = e.target.value
                     // foreign money is notes or a wire; a card terminal charges home currency
                     const mode = currency && !["Cash", "Bank Transfer"].includes(payment.mode) ? "Cash" : payment.mode
+                    formKeeps.current = null
                     setPayment({ ...payment, currency, mode, amount: "",
                       kind: currency && payment.kind === "Security Deposit" ? "Payment" : payment.kind })
                   }}
@@ -2333,9 +2337,10 @@ export default function FolioView() {
                 type="number"
                 placeholder={fxRate ? payment.currency : translate(`${cur()}`)}
                 value={payment.amount}
-                onChange={(e) =>
+                onChange={(e) => {
+                  formKeeps.current = { bill: folio.name, amount: "typed" }
                   setPayment({ ...payment, amount: e.target.value })
-                }
+                }}
               />
               <input
                 className={`${inputCls} flex-1`}

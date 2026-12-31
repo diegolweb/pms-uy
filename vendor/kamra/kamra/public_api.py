@@ -440,7 +440,7 @@ def _arriving_now(prop, check_in_date) -> bool:
 
 	now = bool(_arrive_now(prop)) and arrives_now(prop.name, check_in_date)
 	# read by pricing.room_type_sellable, for the rest of this request
-	frappe.flags.kamra_web_arrives_now = (prop.name, str(frappe.utils.getdate(check_in_date))) if now else None
+	frappe.flags.kamra_arrives_now = (prop.name, str(frappe.utils.getdate(check_in_date))) if now else None
 	return now
 
 

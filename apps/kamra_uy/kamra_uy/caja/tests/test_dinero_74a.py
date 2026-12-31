@@ -1007,6 +1007,63 @@ class TestDinero74A(base.TestDinero73D):
 				frappe.db.rollback(save_point="ut_104a")
 				self.day(0)
 
+	def test_what_the_main_room_to_come_paid_of_the_others_is_not_asked_in_hand(self):
+		"""106C: 100 de extras de una con la tarjeta virtual cobrada, pagados en Caja en las que faltan por llegar: la principal, que paga
+		las noches del grupo, o ella y otra, cada una lo suyo. Las pantallas decían 0 y la salida los pedía en mano, porque restaba dos
+		veces las noches de la principal, y todas de cada movimiento; luego había que devolverlos. Con 60, se piden 40."""
+		self.rate_of = 1.0
+		for paid, lacks in (((300.0,), 0.0), ((260.0,), 40.0), ((500.0, 0.0), 0.0), ((200.0, 300.0), 0.0), ((300.0, 200.0), 0.0), ((200.0, 260.0), 40.0)):
+			with self.subTest(paid):
+				frappe.db.savepoint("ut_106c")
+				try:
+					main, card, *more = self.rooms_of(len(paid) + 1)
+					for name in (main, card, *more):
+						frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+					group = frappe.db.get_value("Reservation", main, "group_booking")
+					api.set_group_master(group, main)
+					self.assertEqual(frappe.db.get_value("Group Booking", group, "master_pays"), "Room only")
+					api.check_in(card, room=frappe.db.get_value("Reservation", card, "room"))
+					self.by_card(card, 100.0)
+					for name, amount in zip((main, *more), paid, strict=True):
+						if amount:
+							self.paid_in_caja(name, amount)
+					self.assertEqual(self.asked(card), [lacks])
+					self.assertEqual([self.over(n)[1] for n in (main, card, *more)], [0] * (len(paid) + 1))
+					self.until(2)
+					self.assertEqual(self.leaves_paid(card)[0], lacks)
+				finally:
+					frappe.db.rollback(save_point="ut_106c")
+					self.day(0)
+
+	def test_what_the_guest_lacks_is_told_with_their_card_declined(self):
+		"""106C: suelta, 100 de extras, la tarjeta virtual que no pasó y 60 del huésped en Caja: el aviso de la ficha decía que no debía nada
+		y «Por cobrar» no lo ponía; la salida pide 40."""
+		self.rate_of = 1.0
+		for amount, lacks in ((None, 100.0), (60.0, 40.0), (100.0, 0.0), (130.0, 0.0)):
+			with self.subTest(amount):
+				frappe.db.savepoint("ut_106c")
+				try:
+					name = self.rooms_of(1)[0]
+					frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card", "channel": "Booking.com"})
+					self.enter(name)
+					api.add_folio_charge(frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"}), "Misc", "UT", 100.0)
+					if amount:
+						self.paid_in_caja(name, amount)
+					channel_payments.mark_card_declined(name)
+					frappe.local.document_cache = {}
+					said = api.reservation_detail(name)["collection"]
+					self.assertEqual((said["due"], said["guest_owes"]), (200.0, lacks))  # la tarjeta, a reclamar; lo suyo, aparte
+					rows = [(r["collector"], r["state"], r["amount"]) for r in channel_payments.to_collect(PROP)["rows"] if r["name"] == name]
+					self.assertEqual(rows, [("Hotel", "in_house", lacks)] if lacks else [])  # la tarjeta sigue fuera (D-HR-171)
+					self.assertEqual(self.dues(name)[1], 200.0 + lacks)
+					self.until(2)
+					saldo.settle_for_checkout(name)
+					frappe.local.document_cache = {}
+					self.assertEqual(sum(c["amount"] for c in checkout.checkout_context(name)["collect"]), lacks)
+				finally:
+					frappe.db.rollback(save_point="ut_106c")
+					self.day(0)
+
 	def test_what_is_over_is_marked_where_it_is_and_nobody_is_asked_for_it(self):
 		"""97E: dos de tarjeta virtual ya cobradas, en casa, con 100 de extras cada una. «Ya se le devolvió» apuntaba lo que sobraba en
 		el movimiento de la primera, que tenía lo suyo justo: pasaba a deberlo, y a la segunda se le seguía devolviendo."""

@@ -14,7 +14,7 @@ const out = await build({
   entryPoints: [path.resolve(import.meta.dirname, "../src/lib/bookingDefaults.ts")],
   bundle: true, write: false, format: "esm", logLevel: "silent",
 })
-const { pickRoomType } = await import(`data:text/javascript,${encodeURIComponent(out.outputFiles[0].text)}`)
+const { pickRoomType, biggerStandsIn } = await import(`data:text/javascript,${encodeURIComponent(out.outputFiles[0].text)}`)
 
 const TYPES = [
   { name: "double", adults_capacity: 2, children_capacity: 1, max_total_occupants: 2, max_extra_beds: 0 },
@@ -95,4 +95,15 @@ test("what the desk goes through, one answer after another", () => {
     ["triple", "superior", "triple"],
     "taking the room now: only one that can be given now",
   )
+})
+
+test("it is said that none is left only when the one shown sleeps more", () => {
+  const superior = left({ superior: free })
+  assert.equal(biggerStandsIn(HOTEL, superior, "double", "superior"), false, "a double for a double: nothing to say")
+  assert.equal(biggerStandsIn(HOTEL, left(), "double", "triple"), true)
+  assert.equal(biggerStandsIn(HOTEL, left({ double: moving }), "double", "triple"), false, "one can still be sold")
+  assert.equal(biggerStandsIn(HOTEL, left(), "triple", "triple"), false, "three, who need it")
+  assert.equal(biggerStandsIn(HOTEL, left(), "", "triple"), false, "picked by hand")
+  assert.equal(biggerStandsIn(HOTEL, null, "double", "triple"), false, "not known yet")
+  assert.equal(biggerStandsIn(HOTEL, left({ triple: sold }), "double", "triple"), false, "the hotel is full: it has none left either")
 })

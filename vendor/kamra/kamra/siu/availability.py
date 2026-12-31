@@ -376,19 +376,20 @@ def ready_rooms(
 	exclude: str | list | None = None,
 ) -> list[str]:
 	"""The rooms of the type somebody can walk into right now and keep for the
-	whole stay: free every night of it, clean and with nobody in them. Less one
+	whole stay: free every night of it, clean, with nobody in them and not
+	awaited (api.awaited_rooms). Less one
 	for each stay of the type that is still to arrive without a room number and
 	has the first night: it was promised one of them. Never more than the stays
 	left to sell. `exclude`: as in stays_left (the guest's own unpaid booking)."""
-	from kamra.api import _available_rooms_raw, in_house_rooms
+	from kamra.api import _available_rooms_raw, awaited_rooms, in_house_rooms
 	from kamra.group_blocks import block_hold
 	from kamra.turnover import READY_STATUSES
 
 	stay = (property, room_type, check_in_date, check_out_date)
 	find = available_rooms_via_siu if has_active_sius(property, room_type) else _available_rooms_raw
-	inside = in_house_rooms(property)
+	taken = in_house_rooms(property) | awaited_rooms(property, exclude)
 	ready = [r["name"] for r in find(*stay, exclude=exclude)
-	         if r["housekeeping_status"] in READY_STATUSES and r["name"] not in inside]
+	         if r["housekeeping_status"] in READY_STATUSES and r["name"] not in taken]
 	if not ready:
 		return []
 	to_come = frappe.db.count("Reservation", {

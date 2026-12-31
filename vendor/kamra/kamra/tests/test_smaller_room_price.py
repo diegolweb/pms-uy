@@ -11,9 +11,12 @@ Runs with `bench run-tests --module kamra.tests.test_smaller_room_price`.
 from __future__ import annotations
 
 import frappe
+from frappe.utils import get_system_timezone
 
-from kamra import api, channel_ari, folio, public_api, rates
+from kamra import api, channel_ari, folio, public_api, rates, settings
+from kamra.scripts import seed_history
 from kamra.tests.audit_fixtures import (
+	TODAY,
 	AuditTestCase,
 	d,
 	ensure_user,
@@ -121,6 +124,87 @@ class TestSmallerRoomPrice(AuditTestCase):
 		self.assertEqual(told(booked_via="Booking.com"), ([190, 190], None))
 		make_reservation(PROP, self.dbl, self.ci, self.co)
 		self.assertEqual(told(), ([190, 190], None))
+
+	def test_2c_a_guest_with_no_booking_counts_only_a_double_to_give_right_now(self):
+		"""D-HR-232: with no double to give for the whole stay right now - dirty, or free only by moving another
+		booking - two walking in pay the triple as a double: quoted, night by night, saved and collected. A booking
+		for the same dates, and anything later, still pays it whole."""
+		self._stack.enter_context(seed_history.simulated_past())
+		seed_history.at(TODAY, 15)
+		frappe.db.set_value("Property", PROP, {"business_date": TODAY, "timezone": get_system_timezone()})
+		settings.write_kv(PROP, "use_cashier_tills", 0)
+		settings.clear_cache(PROP)
+		self.addCleanup(settings.clear_cache, PROP)
+		self.ci, self.co = d(0), d(2)
+		triples = iter(frappe.get_all("Room", {"room_type": self.trp}, pluck="name", order_by="room_number"))
+
+		def clean(status):
+			for room in self.doubles:
+				frappe.db.set_value("Room", room, "housekeeping_status", status)
+
+		def seen(arriving, adults=2, ci=None, co=None):
+			dates = (ci or self.ci, co or self.co)
+			opts = rates.rate_options(PROP, self.trp, *dates, adults=adults, arriving=arriving)
+			total = api.get_quote(PROP, self.trp, *dates, adults=adults, arriving=arriving)["amount_after_tax"]
+			self.assertEqual((sum(n["rate"] for n in opts["nights"]), opts["plain"]["amount_after_tax"]), (total, total))
+			self.assertEqual(bool(opts["full_price"]), total == 260 and adults < 3)
+			return total
+
+		def arrives(adults=2):
+			total = seen(1, adults)
+			out = api.walk_in(PROP, self.trp, next(triples), self.co, f"UT Walks In {adults}", adults=adults,
+			                  payment_mode="Cash", payment_amount=total, defer_check_in=1)
+			res = frappe.get_doc("Reservation", out["reservation"])
+			self.assertEqual([res.amount_after_tax, sum(n.rate for n in res.night_rates)], [total, total])
+			self.assertEqual(frappe.db.get_value("Folio Payment", {"parent": out["folio"]}, "amount"), total)
+			res.special_requests = "UT"
+			res.save(ignore_permissions=True)  # what was sold does not change
+			self.assertEqual(res.amount_after_tax, total)
+			return total
+
+		clean("Clean")
+		self.assertEqual((arrives(), seen(0)), (260, 260))
+		clean("Dirty")
+		self.assertEqual((arrives(), seen(0)), (200, 260))
+		clean("Clean")
+		make_reservation(PROP, self.dbl, self.ci, d(1), room=self.doubles[0])
+		make_reservation(PROP, self.dbl, d(1), self.co, room=self.doubles[1])
+		self.assertTrue(api.rooms_to_sell(PROP, self.ci, self.co)[self.dbl]["by_moving"])
+		self.assertEqual((arrives(), seen(0)), (200, 260))
+		self.assertEqual(arrives(3), 260)
+		self.assertEqual(seen(1, ci=d(20), co=d(22)), 260)  # not today: a booking like any other
+		self.assertIsNone(frappe.flags.get("kamra_arrives_now"))
+
+	def test_2d_the_total_on_screen_is_the_one_saved_or_nothing_is(self):
+		"""The last double sold, or freed, between the quote and the save moves the triple: with expected_total the
+		booking is refused with both figures and the request takes it all back; asked again at the new one, it is
+		saved. A repeat of one already saved is never refused, and without a figure nothing changes."""
+		def ask(total, **kw):
+			return api.create_booking(PROP, self.trp, self.ci, self.co, "UT Shown Total", adults=2,
+			                          expected_total=total, **kw)
+
+		def refused(total, now):
+			held = frappe.db.count("Reservation", {"property": PROP}), frappe.db.count("Guest")
+			frappe.db.savepoint("request")
+			with self.assertRaises(api.PriceConfirmationRequired) as no:
+				ask(total)
+			for figure in (total, now):
+				self.assertIn(str(figure), str(no.exception))
+			frappe.db.rollback(save_point="request")
+			self.assertEqual((frappe.db.count("Reservation", {"property": PROP}), frappe.db.count("Guest")), held)
+
+		def quoted():
+			return api.get_quote(PROP, self.trp, self.ci, self.co, adults=2)["amount_after_tax"]
+
+		self.assertEqual(quoted(), 260)
+		self.sell_the_doubles()
+		refused(260, 200)
+		self.assertEqual(ask(quoted(), idempotency_key="ut-shown-total")["amount_after_tax"], 200)
+		frappe.db.set_value("Reservation", {"property": PROP, "room": self.doubles[0]}, "status", "Cancelled")
+		refused(200, 260)
+		again = ask(260, idempotency_key="ut-shown-total")  # its answer was lost, and the price moved since
+		self.assertEqual((again["amount_after_tax"], again["idempotent_replay"]), (200, 1))
+		self.assertEqual(ask(None)["amount_after_tax"], 260)
 
 	def test_3_a_double_that_cannot_take_the_stay_does_not_count(self):
 		frappe.get_doc({"doctype": "Season", "property": PROP, "season_name": "UT Double Min",

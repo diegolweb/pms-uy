@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { Search, BedDouble, MapPin, Loader2, Plus, X, Printer, ExternalLink } from "lucide-react"
-import { call, forget, keyFor, PAID_BEFORE, postOnce, setCurrentProperty } from "../lib/api"
+import { call, forget, keyFor, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce, setCurrentProperty } from "../lib/api"
 import { useToldInSight } from "../lib/toldInSight"
 import { reservationPath, toFullPath } from "../lib/routing"
 import { Badge } from "../components/ui/badge"
@@ -532,6 +532,8 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
   const [adv, setAdv] = useState<{ amount: string; mode: string; plan: AdvancePlan | null } | null>(null)
   // the key of the advance asked for and not answered yet (keyFor)
   const unanswered = useRef<Record<string, string>>({})
+  // the last split asked for: an earlier one's answer, or one for a form closed since, says nothing
+  const splitAsked = useRef(0)
 
   const load = () => call<Itinerary>("kamra.crs.get_itinerary", { itinerary: name })
     .then(setD).catch((e) => setError(serverError(e)))
@@ -554,29 +556,52 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
     } catch (e) { setError(serverError(e)) } finally { setBusy(false) }
   }
 
+  function closeAdvance() {
+    splitAsked.current++
+    setAdv(null)
+  }
+  /** Without `amount` it opens the form; with it, the answer only brings the split: amount and mode stay as they are on screen. */
   async function planAdvance(amount?: string) {
+    const asked = ++splitAsked.current
     setError(null)
     try {
       const plan = await call<AdvancePlan>("kamra.crs.trip_advance_preview", {
         itinerary: name, ...(amount ? { amount: Number(amount) } : {}) })
-      setAdv({ amount: amount ?? String(plan.amount), mode: adv?.mode ?? loc.payment_modes[0] ?? "Cash", plan })
+      if (asked !== splitAsked.current) return
+      if (amount === undefined) setAdv({ amount: String(plan.amount), mode: loc.payment_modes[0] ?? "Cash", plan })
+      else setAdv((now) => now && { ...now, plan })
     } catch (e) {
+      if (asked !== splitAsked.current) return
       setError(serverError(e))
-      if (adv) setAdv({ ...adv, plan: null })
+      setAdv((now) => now && { ...now, plan: null })
     }
   }
   async function takeAdvance() {
-    if (!adv?.plan) return
+    if (!adv?.plan || !d) return
     setBusy(true)
     setError(null)
     try {
       // money action: the till's cashier PIN, as on a single booking's deposit
       await ensureUnlocked()
       const asked = { itinerary: name, amount: adv.plan.amount, mode: adv.mode }
+      // each stay's share is on its own bill, all with the advance's key
+      if (await landedMeanwhile(unanswered, asked, "", async () => (await Promise.all(d.legs.map((l) =>
+        call<{ payments: object[] } | null>("kamra.api.get_folio", { reservation: l.reservation })))).flatMap((f) => f?.payments ?? []))) {
+        // what was typed stays, split again over what the trip still owes; if it owes less, "Show split" says so
+        const split = ++splitAsked.current
+        const [trip, plan] = await Promise.all([
+          call<Itinerary>("kamra.crs.get_itinerary", { itinerary: name }).catch(() => null),
+          call<AdvancePlan>("kamra.crs.trip_advance_preview", { itinerary: name, amount: asked.amount }).catch(() => null),
+        ])
+        if (trip) setD(trip)
+        if (split === splitAsked.current) setAdv((now) => now && { ...now, plan })
+        onChanged()
+        return setError(OTHER_PAID_BEFORE)
+      }
       const { before, out } = await postOnce<Itinerary>(unanswered, "kamra.crs.record_trip_advance", asked)
       forget(unanswered, asked)
       setD(out)
-      setAdv(null)
+      closeAdvance()
       if (before) setError(PAID_BEFORE)
       onChanged()
     } catch (e) { setError(serverError(e)) } finally { setBusy(false) }
@@ -681,7 +706,7 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
                 </>
               )}
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setAdv(null)}>{t("Close")}</Button>
+                <Button variant="outline" onClick={closeAdvance}>{t("Close")}</Button>
                 <Button disabled={busy || !adv.plan || Number(adv.amount) !== adv.plan.amount} onClick={takeAdvance}>
                   {adv.plan ? t("Take {amount}", { amount: amt(adv.plan.amount, moneyOf(adv.plan), mixed) }) : t("Take advance")}
                 </Button>

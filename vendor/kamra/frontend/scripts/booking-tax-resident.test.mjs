@@ -118,6 +118,7 @@ class Server {
     this.options = options
     this.experiences = experiences
     this.created = []
+    this.refused = []
     this.quoted = []
     this.rated = []
     this.unknown = []
@@ -128,6 +129,13 @@ class Server {
     this.roomStatus = "Clean"
     this.roomsAfter = 0
     this.cuts = 0
+  }
+
+  /** What the server answers when the booking comes out at another total than `expected_total`. */
+  refuse(route) {
+    this.refused.push(route.request().postDataJSON())
+    return route.fulfill({ status: 417, contentType: "application/json", body: JSON.stringify({
+      exc_type: "PriceConfirmationRequired", _server_messages: JSON.stringify([JSON.stringify({ message: "The price changed" })]) }) })
   }
 
   async answer(route) {
@@ -160,7 +168,7 @@ class Server {
         return reply({ ...OPTIONS, ...this.options, experiences: this.experiences })
       case "kamra.api.rooms_to_sell":
         this.sold.push(sent())
-        return reply({ "RT-1": { free: 5, without_room: false } })
+        return reply(this.left ?? { "RT-1": { free: 5, without_room: false } })
       case "kamra.api.guest_search":
         return reply(this.hits.filter((h) => h.full_name.startsWith(sent().q ?? sent().query ?? "")))
       case "kamra.rates.rate_options":
@@ -174,11 +182,13 @@ class Server {
         await new Promise((done) => setTimeout(done, this.roomsAfter))
         return reply([{ name: "R-101", room_number: "101", housekeeping_status: this.roomStatus }])
       case WALK_IN:
+        if (this.moved?.(sent())) return this.refuse(route)
         this.created.push({ method, ...sent() })
         if (this.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
         return reply({ reservation: "RES-T-0001", room: "R-101", room_number: "101", folio: null, paid: 0,
           ...(this.created.length > 1 ? { idempotent_replay: 1, checked_in: 0 } : {}) })
       case CREATE:
+        if (this.moved?.(sent())) return this.refuse(route)
         this.created.push({ method, ...sent() })
         return reply({ reservation: "RES-T-0001", room: null, amount_after_tax: 0 })
       case CREATE_GROUP:
@@ -211,8 +221,9 @@ async function panelCss() {
   return String(out.output.find((f) => f.fileName.endsWith(".css")).source)
 }
 
-async function opened({ asks = true, experiences = [], options = {}, priced } = {}) {
+async function opened({ asks = true, experiences = [], options = {}, priced, left } = {}) {
   const server = new Server(asks, experiences, options)
+  server.left = left
   server.priced = priced
   const context = await browser.newContext()
   await context.addInitScript(() => {
@@ -579,6 +590,46 @@ describe("An add-on chosen when booking (HR, revision 2f F-1)", () => {
   }
 })
 
+// With a triple Kamra put for three, two went on being quoted it whole until the dates changed (HR 106F)
+describe("Kamra picks the room type for the guests, as they change", () => {
+  const type = (name, room_type_name, sleeps) => ({ name, room_type_name, base_price: 190,
+    adults_capacity: sleeps, children_capacity: 1, max_total_occupants: sleeps })
+  const own = {
+    asks: false, options: { room_types: [type("RT-2", "Doble", 2), type("RT-3", "Triple", 3)] },
+    left: { "RT-2": { free: 1, without_room: false }, "RT-3": { free: 1, without_room: false } },
+  }
+  const shown = (page) => page.locator("select", { has: page.locator("option", { hasText: "Triple" }) })
+  const adults = (page) => page.locator("label", { hasText: /^Adults/ }).locator("input")
+  /** Say how many and wait for the price of `room`: no other type is quoted for them on the way. */
+  const say = async (page, n, room) => {
+    const from = page.server.quoted.length
+    await adults(page).fill(String(n))
+    for (let i = 0; i < 60 && page.server.quoted.length === from; i++) await page.waitForTimeout(50)
+    assert.deepEqual(page.server.quoted.slice(from).map((q) => [q.adults, q.room_type]), [[n, room]])
+    assert.equal(await shown(page).inputValue(), room)
+  }
+
+  test("three get the triple and two a double again, with the dates as they were", async () => {
+    const page = await opened(own)
+    assert.equal(await shown(page).inputValue(), "RT-2")
+    await say(page, 3, "RT-3")
+    await say(page, 2, "RT-2")
+    assert.equal(page.server.sold.length, 1)
+  })
+
+  test("a room type picked by hand stays, and a walk-in's nights are asked as one", async () => {
+    const page = await opened(own)
+    await shown(page).selectOption("RT-3")
+    await say(page, 3, "RT-3")
+    await say(page, 2, "RT-3")
+    assert.ok(page.server.rated.every((r) => r.arriving === undefined))
+    await page.getByRole("radio", { name: "Walk-in" }).click()
+    for (let i = 0; i < 60 && !page.server.rated.at(-1).arriving; i++) await page.waitForTimeout(50)
+    assert.equal(page.server.rated.at(-1).arriving, 1)
+    assert.equal(page.server.quoted.at(-1).arriving, 1)
+  })
+})
+
 // D-HR-202: New booking says what the season asks for and books fewer nights anyway. The server refuses a
 // short stay without `short_stay`, so every way of saving has to send it, and so does every quote
 describe("Below the season's minimum of nights: a notice, never a stop", () => {
@@ -831,4 +882,116 @@ describe("A departure with the wrong year never reaches the server", () => {
     assert.deepEqual(asked.filter((a) => !(nightsOf(a) <= 400)), [])
     assert.deepEqual(page.errors, [])
   })
+})
+
+// A double cleaned, sold or freed between the quote and the save moves the triple's price: the form said
+// 380, 380 were collected and the booking was kept at 460 (HR 106I)
+describe("The total on screen is the one saved, or nothing is", () => {
+  const total = (page, re) => page.waitForFunction((re) => new RegExp(re).test(document.querySelector("aside")?.innerText ?? ""), re.source)
+  for (const [kind, button, method] of [["Walk-in", /continue to check-in$/i, WALK_IN], ["Reservation", /^Confirm booking$/, CREATE]]) {
+    test(`${kind}: refused, it is quoted again, what was typed stays and it goes at the new total`, async () => {
+      let rate = 100
+      const page = await opened({ asks: false, priced: () => ({ nights: 7, rate }) })
+      if (kind === "Walk-in") {
+        await page.getByRole("radio", { name: "Walk-in" }).click()
+        for (let i = 0; i < 60 && !(page.server.quoted.at(-1).arriving && page.server.rated.at(-1).arriving); i++) await page.waitForTimeout(50)
+      }
+      const go = page.locator("button", { hasText: button }).and(page.locator(":enabled"))
+      await total(page, /\b700\b/)
+      await go.waitFor()
+      rate = 110
+      page.server.moved = (asked) => asked.expected_total !== 7 * rate
+      const [quoted, rated] = [page.server.quoted.length, page.server.rated.length]
+      await go.click()
+      await total(page, /\b770\b/)
+      assert.deepEqual(page.server.refused.map((a) => a.expected_total), [700])
+      assert.equal(page.server.created.length, 0)
+      assert.equal(page.server.quoted.length, quoted + 1)
+      assert.match(await page.locator("aside").innerText(), /The price changed/)
+      await page.waitForTimeout(500)
+      assert.equal(page.server.rated.length, rated + 1)
+      await go.click()
+      for (let i = 0; i < 60 && !page.server.created.length; i++) await page.waitForTimeout(50)
+      const [sent] = page.server.created
+      assert.deepEqual([sent.method, sent.guest_name, sent.expected_total], [method, "Test Guest", 770])
+      // the same booking asked again: the total is no part of its key
+      assert.equal(sent.idempotency_key, page.server.refused[0].idempotency_key)
+    })
+  }
+
+  // the double freed is the reason the triple moved: put by Kamra, the room is chosen again; by hand, it stays
+  for (const [who, end, total] of [["Kamra", "RT-2", 700], ["the desk", "RT-3", 770]]) {
+    test(`refused, what is left is asked again: a triple put by ${who} ends in ${end}`, async () => {
+      let rate = 100
+      const type = (name, room_type_name, sleeps) => ({ name, room_type_name, base_price: 100,
+        adults_capacity: sleeps, children_capacity: 1, max_total_occupants: sleeps })
+      const left = (doubles) => ({ "RT-2": { free: doubles, without_room: false }, "RT-3": { free: 1, without_room: false } })
+      const page = await opened({ asks: false, left: left(who === "Kamra" ? 0 : 1),
+        options: { room_types: [type("RT-2", "Doble", 2), type("RT-3", "Triple", 3)] },
+        priced: (a) => ({ nights: 7, rate: a.room_type === "RT-3" ? rate : 100 }) })
+      const room = page.locator("select", { has: page.locator("option", { hasText: "Triple" }) })
+      if (who !== "Kamra") await room.selectOption("RT-3")
+      for (let i = 0; i < 60 && page.server.quoted.at(-1).room_type !== "RT-3"; i++) await page.waitForTimeout(50)
+      const go = page.getByRole("button", { name: "Confirm booking" }).and(page.locator(":enabled"))
+      await go.waitFor()
+      rate = 110
+      page.server.left = left(1)
+      page.server.moved = (a) => a.expected_total !== (a.room_type === "RT-3" ? 770 : 700)
+      const asked = page.server.sold.length
+      await go.click()
+      for (let i = 0; i < 60 && !page.server.refused.length; i++) await page.waitForTimeout(50)
+      await page.waitForTimeout(900)
+      assert.equal(page.server.sold.length, asked + 1)
+      assert.equal(await room.inputValue(), end)
+      assert.match(await page.locator("aside").innerText(), who === "Kamra" ? /available now: Doble/ : /The price changed/)
+      await go.click()
+      for (let i = 0; i < 60 && !page.server.created.length; i++) await page.waitForTimeout(50)
+      assert.deepEqual(page.server.created.map((a) => [a.room_type, a.expected_total]), [[end, total]])
+    })
+  }
+
+  test("a day use is quoted at its hours, as it is saved", async () => {
+    const page = await opened({ asks: false, options: { property: { ...OPTIONS.property, offer_day_use: 1 } } })
+    await page.getByRole("button", { name: "Day use" }).or(page.getByRole("radio", { name: "Day use" })).click()
+    for (let i = 0; i < 60 && !page.server.quoted.at(-1).check_in_time; i++) await page.waitForTimeout(50)
+    const sent = await book(page)
+    const hours = (a) => [a.check_in_time, a.check_out_time]
+    assert.deepEqual(hours(page.server.quoted.at(-1)), ["10:00", "18:00"])
+    assert.deepEqual(hours(sent), ["10:00", "18:00"])
+  })
+
+  test("quoted the same again after a refusal, it goes without it: a good booking is never stuck", async () => {
+    const page = await opened({ asks: false })
+    page.server.moved = (asked) => asked.expected_total !== undefined
+    const go = page.getByRole("button", { name: "Confirm booking" }).and(page.locator(":enabled"))
+    await go.click()
+    for (let i = 0; i < 60 && !page.server.refused.length; i++) await page.waitForTimeout(50)
+    await page.waitForTimeout(700)
+    await go.click()
+    for (let i = 0; i < 60 && !page.server.created.length; i++) await page.waitForTimeout(50)
+    assert.deepEqual(page.server.created.map((a) => a.expected_total), [undefined])
+  })
+
+  test("neither a platform's price nor the waitlist send it", async () => {
+    let page = await opened({ asks: false })
+    await page.locator("label", { hasText: "Booked via" }).locator("select").selectOption("Booking.com")
+    await page.locator("label", { hasText: "Sold for (incl. tax)" }).locator("input").fill("900")
+    assert.equal((await book(page)).expected_total, undefined)
+    page = await opened({ asks: false })
+    assert.equal((await book(page, "Waitlist")).expected_total, undefined)
+  })
+})
+
+// Above the dates, the notice was out of sight at a phone's width while they were being changed (HR 106I)
+test("a bigger room standing in is said once, right under the dates", async () => {
+  const type = (name, room_type_name, sleeps) => ({ name, room_type_name, base_price: 190,
+    adults_capacity: sleeps, children_capacity: 1, max_total_occupants: sleeps })
+  const page = await opened({ asks: false, options: { room_types: [type("RT-2", "Doble", 2), type("RT-3", "Triple", 3)] },
+    left: { "RT-2": { free: 0, without_room: false }, "RT-3": { free: 1, without_room: false } } })
+  const notice = page.getByRole("status").filter({ hasText: /No Doble is left for these dates/ })
+  await notice.waitFor()
+  assert.equal(await notice.count(), 1)
+  const [date, nights] = [page.locator('input[type="date"]').first(), page.locator("label", { hasText: /^Nights/ }).locator("input")]
+  const [above, box, below] = [await date.boundingBox(), await notice.boundingBox(), await nights.boundingBox()]
+  assert.ok(above.y < box.y && box.y < below.y, JSON.stringify([above, box, below]))
 })

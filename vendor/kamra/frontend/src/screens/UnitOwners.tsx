@@ -309,7 +309,7 @@ function DeskPanel() {
                         owner: row.name, posting_date: cost.date,
                         description: cost.description.trim(), amount: Number(cost.amount),
                       })
-                      setCostFor(""); setCost({ ...cost, description: "", amount: "" })
+                      setCostFor(""); setCost((c) => ({ ...c, description: "", amount: "" }))
                       load()
                     } catch (e) { setError(serverError(e)) } finally { setBusy(false) }
                   }}>

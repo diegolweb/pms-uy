@@ -52,6 +52,7 @@ ENDED = ("Cancelled", "No Show")
 OPEN = ("Confirmed",)  # a sale that waits as a request has no room yet: nothing to charge
 LIST_CAP = 200  # the bookings «Hoy» shows (to_collect), counted once the ones with nothing to show are left out
 THE_GROUPS = "group:"  # a «Hoy» line of what the bill of a group still lacks (_asked_by_the_group): no folio
+THEIR_OWN = "guest:"  # a «Hoy» line of what the guest owes of their own, the platform's card not gone through (_lines_of): no folio
 OUTSIDE = "outside:"  # a «Hoy» line of the guest's own money outside Kamra's bills, to give back (_lines_of): no folio
 _CENT = 0.005
 
@@ -488,8 +489,8 @@ def _paid_outside(money: dict, shown: bool = False, here: bool = False) -> dict:
 						            "paid": round(flt(m.get("paid")) + take, 2),
 						            "outside": {"amount": round(take, 2), "by": o.get("by"), **_written(o, take)}}
 					continue
-				# the card first, whole: this goes back after (D-HR-170), but its mates' (`caja_mates`), which is only what it pays
-				money[n] = {**m, "caja_guest": left, **({} if got.get(n) else {"caja_mates": left})}
+				# the card first, whole: this goes back after (D-HR-170), but its mates', which is only what it pays
+				money[n] = {**m, "caja_guest": left}
 				continue
 			# the card was charged: this money pays what the guest still owes of their own, and the rest goes back
 			# to them until the desk records it was given back (HR-553b: nothing else here remembers it). What was charged
@@ -1852,13 +1853,8 @@ def collection(res, money: dict) -> dict | None:
 	# guest's document added, the extras, nights the hotel added) is the guest's own, paid at check-out (HR-557c)
 	guest_owes = 0.0
 	if declined and status not in ENDED:
-		claim = card_due(res.get("name"))
-		# in house (their money outside Kamra's bills pays it, whatever its amount: D-HR-153)
-		if status == "Checked In" and money.get("caja_guest") is None:
-			guest_owes = max(0.0, round(owes - claim, 2))
-		elif status == "Checked In" and money.get("caja_mates"):  # by what it reaches, as the check-out (104A)
-			guest_owes = max(0.0, round(owes - claim - money["caja_mates"], 2))
-		due = claim
+		guest_owes = _their_own(res, owes, money)
+		due = card_due(res.get("name"))
 	elif state == "to_collect" and collector == VIRTUAL_CARD and status not in ENDED and card > _CENT:
 		# to come or in house, what the card is charged, apart from what the guest owes of their own (the nights the hotel
 		# added, the tax of their document, the extras), less what their money paid of it: «card X · guest Y», as the
@@ -1898,6 +1894,15 @@ def collection(res, money: dict) -> dict | None:
 		# charged, until the desk records it was given back - nothing gives it back by itself (_paid_outside, HR-553b)
 		"outside_back": money.get("outside_back"),
 	}
+
+
+def _their_own(res, owes: float, money: dict) -> float:
+	"""Of a stay in house whose platform's virtual card did not go through, what its guest owes of their own: what its bills owe
+	(`owes`) beyond the card, less what their money outside Kamra's bills, or their mates', reaches to pay (`caja_guest` of
+	_paid_outside), as the check-out collects it. With 60 of 100 there the page said they owed nothing (106C)."""
+	if res.get("status") != "Checked In":
+		return 0.0
+	return max(0.0, round(owes - card_due(res.get("name")) - flt(money.get("caja_guest")), 2))
 
 
 def platform_payment_key(reservation: str) -> str:
@@ -3371,7 +3376,8 @@ def to_collect(property: str) -> dict:
 	shows the first few. One whose bill could not be worked out now comes with no
 	amount ("unknown"), and is in no total; so does one with a card payment the desk is asked
 	whose it was ("ask", card_asks), until it is answered. One whose virtual card the desk said did not go through
-	is not there to collect, nor takes a place (card_declined): it is to be claimed from the platform, on its page.
+	is not there to collect, nor takes a place (card_declined): it is to be claimed from the platform, on its page;
+	only what its guest, in house, owes of their own is, for the hotel to collect (_their_own).
 	And one that left with its virtual card to charge, paid by its guest (left_uncharged), till both are settled."""
 	assert_property_access(property)
 	from kamra.localization import card_payment_modes, pack_for
@@ -3636,8 +3642,13 @@ def _lines_of(rows, money: dict, today: date) -> dict:
 			continue
 		if got[0] != "refund" and not mine.get("over") and r.get(CARD_DECLINED_ON) and card_declined(r) \
 				and not (money.get(r.name) or {}).get("card_outside"):
-			continue  # its card did not go through: to be claimed from the platform, not to collect - no place (HR-557);
-			# charged after all in Caja Mayor («Sí», `card_outside`), what is left is the guest's, as the page says (HR-553i)
+			# its card did not go through: to be claimed from the platform, not to collect - no place (HR-557);
+			# charged after all in Caja Mayor («Sí», `card_outside`), what is left is the guest's, as the page says (HR-553i).
+			# What its guest owes of their own is collected at check-out, card or no card: told here too (106C)
+			whole = money.get(r.name) or {}
+			if (own := _their_own(r, over_on_card(r, whole)[1], whole)) > _CENT:
+				lines.append((r, "in_house", own, THEIR_OWN))
+			continue
 		lines += [(r, "refund", x, folio) for folio, x in mine["over"]] if mine.get("over") else [(r, *got, None)]
 	for r in rows:  # apart from its own, whatever that is
 		if x := (money.get(r.name) or {}).get("group_asks"):
@@ -3652,10 +3663,10 @@ def _to_collect_rows(rows, money: dict, folios: dict, kinds: dict, of: dict, tod
 	lines = [x for r in rows for x in of[r.name]]
 	for r, state, amount, folio in lines:
 		group = folio == THE_GROUPS
-		collector = HOTEL if group else r.ota_collect or HOTEL
+		collector = HOTEL if group or folio == THEIR_OWN else r.ota_collect or HOTEL
 		mine = (money.get(r.name) or {}) if folio == OUTSIDE else {}
 		outside, left = mine.get("outside_back"), mine.get("outside_left")
-		folio = None if folio in (OUTSIDE, THE_GROUPS) else folio
+		folio = None if folio in (OUTSIDE, THE_GROUPS, THEIR_OWN) else folio
 		if collector == VIRTUAL_CARD and state not in ("refund", "unknown", "ask"):
 			# its card charged in Caja Mayor (`card_outside`): paid, as the page says; what is left is the guest's (HR-553g)
 			card = 0.0 if (money.get(r.name) or {}).get("card_outside") else card_due(r.name)

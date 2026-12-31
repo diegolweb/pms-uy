@@ -18,7 +18,7 @@ import {
   keyFor,
   type Quote,
 } from "../lib/api"
-import { pickRoomType } from "../lib/bookingDefaults"
+import { biggerStandsIn, pickRoomType } from "../lib/bookingDefaults"
 import { canSell, saleState, sellableRooms, type RoomSales } from "../lib/roomsToSell"
 import { Button } from "./ui/button"
 import { TimeSelect } from "./TimeSelect"
@@ -93,22 +93,24 @@ function Field(props: { label: string; children: React.ReactNode }) {
   )
 }
 
-/** The stay is below the season's minimum: scrolls into sight when it appears, its number changes, or
- *  `pushed` does: the warning about a room not cleaned shows up above it later and moves it down.
+/** What the dates just put mean, under them: scrolls into sight when it appears, its text changes, or
+ *  `pushed` does: something that shows up later moves it down or covers it (a room not cleaned,
+ *  another notice; at a phone's width, the price). `whileTyping`: only with the focus in a date, so the form does not move by itself.
  *  The focus stays in the date being typed. */
-function MinimumNotice({ nights, pushed }: { nights: number; pushed: boolean }) {
+function DatesNotice({ text, pushed, whileTyping }: { text: string; pushed: boolean | string; whileTyping?: boolean }) {
   const box = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
+    if (whileTyping && !document.activeElement?.matches('input[type="date"]')) return
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
     box.current?.scrollIntoView({ block: "nearest", behavior: still ? "auto" : "smooth" })
-  }, [nights, pushed])
+  }, [text, pushed, whileTyping])
   return (
     <p
       ref={box}
       role="status"
       className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-800"
     >
-      {translate("This season requires a minimum of {n} nights. You can still create the booking.", { n: nights })}
+      {text}
     </p>
   )
 }
@@ -556,6 +558,24 @@ export function BookingDialog(props: {
     if (moreRooms.length === 0) setPricesOpen([])
   }, [moreRooms.length])
 
+  // the price moved between the quote and the save (expected_total): it is asked again, with what is
+  // left of each type, and what the server said stays on screen with the new one
+  const [priceMoved, setPriceMoved] = useState(0)
+  const priceTold = useRef(0)
+  // the total it was refused at. Quoted at the same one again, the quote will not agree with the save:
+  // it goes without it, as before, so a good booking is never stuck
+  const refusedAt = useRef<number | undefined>(undefined)
+  // Kamra may put another type once it knows what is left: then that is said instead
+  const repick = useRef(false)
+  const saveFailed = (e: unknown) => {
+    setError(shortErr(e))
+    if (excType(e) !== "PriceConfirmationRequired") return
+    refusedAt.current = quote?.amount_after_tax
+    repick.current = true
+    setQuoting(true)
+    setPriceMoved((n) => n + 1)
+  }
+
   // by the rules a save applies, so a type sold to stays with no room number
   // does not look free
   useEffect(() => {
@@ -574,25 +594,34 @@ export function BookingDialog(props: {
     return () => {
       live = false
     }
-  }, [form.check_in_date, checkOut, walkIn, badDate])
+  }, [form.check_in_date, checkOut, walkIn, badDate, priceMoved])
 
   useEffect(() => {
     if (!options?.room_types.length || !sales) return
+    const refused = repick.current
+    repick.current = false
     const from = form.room_type
     const party = { adults: form.adults, children: form.children, extra: extraGuests }
     const pick = pickRoomType(options.room_types, sales, party, from, !autoRoomType.current)
-    if (!from) setPreferredType(pickRoomType(options.room_types, {}, party, ""))
+    if (autoRoomType.current) setPreferredType(pickRoomType(options.room_types, {}, party, ""))
     if (pick === from) return
+    if (refused) {
+      setError(t("Another room type is available now: {now}. The booking moves to it: check the total and confirm again.", {
+        now: typeLabel(pick),
+      }))
+      priceTold.current = -1 // it stays with this type's price, whose total nobody refused
+      refusedAt.current = undefined
+    }
     setForm((f) => ({ ...f, room_type: pick }))
     // the price on screen is the other type's: none until this one's comes
     setQuote(null)
-  }, [options, sales])
+    // the party too: two in a triple Kamra put for three are quoted a double at once
+  }, [options, sales, form.adults, form.children, extraGuests])
 
   // Kamra may still change the type for the dates just put: nothing is booked until it knows
   const typePending = !!preferredType && !sales && !badDate
   // said while another type stands in for the preferred one, known to have none left for these dates
-  const preferredGone = !!preferredType && form.room_type !== preferredType
-    && !!sales?.[preferredType] && !canSell(sales[preferredType])
+  const preferredGone = biggerStandsIn(options?.room_types ?? [], sales, preferredType, form.room_type)
 
   // a blacklisted guest needs an explicit, reasoned confirmation (Hotel
   // Admin only - the server enforces it); a multi-room group can't override
@@ -651,6 +680,8 @@ export function BookingDialog(props: {
         levy_exempt: levyExempt ? 1 : undefined,
         short_stay: 1,
         booked_via: viaName || undefined,
+        // a plan by the hour is saved at its hours
+        ...(dayUse && !badSlot ? slotArgs : {}),
         ...(walkIn ? { arriving: 1, guest: arrivingGuest } : {}),
         ...nightPricesParam,
       })
@@ -658,7 +689,8 @@ export function BookingDialog(props: {
           if (!live) return
           setQuote(q)
           setMainMinimum({ dates: askedDates, nights: q.minimum_nights ?? 0 })
-          setError(null)
+          if (q.amount_after_tax !== refusedAt.current) refusedAt.current = undefined
+          if (priceTold.current === priceMoved) setError(null)
         })
         .catch((e) => {
           if (!live) return
@@ -666,7 +698,11 @@ export function BookingDialog(props: {
           setMainMinimum({ dates: "", nights: 0 })
           setError(shortErr(e))
         })
-        .finally(() => live && setQuoting(false))
+        .finally(() => {
+          if (!live) return
+          priceTold.current = priceMoved
+          setQuoting(false)
+        })
     }, 300)
     return () => {
       live = false
@@ -694,8 +730,11 @@ export function BookingDialog(props: {
     walkIn,
     walkIn && arrivingGuest,
     checkOut,
+    dayUse && slot.from,
+    dayUse && slot.to,
     // a typed price re-quotes: the totals, tax and advance follow it
     JSON.stringify(nightPricesArg),
+    priceMoved,
   ])
 
   // quotes for the additional rooms
@@ -804,6 +843,14 @@ export function BookingDialog(props: {
     return ` · ${t("{n} left", { n: String(sale?.free ?? 0) })}`
   }
 
+  function excType(e: unknown): string {
+    try {
+      return JSON.parse((e as { body?: string }).body ?? "{}").exc_type ?? ""
+    } catch {
+      return ""
+    }
+  }
+
   function shortErr(e: unknown): string {
     const body = (e as { body?: string }).body
     if (body) {
@@ -832,10 +879,14 @@ export function BookingDialog(props: {
     return false
   }
 
-  // the same booking asked again after a cut keeps its key: the server gives back the one it made
+  // the same booking asked again after a cut keeps its key: the server gives back the one it made. The
+  // total is no part of it: if the price moved after a cut, it is still that booking
   const unanswered = useRef<Record<string, string>>({})
-  const book = (asked: Parameters<typeof createBooking>[0]) =>
-    createBooking({ ...asked, idempotency_key: keyFor(unanswered, asked) })
+  const book = (asked: Parameters<typeof createBooking>[0], expected_total?: number) =>
+    createBooking({ ...asked, expected_total, idempotency_key: keyFor(unanswered, asked) })
+  // one room at the hotel's price is saved at the total on screen or not at all; its add-ons go apart
+  const shownTotal = () =>
+    otaTotal > 0 || quote?.amount_after_tax === refusedAt.current ? undefined : quote?.amount_after_tax
 
   async function submit(waitlist = false) {
     if (!residenceAsked()) return
@@ -1003,7 +1054,7 @@ export function BookingDialog(props: {
         ...viaArgs,
         marketing_consent: offers ? 1 : undefined,
         ...nightPricesParam,
-      })
+      }, shownTotal())
       await addOthers(res.reservation)
       setDone({ ref: res.reservation, room: res.room })
       props.onBooked()
@@ -1015,7 +1066,7 @@ export function BookingDialog(props: {
         )
         .catch(() => {})
     } catch (e) {
-      setError(shortErr(e))
+      saveFailed(e)
     } finally {
       setBusy(false)
     }
@@ -1073,6 +1124,7 @@ export function BookingDialog(props: {
         blacklist_override_reason: blacklistOverride,
         ...viaArgs,
         ...nightPricesParam,
+        expected_total: shownTotal(),
         // book, assign and take the money now; the guided check-in
         // (property's required steps) finishes it right after
         defer_check_in: 1,
@@ -1083,7 +1135,7 @@ export function BookingDialog(props: {
       props.onBooked()
     } catch (e) {
       walkInUnanswered.current = true
-      setError(shortErr(e))
+      saveFailed(e)
     } finally {
       setBusy(false)
     }
@@ -1099,8 +1151,16 @@ export function BookingDialog(props: {
   // Adults and Children stop at what the room sleeps; anyone above that is an
   // extra guest by arrangement, counted on its own up to the room type's
   // extra beds, at a price the desk agrees and a reason that records who did
-  const adultsCap = sleeps(selectedRt, "adults")
-  const childrenCap = sleeps(selectedRt, "children")
+  // While Kamra picks the room type, at what the roomiest left sleeps: it puts the one they need
+  const capTypes = preferredType
+    ? (options?.room_types ?? []).filter((rt) => rt.name === form.room_type || canSell(sales?.[rt.name]))
+    : [selectedRt]
+  const partyCap = (kind: "adults" | "children") => {
+    const caps = capTypes.map((rt) => sleeps(rt, kind))
+    return caps.includes(0) ? 0 : Math.max(0, ...caps)
+  }
+  const adultsCap = partyCap("adults")
+  const childrenCap = partyCap("children")
   const extraBeds = Number(selectedRt?.max_extra_beds || 0)
   const extraNeedsReason = extraGuests > 0 && !extraReason.trim()
 
@@ -1837,14 +1897,6 @@ export function BookingDialog(props: {
                         })}
                       </p>
                     )}
-                  {preferredGone && (
-                    <p role="status" className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                      {t("No {before} is left for these dates: it is now {now}, at its own price.", {
-                        before: typeLabel(preferredType),
-                        now: roomTypeName,
-                      })}
-                    </p>
-                  )}
                   {!sales?.[form.room_type]?.free && sales?.[form.room_type]?.by_moving && (
                     <p className="mt-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
                       {t("No {type} is free every night. You can book it without a room number and then move another booking to a different room to free one up.", {
@@ -1999,7 +2051,22 @@ export function BookingDialog(props: {
                     </Field>
                   )}
                 </div>
-                {belowMinimum && <MinimumNotice nights={minimumNights} pushed={walkIn && notCleaned} />}
+                {belowMinimum && (
+                  <DatesNotice
+                    text={t("This season requires a minimum of {n} nights. You can still create the booking.", { n: minimumNights })}
+                    pushed={walkIn && notCleaned}
+                  />
+                )}
+                {preferredGone && (
+                  <DatesNotice
+                    text={t("No {before} is left for these dates: it is now {now}, at its own price.", {
+                      before: typeLabel(preferredType),
+                      now: roomTypeName,
+                    })}
+                    pushed={`${belowMinimum} ${!!quote}`}
+                    whileTyping
+                  />
+                )}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {!dayUse && (
                     <Field label={t("Nights")}>
@@ -2232,6 +2299,8 @@ export function BookingDialog(props: {
                     mealPlan={form.meal_plan || undefined}
                     voucher={voucher || undefined}
                     bookedVia={viaName || undefined}
+                    arriving={walkIn}
+                    asked={priceMoved}
                     ratePlan={form.rate_plan}
                     onPickPlan={(p) => set("rate_plan", p)}
                     nightPrices={nightPrices}

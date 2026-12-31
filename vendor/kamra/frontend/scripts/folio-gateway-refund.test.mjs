@@ -131,6 +131,7 @@ class Server {
     // what folio_invoice adds for a guest in house and for the desk's refund
     this.extra = {}
     this.deskRefunds = []
+    this.cuts = 0
     // the answer to each refund_via_gateway, in order; the last one repeats
     this.refundAnswers = [{ status: "pending", message: "Refund asked of the gateway." }]
   }
@@ -157,6 +158,13 @@ class Server {
       case "kamra.api.refund_folio_payment":
         this.deskRefunds.push(params)
         return reply({ ok: true })
+      case "kamra.api.add_folio_payment": {
+        const { amount, mode, idempotency_key } = params
+        const replay = this.payments.some((p) => p.idempotency_key === idempotency_key)
+        if (!replay) this.payments.push({ payment_kind: "Payment", posting_date: "2026-11-19", mode, amount, reference: null, idempotency_key })
+        if (this.cuts-- > 0) return route.abort("connectionreset") // it arrived; what is lost is the answer
+        return reply({ ok: true, ...(replay ? { idempotent_replay: 1 } : {}) })
+      }
       case "kamra.api.property_locale":
         return reply(LOCALE)
       case "kamra.languages.enabled_ui_languages":  // Kamra 2.8 (#630): the languages the site offers
@@ -574,5 +582,48 @@ describe("Record a payment (HR, J2-2)", () => {
     credit.payments = [{ payment_kind: "Payment", posting_date: "2026-11-18", mode: "Cash", amount: 2050, reference: null }]
     // -50 typed in made «Record» refuse it: "The amount must be positive."
     assert.equal(await amountOf(await opened(credit)).inputValue(), "")
+  })
+
+  test("while a refund is on its way the bill is read again and again: what the desk typed stays, and what is owed is proposed only while nobody typed", async () => {
+    const server = new Server()
+    const page = await opened(server)
+    const amount = amountOf(page)
+    const form = await startRefund(page)
+    await form.amount.fill("100")
+    await form.reason.fill("Guest cancelled")
+    await form.submit.click()
+    await page.getByText("Refund asked of the gateway.").waitFor()
+    const readAgain = async () => {
+      await page.waitForResponse((r) => r.url().includes("kamra.api.folio_invoice"), { timeout: 9000 })
+      await page.waitForTimeout(200)
+      return amount.inputValue()
+    }
+    const paidElsewhere = (sum) => server.payments.push({ payment_kind: "Payment", posting_date: "2026-11-19", mode: "Cash", amount: sum, reference: null })
+    paidElsewhere(49.5)
+    assert.equal(await readAgain(), "300", "nobody typed: what is owed now")
+    await amount.fill("120")
+    paidElsewhere(10)
+    assert.equal(await readAgain(), "120", "what was typed")
+    await amount.fill("")
+    assert.equal(await readAgain(), "", "and a field emptied to type another")
+
+    // recorded: the next one is proposed again
+    await amount.fill("90")
+    const record = page.getByRole("button", { name: "Record", exact: true })
+    await record.click()
+    await page.waitForTimeout(400)
+    assert.equal(await amount.inputValue(), "200")
+
+    // already recorded before a cut: nothing is left written, nor comes back by itself
+    await amount.fill("50")
+    server.cuts = 2
+    await record.click()
+    await page.getByText(/Can't reach Kamra right now/).waitFor()
+    await record.click()
+    await page.getByText(/This payment was already recorded before the connection dropped/).waitFor()
+    assert.equal(await readAgain(), "")
+    assert.equal(await record.isDisabled(), true)
+    assert.equal(server.payments.filter((p) => p.amount === 50).length, 1)
+    assert.deepEqual(page.errors, [])
   })
 })

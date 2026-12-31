@@ -163,14 +163,22 @@ def rate_calendar(property: str, from_date: str | None = None, days: int = 14,
 def rate_options(property: str, room_type: str, check_in_date: str, check_out_date: str,
                  adults: int = 2, children: int = 0, meal_plan: str | None = None,
                  voucher_code: str | None = None, short_stay: int = 0,
-                 booked_via: str | None = None):
+                 booked_via: str | None = None, arriving: int = 0):
 	"""For the booking dialog: this stay night by night (BAR, season,
 	demand), the whole stay under each active rate plan against the plain
 	rate, and what the voucher would do. Each total is a real quote.
 	full_price: why a party smaller than the room pays it whole - the guests it
 	is priced for and the smaller room type still left - or None.
-	short_stay, booked_via: as in get_quote."""
+	short_stay, booked_via, arriving: as in get_quote."""
 	assert_property_access(property)
+	from kamra.pricing import arriving_now
+	with arriving_now(property, check_in_date, arriving):
+		return _rate_options(property, room_type, check_in_date, check_out_date, adults, children,
+		                     meal_plan, voucher_code, short_stay, booked_via)
+
+
+def _rate_options(property, room_type, check_in_date, check_out_date, adults, children, meal_plan,
+                  voucher_code, short_stay, booked_via):
 	from kamra.pricing import priced_party_why, quote, small_group_allows_stay, validate_voucher
 	rt = frappe.get_doc("Room Type", room_type)
 	if rt.property != property:
