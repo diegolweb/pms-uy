@@ -12,7 +12,6 @@ import {
   Ban,
   Share2,
   Network,
-  MessageCircle,
   MessagesSquare,
   PhoneCall,
   BedDouble,
@@ -103,6 +102,8 @@ export interface AppNavItem {
   roles?: string[] // per-item gate on top of the app's gate (fallback when `perm` is set)
   /** [doctype, permission type] that shows this item (Role Permission Manager) */
   perm?: [string, string]
+  /** The same, where any one of several shows it. */
+  anyPerm?: [string, string][]
   /** Sidebar section label within an app (e.g. Cashier / Billing / Books). */
   group?: string
   /** Other words search (Ctrl/Cmd+K) finds this page by. */
@@ -153,9 +154,10 @@ export const APPS: AppDef[] = [
       { to: "/in-house", label: "In House", icon: BedDouble,
         keywords: ["Arrivals", "Departures", "In-house guests", "Who is in", "Due out"] },
       { to: "/reservations", label: "Reservations", icon: ClipboardList },
-      { to: "/ota-messages", label: "OTA Messages", icon: MessagesSquare,
-        perm: ["Channel Message Thread", "reply_messages"],
-        keywords: ["Booking", "Expedia", "Messages", "Inbox", "Chat"] },
+      // WhatsApp, Booking.com, Expedia and Airbnb: each one's conversations, to whoever may answer them
+      { to: "/messages", label: "Message Center", icon: MessagesSquare,
+        anyPerm: [["Channel Message Thread", "reply_messages"], ["WhatsApp Message", "reply_messages"]],
+        keywords: ["WhatsApp", "Booking", "Expedia", "Messages", "Inbox", "Chat"] },
       // also in Booking Engine, the only page of it that is the front desk's (87A)
       { to: BOOKING_LINK_PAGE, label: "Booking links", icon: Link2, roles: ["Front Desk"] },
       { to: "/tape", label: "Tape Chart", icon: LayoutGrid, perm: ["Room", "view_tape"] },
@@ -235,7 +237,6 @@ export const APPS: AppDef[] = [
     roles: ["Front Desk", "Hotel Admin", "System Manager", "Administrator"],
     items: [
       { to: "/tickets", label: "Guest Requests (Tickets)", icon: Ticket, keywords: ["tickets", "service ticket", "complaint", "sla", "request"] },
-      { to: "/whatsapp", label: "WhatsApp", icon: MessageCircle },
       { to: "/channels", label: "Channels", icon: PhoneCall,
         roles: ["Hotel Admin", "System Manager", "Administrator"] },
       { to: "/reports", label: "Reports", icon: ChartLine },
@@ -607,6 +608,7 @@ export const appPerm = (id: string) => `app_${id.replace(/-/g, "_")}`
 export function itemVisible(item: AppNavItem, roles: string[], can: Can = null): boolean {
   if (item.to === "/assistant" && locale().ai_assistant === false) return false
   if (item.perm) return hasPerm(can, roles, item.perm[0], item.perm[1], item.roles)
+  if (item.anyPerm) return item.anyPerm.some(([doctype, ptype]) => hasPerm(can, roles, doctype, ptype, item.roles))
   return !item.roles || item.roles.some((r) => roles.includes(r))
 }
 

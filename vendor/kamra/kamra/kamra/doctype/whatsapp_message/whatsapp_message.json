@@ -25,6 +25,7 @@
   "meta_message_id",
   "media_id",
   "media_mime",
+  "media_file",
   "transcript",
   "transcript_language",
   "answered",
@@ -141,6 +142,14 @@
    "read_only": 1
   },
   {
+   "fieldname": "media_file",
+   "fieldtype": "Data",
+   "label": "Media File",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "transcript",
    "fieldtype": "Text",
    "label": "Transcript",
@@ -209,6 +218,12 @@
    "reply_messages": 1
   },
   {
+   "role": "Night Auditor",
+   "read": 1,
+   "report": 1,
+   "reply_messages": 1
+  },
+  {
    "role": "Kamra Agent",
    "read": 1,
    "delete": 0,
@@ -238,5 +253,5 @@
  "actions": [],
  "states": [],
  "allow_rename": 0,
- "modified": "2026-12-09 06:00:00.000000"
+ "modified": "2026-12-31 07:00:00.000000"
 }

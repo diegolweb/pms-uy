@@ -48,6 +48,7 @@ import {
 import { asset } from "./lib/asset"
 import { useAuth } from "./lib/auth"
 import { subscribeRealtime } from "./lib/realtime"
+import { MESSAGES_PATH, useUnansweredMessages } from "./lib/unansweredMessages"
 import { getTheme, setTheme } from "./lib/theme"
 import { setLang } from "./lib/dir"
 import { useOfferedLanguages, useT } from "./lib/i18n"
@@ -58,6 +59,7 @@ import { getSiteInfo, versionLabel } from "./lib/siteInfo"
 import { SourceCodeLink } from "./components/SourceCodeLink"
 import AlertSettings from "./components/AlertSettings"
 import NotificationHost from "./components/NotificationHost"
+import MessagesButton, { useMessagesLabel } from "./components/MessagesButton"
 import NotificationBell from "./components/NotificationBell"
 import CurrencyConverter from "./components/CurrencyConverter"
 import CashierPinDialog from "./components/CashierPinDialog"
@@ -580,6 +582,10 @@ export default function AppShell() {
     !!property &&
     roles.some((r) => BOOKING_LINK_ROLES.includes(r)) &&
     apps.some((a) => a.items.some((i) => i.to === BOOKING_LINK_PAGE))
+  // whoever has the Message Center in their menu, in any app: how many wait for an answer
+  const answersMessages = apps.some((a) => a.items.some((i) => i.to === MESSAGES_PATH && itemVisible(i, roles, can)))
+  const unanswered = useUnansweredMessages(property, answersMessages && ready)
+  const messagesLabel = useMessagesLabel(unanswered)
   // the dialog's «Vouchers» link leaves for another page: close it behind
   useEffect(() => setLinking(false), [location.pathname])
 
@@ -633,6 +639,7 @@ export default function AppShell() {
         key={item.to}
         to={item.to!}
         end={item.to === "/"}
+        aria-label={item.to === MESSAGES_PATH ? messagesLabel : undefined}
         className={({ isActive }) =>
           cn(
             "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium",
@@ -643,7 +650,17 @@ export default function AppShell() {
         }
       >
         <item.icon className="size-4 shrink-0" aria-hidden />
-        <span className="truncate" title={t(item.label)}>{t(item.label)}</span>
+        {item.to === MESSAGES_PATH && unanswered !== null ? (
+          // a long name is cut, never the number
+          <span className={cn("flex min-w-0 gap-1", unanswered > 0 && "font-bold")} title={messagesLabel}>
+            <span className="truncate">{t(item.label)}</span>{" "}
+            <span className={cn("shrink-0 tabular-nums", unanswered > 0 && "text-red-600 dark:text-red-400")}>
+              ({unanswered})
+            </span>
+          </span>
+        ) : (
+          <span className="truncate" title={t(item.label)}>{t(item.label)}</span>
+        )}
       </NavLink>
     )
 
@@ -847,6 +864,7 @@ export default function AppShell() {
             </button>
           </div>
           <div className="flex shrink-0 items-center gap-1 @md:gap-2 @3xl:gap-3">
+            {answersMessages && <MessagesButton unanswered={unanswered} />}
             <NotificationBell property={property} />
             <LanguageToggle className="max-sm:hidden" />
             {user ? <AccountMenu user={user} isAdministrator={isAdministrator} onSignOut={signOut} /> : null}

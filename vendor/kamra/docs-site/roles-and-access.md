@@ -306,7 +306,7 @@ Generated from the code by `docs-site/gen_permissions.py`.
 | Venue Booking | Reopen function (`reopen_function`) | Finance, Hotel Admin, Revenue Manager, System Manager | `banquet.reopen_function` |
 | Venue Booking | View functions (`view_functions`) | Finance, Front Desk, Hotel Admin, Housekeeping, Housekeeping Supervisor, Kamra Agent, Revenue Manager, System Manager | `banquet.banquet_catalogue`, `banquet.function_sheet`, `banquet.linkable_groups` and 14 more |
 | WhatsApp Message | Configure (`configure`) | Hotel Admin, System Manager | `agents_channels.channel_connections` |
-| WhatsApp Message | Reply messages (`reply_messages`) | Front Desk, Hotel Admin, Kamra Agent, System Manager | `whatsapp.threads`, `whatsapp.thread`, `whatsapp.reply` |
+| WhatsApp Message | Reply messages (`reply_messages`) | Front Desk, Hotel Admin, Kamra Agent, Night Auditor, System Manager | `whatsapp.threads`, `whatsapp.thread`, `whatsapp.reply` |
 
 Record access over Desk and REST (standard rights, permission level 0):
 
@@ -752,6 +752,7 @@ Record access over Desk and REST (standard rights, permission level 0):
 | WhatsApp Message | System Manager | read, write, create, delete, report, export |
 | WhatsApp Message | Hotel Admin | read, write, create, delete, report, export |
 | WhatsApp Message | Front Desk | read, write, create, report, export |
+| WhatsApp Message | Night Auditor | read, report |
 | WhatsApp Message | Kamra Agent | read, write, create, report, export |
 | WhatsApp Message | Finance | read, report, export |
 | ZATCA Invoice | System Manager | read, write, create |

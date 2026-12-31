@@ -10,7 +10,7 @@ What you get once connected:
 - **Booking confirmation + self check-in link** sent automatically on
   every confirmed booking
 - **Payment requests** from the desk
-- **Guest replies** land in *Operations → WhatsApp* as chat threads,
+- **Guest replies** land in *Front Desk → Message Center* as chat threads,
   and messages from in-house guests also raise a Service Ticket with the
   **WhatsApp** source badge
 - Housekeeping SLA escalations on WhatsApp: first to Front Desk staff, then to Hotel Admins
@@ -73,7 +73,7 @@ This is what makes **incoming** guest messages appear.
    coexistence, the four fields listed in that section).
 
 From now on, anything a guest writes to your number shows up in
-*Operations → WhatsApp* as a conversation thread, and - if the sender
+*Front Desk → Message Center* as a conversation thread, and - if the sender
 matches an in-house guest - raises a Service Ticket on the desk queue,
 marked with the **WhatsApp** badge ([Operations](/operations#where-tickets-come-from)).
 
@@ -164,7 +164,7 @@ Nothing else to configure:
   housekeeping task is sent first to every Front Desk user (the message
   ends *escalated to the front desk*), then, if it's still open, to every
   Hotel Admin (*escalated to the hotel admin*).
-- **Conversations**: *Operations → WhatsApp* is the inbox - threads on
+- **Conversations**: *Front Desk → Message Center* is the inbox, with the platforms' messages too - threads on
   the left, chat on the right, reply box at the bottom.
 
   ![The WhatsApp inbox: one guest thread with the booking confirmation and check-in link templates, the guest's question and the desk's reply](/img/whatsapp/inbox.png)

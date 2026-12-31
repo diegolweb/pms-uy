@@ -32,13 +32,16 @@ function openPdf(src: string) {
 }
 
 /** The picture in small, as `className` says; pressed, it opens in large. */
-export default function DocumentImage({ src, alt, className, kept, onDeleted }: {
+export default function DocumentImage({ src, alt, className, kept, onDeleted, loading, onError }: {
   src: string
   alt: string
   className?: string
   /** a document on the server: which one, for the admin to delete it */
   kept?: KeptDocument
   onDeleted?: () => void
+  /** a conversation's pictures: read as they come into view, and `onError` for one that does not come */
+  loading?: "lazy"
+  onError?: () => void
 }) {
   const { t } = useT()
   const [big, setBig] = useState(false)
@@ -52,7 +55,7 @@ export default function DocumentImage({ src, alt, className, kept, onDeleted }: 
           <span className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-2 text-sm font-medium text-brand-700">
             <FileText className="size-4 shrink-0" aria-hidden />PDF
           </span>
-        ) : <img src={src} alt={alt} className={className} />}
+        ) : <img src={src} alt={alt} loading={loading} onError={onError} className={className} />}
       </button>
       {pdf && kept && <DeleteButton onClick={() => setAsking(true)}
         className="mt-1 text-xs font-medium text-rose-700 hover:underline focus-visible:outline-2 focus-visible:outline-rose-600 print:hidden" />}

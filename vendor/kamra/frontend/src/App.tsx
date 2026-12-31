@@ -91,8 +91,7 @@ const ConfiguredScreen = lazy(() => import("./screens/ConfiguredScreen"))
 const CalendarView = lazy(() =>
   import("./components/CalendarView").then((m) => ({ default: m.CalendarView })),
 )
-const WhatsAppChat = lazy(() => import("./screens/WhatsAppChat"))
-const OtaMessages = lazy(() => import("./screens/OtaMessages"))
+const MessageCenter = lazy(() => import("./screens/MessageCenter"))
 const CashierTill = lazy(() => import("./screens/CashierTill"))
 const CashierSessions = lazy(() => import("./screens/CashierSessions"))
 const CashierBoard = lazy(() => import("./screens/CashierBoard"))
@@ -369,8 +368,12 @@ export default function App() {
           <Route path="extra-payments" element={<ExtraPayments />} />
           <Route path="room-swap" element={<RoomSwap />} />
           <Route path="ops-sla" element={<OpsSLA />} />
-          <Route path="whatsapp" element={<WhatsAppChat />} />
-          <Route path="ota-messages" element={<OtaMessages />} />
+          <Route path="messages" element={<MessageCenter />} />
+          {/* what the bell and older links say: the same screen, which moves itself to
+              /messages with its search. A <Navigate> here would unmount it, and with it
+              what is being written */}
+          <Route path="ota-messages" element={<MessageCenter />} />
+          <Route path="whatsapp" element={<MessageCenter />} />
           <Route
             path="channels"
             element={<ConfiguredScreen config="channelConnectionsConfig" />}

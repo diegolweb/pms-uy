@@ -110,11 +110,11 @@ export default function StartConversationDialog(props: {
           text,
         })
         props.onClose()
-        navigate(out.thread ? `/ota-messages?thread=${encodeURIComponent(out.thread)}` : "/ota-messages")
+        navigate(out.thread ? `/messages?thread=${encodeURIComponent(out.thread)}` : "/messages")
       } else if (chosen.channel === "whatsapp") {
         const out = await call<{ number: string }>("kamra.guest_contact.start_whatsapp", { property, text, ...who })
         props.onClose()
-        navigate(`/whatsapp?number=${encodeURIComponent(out.number)}`)
+        navigate(`/messages?number=${encodeURIComponent(out.number)}`)
       } else {
         const out = await call<{ sent_to: string }>("kamra.guest_contact.start_email", { property, text, ...who })
         setSentTo(out.sent_to)

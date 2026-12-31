@@ -3849,6 +3849,11 @@ def close_folio(folio: str, pin: str | None = None):
 		if "Kamra Agent" not in frappe.get_roles() and \
 		   frappe.session.user != "Administrator":
 			raise
+	return {"invoice_number": _close_folio(folio, prop)}
+
+
+def _close_folio(folio: str, prop: str | None) -> str:
+	"""close_folio once it may: closed, and on the record."""
 	from kamra.folio import close_folio as _close
 	was_open = frappe.db.get_value("Folio", folio, "status") != "Closed"
 	invoice_number = _close(folio)
@@ -3856,7 +3861,7 @@ def close_folio(folio: str, pin: str | None = None):
 		from kamra.savings import log_action
 		log_action("close_folio", "Folio", folio, prop,
 		           rationale=f"Folio closed, invoice {invoice_number}")
-	return {"invoice_number": invoice_number}
+	return invoice_number
 
 
 @frappe.whitelist(methods=["POST"])
@@ -5944,22 +5949,19 @@ def find_reservations(property: str, query: str | None = None,
                       status: str | None = None, limit: int = 20):
 	"""Search reservations by guest name, room number, or reference - optionally
 	filtered by status. The way to resolve a room number or a name to an actual
-	reservation before acting on it."""
+	reservation before acting on it. The text is looked for as the lists of the
+	panel do (kamra.reservation_search)."""
 	filters = {"property": property}
 	if status:
 		filters["status"] = status
-	or_filters = None
+	found = None
 	if query and query.strip():
-		q = f"%{query.strip()}%"
-		or_filters = [
-			["name", "like", q],
-			["guest_name", "like", q],
-			["room", "like", q],
-		]
-	return frappe.get_all(
+		from kamra.reservation_search import matching
+		found = matching(property, query, status, limit=int(limit or 20))
+		filters["name"] = ("in", found or [""])
+	rows = frappe.get_all(
 		"Reservation",
 		filters=filters,
-		or_filters=or_filters,
 		fields=[
 			"name", "guest", "guest_name", "room", "room.room_number as room_number", "room_type", "status",
 			"check_in_date", "check_out_date", "nights", "adults", "children",
@@ -5968,6 +5970,7 @@ def find_reservations(property: str, query: str | None = None,
 		order_by="check_in_date desc",
 		limit=int(limit or 20),
 	)
+	return sorted(rows, key=lambda r: found.index(r.name)) if found else rows
 
 
 @frappe.whitelist()
@@ -7740,7 +7743,7 @@ def reinstate_checkout(reservation: str, reason: str, pin: str | None = None):
 @require_perm("Reservation", "check_in_out")
 @retry_lost_race(turn=stay_property)
 def check_out(reservation: str, credit_override_reason: str | None = None,
-              early_reason: str | None = None, early_fee: str | None = None):
+              early_reason: str | None = None, early_fee: str | None = None, close_bills: int | str = 0):
 	"""Check a guest out. What the company pays moves to the city ledger,
 	after the property's credit control: a warning comes back in
 	`credit_warnings`; a block refuses (CREDIT_BLOCKED) unless Finance or a
@@ -7759,7 +7762,10 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 	through here (checkout.settle_and_check_out).
 
 	`give_back`: what of the money paid outside Kamra is to be given back, as the check-out sheet says it; and, of a stay
-	whose guest paid what the platform's virtual card had to, that the card is still to charge and that goes back after."""
+	whose guest paid what the platform's virtual card had to, that the card is still to charge and that goes back after.
+
+	`close_bills`: the check-out sheet's own; the stay's settled bills close with it (checkout.close_settled_bills). The
+	other ways out above do not ask for it and leave them open."""
 	doc = frappe.get_doc("Reservation", reservation)
 	from kamra.channel_payments import CARD_LEFT_ON, card_asks, leaves_uncharged, left_uncharged_said, outside_asks
 	if card_asks(doc) or outside_asks(doc):
@@ -7804,6 +7810,9 @@ def check_out(reservation: str, credit_override_reason: str | None = None,
 			 "overridden": bool(c.get("overridden"))} for c in credit]
 	if back := to_give_back(doc, elsewhere) + left_uncharged_said(doc):
 		out["give_back"] = back
+	if cint(close_bills):
+		from kamra.checkout import close_settled_bills
+		close_settled_bills(doc)
 	return out
 
 

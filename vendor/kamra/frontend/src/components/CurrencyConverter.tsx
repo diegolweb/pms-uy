@@ -15,14 +15,14 @@ import { Button } from "./ui/button"
 const field =
   "rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
 
-/** In the top bar, for a hotel with a second currency: a number, the currency it is turned INTO, and the
- *  result with the rate it took. Where the bar has no room, an icon opens the same form. Keeps nothing. */
+/** In the top bar, for a hotel with a second currency: a number, the currency it is IN, and what it makes in
+ *  the other one, with the rate it took. Where the bar has no room, an icon opens the same form. Keeps nothing. */
 export default function CurrencyConverter({ property }: { property: string }) {
   const { t } = useT()
   const [second, setSecond] = useState<SecondCurrency | null>(null)
   const [text, setText] = useState("")
-  const [to, setTo] = useState<"second" | "home">("second")
-  const [out, setOut] = useState<{ text: string; c: Rated } | null>(null)
+  const [from, setFrom] = useState<"home" | "second">("home")
+  const [out, setOut] = useState<{ typed: string; text: string; c: Rated } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -70,15 +70,18 @@ export default function CurrencyConverter({ property }: { property: string }) {
   async function run(e: React.FormEvent) {
     e.preventDefault()
     clear()
-    const from = to === "second" ? second!.home_currency : second!.currency
-    const amount = typedAmount(text, moneyLocale(), moneyDigits(from))
-    if (amount === null) return setProblem(t("Type an amount, for example {example}.", { example: fmtAmount(1234.5, from) }))
+    const typed = from === "home" ? second!.home_currency : second!.currency
+    const amount = typedAmount(text, moneyLocale(), moneyDigits(typed))
+    if (amount === null) return setProblem(t("Type an amount, for example {example}.", { example: fmtAmount(1234.5, typed) }))
     setBusy(true)
     try {
       const c = await loadSecondCurrency() // today's, even if the desk was opened days ago
       if (!hasRate(c)) return setProblem(t("There is no rate kept for today."))
-      const n = convert(amount, c, to)
-      setOut({ text: to === "second" ? withCur(fmtAmount(n, c.currency), c.symbol) : withCur(fmtAmount(n, locale().currency), cur()), c })
+      const inHome = (n: number) => withCur(fmtAmount(n, locale().currency), cur())
+      const inSecond = (n: number) => withCur(fmtAmount(n, c.currency), c.symbol)
+      setOut(from === "home"
+        ? { typed: inHome(amount), text: inSecond(convert(amount, c, "second")), c }
+        : { typed: inSecond(amount), text: inHome(convert(amount, c, "home")), c })
     } catch (err) {
       setProblem(t(serverError(err)))
     } finally {
@@ -131,16 +134,16 @@ export default function CurrencyConverter({ property }: { property: string }) {
           />
           <select
             className={field}
-            aria-label={t("Convert to")}
-            title={t("Convert to")}
-            value={to}
+            aria-label={t("Currency of the amount")}
+            title={t("Currency of the amount")}
+            value={from}
             onChange={(e) => {
-              setTo(e.target.value as "second" | "home")
+              setFrom(e.target.value as "home" | "second")
               clear()
             }}
           >
-            <option value="second">{names.second}</option>
             <option value="home">{names.home}</option>
+            <option value="second">{names.second}</option>
           </select>
           <Button variant="outline" className="px-2.5" disabled={busy || !text.trim()}>{t("Convert")}</Button>
         </form>
@@ -151,6 +154,7 @@ export default function CurrencyConverter({ property }: { property: string }) {
           >
             {out ? (
               <>
+                <p className="text-sm tabular-nums text-zinc-600">{out.typed} =</p>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-lg font-semibold tabular-nums text-zinc-900">{out.text}</span>
                   <Button variant="ghost" className="px-2" onClick={() => void copy()}>

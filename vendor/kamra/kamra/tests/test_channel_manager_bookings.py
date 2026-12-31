@@ -60,6 +60,19 @@ class ChannelManagerBookingTestCase(IntegrationTestCase):
 		self.assertTrue(name, "OTA booking was dropped instead of retained for resolution")
 		return frappe.get_doc("Reservation", name)
 
+	def test_the_card_the_guest_signs_does_not_say_the_commission(self):
+		"""The founder, 31-12: the registration card printed what the hotel pays Booking.com."""
+		def printed(notes, channel="Booking.com"):
+			return cm.printable_requests(frappe._dict(property=self.property, channel=channel, special_requests=notes))
+		deal = "Payment Collect: Hotel collect OTA Commission: 220.50"
+		self.assertIsNone(printed(deal))
+		self.assertIsNone(printed(deal, "Expedia"))
+		self.assertIsNone(printed("Payment Collect: OTA collect\nOTA Commission: 1,220.50 USD"))
+		self.assertEqual(printed(f"Quiet room, please {deal} Meal Plan: Breakfast included"),
+		                 "Quiet room, please Meal Plan: Breakfast included")
+		kept = "Meal Plan: Breakfast included\nCuna para el bebé\nWe collect the keys at 22:00"
+		self.assertEqual(printed(f"{kept}\n{deal}"), kept)
+
 	def test_sold_out_booking_is_requested_with_resolution_note(self):
 		original = self.sold_out()
 		self.deliver(self.payload())

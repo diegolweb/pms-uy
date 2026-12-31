@@ -28,6 +28,7 @@ interface CheckOutResult {
 export const checkOutWithCredit = (reservation: string, credit_override_reason?: string) =>
   call<CheckOutResult>("kamra.api.check_out", {
     reservation,
+    close_bills: 1,
     ...(credit_override_reason ? { credit_override_reason } : {}),
   })
 

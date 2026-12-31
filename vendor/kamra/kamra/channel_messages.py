@@ -25,6 +25,7 @@ keeps answered_guest_at: the guest messages up to then are answered.
 from __future__ import annotations
 
 import json
+import mimetypes
 import re
 from datetime import date, datetime, timedelta, timezone
 
@@ -32,9 +33,11 @@ import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime, getdate, now_datetime, nowdate
 
+from kamra import chat_images
 from kamra.authz import require_perm
-from kamra.lost_race import retry_lost_race
+from kamra.lost_race import once, retry_lost_race
 from kamra.panel_language import kept_language
+from kamra.realtime import messages_changed
 
 DT = "Channel Message Thread"
 JOB = "ota-msgs::{connection}"
@@ -50,6 +53,9 @@ LISTINGS_TTL = 600
 # the newest message `thread` showed each user: what their reply answers (HR-453)
 _SHOWN = "kamra:ota_msgs_shown:{thread}:{user}"
 SHOWN_TTL = 12 * 3600
+# where the files of a thread are ({message: [path, ...]}): each photo of a conversation is its own request
+_FILES = "kamra:ota_msgs_files:{thread}"
+FILES_TTL = 600
 # nobody reads a message and answers it faster: a hotel message this close to the guest's is no answer to it
 ANSWER_GAP = timedelta(seconds=10)
 # threads indexed before answered_guest_at, read once each, so many per pass
@@ -62,7 +68,6 @@ _SCOPE = {"thread": DT}
 # what a browser may show from Kamra's own origin: raster images; anything
 # else a guest sends is handed over as a download
 _INLINE = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}
-_EXTENSIONS = dict(_INLINE, **{"application/pdf": ".pdf"})
 _FIELDS = ["name", "provider", "reservation", "channex_booking_id", "message_count",
            "last_message_at", "last_sender", "is_closed", "no_reply_needed", "notified_guest_at",
            "answered_guest_at", "airbnb_inquiry", "guest_name"]
@@ -138,6 +143,23 @@ def _unanswered(row) -> bool:
 		return row.last_sender == "guest"
 	return bool(row.notified_guest_at) and \
 		get_datetime(row.notified_guest_at) > get_datetime(row.answered_guest_at)
+
+
+def _listed(property: str, fields: list[str]) -> list:
+	"""The property's conversations the desk lists: the latest 500."""
+	return frappe.get_all(DT, filters={"property": property}, fields=fields,
+	                      order_by="last_message_at desc", limit=500)
+
+
+def count_unanswered(property: str) -> int:
+	"""How many of the desk's list (`threads`) wait for an answer, without
+	asking Channex: none while that list is empty, with no connection or
+	without Channex's messages app (what the last pass or list found)."""
+	conn = _connection_name(property)
+	if not conn or frappe.cache.get_value(_OFF.format(connection=conn)) == "messaging_off":
+		return 0
+	return sum(map(_unanswered, _listed(property, [
+		"no_reply_needed", "last_sender", "notified_guest_at", "answered_guest_at"])))
 
 
 def sort_out(items: list[dict], *, answered=None, since=None, mine=()) -> frappe._dict:
@@ -586,6 +608,8 @@ def _sync_thread(conn, item: dict, quiet: bool, rechecks: list | None = None) ->
 	elif any(str(existing.get(k) or "") != str(v or "") for k, v in values.items()
 	         if k in existing):
 		frappe.db.set_value(DT, tid, values)
+	if _unanswered(frappe._dict(values)) != bool(existing and _unanswered(existing)):
+		messages_changed(conn.property)
 	if quiet:
 		return False
 	if staff_at:
@@ -660,10 +684,14 @@ def pull_messages(connection: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _connection(property: str, required: bool = False):
-	name = frappe.db.get_value("Channel Manager Connection",
+def _connection_name(property: str) -> str | None:
+	return frappe.db.get_value("Channel Manager Connection",
 	                           {"property": property, "provider": "Channex", "active": 1},
 	                           "name", order_by="creation asc")
+
+
+def _connection(property: str, required: bool = False):
+	name = _connection_name(property)
 	if not name and required:
 		frappe.throw(_("This property has no active Channex connection."))
 	return frappe.get_doc("Channel Manager Connection", name) if name else None
@@ -681,9 +709,15 @@ def _is_admin() -> bool:
 		{"Hotel Admin", "System Manager"} & set(frappe.get_roles()))
 
 
+IMAGE_ONLY = "\0image"  # the preview of a message that is only a photo: kept for everybody, said in each one's language
+
+
 def _preview(item: dict) -> str:
 	last = (item.get("attributes") or {}).get("last_message") or {}
 	text = " ".join(str(last.get("message") or "").split()) if isinstance(last, dict) else ""
+	if not text and isinstance(last, dict):
+		files = [*(last.get("attachments") or []), *(last.get("pending_attachments") or [])]
+		return IMAGE_ONLY if files and all(map(_maybe_image, files)) else ""
 	return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS - 1].rstrip() + "…"
 
 
@@ -777,7 +811,7 @@ def _rows_out(rows: list, previews: dict) -> list[dict]:
 			"unanswered": _unanswered(r),
 			"no_reply_needed": bool(cint(r.no_reply_needed)),
 			"is_closed": bool(cint(r.is_closed)),
-			"preview": previews.get(r.name, ""),
+			"preview": _("Image") if previews.get(r.name) == IMAGE_ONLY else previews.get(r.name, ""),
 		})
 	return out
 
@@ -804,9 +838,7 @@ def threads(property: str, only_unanswered: int = 0):
 	live = _live(conn)
 	if live["off"]:
 		return {"app_missing": True, "connected": True, "is_admin": admin, "threads": []}
-	rows = frappe.get_all(DT, filters={"property": property}, fields=_FIELDS,
-	                      order_by="last_message_at desc", limit=500)
-	out = _rows_out(rows, live["previews"])
+	out = _rows_out(_listed(property, _FIELDS), live["previews"])
 	if cint(only_unanswered):
 		out = [r for r in out if r["unanswered"]]
 	out.sort(key=lambda r: not r["unanswered"])  # stable: the latest first within each group
@@ -816,19 +848,25 @@ def threads(property: str, only_unanswered: int = 0):
 def read_thread(conn, thread: str, limit: int | None = None) -> list[dict]:
 	"""A thread's messages, read live from Channex, oldest first: id,
 	sender (guest, property or system), text, inserted_at (Channex's, UTC)
-	and attachments as Channex lists them. No permission check here: the
-	desk's `thread` and the assistant's context (kamra.assistant_conversations)
-	each check their own. Channex's errors propagate."""
+	attachments as Channex lists them, whether one of the hotel's is still on
+	its way (pending) and whether the platform refused it afterwards (failed,
+	and its code). No permission check here: the desk's `thread` and the
+	assistant's context (kamra.assistant_conversations) each check their own.
+	Channex's errors propagate."""
 	from kamra.channels import channex
 	items = channex.fetch_thread_messages(conn, thread, **({"limit": limit} if limit else {}))
 	out = []
 	for item in items:
 		attrs = item.get("attributes") or {}
+		code = str(attrs.get("error_code") or "")
+		# a status Kamra does not know is not a failure
+		failed = bool(code) or str(attrs.get("status") or "").lower() in ("failed", "error")
 		out.append({
 			"id": str(item.get("id") or ""),
 			"sender": attrs.get("sender") if attrs.get("sender") in SENDERS else "system",
 			"text": str(attrs.get("message") or ""), "inserted_at": attrs.get("inserted_at"),
 			"attachments": list(attrs.get("attachments") or []),
+			"pending": bool(attrs.get("pending_attachments")), "failed": failed, "error_code": code,
 		})
 	return out
 
@@ -851,12 +889,15 @@ def thread(property: str, thread: str):
 	if newest:  # what this user's reply will answer (HR-453)
 		frappe.cache.set_value(_SHOWN.format(thread=row.name, user=frappe.session.user), newest,
 		                       expires_in_sec=SHOWN_TTL)
+	_remember_files(row.name, items)
 	messages = []
 	for m in items:
 		at = _local(m["inserted_at"])
 		messages.append({
 			"id": m["id"], "sender": m["sender"], "text": m["text"], "at": str(at) if at else None,
-			"attachments": [{"index": i} for i in range(len(m["attachments"]))],
+			"attachments": [{"index": i, "image": _maybe_image(a)} for i, a in enumerate(m["attachments"])],
+			"pending": m["pending"] and not m["failed"],
+			"failed": _refused_later(row.provider, m["error_code"]) if m["failed"] else None,
 		})
 	return {"thread": head, "messages": messages, "app_missing": False}
 
@@ -881,11 +922,40 @@ def reply(property: str, thread: str, text: str):
 	values = sent_values(row.name, created, shown_until(row.name))
 	at = values["last_message_at"]
 	frappe.db.set_value(DT, row.name, values)
+	messages_changed(property)
 	frappe.cache.delete_value(_LIVE.format(connection=conn.name))
 	from kamra.assistant_conversations import staff_replied
 	staff_replied(property, "ota", row.name, source="kamra", at=at, text=text)  # the assistant steps back 24 h
 	return {"id": str(created.get("id") or ""), "sender": "property",
 	        "text": str(created.get("message") or sent), "at": str(at), "attachments": []}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm(DT, "reply_messages", scope=_SCOPE)
+@chat_images.sends_once("ota", conversation="thread")
+@retry_lost_race
+def reply_image(property: str, thread: str, data: str, client_id: str):
+	"""Answer the guest with an image (a data URL), by itself: the platforms take no text with it. {"sent": True,
+	"id"}, or {"sent": False} with "busy" (the first request with this client_id is still at it) or "unsure" (it may
+	have gone out). What was refused raises, as in `reply`."""
+	from kamra.channels import channex
+	row = _thread_row(property, thread)
+	conn = _connection(property, required=True)
+	image = chat_images.clean(chat_images.from_data_url(data))
+	sent, answer = once(("channex image", conn.name, row.name, client_id), lambda: chat_images.deliver(
+		lambda: channex.upload_attachment(conn, image),
+		lambda file: channex.send_thread_attachment(conn, row.name, file), channex.ChannexError))
+	frappe.cache.delete_value(_LIVE.format(connection=conn.name))
+	if not sent:
+		if answer is None:
+			return {"sent": False, "unsure": True}
+		_channex_failure(answer, row.provider, sending=True)
+	values = sent_values(row.name, answer, shown_until(row.name))
+	frappe.db.set_value(DT, row.name, values)
+	messages_changed(property)
+	from kamra.assistant_conversations import staff_replied
+	staff_replied(property, "ota", row.name, source="kamra", at=values["last_message_at"], text="")
+	return {"sent": True, "id": str(answer["id"])}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -904,6 +974,7 @@ def no_reply_needed(property: str, thread: str):
 		except channex.ChannexError as exc:
 			_channex_failure(exc, row.provider, sending=True)
 	frappe.db.set_value(DT, row.name, "no_reply_needed", 1)
+	messages_changed(property)
 	from kamra.assistant_conversations import drop_no_reply_proposal
 	drop_no_reply_proposal(property, row.name)
 	return {"ok": True}
@@ -915,38 +986,66 @@ def _attachment_path(att) -> str:
 	return str(att or "")
 
 
+def _maybe_image(att) -> bool:
+	"""False only for what its name says is something else (a PDF): the content is not known until it is asked for."""
+	kind = mimetypes.guess_type(_attachment_path(att).split("?")[0])[0]
+	return not kind or kind.startswith("image/")
+
+
+def _refused_later(provider: str | None, code: str) -> str:
+	"""What the desk reads on a message the platform refused after Channex had taken it."""
+	if code:
+		return _("{0} did not accept the message: {1}").format(platform(provider), code[:200])
+	return _("{0} did not accept the message.").format(platform(provider))
+
+
+def _remember_files(thread: str, items: list[dict]) -> dict[str, list[str]]:
+	"""Where the files of these messages (read_thread) are, for `attachment`."""
+	paths = {m["id"]: [_attachment_path(a) for a in m["attachments"]] for m in items if m["attachments"]}
+	frappe.cache.set_value(_FILES.format(thread=thread), paths, expires_in_sec=FILES_TTL)
+	return paths
+
+
 @frappe.whitelist()
 @require_perm(DT, "reply_messages", scope=_SCOPE)
 def attachment(property: str, thread: str, message: str, index: int = 0):
-	"""A file the guest sent, fetched from Channex and handed over (images
-	shown, anything else downloaded). The path is read from the message in
-	Channex, never taken from the browser."""
+	"""A file of the conversation, fetched from Channex and handed over (images
+	shown, anything else downloaded). Its path is the one Channex gave when the
+	conversation was read, never taken from the browser; the conversation is read
+	again, once, for one that is not there or no longer opens."""
 	from kamra.channels import channex
 	row = _thread_row(property, thread)
 	conn = _connection(property, required=True)
-	try:
-		items = channex.fetch_thread_messages(conn, row.name)
-	except channex.ChannexError as exc:
-		_channex_failure(exc)
-	item = next((i for i in items if str(i.get("id") or "") == str(message or "")), None)
-	files = ((item or {}).get("attributes") or {}).get("attachments") or []
 	idx = cint(index)
-	if not item or not 0 <= idx < len(files):
-		frappe.throw(_("Attachment not found."), frappe.DoesNotExistError)
+
+	def path(paths) -> str | None:
+		files = (paths or {}).get(str(message or "")) or []
+		return files[idx] if 0 <= idx < len(files) else None
+
+	def fetch(where: str | None) -> tuple[bytes, str]:
+		if not where:
+			raise ValueError("no such attachment")
+		return channex.fetch_attachment(conn, where)
+
 	try:
-		content, ctype = channex.fetch_attachment(conn, _attachment_path(files[idx]))
+		where = path(frappe.cache.get_value(_FILES.format(thread=row.name)))
+		try:
+			content, ctype = fetch(where)
+		except (ValueError, channex.ChannexError) as exc:
+			# the file is not there (any more); not that Channex is busy or away
+			if isinstance(exc, channex.ChannexRateLimited) or not 400 <= getattr(exc, "status", 404) < 500:
+				raise
+			again = path(_remember_files(row.name, read_thread(conn, row.name)))
+			if where and again == where:
+				raise  # the same address: asking for it again gives the same
+			content, ctype = fetch(again)
 	except ValueError:
 		frappe.throw(_("Attachment not found."), frappe.DoesNotExistError)
 	except channex.ChannexError as exc:
 		_channex_failure(exc)
-	ctype = (ctype or "").lower()
-	frappe.local.response.update({
-		"type": "download",
-		"filename": f"attachment-{idx + 1}{_EXTENSIONS.get(ctype, '')}",
-		"filecontent": content,
-		"content_type": ctype if ctype in _INLINE else "application/octet-stream",
-		"display_content_as": "inline" if ctype in _INLINE else "attachment",
-	})
+	mime = chat_images.mime_of(content)
+	extension = _INLINE.get(mime) or (".pdf" if (ctype or "").lower() == "application/pdf" else "")
+	chat_images.serve(content, f"attachment-{idx + 1}{extension}", mime)
 
 
 def _bookings_of(property: str, reservation: str) -> set[str]:

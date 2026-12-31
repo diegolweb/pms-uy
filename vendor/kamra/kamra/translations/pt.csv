@@ -1615,3 +1615,13 @@ The difference cannot be charged from here on this booking.,Nesta reserva a dife
 The booking changed and has a {0} charge for an extra guest: check it.,A reserva mudou e tem uma cobrança de {0} por pessoa adicional: verifique.
 Difference charged at the hotel: {0} → {1}.,Diferença cobrada no hotel: {0} → {1}.
 The guest had already paid for the extra guest: give {0} back.,O hóspede já tinha pago pela pessoa adicional: devolva {0} a ele.
+The image is too large. Choose a smaller one.,A imagem é grande demais. Escolha uma menor.
+"Choose a JPG, PNG, WebP or GIF image.","Escolha uma imagem JPG, PNG, WebP ou GIF."
+Channex did not say it took the image.,O Channex não confirmou que recebeu a imagem.
+Image,Imagem
+{0} did not accept the message.,O {0} não aceitou a mensagem.
+WhatsApp could not process the file.,O WhatsApp não conseguiu processar o arquivo.
+The photo is no longer on WhatsApp: see it on the phone.,A foto não está mais no WhatsApp: veja no celular.
+The photo is over 16 MB: see it on the phone.,A foto tem mais de 16 MB: veja no celular.
+This photo cannot be shown here: see it on the phone.,Esta foto não pode ser exibida aqui: veja no celular.
+"The text of an image can have 1,024 characters at most.",O texto de uma imagem pode ter no máximo 1.024 caracteres.

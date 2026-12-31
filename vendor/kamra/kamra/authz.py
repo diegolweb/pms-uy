@@ -318,6 +318,9 @@ def guest_has_permission(doc, ptype: str | None = None, user: str | None = None,
 # attached to another document follows that document: the copy of an ID kept
 # with an invoice, as its proof, is for who reads the invoice, finance included.
 _GUEST_FILES = {"Reservation": "handle_stays", "Guest": "handle_guests"}
+# The photos of a conversation, for who opens the conversation: finance reads the table, not what was said. Apart:
+# they are nobody's documents, and _is_guest_document looks for those in the tables above.
+_CONVERSATION_FILES = {"WhatsApp Message": "reply_messages"}
 
 
 def file_has_permission(doc, ptype: str | None = None, user: str | None = None,
@@ -329,7 +332,7 @@ def file_has_permission(doc, ptype: str | None = None, user: str | None = None,
 	has "Delete document" (id_documents.admin_only)."""
 	if ptype == "delete" and _is_guest_document(doc) and not _deletes_documents(user):
 		return False
-	needs = _GUEST_FILES.get(doc.attached_to_doctype)
+	needs = {**_GUEST_FILES, **_CONVERSATION_FILES}.get(doc.attached_to_doctype)
 	if not needs or not doc.is_private:
 		return True
 	return bool(frappe.has_permission(doc.attached_to_doctype, needs, user=user or frappe.session.user,

@@ -70,6 +70,11 @@ async function doFetch(path: string, init?: RequestInit, retried = false): Promi
   try {
     res = await request()
   } catch {
+    // a text to a guest may have gone out: only the desk sends it again
+    if (/^\/api\/method\/kamra\.(whatsapp|channel_messages)\.reply$/.test(path)) {
+      window.dispatchEvent(new Event("kamra:offline"))
+      throw Object.assign(new Error("Can't reach Kamra right now. Check your connection - we'll reconnect automatically."), { network: true })
+    }
     // the request never left: wifi blip, server restarting. One quiet retry
     // covers most of these without the user ever seeing an error.
     await new Promise((r) => setTimeout(r, 800))

@@ -13,6 +13,7 @@ import type { ShellContext } from "../AppShell"
 import { Columns3, Download, Plus, Search, Trash2 } from "lucide-react"
 import { Sheet } from "./ui/sheet"
 import { call, getCurrentProperty } from "../lib/api"
+import { cn } from "../lib/utils"
 import {
   createResource,
   deleteResource,
@@ -201,6 +202,10 @@ export interface ScreenConfig {
   orderBy?: string
   /** Fields searched (LIKE) by the search box. Adds a search input when set. */
   searchFields?: string[]
+  /** Instead of `searchFields`: a server method that takes the text and the status and dates of the list, and gives the
+   *  names of the rows it finds (200 at most). `hint` is what the box says inside. A text looks at every value of a filter
+   *  that has an `initial`, unless the user picked one; `?q=` in the address opens the list with that text. */
+  serverSearch?: { method: string; hint: string }
   /** Dropdown filters shown in the toolbar (e.g. status). */
   filters?: FilterSpec[]
   /** Rows per page (adds pagination when set). */
@@ -608,7 +613,6 @@ export function ResourceScreen({
   const [masterOptions, setMasterOptions] = useState<
     Partial<Record<MenuMasterKey, string[]>>
   >({})
-  const [search, setSearch] = useState("")
   // Frappe-style list settings: choose which columns this table shows,
   // remembered per user per doctype.
   const colsKey = `kamra:cols:${config.doctype}`
@@ -630,8 +634,12 @@ export function ResourceScreen({
     })
   }
   const visibleCols = config.columns.filter((c) => !hiddenCols.has(c.field))
-  const [debounced, setDebounced] = useState("")
   const [searchParams, setSearchParams] = useSearchParams()
+  const askedText = config.serverSearch ? (searchParams.get("q") ?? "") : ""
+  const [search, setSearch] = useState(askedText)
+  const [debounced, setDebounced] = useState(askedText.trim())
+  // the search gave as many as it gives: there may be more
+  const [cut, setCut] = useState(false)
   /** What the address asks of a filter that has an `initial`; null when nothing it knows. */
   const inAddress = (f: FilterSpec) => {
     const val = f.initial ? searchParams.get(f.field) : null
@@ -646,13 +654,27 @@ export function ResourceScreen({
   // such an address goes back to `initial`, and any other move leaves the user's choice alone
   const locationKey = useLocation().key
   const named = useRef<Record<string, string | null>>({})
+  // the filters whose value the user picked, not the screen nor the address
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const pick = (field: string, val: string) => {
+    setFilterVals((v) => ({ ...v, [field]: val }))
+    setPicked((p) => ({ ...p, [field]: true }))
+  }
   useEffect(() => {
+    if (askedText) {
+      setSearch(askedText)
+      setDebounced(askedText.trim())
+      setSearchParams((p) => { p.delete("q"); return p }, { replace: true })
+    }
     for (const f of config.filters ?? []) {
       if (!f.initial) continue
       const val = inAddress(f)
       const next = val ?? (named.current[f.field] ? f.initial : null)
       named.current[f.field] = val
-      if (next) setFilterVals((v) => (v[f.field] === next ? v : { ...v, [f.field]: next }))
+      if (next) {
+        setFilterVals((v) => (v[f.field] === next ? v : { ...v, [f.field]: next }))
+        setPicked((p) => (p[f.field] ? { ...p, [f.field]: false } : p))
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locationKey])
@@ -687,20 +709,27 @@ export function ResourceScreen({
   // a search or a date range finds past stays too, as it always did
   const pastByQuery = !!(debounced || dateFrom || dateTo)
 
+  /** What each filter does now: a text typed looks at all the values of one the screen opened on, and says so. */
+  const inForce = (f: FilterSpec) =>
+    config.serverSearch && debounced && f.initial && !picked[f.field] ? "" : (filterVals[f.field] ?? "")
+
   // a filter the screen opened with, not the user, may be what hides the row searched for
   const hiding = pastByQuery && rows.length === 0
-    ? config.filters?.find((f) => f.initial && filterVals[f.field])
+    ? config.filters?.find((f) => f.initial && inForce(f))
     : undefined
 
   const pageSize = config.pageSize ?? 0
 
-  /** Filters and order of the current view (list and CSV export alike). */
-  function viewQuery() {
-    const filters: (string | number)[][] = []
+  /** Filters and order of the current view (list and CSV export alike). `found`: the names the server's search gave. */
+  function viewQuery(found?: string[]) {
+    const filters: (string | number | string[])[][] = []
     if (config.propertyScoped)
       filters.push(["property", "=", getCurrentProperty()])
-    for (const [field, val] of Object.entries(filterVals))
-      if (val) filters.push([field, "=", val])
+    if (found) filters.push(["name", "in", found])
+    for (const f of config.filters ?? []) {
+      const val = inForce(f)
+      if (val) filters.push([f.field, "=", val])
+    }
     if (config.dateFilter?.field) {
       if (dateFrom) filters.push([config.dateFilter.field, ">=", dateFrom])
       if (dateTo) filters.push([config.dateFilter.field, "<=", dateTo])
@@ -732,6 +761,24 @@ export function ResourceScreen({
     ]),
   )
 
+  /** The rows of the current view, and whether the server's search may have more than it gave. */
+  async function viewRows(limit: number, start = 0): Promise<{ rows: Row[]; cut: boolean }> {
+    if (!config.serverSearch || !debounced)
+      return { rows: await listResource(config.doctype, { fields, ...viewQuery(), limit, start }), cut: false }
+    const status = config.filters?.find((f) => f.field === "status")
+    const found = await call<string[]>(config.serverSearch.method, {
+      property: getCurrentProperty(),
+      query: debounced,
+      status: (status && inForce(status)) || undefined,
+      from_date: dateFrom || undefined,
+      to_date: dateTo || undefined,
+    })
+    return {
+      rows: found.length ? await listResource(config.doctype, { fields, ...viewQuery(found), limit, start }) : [],
+      cut: found.length >= 200,
+    }
+  }
+
   // debounce the search box
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 300)
@@ -741,7 +788,7 @@ export function ResourceScreen({
   // any search/filter change resets to the first page
   useEffect(
     () => setPage(0),
-    [debounced, filterVals, dateFrom, dateTo, nearestFirst, showPast],
+    [debounced, filterVals, picked, dateFrom, dateTo, nearestFirst, showPast],
   )
 
   // saves and deletes made here, for the block on top (config.top) to read its own state again
@@ -751,13 +798,8 @@ export function ResourceScreen({
   const asked = useRef(0)
   const load = useCallback(() => {
     const ask = ++asked.current
-    listResource(config.doctype, {
-      fields,
-      ...viewQuery(),
-      limit: pageSize || 100,
-      start: pageSize ? page * pageSize : 0,
-    })
-      .then((r) => {
+    viewRows(pageSize || 100, pageSize ? page * pageSize : 0)
+      .then(({ rows: r, cut: more }) => {
         if (ask !== asked.current) return // a later one is on its way
         // the rows and the amounts the server gives (amountOf) are painted together, never a
         // stale or zero figure first; a failed call paints the rows' own fields
@@ -765,6 +807,7 @@ export function ResourceScreen({
           if (ask !== asked.current) return // a later one is on its way
           setServed(s)
           setRows(r)
+          setCut(more)
           if (!editingRef.current) setError(null) // not the open form's own error
         }
         if (config.columns.some((c) => c.amountOf))
@@ -777,6 +820,7 @@ export function ResourceScreen({
     config.doctype,
     debounced,
     filterVals,
+    picked,
     page,
     dateFrom,
     dateTo,
@@ -805,11 +849,7 @@ export function ResourceScreen({
   }, [openParam])
 
   async function exportCsv() {
-    const all = await listResource(config.doctype, {
-      fields,
-      ...viewQuery(),
-      limit: 2000,
-    })
+    const { rows: all } = await viewRows(2000)
     const cols = visibleCols
     const servedAll = await amountsFor(cols, all.map((x) => x.name))
     downloadCsv(
@@ -1001,24 +1041,25 @@ export function ResourceScreen({
           </div>
         )}
         <div className="mb-4 flex flex-wrap items-center gap-2">
-            {config.searchFields?.length ? (
-              <div className="relative">
+            {config.searchFields?.length || config.serverSearch ? (
+              <div className={cn("relative", config.serverSearch && "w-full sm:w-72")}>
                 <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-zinc-400" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder={t("Search…")}
-                  className="w-56 rounded-lg border border-zinc-300 bg-white py-1.5 pl-8 pr-3 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+                  placeholder={t(config.serverSearch?.hint ?? "Search…")}
+                  className={cn(
+                    "rounded-lg border border-zinc-300 bg-white py-1.5 pl-8 pr-3 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600",
+                    config.serverSearch ? "w-full" : "w-56",
+                  )}
                 />
               </div>
             ) : null}
             {config.filters?.map((f) => (
               <select
                 key={f.field}
-                value={filterVals[f.field] ?? ""}
-                onChange={(e) =>
-                  setFilterVals((v) => ({ ...v, [f.field]: e.target.value }))
-                }
+                value={inForce(f)}
+                onChange={(e) => pick(f.field, e.target.value)}
                 className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
               >
                 <option value="">{t("{label}: all", { label: t(f.label) })}</option>
@@ -1225,13 +1266,18 @@ export function ResourceScreen({
           <div className="flex flex-col items-center gap-2 py-6 text-center text-sm text-zinc-500">
             <p>
               {t("Nothing with status “{status}” in this search.", {
-                status: t(hiding.optionLabels?.[filterVals[hiding.field]] ?? filterVals[hiding.field]),
+                status: t(hiding.optionLabels?.[inForce(hiding)] ?? inForce(hiding)),
               })}
             </p>
-            <Button variant="outline" onClick={() => setFilterVals((v) => ({ ...v, [hiding.field]: "" }))}>
+            <Button variant="outline" onClick={() => pick(hiding.field, "")}>
               {t("Search in all statuses")}
             </Button>
           </div>
+        )}
+        {cut && (
+          <p className="mt-3 text-sm text-zinc-500">
+            {t("These are the first {n} found. Type a little more to narrow it down.", { n: 200 })}
+          </p>
         )}
         {pageSize > 0 && (page > 0 || rows.length >= pageSize) && (
           <div className="mt-3 flex items-center justify-between text-sm text-zinc-500">

@@ -5,6 +5,7 @@ Names and texts are invented."""
 
 import copy
 import json
+import uuid
 from unittest.mock import patch
 
 import frappe
@@ -14,6 +15,7 @@ from frappe.utils import add_days, nowdate
 from kamra import channel_messages as cmsg
 from kamra.channels import channex
 from kamra.tests.test_channex_feed import _ChannexConnectionMixin
+from kamra.tests.test_whatsapp_assistant import data_url, photo
 
 SECRET = "Texto-del-huesped-que-no-se-guarda"
 
@@ -126,6 +128,12 @@ class FakeMessages:
 				raise channex.ChannexError(404, "not found")
 			return {"data": {"type": "live_feed_event", "id": eid, "attributes": {
 				"event": "inquiry", "payload": copy.deepcopy(self.live_feed[eid])}}}
+		if method == "POST" and path == "attachments":
+			return {"data": {"type": "attachment", "id": "file-new"}}
+		if method == "POST" and path.endswith("/messages") and "attachment_id" in payload["message"]:
+			return {"data": {"type": "message", "id": "msg-image", "attributes": {
+				"message": None, "sender": "property", "attachments": [], "pending_attachments": ["file-new"],
+				"inserted_at": "2026-11-26T13:00:00.000000"}}}
 		if method == "POST" and path.endswith("/messages"):
 			return {"data": {"type": "message", "id": "msg-new", "attributes": {
 				"message": payload["message"]["message"], "sender": "property",
@@ -349,6 +357,98 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 				cmsg.reply(property=self.property, thread=self.th("otro"), text="Hola")
 		self.assertEqual(len([c for c in self.fake.calls if c[0] == "POST"]), 1)
 
+	def test_an_image_goes_out_once_and_what_may_have_gone_out_is_not_sent_again(self):  # 98A
+		data, tid = data_url(photo()), self.th("1")
+		self.fake.thread(tid, count=2)
+		self.pull()
+		stops = []  # what the message gets instead of an answer, in order
+
+		def request(conn, method, path, **more):
+			out = self.fake(conn, method, path, **more)
+			if method == "POST" and path.endswith("/messages") and stops:
+				raise stops.pop(0)
+			return out
+
+		def send(client_id):
+			return cmsg.reply_image(property=self.property, thread=tid, data=data, client_id=client_id)
+
+		def messages() -> list:
+			return [c[3] for c in self.fake.calls if c[0] == "POST" and c[1] == f"message_threads/{tid}/messages"]
+
+		with patch.object(channex, "_request", side_effect=request):
+			number = str(uuid.uuid4())
+			self.assertEqual([send(number), send(number)], [{"sent": True, "id": "msg-image"}] * 2)
+			self.assertEqual(messages(), [{"message": {"attachment_id": "file-new"}}])  # with a text, it goes without the image
+			row = frappe.get_doc(cmsg.DT, tid)
+			self.assertEqual((row.last_sender, row.message_count, row.notified_count), ("property", 3, 3))
+			for cut in (channex.ChannexError(0, "timeout"), channex.ChannexError(503, "down")):
+				number, before = str(uuid.uuid4()), len(messages())
+				stops.append(cut)
+				self.assertEqual([send(number), send(number)], [{"sent": False, "unsure": True}] * 2)
+				self.assertEqual(len(messages()), before + 1)
+			number = str(uuid.uuid4())
+			stops.append(channex.ChannexError(422, "image too small"))
+			with self.assertRaises(frappe.ValidationError) as refused:
+				send(number)
+			self.assertIn("Booking.com did not accept the message: image too small", str(refused.exception))
+			self.assertTrue(send(number)["sent"])
+
+	def test_an_image_channex_took_without_naming_it_is_not_sent_again(self):  # 98A
+		tid, number = self.th("1"), str(uuid.uuid4())
+		self.fake.thread(tid, count=2)
+		self.pull()
+
+		def request(conn, method, path, **more):
+			out = self.fake(conn, method, path, **more)
+			return {} if method == "POST" and path.endswith("/messages") else out  # a 200 that says nothing
+
+		with patch.object(channex, "_request", side_effect=request):
+			for _again in range(2):
+				self.assertEqual(cmsg.reply_image(property=self.property, thread=tid, data=data_url(photo()),
+				                                  client_id=number), {"sent": False, "unsure": True})
+		self.assertEqual(len([c for c in self.fake.calls if c[0] == "POST" and c[1].endswith("/messages")]), 1)
+
+	def test_the_conversation_shows_images_refusals_and_what_is_on_its_way(self):  # 98A
+		tid = self.th("1")
+		self.fake.talk(tid, ("guest", "12:00:00"), ("property", "12:01:00"), ("property", "12:02:00"),
+		               ("property", "12:03:00"))
+		guest, sent, refused, coming = (m["attributes"] for m in self.fake.msgs[tid])
+		guest.update(attachments=["attachments/a1/foto", "attachments/a2/ticket.pdf"], message="")
+		sent.update(status="sent")
+		refused.update(error_code="image_too_small")
+		coming.update(pending_attachments=["file-new"], status="queued", message="")
+		self.fake.threads[tid]["attributes"]["last_message"].update(message="", attachments=["attachments/a1/foto"])
+		self.pull()
+		files = {"attachments/a1/foto": (photo(), "text/html"), "attachments/a2/ticket.pdf": (b"%PDF-ut", "image/jpeg")}
+		asked = []
+
+		def fetch(conn, where):
+			asked.append(where)
+			if where not in files:
+				raise channex.ChannexError(404, "gone")
+			return files[where]
+
+		with patch.object(channex, "_request", side_effect=self.fake), \
+				patch.object(channex, "fetch_attachment", side_effect=fetch):
+			frappe.cache.delete_value(cmsg._LIVE.format(connection=self.conn.name))
+			self.assertEqual(cmsg.threads(property=self.property)["threads"][0]["preview"], "Image")
+			out = cmsg.thread(property=self.property, thread=tid)["messages"]
+			self.assertEqual(out[0]["attachments"], [{"index": 0, "image": True}, {"index": 1, "image": False}])
+			self.assertEqual([(m["pending"], m["failed"]) for m in out], [(False, None), (False, None),
+				(False, "Booking.com did not accept the message: image_too_small"), (True, None)])
+			reads, served = self.fake.reads(tid), []
+			for index in (0, 1):
+				cmsg.attachment(property=self.property, thread=tid, message=f"{tid}-m0", index=index)
+				served.append((frappe.local.response["content_type"], frappe.local.response["display_content_as"]))
+			self.assertEqual(served, [("image/jpeg", "inline"), ("application/octet-stream", "attachment")])
+			self.assertEqual(self.fake.reads(tid), reads)  # no second reading of the conversation for its photos
+			files["attachments/b1/foto"] = files.pop("attachments/a1/foto")  # the address no longer opens
+			guest["attachments"][0] = "attachments/b1/foto"
+			cmsg.attachment(property=self.property, thread=tid, message=f"{tid}-m0", index=0)
+			self.assertEqual((asked[-2:], self.fake.reads(tid)), (["attachments/a1/foto", "attachments/b1/foto"], reads + 1))
+		for key in ("type", "filename", "filecontent", "content_type", "display_content_as"):
+			frappe.local.response.pop(key, None)
+
 	def test_no_reply_needed_outside_booking_is_kamras_mark_only(self):  # HR-436
 		"""An Expedia or Airbnb "thanks" leaves the unanswered ones with nothing
 		sent to Channex. (The guest writing again clears it on any platform: the
@@ -369,6 +469,85 @@ class ChannexMessagesTestCase(_ChannexConnectionMixin, IntegrationTestCase):
 		self.assertFalse(unanswered())
 		self.pull()  # the next sync, with the same last message, keeps the mark
 		self.assertFalse(unanswered())
+
+	def test_the_menus_number_is_the_one_of_the_lists_this_user_may_answer(self):  # 102A
+		from kamra import message_center, whatsapp
+		from kamra.realtime import MESSAGES_EVENT
+		from kamra.tests.audit_fixtures import ensure_user
+
+		guest = "59899" + str(int(self.tag, 16))[:6]
+		def wrote(number: str, property: str | None = None) -> None:
+			whatsapp._log(property or self.property, None, "Inbound", "59829000388", number, "Text", "Hola")
+
+		def listed() -> int:
+			with patch.object(channex, "_request", side_effect=self.fake):
+				rows = cmsg.threads(property=self.property)["threads"] + whatsapp.threads(self.property)
+			return sum(r["unanswered"] for r in rows)
+
+		def said(expected: int, told: bool | None = None) -> None:
+			calls = len(self.fake.calls)
+			with patch.object(channex, "_request", side_effect=self.fake):
+				self.assertEqual(message_center.unanswered(self.property), {"count": expected})
+			self.assertEqual(len(self.fake.calls), calls)  # nothing asked to Channex
+			self.assertEqual(listed(), expected)
+			if told is not None:
+				self.assertEqual([c for c in pub.call_args_list if c.args[0] == MESSAGES_EVENT] != [], told)
+			pub.reset_mock()
+
+		with patch.object(frappe, "publish_realtime") as pub:
+			self.fake.thread(self.th("exp"), count=2, provider="Expedia")
+			self.fake.thread(self.th("bkg"), count=2)
+			self.fake.thread(self.th("done"), count=2, sender="property")
+			self.pull()
+			for number in (guest, "+" + guest, guest, "UY.1349"):  # one guest, three messages; and another
+				wrote(number)
+			whatsapp._log(self.property, None, "Outbound", "59899000000", "59829000388", "Text", "Buenas")
+			said(4, told=True)
+			self.pull()  # nothing new
+			said(4, told=False)
+
+			with patch.object(channex, "_request", side_effect=self.fake):
+				cmsg.reply(property=self.property, thread=self.th("bkg"), text="Sí")
+			said(3, told=True)
+			with patch.object(channex, "_request", side_effect=self.fake):
+				cmsg.no_reply_needed(property=self.property, thread=self.th("exp"))
+			said(2, told=True)
+			whatsapp.no_reply_needed(self.property, "UY.1349")
+			said(1, told=True)
+			self.fake.thread(self.th("exp"), count=3, provider="Expedia")  # the guest writes again
+			self.pull()
+			said(2, told=True)
+
+			other = frappe.get_doc({"doctype": "Property", "property_name": "TEST CHX B " + self.tag}).insert(
+				ignore_permissions=True).name
+			wrote(guest, other)
+			self.assertEqual(message_center.unanswered(other), {"count": 1})
+			said(2)
+
+			may, only = frappe.has_permission, "WhatsApp Message"
+			with patch.object(frappe, "has_permission", lambda dt, *a, **k: dt == only and may(dt, *a, **k)):
+				self.assertEqual(message_center.unanswered(self.property), {"count": 1})
+
+			# without Channex's messages app its list is empty, and so is its part of the number
+			frappe.cache.set_value(cmsg._OFF.format(connection=self.conn.name), "messaging_off")
+			self.assertEqual(message_center.unanswered(self.property), {"count": 1})
+			frappe.cache.delete_value(cmsg._OFF.format(connection=self.conn.name))
+
+		def broken(event, *args, **kwargs):
+			if event == MESSAGES_EVENT:
+				raise RuntimeError
+
+		with patch.object(frappe, "publish_realtime", broken):
+			wrote("59899123123")  # a failed notice never stops the message
+		self.assertEqual(message_center.unanswered(self.property), {"count": 3})
+
+		desk = ensure_user("ut.mc.desk@example.com", ["Front Desk"])
+		frappe.get_doc({"doctype": "User Permission", "user": desk, "allow": "Property", "for_value": other}).insert(
+			ignore_permissions=True)
+		for user in (desk, ensure_user("ut.mc.hk@example.com", ["Housekeeping"])):
+			frappe.set_user(user)  # nosemgrep: frappe-setuser -- another property's desk, and who answers nobody
+			self.assertRaises(frappe.PermissionError, message_center.unanswered, self.property)
+		frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- back to the fixture's
 
 	# ── HR-382: an Airbnb thread enters the index only as a hotel stay ──
 

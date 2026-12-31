@@ -1,8 +1,10 @@
 // A reply goes to the guest on the screen, never to another one. With the inbox
 // open on Ana, the bell's link to Bruno changed the address and nothing else, and
 // "your room is 105" reached Ana; and what was written for one guest on WhatsApp
-// stayed in the box when the next one was opened (HR-450). The real OtaMessages
-// and WhatsAppChat run in headless Chromium against a stubbed server:
+// stayed in the box when the next one was opened (HR-450). The same goes for the
+// pictures, that take longer to go out (98B). Since 99A every channel is on one
+// screen: the real MessageCenter runs in headless Chromium against a stubbed
+// server, entered by the addresses the bell still says:
 //
 //   node --test scripts/inbox-reply.test.mjs
 //
@@ -24,15 +26,16 @@ const ORIGIN = "http://kamra.test"
 
 const ENTRY = `
 import { createRoot } from "react-dom/client"
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom"
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { AuthProvider } from "./lib/auth"
-import OtaMessages from "./screens/OtaMessages"
-import WhatsAppChat from "./screens/WhatsAppChat"
+import MessageCenter from "./screens/MessageCenter"
 import { initLang } from "./lib/dir"
 
 // what the bell does: navigate() with the inbox already mounted
 function Bell() {
   window.ring = useNavigate()
+  const { pathname, search } = useLocation()
+  window.address = pathname + search
   return null
 }
 
@@ -41,8 +44,9 @@ initLang().then(() => createRoot(document.getElementById("root")!).render(
     <AuthProvider>
       <Bell />
       <Routes>
-        <Route path="/ota-messages" element={<OtaMessages />} />
-        <Route path="/whatsapp" element={<WhatsAppChat />} />
+        <Route path="/messages" element={<MessageCenter />} />
+        <Route path="/ota-messages" element={<MessageCenter />} />
+        <Route path="/whatsapp" element={<MessageCenter />} />
       </Routes>
     </AuthProvider>
   </MemoryRouter>,
@@ -56,11 +60,11 @@ const INBOXES = {
   "ota-messages": {
     link: (id) => `/ota-messages?thread=t${id}`,
     key: (id) => `t${id}`,
-    box: "Write your reply…",
     asked: (body) => body.thread,
     threads: "kamra.channel_messages.threads",
     thread: "kamra.channel_messages.thread",
     reply: "kamra.channel_messages.reply",
+    image: "kamra.channel_messages.reply_image",
     list: (rows) => ({
       app_missing: false, connected: true, is_admin: false,
       threads: rows.map(([id, name, more]) => ({
@@ -74,14 +78,14 @@ const INBOXES = {
   whatsapp: {
     link: (id) => `/whatsapp?number=59890000${id}`,
     key: (id) => `+59890000${id}`,
-    box: "Reply to the guest…",
     asked: (body) => body.number,
     threads: "kamra.whatsapp.threads",
     thread: "kamra.whatsapp.thread",
     reply: "kamra.whatsapp.reply",
-    list: (rows) => rows.map(([id, name]) => ({
+    image: "kamra.whatsapp.reply_image",
+    list: (rows) => rows.map(([id, name, more]) => ({
       number: `+59890000${id}`, guest_name: name, reservation: null, last_message: "…", last_direction: "Inbound",
-      last_status: "Received", last_at: AT,
+      last_status: "Received", last_at: AT, ...more,
     })),
     read: (name) => ({
       session_open: true,
@@ -92,6 +96,9 @@ const INBOXES = {
     }),
   },
 }
+
+// Meta's form of a number, or the one with the plus: the server takes both
+const digits = (id) => id.replace("+", "")
 
 let bundle
 let browser
@@ -121,19 +128,27 @@ afterEach(() => Promise.all(contexts.splice(0).map((c) => c.close())))
 
 /** The inbox open on Ana. `server.rows` is the list, `server.hold` the thread
  *  whose messages wait for `server.release()`, `server.fail` the one whose
- *  messages do not come, `server.sent` what went out. With `css` it is painted
- *  as in the panel, `width` px wide; `more` follows Ana's "I am Ana". */
-async function opened(screen, { rows = guests.slice(0, 2), more = "", css = "", width = 1280 } = {}) {
-  const inbox = INBOXES[screen]
-  const server = { rows, sent: [], hold: null, release: null, fail: null }
+ *  messages do not come, `server.sent` what went out, `server.images` the
+ *  pictures (each waits for `server.releaseImage()` with `holdImages`). With `css` it is painted
+ *  as in the panel, `width` px wide; `more` follows Ana's "I am Ana". `other` is the
+ *  list of the channel that is not `screen` (none: the server says null);
+ *  `server.calls`, every method asked. */
+async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/${screen}`, more = "", css = "", width = 1280 } = {}) {
+  const server = {
+    rows, sent: [], hold: null, release: null, fail: null, images: [], holdImages: false, releaseImage: null, calls: [],
+  }
   const context = await browser.newContext({ locale: "en-GB", viewport: { width, height: 800 } })
   contexts.push(context)
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
     localStorage.setItem("kamra_property", "Hotel T")
+    // only there over https, as the panel is served
+    crypto.randomUUID ??= () => "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
+      (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16))
   })
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
+  await page.clock.install() // goes on as ever, and can be put forward
   await page.route(`${ORIGIN}/**`, async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === "/") {
@@ -147,13 +162,22 @@ async function opened(screen, { rows = guests.slice(0, 2), more = "", css = "", 
     if (url.pathname.startsWith("/socket.io")) return route.abort()
     const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
     const body = () => route.request().postDataJSON()
-    switch (url.pathname.replace("/api/method/", "")) {
+    const method = url.pathname.replace("/api/method/", "")
+    const named = Object.keys(INBOXES).find((s) => Object.values(INBOXES[s]).includes(method)) ?? screen
+    const inbox = INBOXES[named]
+    server.calls.push(method)
+    switch (method) {
       case "kamra.api.whoami":
-        return reply({ user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"] })
-      case inbox.threads:
-        return reply(inbox.list(server.rows))
+        return reply({
+          user: "desk@example.com", full_name: "Desk", roles: ["Front Desk"],
+          can: { "Channel Message Thread": ["reply_messages"], "WhatsApp Message": ["reply_messages"] },
+        })
+      case inbox.threads: {
+        const list = named === screen ? server.rows : other
+        return reply(list && inbox.list(list))
+      }
       case inbox.thread: {
-        const [id, name] = guests.find(([g]) => inbox.key(g) === inbox.asked(body()))
+        const [id, name] = guests.find(([g]) => digits(inbox.key(g)) === digits(inbox.asked(body())))
         if (server.fail === id) return route.fulfill({ status: 502, contentType: "application/json", body: "{}" })
         if (server.hold === id) await new Promise((done) => (server.release = done))
         return reply(inbox.read(name, more))
@@ -161,18 +185,33 @@ async function opened(screen, { rows = guests.slice(0, 2), more = "", css = "", 
       case inbox.reply:
         server.sent.push([inbox.asked(body()), body().text])
         return reply({ id: "sent", sender: "property", text: body().text, at: AT, attachments: [] })
+      case inbox.image: {
+        const { data, client_id, caption } = body()
+        server.images.push({ to: inbox.asked(body()), data: data.slice(0, 23), client_id, caption })
+        if (server.holdImages) await new Promise((done) => (server.releaseImage = done))
+        return reply({ sent: true, id: `image-${server.images.length}` })
+      }
       default:
         return reply(null)
     }
   })
-  await page.goto(`${ORIGIN}/#/${screen}`)
+  await page.goto(`${ORIGIN}/#${at}`)
   await page.getByText("I am Ana").waitFor()
-  const box = page.getByPlaceholder(inbox.box)
+  const box = page.getByPlaceholder("Write your reply…")
   return {
     page, server, box,
-    ring: (id) => page.evaluate((to) => window.ring(to), inbox.link(id)),
+    ring: (id) => page.evaluate((to) => window.ring(to), INBOXES[screen].link(id)),
     send: () => page.getByRole("button", { name: "Send", exact: true }).click(),
-    to: inbox.key,
+    // Ctrl+V with a picture copied and the focus on the page
+    paste: () => page.evaluate(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 40, height: 30 })
+      canvas.getContext("2d").fillRect(0, 0, 20, 30)
+      const png = await new Promise((done) => canvas.toBlob(done, "image/png"))
+      const clipboardData = new DataTransfer()
+      clipboardData.items.add(new File([png], "map.png", { type: "image/png" }))
+      document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }))
+    }),
+    to: INBOXES[screen].key,
   }
 }
 
@@ -192,6 +231,54 @@ for (const screen of Object.keys(INBOXES)) {
       await page.getByRole("button", { name: /^Ana/ }).click()
       await page.getByText("I am Ana").waitFor()
       assert.equal(await box.inputValue(), "Ana, half written", "and it is still there in hers")
+    })
+
+    test("a pasted image goes to its guest only, and once", async () => {
+      const { page, server, box, ring, send, paste, to } = await opened(screen)
+      const tray = page.getByRole("button", { name: "Remove the image" })
+      await paste()
+      await tray.waitFor()
+      await ring("2")
+      await page.getByText("I am Bruno").waitFor()
+      assert.equal(await tray.count(), 0, "Ana's image is not in Bruno's tray")
+      await box.fill("Hello Bruno")
+      await send()
+      await page.waitForFunction((el) => el.value === "", await box.elementHandle())
+      assert.deepEqual([server.sent, server.images], [[[to("2"), "Hello Bruno"]], []])
+
+      await page.getByRole("button", { name: /^Ana/ }).click()
+      await page.getByText("I am Ana").waitFor()
+      assert.equal(await tray.count(), 1, "and it is still there in hers")
+      await paste()
+      await page.waitForFunction(() => document.querySelectorAll('li img[src^="data:image/jpeg"]').length === 2)
+      await box.fill("The way here")
+      server.holdImages = true
+      await page.getByRole("button", { name: "Send", exact: true }).evaluate((b) => { b.click(); b.click() })
+      // Bruno opens with the first one still on its way: the second and the text are Ana's too
+      for (const n of [1, 2]) {
+        for (let i = 0; !server.releaseImage && i < 100; i++) await page.waitForTimeout(20)
+        assert.equal(server.images.length, n)
+        if (n === 1) {
+          await ring("2")
+          await page.getByText("I am Bruno").waitFor()
+        }
+        const release = server.releaseImage
+        server.releaseImage = null
+        release()
+      }
+      await page.waitForTimeout(300)
+      const caption = screen === "whatsapp"
+      assert.deepEqual(server.images.map((i) => [i.to, i.data, i.caption || ""]), [
+        [to("1"), "data:image/jpeg;base64,", caption ? "The way here" : ""],
+        [to("1"), "data:image/jpeg;base64,", ""],
+      ])
+      assert.equal(new Set(server.images.map((i) => i.client_id)).size, 2, "each one with its number")
+      assert.deepEqual(server.sent.slice(1), caption ? [] : [[to("1"), "The way here"]])
+      assert.equal(await tray.count(), 0)
+      await page.getByRole("button", { name: /^Ana/ }).click()
+      await page.getByText("I am Ana").waitFor()
+      assert.equal(await tray.count(), 0, "nothing is left in Ana's tray")
+      assert.equal(await box.inputValue(), "")
     })
 
     test("a conversation newer than the list opens too", async () => {
@@ -232,6 +319,63 @@ for (const screen of Object.keys(INBOXES)) {
     })
   })
 }
+
+// 99A: one list for every channel, and nothing of one conversation reaches another's channel
+test("Ana on WhatsApp and Bruno on Airbnb: nothing written, chosen or on its way changes guest", async () => {
+  const airbnb = { provider: "AirBNB", platform: "Airbnb" }
+  const { page, server, box, send, paste } = await opened("whatsapp", {
+    rows: [["1", "Ana", { unanswered: true }]], other: [["2", "Bruno", airbnb]], at: "/whatsapp?number=598900001",
+  })
+  const tray = page.getByRole("button", { name: "Remove the image" })
+  const show = async (name) => {
+    await page.getByRole("button", { name: new RegExp(`^${name}`) }).click()
+    await page.getByText(`I am ${name}`).waitFor()
+  }
+  const reads = () => server.calls.filter((m) => m === "kamra.channel_messages.thread").length
+  assert.equal(await page.evaluate(() => window.address), "/messages?number=598900001", "the old address, moved")
+  assert.equal(reads(), 0)
+  await box.fill("Ana, half written")
+  await paste()
+  await tray.waitFor()
+
+  await show("Bruno")
+  assert.deepEqual([await box.inputValue(), await tray.count()], ["", 0])
+  await box.fill("Hello Bruno")
+  await send()
+  await page.waitForFunction((el) => el.value === "", await box.elementHandle())
+  assert.deepEqual([server.sent, server.images], [[["t2", "Hello Bruno"]], []])
+  assert.ok(server.calls.includes("kamra.channel_messages.reply") && !server.calls.includes("kamra.whatsapp.reply"))
+
+  await show("Ana")
+  assert.deepEqual([await box.inputValue(), await tray.count()], ["Ana, half written", 1])
+  // nor is Bruno's conversation read while hers is the open one, not even after answering him
+  const before = reads()
+  await page.clock.fastForward(125_000)
+  await page.waitForTimeout(200)
+  assert.equal(reads(), before)
+
+  await paste()
+  await page.waitForFunction(() => document.querySelectorAll('li img[src^="data:image/jpeg"]').length === 2)
+  server.holdImages = true
+  await send()
+  for (const n of [1, 2]) {
+    for (let i = 0; !server.releaseImage && i < 100; i++) await page.waitForTimeout(20)
+    assert.equal(server.images.length, n)
+    if (n === 1) {
+      await show("Bruno")
+      await box.fill("Bruno, one moment")
+    }
+    const release = server.releaseImage
+    server.releaseImage = null
+    release()
+  }
+  await page.waitForTimeout(300)
+  assert.deepEqual(server.images.map((i) => [i.to, i.caption]), [["+598900001", "Ana, half written"], ["+598900001", ""]])
+  assert.equal(server.calls.filter((m) => m === "kamra.whatsapp.reply_image").length, 2)
+  assert.ok(!server.calls.includes("kamra.channel_messages.reply_image"))
+  assert.equal(server.sent.length, 1)
+  assert.equal(await box.inputValue(), "Bruno, one moment")
+})
 
 // Whoever answers an Airbnb inquiry sees what the guest picked there; no one
 // arrives yet, so the list never says so (69G).

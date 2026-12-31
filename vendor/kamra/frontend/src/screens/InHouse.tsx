@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react"
-import { Link, useNavigate, useOutletContext, useSearchParams } from "react-router-dom"
-import { ChevronLeft, ChevronRight, FileDown, LogIn, LogOut, Receipt, Users, UsersRound } from "lucide-react"
+import { Link, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from "react-router-dom"
+import { ChevronLeft, ChevronRight, FileDown, LogIn, LogOut, Receipt, Search, Users, UsersRound } from "lucide-react"
 
 import { call, getCurrentProperty, getPeopleInHouse, getSnapshot, reservationDetail, type HousePeople, type HousePerson, type ReservationRow, type Snapshot } from "../lib/api"
 import { GroupOwes, OnCredit } from "../components/GroupMoney"
@@ -16,6 +16,7 @@ import { hotelToday, isUnpaid, shiftDate } from "../lib/stay"
 import { fmtAmount, useLocale, withCur } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { useT, t as translate, uiDateLocale } from "../lib/i18n"
+import { plain } from "../lib/nationalities"
 
 /** Everyone at the property on a day, in one place: who is due in, who is
  *  in house and who is due out, each with the desk's actions; and every
@@ -39,6 +40,24 @@ const short = (d: string) =>
     month: "short",
   })
 
+/** "RES-2026-00031" by a number of it, as the server's search reads it: "31" is that booking, not every one with a 31. */
+const ofNumber = (name: string, word: string) => {
+  if (!/^\d+$/.test(word)) return plain(name).includes(word)
+  const number = name.split("-").pop() ?? ""
+  return word.length < 4 ? Number(number) === Number(word) : number.includes(word)
+}
+/** Every word typed is somewhere in what the line says. */
+const says = (query: string, name: string, texts: (string | null | undefined)[]) => {
+  const all = plain(texts.filter(Boolean).join("\n"))
+  return plain(query).split(/\s+/).every((word) => all.includes(word) || ofNumber(name, word))
+}
+const roomOf = (row: ReservationRow) => (row.room ? row.room.split("-").pop() : undefined)
+const DIRECT = "direct"
+const channelOf = (row: ReservationRow) => (row.source === "OTA" ? row.channel || "OTA" : DIRECT)
+const owes = (row: ReservationRow) => Number(row.balance_due ?? 0) > 0 || Number(row.group_owes ?? 0) > 0
+// neither: what is owed back to the guest, and a bill that could not be worked out
+const settled = (row: ReservationRow) => row.balance_due != null && !owes(row) && !(Number(row.to_give_back ?? 0) > 0)
+
 const onCredit = (row: ReservationRow) => Number(row.covered ?? 0) > 0 && !!row.covered_by?.company
 
 function Balance({ row }: { row: ReservationRow }) {
@@ -60,7 +79,9 @@ function Balance({ row }: { row: ReservationRow }) {
   return Number(row.group_owes ?? 0) > 0 ? group : <span className="text-zinc-400">-</span>
 }
 
-function People({ house, onOpen }: { house: HousePeople; onOpen: (reservation: string) => void }) {
+/** `people`: the lines to show, all of them or the ones searched for. The totals on top are always everybody's: the kitchen
+ *  counts its breakfasts with them. */
+function People({ house, people, onOpen }: { house: HousePeople; people: HousePerson[]; onOpen: (reservation: string) => void }) {
   const { t, tn } = useT()
   const kind = (p: HousePerson) =>
     p.kind === "infant" ? t("Infant")
@@ -75,6 +96,11 @@ function People({ house, onOpen }: { house: HousePeople; onOpen: (reservation: s
           house.infants > 0 && tn(house.infants, "{n} infant", "{n} infants"),
         ].filter(Boolean).join(" · ")}
       </p>
+      {people.length < house.people.length && (
+        <p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-medium text-amber-900">
+          {t("Filtered list: {n} of {total} people. The totals above are for everyone.", { n: people.length, total: house.people.length })}
+        </p>
+      )}
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-zinc-100 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-400">
@@ -84,7 +110,7 @@ function People({ house, onOpen }: { house: HousePeople; onOpen: (reservation: s
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-100">
-          {house.people.map((p, i) => (
+          {people.map((p, i) => (
             <tr key={i} className="cursor-pointer hover:bg-zinc-50" onClick={() => onOpen(p.reservation)}>
               <td className="px-4 py-2.5">
                 <div className="flex items-center gap-2.5">
@@ -143,6 +169,8 @@ export default function InHouse() {
   const { t, tn } = useT()
   const navigate = useNavigate()
   const { refreshKey } = useOutletContext<ShellContext>()
+  const location = useLocation()
+  const moved = useNavigationType()
   const [params, setParams] = useSearchParams()
   const tab = (TABS.some((x) => x.id === params.get("tab")) ? params.get("tab") : "arrivals") as Tab
   const today = hotelToday()
@@ -189,8 +217,26 @@ export default function InHouse() {
     return () => { live = false }
   }, [date, until, refreshKey])
 
-  const setQuery = (next: { tab?: Tab; date?: string; until?: string }) => {
+  // what is searched for lives in the address, so it is still there on the way back from a guest's card
+  const [text, setText] = useState(params.get("q") ?? "")
+  useEffect(() => {
+    if (moved !== "REPLACE") setText(params.get("q") ?? "")
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key])
+  const query = text.trim()
+  const channel = params.get("channel") ?? ""
+  const type = params.get("type") ?? ""
+  const pay = params.get("pay") ?? ""
+  const noRoom = params.get("room") === "none"
+  const filtering = !!(query || channel || type || pay || noRoom)
+
+  type Filters = { q?: string; channel?: string; type?: string; pay?: string; room?: string }
+  const setQuery = ({ q, channel, type, pay, room, ...next }: { tab?: Tab; date?: string; until?: string } & Filters) => {
     const p = new URLSearchParams(params)
+    for (const [key, value] of Object.entries({ q, channel, type, pay, room })) {
+      if (value) p.set(key, value)
+      else if (value !== undefined) p.delete(key)
+    }
     if (next.tab) p.set("tab", next.tab)
     if (next.until !== undefined) {
       if (next.until) p.set("until", next.until)
@@ -210,7 +256,85 @@ export default function InHouse() {
     "in-house": snap?.in_house ?? [],
     departures: snap?.departures ?? [],
   }
-  const shown = tab === "people" ? [] : rows[tab]
+  const everyRow = [...rows.arrivals, ...rows["in-house"], ...rows.departures]
+
+  // what is not on the screen (a phone, the platform's number, who comes with the guest) is asked to the server, of these stays
+  const [found, setFound] = useState<{ of: string; names: Set<string> } | null>(null)
+  const among = Array.from(new Set([...everyRow.map((r) => r.name), ...(people?.people ?? []).map((p) => p.reservation)]))
+  const onScreen = among.join("\n")
+  const question = `${query}\n${onScreen}`
+  useEffect(() => {
+    if (!query || !onScreen) return
+    let live = true
+    const answer = (names: string[]) => live && setFound({ of: question, names: new Set(names) })
+    const wait = setTimeout(() => {
+      call<string[]>("kamra.reservation_search.search", { property: getCurrentProperty(), query, among: onScreen.split("\n") })
+        .then((names) => answer(names ?? []))
+        .catch(() => answer([])) // what the screen itself says is still found
+    }, 300)
+    return () => { live = false; clearTimeout(wait) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [question])
+  const served = found?.of === question ? found.names : null
+  const searching = !!query && !!onScreen && !served
+
+  const passes = (row: ReservationRow | undefined) =>
+    (!channel || (!!row && channelOf(row) === channel))
+    && (!type || row?.room_type === type)
+    && (!pay || (!!row && (pay === "due" ? owes(row) : settled(row))))
+  const textOf = (row: ReservationRow) => says(query, row.name, [
+    row.guest_name, roomOf(row), row.room_type_name ?? row.room_type, row.source === "OTA" ? row.channel || t("OTA") : t(row.source),
+    row.company, row.booked_by_name,
+  ])
+  const kept = (list: ReservationRow[]) =>
+    filtering ? list.filter((r) => passes(r) && (!query || textOf(r) || !!served?.has(r.name))) : list
+  const lists = {
+    arrivals: kept(rows.arrivals).filter((r) => !noRoom || !r.room),
+    "in-house": kept(rows["in-house"]),
+    departures: kept(rows.departures),
+  }
+  const keptPeople = (() => {
+    const all = people?.people ?? []
+    if (!query && !channel && !type && !pay) return all
+    const stays = new Map(rows["in-house"].map((r) => [r.name, r]))
+    const byText = all.filter((p) => !query || says(query, p.reservation, [p.name, p.guest_name, p.room_number, p.room_type_name]))
+    const named = new Set(byText.map((p) => p.reservation))
+    // found by what is not in their lines (a phone, the channel): everybody of that booking
+    const whole = (p: HousePerson) => {
+      const row = stays.get(p.reservation)
+      return !named.has(p.reservation) && (!!served?.has(p.reservation) || (!!row && textOf(row)))
+    }
+    const text = new Set(byText)
+    return all.filter((p) => (text.has(p) || whole(p)) && passes(stays.get(p.reservation)))
+  })()
+  const counts: Record<Tab, number> = {
+    arrivals: lists.arrivals.length, "in-house": lists["in-house"].length, people: keptPeople.length, departures: lists.departures.length,
+  }
+  const totals: Record<Tab, number> = {
+    arrivals: rows.arrivals.length, "in-house": rows["in-house"].length, people: people?.people.length ?? 0, departures: rows.departures.length,
+  }
+  const shown = tab === "people" ? [] : lists[tab]
+  const nobody = filtering && !!snap && counts[tab] === 0
+  // the people are the ones of the stays in house: one of the two is enough
+  const elsewhere = TABS.filter((x) => x.id !== tab && counts[x.id] > 0 && !(x.id === "people" && counts["in-house"] > 0))
+
+  // only what tells something apart in what there is that day, and what is already chosen
+  const options = (pairs: [string, string][], chosen: string) => {
+    const all = new Map(pairs)
+    if (chosen && !all.has(chosen)) all.set(chosen, chosen === DIRECT ? t("Direct") : chosen)
+    return all.size > 1 || chosen ? Array.from(all).sort((a, b) => a[1].localeCompare(b[1])) : []
+  }
+  const selects = [
+    { key: "channel" as const, label: "Channel", value: channel,
+      options: options(everyRow.map((r) => [channelOf(r), channelOf(r) === DIRECT ? t("Direct") : channelOf(r)]), channel) },
+    { key: "type" as const, label: "Room type", value: type,
+      options: options(everyRow.map((r) => [r.room_type, r.room_type_name ?? r.room_type]), type) },
+    { key: "pay" as const, label: "Payment", value: pay,
+      options: pay || (everyRow.some(owes) && everyRow.some((r) => !owes(r)))
+        ? [["due", t("With a balance due")], ["settled", t("Up to date")]] : [] },
+  ]
+  const openCard = (name: string) =>
+    navigate(`/grc/${encodeURIComponent(name)}`, { state: { from: location.pathname + location.search } })
 
   async function openFolio(name: string) {
     try {
@@ -290,9 +414,52 @@ export default function InHouse() {
               <x.icon className="hidden size-4 shrink-0 sm:block" aria-hidden />
               <span className="whitespace-nowrap leading-tight">{t(x.label)}</span>
             </span>
-            <span className="text-lg font-semibold tabular-nums">{x.id === "people" ? people?.people.length ?? (houseError ? "-" : "…") : rows[x.id].length}</span>
+            <span className="whitespace-nowrap text-lg font-semibold tabular-nums">
+              {x.id === "people" && !people ? (houseError ? "-" : "…") : counts[x.id]}
+              {filtering && (x.id !== "people" || people) && (
+                <span className="ms-1 text-xs font-normal text-zinc-500">{t("of {total}", { total: totals[x.id] })}</span>
+              )}
+            </span>
           </button>
         ))}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 print:hidden">
+        <div className="relative w-full sm:w-80">
+          <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-zinc-400" aria-hidden />
+          <input
+            value={text}
+            onChange={(e) => { setText(e.target.value); setQuery({ q: e.target.value.trim() }) }}
+            placeholder={t("Guest, room, booking no.…")}
+            aria-label={t("Search")}
+            className="w-full rounded-lg border border-zinc-300 bg-white py-1.5 pl-8 pr-3 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+          />
+        </div>
+        {selects.map((s) => s.options.length > 0 && (
+          <select
+            key={s.key}
+            value={s.value}
+            onChange={(e) => setQuery({ [s.key]: e.target.value })}
+            aria-label={t(s.label)}
+            className="max-w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600"
+          >
+            <option value="">{t("{label}: all", { label: t(s.label) })}</option>
+            {s.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        ))}
+        {tab === "arrivals" && (noRoom || rows.arrivals.some((r) => !r.room)) && (
+          <label className="flex items-center gap-1.5 text-sm text-zinc-600">
+            <input type="checkbox" className="size-4 accent-brand-600" checked={noRoom}
+              onChange={(e) => setQuery({ room: e.target.checked ? "none" : "" })} />
+            {t("No room assigned")}
+          </label>
+        )}
+        {filtering && (
+          <button className="rounded-md px-2 py-1.5 text-sm font-medium text-brand-700 hover:underline"
+            onClick={() => { setText(""); setQuery({ q: "", channel: "", type: "", pay: "", room: "" }) }}>
+            {t("Clear search and filters")}
+          </button>
+        )}
       </div>
 
       {(error || houseError) && (
@@ -302,8 +469,28 @@ export default function InHouse() {
       )}
 
       <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
-        {tab === "people" && people?.people.length ? (
-          <People house={people} onOpen={(name) => navigate(`/grc/${encodeURIComponent(name)}`)} />
+        {nobody && (tab !== "people" || people) ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-10 text-center text-sm text-zinc-500">
+            {searching ? <p>{t("Searching…")}</p> : (
+              <>
+                <p>{elsewhere.length ? t("No matches in this list.") : t("No matches on this day.")}</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {elsewhere.map((x) => (
+                    <Button key={x.id} variant="outline" onClick={() => setQuery({ tab: x.id })}>
+                      {t("{n} in {list}", { n: counts[x.id], list: t(x.label) })}
+                    </Button>
+                  ))}
+                  {!elsewhere.length && query && (
+                    <Button variant="outline" onClick={() => navigate(`/reservations?q=${encodeURIComponent(query)}`)}>
+                      {t("Search in Reservations")}
+                    </Button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : tab === "people" && people?.people.length ? (
+          <People house={people} people={keptPeople} onOpen={openCard} />
         ) : tab === "people" && !people ? (
           <p className="px-4 py-10 text-center text-sm text-zinc-400">{houseError ? "-" : t("Loading…")}</p>
         ) : shown.length === 0 ? (
@@ -332,7 +519,7 @@ export default function InHouse() {
                   <Fragment key={row.name}>
                   <tr
                     className={cn("cursor-pointer hover:bg-zinc-50", onCredit(row) && "max-sm:border-b-0")}
-                    onClick={() => navigate(`/grc/${encodeURIComponent(row.name)}`)}
+                    onClick={() => openCard(row.name)}
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2.5">
@@ -411,7 +598,7 @@ export default function InHouse() {
                     </td>
                   </tr>
                   {onCredit(row) && (
-                    <tr className="cursor-pointer sm:hidden" onClick={() => navigate(`/grc/${encodeURIComponent(row.name)}`)}>
+                    <tr className="cursor-pointer sm:hidden" onClick={() => openCard(row.name)}>
                       <td colSpan={6} className="px-4 pb-2.5">
                         <OnCredit m={row} className="block max-w-[calc(100vw-4rem)] text-xs tabular-nums text-zinc-500" />
                       </td>

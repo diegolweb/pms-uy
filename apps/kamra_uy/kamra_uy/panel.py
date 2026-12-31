@@ -15,7 +15,7 @@ Reglas:
   entradas que no estén en NINGUNA lista de aquí (ni bajo un `also`).
 - `apps`: las apps del perfil, en orden; cada una con sus grupos (`title` = el rótulo del grupo en inglés, como en
   Kamra; "" sin rótulo) y sus rutas en el orden del menú. Una ruta puede venir de otra app de Kamra (Mi caja está en
-  Finanzas, WhatsApp en Operaciones): se trae por su ruta. Una app que se queda sin entradas no sale.
+  Finanzas): se trae por su ruta. Una app que se queda sin entradas no sale.
 - `also`: prefijos de ruta que siguen abiertos por dirección sin estar en el menú (las secciones de Configuración).
 - `home`: el «Hoy» fijo del perfil (widgets arriba, izquierda, derecha y ocultos), sin «Personalizar». None = el «Hoy» de
   siempre.
@@ -28,7 +28,7 @@ bórrala. Si una subida de Kamra trae entradas nuevas, nacen ocultas: decide aqu
 
 Rutas de Kamra (2.8.6) y su nombre en el panel:
   /  Hoy · /assistant  Agente Kamra · /reservations  Reservas · /in-house  Alojados · /tape  Calendario de ocupación ·
-  /room-board  Panel de habitaciones · /ota-messages  Mensajes de las plataformas · /whatsapp  WhatsApp ·
+  /room-board  Panel de habitaciones · /messages  Centro de Mensajes: WhatsApp y las plataformas (99A) ·
   /guests  Historial de huéspedes · /companies  Empresas · /groups  Reserva de grupo ·
   /room-swap  Intercambiar Habitaciones (82A, solo administración) · /billing  Facturación ·
   /facturas  Facturas pendientes (del paquete; fuera del menú desde Caja Mayor, D-HR-153) · /caja-mayor  Caja Mayor
@@ -71,7 +71,7 @@ DESK_PANEL = {
 			"apps": [
 				{"app": "front-desk", "groups": [  # Recepción: lo de recepción, más Agente Kamra e Informes
 					{"title": "", "paths": ["/assistant", "/", "/reservations", "/in-house", "/tape", "/room-board"]},
-					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/tickets"]},  # Solicitudes: su campana lleva ahí
+					{"title": "Messages", "paths": ["/messages", "/tickets"]},  # Solicitudes: su campana lleva ahí
 					{"title": "Guests", "paths": ["/guests", "/companies", "/groups", "/room-swap"]},  # Intercambiar Habitaciones, solo administración (82A)
 					# Caja Mayor primero (HR-487) y, junto a ella, «Enlace de Pagos Extra» (HR-525); /facturas fuera del menú (D-HR-153): sigue abierta por dirección
 					{"title": "Accounts", "paths": ["/caja-mayor", "/extra-payments", "/billing", "/cashier", "/end-of-day"]},
@@ -113,7 +113,7 @@ DESK_PANEL = {
 			"apps": [
 				{"app": "front-desk", "groups": [
 					{"title": "", "paths": ["/", "/reservations", "/in-house", "/tape", "/room-board"]},
-					{"title": "Messages", "paths": ["/ota-messages", "/whatsapp", "/booking-settings/links", "/tickets"]},  # los enlaces, para atender WhatsApp (87A)
+					{"title": "Messages", "paths": ["/messages", "/booking-settings/links", "/tickets"]},  # los enlaces, para atender WhatsApp (87A)
 					{"title": "Guests", "paths": ["/guests", "/companies", "/groups"]},
 					{"title": "Accounts", "paths": ["/billing", "/cashier", "/end-of-day"]},  # /facturas, fuera (D-HR-153)
 				]},

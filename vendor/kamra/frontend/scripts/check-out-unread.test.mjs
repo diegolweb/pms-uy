@@ -3,6 +3,9 @@
 // paid, so the sheet shows no figure to collect or give back: why, and a button to try
 // again. The real CheckOutDialog runs in headless Chromium against a stubbed server.
 //
+// And the stay it checks out ends there: the sheet says so, with nothing to invoice, print
+// or open a till for, whatever the till is, and the screen under it reads its list again.
+//
 //   node --test scripts/check-out-unread.test.mjs
 //
 // Needs this frontend's node_modules and playwright's Chromium. No network.
@@ -23,10 +26,11 @@ const FAILED = /Something went wrong on the server/
 const ENTRY = `
 import { createRoot } from "react-dom/client"
 import CheckOutDialog from "./components/CheckOutDialog"
+import { call } from "./lib/api"
 import { initLang } from "./lib/dir"
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
-  <CheckOutDialog reservation="RES-T-0001" onDone={() => {}} onClose={() => {}} />,
+  <CheckOutDialog reservation="RES-T-0001" onDone={() => void call("under.list")} onClose={() => {}} />,
 ))
 `
 
@@ -75,7 +79,7 @@ after(async () => {
   await browser?.close()
 })
 
-async function opened(fails) {
+async function opened(fails, bill = (page) => asks(page.settled ? 40 : 73)) {
   const context = await browser.newContext()
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -84,6 +88,7 @@ async function opened(fails) {
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
   page.calls = []
+  page.sent = {}
   await page.route(`${ORIGIN}/**`, (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === "/") {
@@ -100,6 +105,7 @@ async function opened(fails) {
       body: JSON.stringify({ exc_type: "QueryDeadlockError" }),
     })
     page.calls.push(method)
+    page.sent[method] = route.request().postData() ?? url.search
     const gone = page.calls.filter((m) => m === method).length
     if (method === fails && gone === 1) return breaks()
     if (method === SETTLE) {
@@ -107,11 +113,12 @@ async function opened(fails) {
       return reply([])
     }
     // until what was paid outside is settled, the bill asks for it too
-    if (method === CONTEXT) return reply(asks(page.settled ? 40 : 73))
+    if (method === CONTEXT) return reply(bill(page))
+    if (method === "kamra.api.check_out") return reply({ ok: true, reservation: "RES-T-0001" })
     return reply(null)
   })
   await page.goto(`${ORIGIN}/`)
-  await page.getByRole("alert").first().waitFor()
+  if (fails) await page.getByRole("alert").first().waitFor()
   return page
 }
 
@@ -126,6 +133,28 @@ describe("a check-out sheet that could not work out the bill", () => {
       await page.getByRole("button", { name: "Try again" }).click()
       await page.getByText(/40[.,]00/).first().waitFor()
       assert.doesNotMatch(await page.locator("body").innerText(), FAILED)
+    })
+  }
+})
+
+describe("a check-out", () => {
+  for (const open of [true, false]) {
+    test(`ends with the guest gone, the till ${open ? "open" : "closed"}`, async () => {
+      const paid = asks(0)
+      const page = await opened(null, () => ({
+        ...paid, collect: [], settled: true, till_open: open, till: { required: true, open, can_open: true },
+        actions: { ...paid.actions, can_checkout: true },
+      }))
+      await page.getByRole("button", { name: "Continue" }).click()
+      await page.getByRole("button", { name: "Check out", exact: true }).last().click()
+      await page.getByRole("status").getByText("Test Guest is checked out.").waitFor()
+      assert.doesNotMatch(await page.locator("body").innerText(), /invoice|print|till/i)
+      assert.match(page.sent["kamra.api.check_out"], /close_bills\W+1/)
+      assert.ok(!page.calls.includes("kamra.api.close_folio"))
+      assert.ok(!page.calls.includes("under.list"))
+      await page.getByRole("button", { name: "Finish" }).click()
+      await page.waitForTimeout(100)
+      assert.ok(page.calls.includes("under.list"))
     })
   }
 })

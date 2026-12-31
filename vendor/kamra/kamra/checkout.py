@@ -165,6 +165,31 @@ def settle_and_check_out(reservation: str) -> dict:
 		raise
 
 
+def close_settled_bills(res) -> None:
+	"""The stay's own bills with charges on them and nothing owed either way, closed as the guest leaves
+	(check_out's `close_bills`); never its group's. No money moves, so no till is asked for. One that cannot be
+	closed stays open and is logged: the guest has left all the same."""
+	from kamra.api import _close_folio
+	from kamra.privacy import guest_traceback
+
+	if not frappe.has_permission("Folio", "bill", ignore_share_permissions=True):
+		return
+	for f in frappe.get_all("Folio", filters={"reservation": res.name, "folio_type": ("!=", "Group"), "status": "Open"},
+	                        fields=["name", "balance"], order_by="creation asc"):
+		if abs(flt(f.balance)) > EPS or not frappe.db.exists("Folio Charge", {"parenttype": "Folio", "parent": f.name}):
+			continue
+		said = len(frappe.local.message_log or [])
+		frappe.db.savepoint("kamra_close_bill")
+		try:
+			_close_folio(f.name, res.property)
+		except LOST:
+			raise  # the check-out went with it: the whole of it again (retry_lost_race)
+		except Exception:
+			frappe.db.rollback(save_point="kamra_close_bill")
+			del frappe.local.message_log[said:]
+			frappe.log_error(title=f"Bill left open at check-out: {f.name}", message=guest_traceback(res))
+
+
 def _bills_of(res, fields: list) -> list:
 	"""The folios settled when this stay leaves. The bill of its group, and the fees
 	of its rooms that did not come that nobody paid, are for the last of the rooms

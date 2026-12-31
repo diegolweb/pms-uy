@@ -1649,18 +1649,33 @@ def _change_stay(conn, name: str, e: dict, room_type: str, requested_reason: str
 	return {"ota_ref": e["ota_ref"], "result": "modified", "reservation": name}
 
 
+# «Payment Collect: Hotel collect» and «OTA Commission: 220.50», as the platforms send them in the notes, on a line of their
+# own or among other things
+_DEAL = re.compile(
+	r"\bpayment collect(?:ion)?\s*:\s*(?:(?:[\w.]+\s+)?collect(?:s|ed)?\b|virtual\s+card\b|[\w.]+)[\s,;|.]*"
+	r"|\b(?:ota|channel|platform)\s+commission(?:\s+amount)?\s*:\s*(?:[A-Z]{0,3}\$|€|(?:USD|EUR|UYU|BRL|ARS)\b)?\s*-?\d[\d.,]*"
+	r"(?:\s*(?:%|(?:USD|EUR|UYU|BRL|ARS|GBP|CLP|PYG|INR)\b))?[\s,;|.]*", re.I)
+
+
+def _without_deal(line: str) -> str:
+	"""A line of the notes without what is between the hotel and the platform."""
+	left = _DEAL.sub(" ", line)
+	return line if left == line else re.sub(r"\s{2,}", " ", left).strip(" ,;|")
+
+
 def printable_requests(res) -> str | None:
 	"""A booking's notes without the lines that are the hotel's business: why a
-	sale waits as a request, the stay rules it broke, a contact kept there, and
-	the money lines Airbnb sends in them. For the card the guest signs."""
+	sale waits as a request, the stay rules it broke, a contact kept there, the
+	money lines Airbnb sends in them, and what any platform says of who collects
+	and of the commission the hotel pays it. For the card the guest signs."""
 	rules_en = "Booked by {0} outside the stay rules: {1}"
 	rules = [re.escape(text).replace(r"\{0\}", ".*").replace(r"\{1\}", ".*") for text in (
 		rules_en, _("Booked by {0} outside the stay rules: {1}", lang=kept_lang()),
 		_in_desk_language(res.property, lambda: _("Booked by {0} outside the stay rules: {1}")))]
 	money = canonical_channel(res.get("channel")) == "Airbnb"
 	return "\n".join(
-		line for line in _lines(res.get("special_requests"))
-		if not _is_reason(line) and not _kept_contact_line(line)
+		line for line in map(_without_deal, _lines(res.get("special_requests")))
+		if line and not _is_reason(line) and not _kept_contact_line(line)
 		and not any(re.fullmatch(rule, line) for rule in rules)
 		and not (money and re.fullmatch(r"[A-Z][A-Za-z ]+: -?[\d.,]+( [A-Z]{3})?", line))) or None
 

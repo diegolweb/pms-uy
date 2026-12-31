@@ -40,3 +40,18 @@ def notify(doc, method=None):
 		)
 	except Exception:
 		pass  # realtime must never break the write
+
+
+MESSAGES_EVENT = "kamra_messages"
+
+
+def messages_changed(property: str | None) -> None:
+	"""A guest's conversation of this property began or stopped waiting for an
+	answer. An event of its own, not a WATCHED doctype: only the Message Center
+	and its number listen, and no other screen re-fetches for a message. Once
+	per transaction, however many conversations changed."""
+	try:
+		frappe.publish_realtime(  # nosemgrep: frappe-realtime-pick-room -- a change ping with no guest data, as notify's
+			MESSAGES_EVENT, {"property": property}, after_commit=True)
+	except Exception:
+		pass  # realtime must never stop a message

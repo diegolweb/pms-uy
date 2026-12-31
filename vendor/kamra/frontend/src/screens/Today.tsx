@@ -346,6 +346,7 @@ function ReservationList(props: {
               {row.status === "Confirmed" && (
                 <Link
                   to={`/grc/${encodeURIComponent(row.name)}`}
+                  state={{ from: "/" }}
                   className="ml-2 whitespace-nowrap font-medium text-brand-700 hover:underline"
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -597,7 +598,7 @@ function InHouseTable({
           <li key={row.name}>
             <button
               type="button"
-              onClick={() => navigate(`/grc/${row.name}`)}
+              onClick={() => navigate(`/grc/${row.name}`, { state: { from: "/" } })}
               className="flex w-full items-center gap-3 py-3 text-start"
             >
               <Avatar name={row.guest_name} />
@@ -661,7 +662,7 @@ function InHouseTable({
             return (
               <tr
                 key={row.name}
-                onClick={() => navigate(`/grc/${row.name}`)}
+                onClick={() => navigate(`/grc/${row.name}`, { state: { from: "/" } })}
                 className="cursor-pointer hover:bg-zinc-50/70"
               >
                 <td className="py-2.5 pe-3 ps-1">
@@ -1002,7 +1003,7 @@ export default function Today() {
                   <button role="menuitem" className={cn(item, "text-zinc-700")} onClick={() => openRoom("requests")}>
                     {t("Guest requests")}
                   </button>
-                  <button role="menuitem" className={cn(item, "text-zinc-700")} onClick={() => navigate(`/grc/${stay.name}`)}>
+                  <button role="menuitem" className={cn(item, "text-zinc-700")} onClick={() => navigate(`/grc/${stay.name}`, { state: { from: "/" } })}>
                     {t("Registration card")}
                   </button>
                 </div>

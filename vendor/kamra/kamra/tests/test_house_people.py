@@ -14,6 +14,7 @@ from kamra.tests.audit_fixtures import (
 	TODAY,
 	AuditTestCase,
 	d,
+	ensure_user,
 	make_guest,
 	make_property,
 	make_reservation,
@@ -100,3 +101,35 @@ class TestHousePeople(AuditTestCase):
 		self.assertEqual(self.lines(prop=PROP_B)["people"], [])
 		with self.assertRaises(frappe.exceptions.FrappeTypeError):  # a filter is not a hotel
 			people_in_house(property=["!=", "x"])
+
+	def test_one_search_finds_a_stay_by_all_the_desk_has_in_hand(self):
+		"""The number of a guest in house, the platform's, who comes with them, a phone written another way (the founder,
+		31-12). In House and Reservations ask `search`; the search on top and the assistant, find_reservations."""
+		from kamra.reservation_search import search
+		res = self.stay("907", "Luíz Muñoz", [{"full_name": "Iara Companheira"}], channel="Booking.com",
+		                ota_ref="5473925505")
+		frappe.db.set_value("Guest", res.guest, {"phone": "+59899123456", "email": "lm.ferro@example.com",
+		                                         "id_number": "4.123.456-7"})
+		other = self.stay("908", "Zoe", status="Confirmed", check_in=TODAY)
+		frappe.db.set_value("Property", PROP_A, "country", "Uruguay")
+		number = res.name.rsplit("-", 1)[-1]
+		contact = ("099 123 456", "+598 99 123 456", "lm.ferro@example", "41234567")
+		seen = (res.name, number, str(int(number)), "5473925505", "5473.925.505", "luiz munoz", "iara", "MUÑOZ 907")
+		for text in seen + contact:
+			self.assertEqual(search(PROP_A, text)[:1], [res.name], text)
+			self.assertEqual([r.name for r in api.find_reservations(PROP_A, text)][:1], [res.name], text)
+		self.assertEqual(search(PROP_A, "luiz 908"), [])  # every word, wherever each one is
+		self.assertEqual(search(PROP_A, "%"), [])
+		self.assertEqual(search(PROP_A, "booking", status="Confirmed"), [])
+		self.assertEqual(search(PROP_A, "luiz", among=[other.name]), [])
+		self.assertEqual(search(PROP_A, "luiz", among=[other.name, res.name]), [res.name])
+		make_property(PROP_B)
+		self.assertEqual([search(PROP_B, text) for text in seen + contact], [[]] * 12)
+		# who may see the stays and not the guests' details does not find them out by searching
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(ensure_user("ut-search-revenue@example.com", ["Revenue Manager"]))  # nosemgrep: frappe-setuser
+		self.assertEqual(search(PROP_A, "iara"), [res.name])
+		self.assertEqual([search(PROP_A, text) for text in contact], [[]] * 4)
+		frappe.set_user(ensure_user("ut-search-maid@example.com", ["Housekeeping"]))  # nosemgrep: frappe-setuser
+		with self.assertRaises(frappe.PermissionError):
+			search(PROP_A, "iara")

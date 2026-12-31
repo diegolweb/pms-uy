@@ -97,7 +97,7 @@ in, or has a confirmed booking, writes to your WhatsApp number, Kamra adds a tic
 own: subject *WhatsApp: …* with the start of the message, category
 **Front Desk**, priority **Medium**, the **WhatsApp** badge, linked to
 the booking. The full
-conversation is in **Operations → WhatsApp** (see
+conversation is in **Front Desk → Message Center** (see
 [WhatsApp](/whatsapp)).
 
 ## Categories

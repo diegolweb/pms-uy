@@ -5,9 +5,13 @@ desk sends from the phone (an echo) pauses the assistant - but not an echo
 Kamra already has. No HTTP: Meta's calls are intercepted and the webhook
 gets a body signed with a test app secret. Names and texts are invented."""
 
+import base64
 import hashlib
 import hmac
+import io
 import json
+import os
+import uuid
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -16,16 +20,38 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, get_datetime, now_datetime
 
 from kamra import assistant_conversations as ac
-from kamra import privacy
+from kamra import chat_images, privacy, whatsapp
 from kamra import service_accounts as sa
-from kamra import whatsapp
 from kamra import whatsapp_onboarding as wo
+from kamra.tests.audit_fixtures import ensure_user
 
 NOTICES: list[dict] = []
 NUMBER = "59899000388"
 OTHER = "59899000389"
 APP_SECRET = "ut-app-secret-388"
 REAL_POST_GRAPH = whatsapp._post_graph  # test (2) sends through it, to the HTTP layer
+
+
+def photo(size=(60, 40), fmt="JPEG", exif=None, mode="RGB", **save) -> bytes:
+	"""An image whose top left corner is red, on blue."""
+	from PIL import Image
+	img = Image.new(mode, size, (0, 0, 200, 255)[:len(mode)])
+	img.paste((220, 0, 0, 255)[:len(mode)], (0, 0, size[0] // 2, size[1] // 2))
+	out = io.BytesIO()
+	img.save(out, format=fmt, **({"exif": exif} if exif else {}), **save)
+	return out.getvalue()
+
+
+def trap_photo(edge: int) -> bytes:
+	"""A WebP of a few bytes that opens as edge x edge: one colour, whose pixels take no bits."""
+	bits = (edge - 1) | (edge - 1) << 14 | sum(1 << 35 + 4 * code for code in range(5))
+	body = b"\x2f" + bits.to_bytes(15, "little")
+	chunk = b"WEBPVP8L" + len(body).to_bytes(4, "little") + body
+	return b"RIFF" + len(chunk).to_bytes(4, "little") + chunk
+
+
+def data_url(raw: bytes) -> str:
+	return "data:image/jpeg;base64," + base64.b64encode(raw).decode()
 
 
 def record_notice(body: dict) -> None:
@@ -387,3 +413,270 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 		self.assertEqual((said(self.property), said(other), said(bare)), (["Hola", "¿Tienen cuna?"], [], []))
 		self.post_changes([mine, theirs, unsecured], "ut-app-secret-other")
 		self.assertEqual((len(said(self.property)), said(other), said(bare)), (2, ["Olá"], []))
+
+	# --- (9) 98A: the images of the conversation --------------------------------
+
+	def test_an_image_leaves_as_a_jpeg_of_ours_with_nothing_else_of_its_file(self):
+		from PIL import Image
+		exif = Image.Exif()
+		exif[0x0112] = 6  # taken with the phone upright: the picture is on its side
+		exif.get_ifd(0x8825).update({1: "S", 2: (34.0, 54.0, 0.0)})  # where it was taken
+		raw = photo((3000, 2000), exif=exif, comment=b"ut-escondido") + b"<script>ut</script>"
+		out = Image.open(io.BytesIO(chat_images.clean(raw)))
+		self.assertEqual((out.format, out.size, dict(out.getexif())), ("JPEG", (1365, 2048), {}))
+		self.assertNotIn(b"ut-escondido", chat_images.clean(raw))
+		self.assertGreater(out.getpixel((1300, 50))[0], 150)  # upright, the red corner is the top right one
+		self.assertLess(out.getpixel((50, 50))[0], 80)
+
+		noise = Image.frombytes("RGB", (2600, 2600), os.urandom(2600 * 2600 * 3))
+		big = io.BytesIO()
+		noise.save(big, format="JPEG", quality=70)
+		self.assertLessEqual(len(chat_images.clean(big.getvalue())), 1_000_000)
+
+		clear = io.BytesIO()
+		Image.new("RGBA", (50, 50), (0, 0, 0, 0)).save(clear, format="PNG")
+		self.assertEqual(Image.open(io.BytesIO(chat_images.clean(clear.getvalue()))).getpixel((9, 9)), (255, 255, 255))
+		several = {"save_all": True, "append_images": [Image.new("RGB", (60, 40))]}
+		for fmt, more in (("WEBP", {}), ("GIF", several), ("MPO", several)):  # MPO: a phone's JPEG with two pictures
+			self.assertEqual(chat_images.mime_of(chat_images.clean(photo(fmt=fmt, **more))), "image/jpeg", fmt)
+
+		for bad in (b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>', b"this is not a photo.jpg",
+		            photo(fmt="BMP"), photo((9000, 5000), fmt="PNG"), photo()[:300]):
+			with self.assertRaises(chat_images.NotAnImage):
+				chat_images.clean(bad)
+
+	def test_a_photo_that_would_fill_the_memory_is_refused_without_opening_it(self):
+		from PIL import Image, WebPImagePlugin
+		self.assertEqual(Image.open(io.BytesIO(chat_images.clean(trap_photo(500)))).size, (500, 500))  # a real image
+		scans = photo((64, 64)) + b"\xff\xda" * 100  # as one that is drawn in 101 passes
+		with patch.object(WebPImagePlugin.WebPImageFile, "load") as opened, \
+				patch.object(Image.Image, "draft") as started:
+			for raw in (trap_photo(6320), scans):
+				with self.assertRaises(chat_images.NotAnImage) as refused:
+					chat_images.clean(raw)
+				self.assertEqual(str(refused.exception), "The image is too large. Choose a smaller one.")
+			opened.assert_not_called()
+			started.assert_not_called()
+
+	def fake_send(self, *answers):
+		"""Meta's two calls of an image, media and messages: self.posted has the ones made. `answers`: what the
+		messages give, in order (an exception, or an HTTP status)."""
+		import requests
+		self.posted, answers = [], list(answers)
+
+		def post(url, headers=None, timeout=None, **request):
+			self.posted.append((url.rsplit("/", 1)[-1], request))
+			if url.endswith("/media"):
+				return MagicMock(status_code=200, json=lambda: {"id": "777"})
+			answer = answers.pop(0)
+			if isinstance(answer, Exception):
+				raise answer
+			return MagicMock(status_code=answer, text="{}", json=lambda: {"messages": [{"id": f"wamid.img{self.tag}"}]})
+		return patch.object(requests, "post", side_effect=post)
+
+	def messages_sent(self) -> int:
+		return len([1 for path, _request in self.posted if path == "messages"])
+
+	def test_an_image_goes_out_once_and_what_may_have_gone_out_is_not_sent_again(self):
+		import requests
+		data, number = data_url(photo()), str(uuid.uuid4())
+
+		def send(client_id, **more):
+			return whatsapp.reply_image(property=self.property, number=NUMBER, data=data, client_id=client_id, **more)
+
+		with self.fake_send(), self.assertRaises(frappe.ValidationError) as closed:
+			send(number)  # the guest has not written today
+		self.assertEqual((self.posted, str(closed.exception)), ([], whatsapp.META_ERRORS[131047]))
+		self.message(NUMBER, text={"body": "¿Cómo es la habitación?"})
+		with self.fake_send(200):
+			first = send(number, caption=" La doble ")
+			again = send(number, caption=" La doble ")
+			self.assertEqual((first["sent"], again, self.messages_sent()), (True, first, 1))
+			with self.assertRaises(frappe.ValidationError):
+				send("not-a-number")
+		sent = self.posted[1][1]["json"]
+		self.assertEqual((sent["to"], sent["type"], sent["image"]), (NUMBER, "image", {"id": "777", "caption": "La doble"}))
+		row = frappe.db.get_value("WhatsApp Message", first["id"], ["direction", "message_type", "content", "status",
+			"meta_message_id"])
+		self.assertEqual(row, ("Outbound", "Image", "La doble", "Sent", f"wamid.img{self.tag}"))
+		last = whatsapp.thread(self.property, NUMBER)["messages"][-1]
+		self.assertEqual((last["name"], last["media"], "media_file" in last), (first["id"], True, False))
+		self.assertEqual(whatsapp.threads(self.property)[0]["last_type"], "Image")
+
+		for cut in (requests.ReadTimeout("ut"), 502):  # it may be with the guest
+			number = str(uuid.uuid4())
+			with self.fake_send(cut):
+				self.assertEqual([send(number), send(number)], [{"sent": False, "unsure": True}] * 2)
+				self.assertEqual(self.messages_sent(), 1)
+		number = str(uuid.uuid4())
+		with self.fake_send(429, 200):  # it is not: the same number goes out when asked again
+			with self.assertRaises(frappe.ValidationError):
+				send(number)
+			self.assertTrue(send(number)["sent"])
+
+		number = str(uuid.uuid4())
+		with self.fake_send(200), patch.object(ac, "staff_replied", side_effect=frappe.QueryDeadlockError("ut")):
+			with self.assertRaises(frappe.QueryDeadlockError):
+				send(number)  # it went out and could not be saved
+			self.assertEqual((send(number)["sent"], self.messages_sent()), (True, 1))
+
+		number, during = str(uuid.uuid4()), []
+		with self.fake_send(200), patch.object(chat_images, "clean", side_effect=lambda raw: during.append(send(number)) or raw):
+			self.assertTrue(send(number)["sent"])
+		self.assertEqual(during, [{"sent": False, "busy": True}])
+
+	def received(self, raw: bytes, mime="image/jpeg"):
+		"""Meta gives `raw` for any media."""
+		self.asked = []
+
+		def get(conn, url, *, stream=False, timeout=8):
+			self.asked.append(url)
+			if not stream:
+				return MagicMock(status_code=200, text="", json=lambda: {
+					"url": "https://lookaside.fbsbx.com/ut", "mime_type": mime, "file_size": len(raw)})
+			return MagicMock(status_code=200, iter_content=lambda chunk_size=None: iter([raw]))
+		return patch.object(whatsapp, "_get_graph", side_effect=get)
+
+	def file_of(self, message: str):
+		name = frappe.db.get_value("File", {"attached_to_doctype": "WhatsApp Message", "attached_to_name": message})
+		return frappe.get_doc("File", name) if name else None
+
+	def test_a_received_photo_is_kept_for_who_reads_the_conversation_and_goes_with_it(self):
+		guest = frappe.get_doc({"doctype": "Guest", "first_name": "Lucía", "last_name": "Inventada",
+		                        "phone": f"+{NUMBER}"}).insert(ignore_permissions=True).name
+		names = []
+		with patch.object(frappe, "enqueue") as later:
+			for i in range(2):
+				msg = self.message(NUMBER, "image", image={"id": f"55{i}", "mime_type": "image/jpeg"})
+				names.append(frappe.db.get_value("WhatsApp Message", {"meta_message_id": msg["id"]}))
+			queued = [c.kwargs["messages"] for c in later.call_args_list if c.args[0] == "kamra.whatsapp.keep_images"]
+		self.assertEqual(queued, [[names[0]], [names[1]]])
+
+		with patch.object(frappe.db, "commit"), patch.object(frappe.db, "rollback"):
+			frappe.set_user("Guest")  # nosemgrep: frappe-setuser -- the job runs as who Meta calls as
+			with self.received(photo()):
+				self.assertEqual(whatsapp.keep_images(names[:1]), [])
+			with self.received(photo((80, 80))):
+				whatsapp.keep_missed_images()  # the hourly pass: the one that was missing
+				self.assertEqual(len(self.asked), 2)
+				whatsapp.keep_missed_images()
+				self.assertEqual(len(self.asked), 2)
+			frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+			with self.received(b""):
+				whatsapp.media_file(self.property, names[0])
+				self.assertEqual(self.asked, [])  # from its copy
+		served = frappe.local.response
+		self.assertEqual((served["content_type"], served["display_content_as"]), ("image/jpeg", "inline"))
+		self.assertEqual(chat_images.mime_of(served["filecontent"]), "image/jpeg")
+
+		files = [self.file_of(n) for n in names]
+		self.assertEqual([(f.is_private, os.path.exists(f.get_full_path())) for f in files], [(1, True)] * 2)
+
+		def opens(role: str) -> bool:
+			user = frappe.get_doc({"doctype": "User", "email": f"ut-{frappe.scrub(role)}-{self.tag}@example.com",
+				"first_name": role, "send_welcome_email": 0, "roles": [{"role": role}]}).insert(ignore_permissions=True).name
+			frappe.set_user(user)  # nosemgrep: frappe-setuser -- who asks, under test
+			try:
+				self.assertTrue(frappe.has_permission("WhatsApp Message", "read"))  # both read the table
+				return self.file_of(names[0]).is_downloadable()
+			finally:
+				frappe.set_user("Administrator")  # nosemgrep: frappe-setuser -- test fixture
+		self.assertEqual((opens("Front Desk"), opens("Finance")), (True, False))
+
+		# 90 days later, a message with nothing left but its photo; and the guest's erasure
+		frappe.db.set_value("Property", self.property, "message_retention_days", 90)
+		frappe.db.set_value("WhatsApp Message", names[1], {"creation": add_to_date(now_datetime(), days=-91),
+			"content": "", "media_id": ""}, update_modified=False)
+		frappe.db.after_commit.reset()
+		with patch.object(frappe.db, "commit"):
+			privacy.apply_message_retention()
+		self.assertEqual([bool(self.file_of(n)) for n in names], [True, False])
+		privacy.erase_guest(guest)
+		frappe.db.after_commit.run()  # the disk goes with the commit
+		self.assertEqual([(self.file_of(n), frappe.db.get_value("WhatsApp Message", n, "media_file") or "",
+		                   os.path.exists(f.get_full_path())) for n, f in zip(names, files, strict=True)], [(None, "", False)] * 2)
+
+	def test_a_photo_of_the_history_is_one_message_whatever_comes_first(self):
+		at = str(int(add_to_date(now_datetime(), days=-10).timestamp()))
+		meta = {"metadata": {"phone_number_id": self.wa_id, "display_phone_number": "59829000388"}}
+
+		def chats(mid):
+			return {**meta, "history": [{"threads": [{"id": NUMBER, "messages": [
+				{"from": NUMBER, "from_user_id": "UY.1", "id": mid, "timestamp": at, "type": "media_placeholder"}]}]}]}
+
+		def alone(mid, field, **who):
+			return {**meta, field: [{**who, "id": mid, "timestamp": at, "type": "image",
+			                         "image": {"id": "991", "mime_type": "image/jpeg", "caption": "El balcón"}}]}
+
+		theirs, ours = alone("wamid.h1" + self.tag, "messages", **{"from": NUMBER, "from_user_id": "UY.1"}), \
+			alone("wamid.h2" + self.tag, "message_echoes", **{"from": "59829000388", "to": NUMBER})
+		with patch.object(frappe.db, "commit"), patch.object(frappe.db, "rollback"), self.received(photo()), \
+				patch.object(ac, "ring_guest_message") as bell:
+			for value in (chats("wamid.h1" + self.tag), theirs, theirs, ours, chats("wamid.h2" + self.tag)):
+				whatsapp.import_history(value)
+			bell.assert_not_called()
+		self.assertEqual(NOTICES, [])
+		self.assertEqual({(r.meta_message_id, r.direction, r.message_type, r.content) for r in self.rows()}, {
+			("wamid.h1" + self.tag, "Inbound", "Image", "El balcón"),
+			("wamid.h2" + self.tag, "Outbound", "Image", "El balcón")})
+		out = whatsapp.thread(self.property, NUMBER)
+		self.assertEqual([m["media"] for m in out["messages"]], [True, True])  # ten days old, and here
+		self.assertTrue(all(self.file_of(m["name"]) for m in out["messages"]))
+		self.assertFalse(out["session_open"] or whatsapp.threads(self.property)[0]["unanswered"])
+		self.assertLess(get_datetime(out["messages"][0]["creation"]), add_to_date(now_datetime(), days=-9))
+
+	def test_a_message_meta_refuses_later_says_so_in_the_conversation(self):
+		self.message(NUMBER, text={"body": "Hola"})
+		whatsapp.reply(self.property, NUMBER, "Buenas tardes")
+		mid = self.rows(direction="Outbound")[0].meta_message_id
+
+		def told(status, **more):
+			self.post("messages", {"metadata": {"phone_number_id": self.wa_id}, "statuses": [
+				{"id": mid, "recipient_id": NUMBER, "status": status, **more}]})
+			last = whatsapp.thread(self.property, NUMBER)["messages"][-1]
+			return last["status"], last["error"]
+
+		self.assertEqual(told("delivered"), ("Sent", None))
+		self.assertEqual(told("failed", errors=[{"code": 131053, "title": "Media upload error"}]),
+		                 ("Failed", "WhatsApp could not process the file. (Meta 131053)"))
+
+	# --- the list of conversations (99A) ----------------------------------------
+
+	def test_a_conversation_is_listed_however_many_messages_the_others_have(self):
+		guest = frappe.get_doc({"doctype": "Guest", "first_name": "Ana", "last_name": self.tag}).insert(
+			ignore_permissions=True)
+		now = now_datetime()
+
+		def said(n, number, minutes, direction="Inbound", **more):
+			ends = {"from_number": number} if direction == "Inbound" else {"to_number": number}
+			return {"name": f"ut{self.tag}{n}", "property": self.property, "direction": direction, "answered": 1,
+			        "message_type": "Text", "content": f"m{n}", "creation": add_to_date(now, minutes=-minutes),
+			        "from_number": None, "to_number": None, "guest": None, **ends, **more}
+
+		rows = [
+			said("a", "59899111111", 3000), said("b", "+59899111111", 2000, "Outbound", guest=guest.name),  # one guest
+			said("c", "UY.1349", 4000, answered=0),
+			*(said(i, NUMBER, i) for i in range(500)),
+		]
+		frappe.db.bulk_insert("WhatsApp Message", list(rows[0]), [tuple(r.values()) for r in rows])
+		self.assertEqual([(t["number"], t["guest_name"], t["last_message"], t["unanswered"])
+		                  for t in whatsapp.threads(self.property)], [
+			("UY.1349", "UY.1349", "mc", True), (NUMBER, NUMBER, "m0", False),
+			("+59899111111", guest.full_name, "mb", False)])
+		with patch.object(whatsapp, "THREADS", 1):  # past the latest ones, only who waits
+			self.assertEqual([t["number"] for t in whatsapp.threads(self.property)], ["UY.1349", NUMBER])
+
+	def test_the_night_auditor_answers_whatsapp_and_housekeeping_does_not(self):
+		self.message(NUMBER, text={"body": "Hola"})
+		for role in ("Night Auditor", "Housekeeping"):
+			user = ensure_user(f"ut.wa.{role.split()[0].lower()}@example.com", [role])
+			frappe.set_user(user)  # nosemgrep: frappe-setuser -- the role under test
+			if role == "Housekeeping":
+				for refused in (lambda: whatsapp.threads(self.property), lambda: whatsapp.thread(self.property, NUMBER),
+				                lambda: whatsapp.reply(self.property, NUMBER, "Hola")):
+					self.assertRaises(frappe.PermissionError, refused)
+				continue
+			self.assertEqual([t["number"] for t in whatsapp.threads(self.property)], [NUMBER])
+			self.assertEqual(whatsapp.thread(self.property, NUMBER)["messages"][0]["content"], "Hola")
+			whatsapp.reply(self.property, NUMBER, "Buenas noches")
+			self.assertEqual([p["text"]["body"] for p in self.graph], ["Buenas noches"])

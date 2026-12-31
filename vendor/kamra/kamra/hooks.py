@@ -35,6 +35,8 @@ scheduler_events = {
 			# online exchange rates for the business date (off unless a
 			# property turns on fx_auto_fetch; only fills missing rates)
 			"kamra.ledger.auto_fetch_exchange_rates",
+			# WhatsApp photos not copied when they came in: Meta keeps them a week
+			"kamra.whatsapp.keep_missed_images",
 		],
 		# 09:00 - send self check-in links to upcoming arrivals, for properties
 		# that turned the setting on (a plain automation, not an agent)

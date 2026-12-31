@@ -22,7 +22,7 @@ export interface RealtimeOptions {
   /** Ignore pings this screen doesn't show (polling always re-fetches). */
   filter?: (e: ChangeEvent) => boolean
   /** Polling interval when the socket is down. Live screens (POS, kitchen)
-   *  want seconds; dashboards are fine at the default. */
+   *  want seconds; dashboards are fine at the default. 0: none, the caller asks on its own. */
   fallbackMs?: number
   /** Socket event to listen for (default kamra_changed). */
   event?: string
@@ -62,7 +62,7 @@ export function subscribeRealtime(onChange: () => void, opts: RealtimeOptions = 
   }
 
   const startPolling = () => {
-    if (timer) return
+    if (timer || opts.fallbackMs === 0) return
     timer = setInterval(() => {
       if (document.visibilityState === "visible") fire()
     }, opts.fallbackMs ?? 25000)

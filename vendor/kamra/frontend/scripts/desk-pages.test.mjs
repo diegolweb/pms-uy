@@ -39,7 +39,7 @@ initLang().then(() => createRoot(document.getElementById("root")!).render(
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/" element={<p>Today</p>} />
-          <Route path="/whatsapp" element={<p>Chats</p>} />
+          <Route path="/messages" element={<p>Chats</p>} />
           <Route path="/booking-settings" element={<BookingEngine />} />
           <Route path="/booking-settings/:section" element={<BookingEngine />} />
         </Route>
@@ -97,6 +97,36 @@ class Server {
     this.panel = panel
     this.roles = roles
     this.unknown = []
+    this.live = null // a Map of socket.io's connections once a test turns the live updates on
+  }
+
+  /** What Frappe's websocket says to every open screen, over engine.io's long polling. */
+  emit(event, data) {
+    for (const s of this.live.values()) s.say(`42/kamra.test,${JSON.stringify([event, data])}`)
+  }
+
+  async socket(route) {
+    const sid = new URL(route.request().url()).searchParams.get("sid")
+    const text = (body) => route.fulfill({ contentType: "text/plain", body }).catch(() => {})
+    if (!sid) {
+      const id = `s${this.live.size}`
+      const s = { queue: [], poll: null }
+      s.say = (packet) => {
+        if (!s.poll) return s.queue.push(packet)
+        const poll = s.poll
+        s.poll = null
+        poll(packet)
+      }
+      this.live.set(id, s)
+      return text(`0${JSON.stringify({ sid: id, upgrades: [], pingInterval: 60000, pingTimeout: 60000, maxPayload: 1e6 })}`)
+    }
+    const s = this.live.get(sid)
+    if (route.request().method() === "POST") {
+      if ((route.request().postData() ?? "").startsWith("40")) s.say(`40/kamra.test,{"sid":"${sid}"}`)
+      return text("ok")
+    }
+    if (s.queue.length) return text(s.queue.shift())
+    s.poll = text
   }
 
   async answer(route) {
@@ -109,7 +139,7 @@ class Server {
       })
     }
     if (url.pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle.js })
-    if (url.pathname.startsWith("/socket.io")) return route.abort()
+    if (url.pathname.startsWith("/socket.io")) return this.live ? this.socket(route) : route.abort()
     const method = url.pathname.replace("/api/method/", "")
     const reply = (message) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ message }) })
     switch (method) {
@@ -129,6 +159,9 @@ class Server {
         return reply({ modules: [], unread: 0, items: [] })
       case "/api/resource/Property/Hotel%20T":
         return route.fulfill({ contentType: "application/json", body: JSON.stringify({ data: { name: "Hotel T" } }) })
+      case "kamra.message_center.unanswered":
+        this.asked = (this.asked ?? 0) + 1
+        return this.waiting === undefined ? route.fulfill({ status: 500, body: "{}" }) : reply({ count: this.waiting })
       case "kamra_uy.booking.enlace.contexto":
         return reply({ paginas: { es: "https://hotel.test/reservar" }, cupones: [] })
       default:
@@ -145,14 +178,14 @@ beforeEach(async () => {
   pages = []
 })
 
-async function opened(server, { lang = "en", at = "/" } = {}) {
+async function opened(server, { lang = "en", at = "/", app = "front-desk" } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
-  await context.addInitScript(([l, address]) => {
+  await context.addInitScript(([l, address, id]) => {
     window.__at = address
     localStorage.setItem("kamra-lang", l)
     localStorage.setItem("kamra_property", "Hotel T")
-    sessionStorage.setItem("kamra:app", "front-desk")
-  }, [lang, at])
+    sessionStorage.setItem("kamra:app", id)
+  }, [lang, at, app])
   const page = await context.newPage()
   pages.push(page)
   page.setDefaultTimeout(5000)
@@ -234,27 +267,32 @@ describe("The pack's pages in the menu", () => {
 
 // 87A: the front desk makes booking links - the whole generator - and gets nothing else of the Booking Engine.
 // The app permissions are the ones Property ships with, per role.
-const APP_PERMS = JSON.parse(fs.readFileSync(
-  path.resolve(import.meta.dirname, "../../kamra/kamra/doctype/property/property.json"), "utf8")).permissions
+const permsOf = (doctype) => JSON.parse(fs.readFileSync(
+  path.resolve(import.meta.dirname, `../../kamra/kamra/doctype/${doctype}/${doctype}.json`), "utf8")).permissions
+const APP_PERMS = permsOf("property")
+const mayReply = (doctype, roles) =>
+  permsOf(doctype).some((p) => roles.includes(p.role) && p.reply_messages) ? ["reply_messages"] : []
 const canOf = (roles) => ({
   Room: ["view_board"],
+  "WhatsApp Message": mayReply("whatsapp_message", roles),
+  "Channel Message Thread": mayReply("channel_message_thread", roles),
   Property: [...new Set(APP_PERMS.filter((p) => roles.includes(p.role))
     .flatMap((p) => Object.keys(p).filter((k) => k.startsWith("app_") && p[k])))],
 })
-// as a hotel's pack lists them (kamra_uy.panel): links in Revenue for the admins, after WhatsApp for the front desk
+// as a hotel's pack lists them (kamra_uy.panel): links in Revenue for the admins, after the messages for the front desk
 const group = (title, paths) => ({ title, paths })
 const PANEL = {
   charge_types: null,
   profiles: [
     { id: "admin", roles: ["Hotel Admin", "System Manager", "Administrator"], only: false, also: ["/settings"], home: null,
       apps: [
-        { app: "front-desk", groups: [group("", ["/", "/reservations"]), group("Messages", ["/whatsapp"])] },
+        { app: "front-desk", groups: [group("", ["/", "/reservations"]), group("Messages", ["/messages"])] },
         { app: "housekeeping", groups: [group("", ["/housekeeping-board"])] },
         { app: "revenue", groups: [group("", ["/vouchers", "/booking-settings/links"])] },
       ] },
     { id: "desk", roles: ["Front Desk", "Night Auditor"], only: true, also: [], home: null,
       apps: [{ app: "front-desk", groups: [
-        group("", ["/", "/reservations"]), group("Messages", ["/whatsapp", "/booking-settings/links", "/tickets"])] }] },
+        group("", ["/", "/reservations"]), group("Messages", ["/messages", "/booking-settings/links", "/tickets"])] }] },
   ],
 }
 const staff = (...roles) => new Server({ roles, can: canOf(roles), panel: PANEL })
@@ -264,8 +302,8 @@ const CLOSED = "This page is not in this hotel's menu."
 
 describe("87A: booking links for the front desk", () => {
   for (const roles of [["Front Desk"], ["Front Desk", "Housekeeping"], ["Front Desk", "Night Auditor"]]) {
-    test(`${roles.join(" + ")}: the button, on WhatsApp too, and the entry; no other page of the console`, async () => {
-      const page = await opened(staff(...roles), { at: "/whatsapp" })
+    test(`${roles.join(" + ")}: the button, on the messages too, and the entry; no other page of the console`, async () => {
+      const page = await opened(staff(...roles), { at: "/messages" })
       await page.getByText("Chats").waitFor()
       await button(page).click()
       await page.getByText("No vouchers in force.").waitFor()
@@ -304,5 +342,79 @@ describe("87A: booking links for the front desk", () => {
     assert.equal(await page.evaluate((c) => window.__apps.visibleApps(["Hotel Admin", "Front Desk"], undefined, c)
       .flatMap((a) => a.items).filter((i) => i.to === "/booking-settings/links").length, canOf(["Hotel Admin", "Front Desk"])), 1)
     await page.locator("main").getByRole("link", { name: "Vouchers", exact: true }).waitFor()
+  })
+})
+
+// WhatsApp was a page of Operations: whoever is at the front desk and something else had it in another app
+// (98B); since 99A it is in the Message Center, with the platforms, for whoever may answer either
+describe("the Message Center in the front desk's menu", () => {
+  const link = (page) => page.locator("nav").getByRole("link", { name: "Message Center", exact: true })
+  for (const roles of [["Front Desk"], ["Night Auditor"], ["Front Desk", "Housekeeping"]]) {
+    test(`${roles.join(" + ")}: it is there, once, and it opens`, async () => {
+      const page = await opened(staff(...roles))
+      assert.equal(await page.getByRole("link", { name: "WhatsApp", exact: true }).count(), 0)
+      await link(page).first().click()
+      await page.getByText("Chats").waitFor()
+      assert.deepEqual(page.errors, [])
+    })
+  }
+
+  test("either permission is enough", async () => {
+    for (const doctype of ["WhatsApp Message", "Channel Message Thread"]) {
+      const can = { ...canOf(["Front Desk"]), "WhatsApp Message": [], "Channel Message Thread": [], [doctype]: ["reply_messages"] }
+      await link(await opened(new Server({ roles: ["Front Desk"], can, panel: PANEL }))).first().waitFor()
+    }
+  })
+
+  test("Housekeeping alone: it is not", async () => {
+    const page = await opened(staff("Housekeeping"))
+    await page.getByRole("link", { name: "Housekeeping Board" }).first().waitFor()
+    assert.equal(await link(page).count(), 0)
+    assert.equal(await page.getByRole("link", { name: /^Message Center/ }).count(), 0) // nor beside the bell
+  })
+})
+
+describe("how many messages wait for an answer, from any screen (102A)", () => {
+  const named = (where, n) => where.getByRole("link", { name: `Message Center, ${n} unanswered`, exact: true })
+
+  test("beside the bell in another app, in the menu of its own; up with the notice, down once answered", async () => {
+    const server = staff("Hotel Admin")
+    server.live = new Map()
+    server.waiting = 4
+    const page = await opened(server, { app: "revenue", at: "/booking-settings/links" })
+    const bar = page.locator("header")
+    await named(bar, 4).waitFor()
+    assert.equal(await page.locator("nav").getByRole("link", { name: /^Message Center/ }).count(), 0)
+    await page.waitForFunction(() => performance.getEntriesByType("resource").filter((r) => r.name.includes("sid=")).length > 1)
+
+    server.waiting = 5
+    server.emit("kamra_messages", { property: "Another hotel" })
+    server.emit("kamra_messages", { property: "Hotel T" })
+    await named(bar, 5).waitFor()
+    assert.equal(await named(bar, 5).innerText(), "5")
+
+    await named(bar, 5).click() // to the Message Center, whose menu says it too
+    await page.getByText("Chats").waitFor()
+    assert.equal((await named(page.locator("nav"), 5).innerText()).replace(/\s+/g, " "), "Message Center (5)")
+
+    server.waiting = 0
+    server.emit("kamra_messages", { property: "Hotel T" })
+    await named(page.locator("nav"), 0).waitFor()
+    assert.equal((await named(page.locator("nav"), 0).innerText()).replace(/\s+/g, " "), "Message Center (0)")
+    assert.equal(await named(bar, 0).innerText(), "")
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("no number while it is not known, and nobody asks who may not answer", async () => {
+    const server = staff("Front Desk") // the server fails
+    const page = await opened(server)
+    const link = page.locator("nav").getByRole("link", { name: "Message Center", exact: true })
+    await link.waitFor()
+    await page.waitForTimeout(500)
+    assert.equal(server.asked, 1)
+    assert.equal(await link.innerText(), "Message Center")
+    const other = staff("Housekeeping")
+    await (await opened(other)).getByRole("link", { name: "Housekeeping Board" }).first().waitFor()
+    assert.equal(other.asked, undefined)
   })
 })

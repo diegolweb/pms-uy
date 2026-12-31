@@ -109,7 +109,10 @@ export function useAssistant(
 ): { detail: AssistantDetail | null; reload: () => void } {
   const can = useCanAssistant()
   const property = getCurrentProperty()
-  const [detail, setDetail] = useState<AssistantDetail | null>(null)
+  const [held, setHeld] = useState<{ of: string | null; detail: AssistantDetail } | null>(null)
+  const setDetail = useCallback((d: AssistantDetail | null) => setHeld(d && { of: conversation, detail: d }), [conversation])
+  // one conversation's draft is never under another's name, not even while the screen changes
+  const detail = held && held.of === conversation ? held.detail : null
   const current = useRef(conversation)
   current.current = conversation
 
@@ -125,14 +128,14 @@ export function useAssistant(
         // restart) keeps what is on screen: someone may be writing in the draft
         if (current.current === asked && (e as { status?: number }).status === 403) setDetail(null)
       })
-  }, [can, property, channel, conversation])
+  }, [can, property, channel, conversation, setDetail])
 
   useEffect(() => {
     setDetail(null) // never show one conversation's draft on another
     reload()
     const id = setInterval(reload, DETAIL_EVERY_MS)
     return () => clearInterval(id)
-  }, [reload])
+  }, [reload, setDetail])
 
   return { detail, reload }
 }

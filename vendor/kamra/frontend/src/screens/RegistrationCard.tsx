@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
-  Camera, ArrowLeft, BedDouble, IdCard, Loader2, Plus, Printer, Receipt, ScanLine, Trash2, Upload } from "lucide-react"
-import { Link, useParams } from "react-router-dom"
+  Camera, ArrowLeft, BedDouble, CalendarCheck, IdCard, Loader2, Plus, Printer, Receipt, ScanLine, Trash2, Upload } from "lucide-react"
+import { Link, useLocation, useParams } from "react-router-dom"
 import { call, getCurrentProperty, type StayDocument } from "../lib/api"
 import DocumentImage, { StoredDocument } from "../components/DocumentImage"
 import EditableNationality from "../components/EditableNationality"
@@ -10,6 +10,8 @@ import { Button } from "../components/ui/button"
 import { chargesTax, likelyNationality, taxLabel, useLocale, fmtAmount, withCur } from "../lib/money"
 import { nationalityName } from "../lib/nationalities"
 import { serverError } from "../lib/resource"
+import { useAuth } from "../lib/auth"
+import { reservationPath } from "../lib/routing"
 import { useT, useTIn, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { otaPlatform } from "../lib/otaPlatform"
@@ -657,8 +659,21 @@ export default function RegistrationCard() {
   return name ? <StayCard key={name} name={name} /> : null
 }
 
+/** The screen this card was opened from, with its tab, its day and its search. */
+function cameFrom(state: unknown): { to: string; label: string } {
+  const from = (state as { from?: unknown } | null)?.from
+  if (typeof from === "string" && /^\/in-house(\?|$)/.test(from)) return { to: from, label: "In House" }
+  if (from === "/") return { to: from, label: "Today" }
+  return { to: "/reservations", label: "Reservations" }
+}
+
+// fallback for Reservation: View Stays
+const STAY_ROLES = ["Front Desk", "Finance", "Revenue Manager", "Kamra Agent", "Hotel Admin", "System Manager", "Administrator"]
+
 function StayCard({ name }: { name: string }) {
   const { t } = useT()
+  const back = cameFrom(useLocation().state)
+  const { allowed } = useAuth()
   const loc = useLocale()
   const [d, setD] = useState<Grc | null>(null)
   const { t: g, tn: gn, lang, ready } = useTIn(d?.language) // the card's
@@ -791,8 +806,8 @@ function StayCard({ name }: { name: string }) {
     <div className="mx-auto max-w-5xl">
       {/* action bar - never printed */}
       <div className="mb-4 flex flex-wrap items-center gap-3 print:hidden">
-        <Link to="/reservations" className="inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-800">
-          <ArrowLeft className="size-4" aria-hidden /> {t("Reservations")}
+        <Link to={back.to} className="inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-800">
+          <ArrowLeft className="size-4" aria-hidden /> {t(back.label)}
         </Link>
         <div className="flex min-w-0 items-center gap-2">
           <h1 className="truncate text-lg font-semibold text-zinc-900">{t("Registration card")}</h1>
@@ -804,6 +819,14 @@ function StayCard({ name }: { name: string }) {
           )}
         </div>
         <div className="ms-auto flex flex-wrap gap-2">
+          {allowed("Reservation", "view_stays", STAY_ROLES) && (
+            <Link
+              to={reservationPath(r.name)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
+            >
+              <CalendarCheck className="size-4" aria-hidden /> {t("Open reservation")}
+            </Link>
+          )}
           {canMove && (
             <Button variant="outline" onClick={() => setChangingRoom(true)}>
               <BedDouble className="size-4" aria-hidden />

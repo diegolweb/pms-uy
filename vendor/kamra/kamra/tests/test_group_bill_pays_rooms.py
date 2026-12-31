@@ -6,10 +6,12 @@ cent, until the last one leaves. Each guest pays their own extras."""
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import flt
 
-from kamra import api, checkin, checkout, ledger, payments
+from kamra import api, cashier, checkin, checkout, ledger, payments
 from kamra.channel_payments import to_collect
 from kamra.folio import open_folio, post_room_night
 from kamra.group_deposit import deposit_state, pays_rooms
@@ -18,6 +20,7 @@ from kamra.tests.audit_fixtures import (
 	TODAY,
 	AuditTestCase,
 	d,
+	ensure_user,
 	make_property,
 	make_room,
 	make_room_type,
@@ -548,3 +551,37 @@ class GroupBillPaysRoomsTestCase(AuditTestCase):
 		self.leave(self.stays[0])
 		self.leave(self.stays[1])
 		self.even(837.99)
+
+	def test_the_sheet_closes_the_stay_s_settled_bills_without_a_till(self):
+		"""HR, 31-12: the check-out had a step that asked for an open till only to close the guest's bill. The sheet's
+		check-out closes it, whatever the till is: the stay's own at zero, never the group's nor one with money on it;
+		one that cannot be closed stays open, and the guest has left all the same."""
+		self.group()
+		api.add_folio_payment(self.bill, "Card", self.cost(), kind="Advance")
+		self.arrive()
+		self.night(0)
+		own = {}
+		for name in self.stays:
+			own[name] = api.post_stay_charge(name, "Minibar", "UT water", 50)["folio"]
+			api.add_folio_payment(own[name], "Cash", flt(frappe.db.get_value("Folio", own[name], "balance")))
+		self.night(1)
+		self.day(2)
+		first, second, last = self.stays
+		owes = frappe.get_doc({"doctype": "Folio", "property": PROP, "reservation": first, "folio_type": "Extra", "charges": [
+			{"posting_date": d(2), "charge_type": "Misc", "description": "UT", "qty": 1, "rate": 9, "amount": 9}]})
+		status = lambda folio: frappe.db.get_value("Folio", folio, "status")
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.set_user(ensure_user("ut-sheet-desk@example.com", ["Front Desk"]))
+		with self.assertRaises(frappe.ValidationError):
+			cashier.require_open_session(PROP)  # no till of theirs
+		with patch("kamra.folio.close_folio", side_effect=frappe.ValidationError("UT cannot close")):
+			api.check_out(second, close_bills=1)
+		self.assertEqual((self.field(second, "status"), status(own[second])), ("Checked Out", "Open"))
+		self.assertTrue(frappe.db.exists("Error Log", {"method": ("like", f"%{own[second]}%")}))
+		api.check_out(first, close_bills=1)
+		owes.insert(ignore_permissions=True)
+		checkout.close_settled_bills(frappe.get_doc("Reservation", first))
+		self.assertEqual((status(own[first]), status(owes.name)), ("Closed", "Open"))
+		self.assertTrue(frappe.db.get_value("Folio", own[first], "invoice_number"))
+		api.check_out(last, close_bills=1)
+		self.assertEqual((status(own[last]), status(self.bill)), ("Closed", "Open"))

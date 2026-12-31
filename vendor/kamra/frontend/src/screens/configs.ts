@@ -738,7 +738,7 @@ export const reservationsConfig: ScreenConfig = {
   orderBy: "check_in_date desc",
   // HR-431: open on the stays not ended yet, nearest arrival first
   upcoming: { startField: "check_in_date", endField: "check_out_date", openStatus: "Checked In" },
-  searchFields: ["name", "guest_name", "room"],
+  serverSearch: { method: "kamra.reservation_search.search", hint: "Guest, room, booking no.…" },
   filters: [
     {
       field: "status",

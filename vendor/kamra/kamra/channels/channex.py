@@ -273,6 +273,35 @@ def send_booking_message(conn, booking_id: str, text: str) -> dict:
 	return {**_attributes(data), "thread_id": _related_id(data, "message_thread")}
 
 
+def upload_attachment(conn, content: bytes) -> str:
+	"""Leave an image (a JPEG) with Channex: the id a message takes it by. The guest gets nothing yet."""
+	import base64
+
+	body = _messages_request(conn, "POST", "attachments", payload={"attachment": {
+		"file": base64.b64encode(content).decode(), "file_name": f"hotel-{frappe.generate_hash(length=8)}.jpg",
+		"file_type": "image/jpeg"}})
+	return _created(body)["id"]
+
+
+def send_thread_attachment(conn, thread_id: str, attachment_id: str) -> dict:
+	"""Post an uploaded image into the thread: the created message's attributes (with id). It goes with no text:
+	Channex drops the image of a message that has one. For lost_race.once, which the caller asks."""
+	body = _messages_request(conn, "POST", f"{_thread_path(thread_id)}/messages",
+	                         payload={"message": {"attachment_id": attachment_id}})
+	try:
+		return _created(body)
+	except ChannexError as exc:  # it took the request: the image may have gone out
+		raise ChannexError(0, exc.detail) from None
+
+
+def _created(body) -> dict:
+	"""What Channex says it made; an answer without it is a refusal."""
+	data = body.get("data") if isinstance(body, dict) else None
+	if not isinstance(data, dict) or not data.get("id"):
+		raise ChannexError(422, _("Channex did not say it took the image."))
+	return _attributes(data)
+
+
 def mark_no_reply_needed(conn, thread_id: str) -> None:
 	"""Booking.com only: the guest's last message needs no answer."""
 	_messages_request(conn, "POST", f"{_thread_path(thread_id)}/no_reply_needed")

@@ -34,9 +34,11 @@ import re
 import frappe
 from frappe import _
 
+from kamra import chat_images
 from kamra.authz import require_perm
 from kamra.lost_race import once, retry_lost_race
 from kamra.panel_language import kept_lang, kept_language
+from kamra.realtime import messages_changed
 
 # latest with a published changelog on 2026-12-01; v19.0 expired 2026-05-21
 GRAPH_VERSION = "v26.0"
@@ -64,6 +66,7 @@ AUDIO_EXTENSIONS = {"audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4
 
 MAX_CONTENT = 4096  # the longest text WhatsApp takes
 THREAD_MESSAGES = 200  # what the desk sees of a conversation: the latest
+THREADS = 500  # conversations in the desk's list, besides the ones that wait
 
 
 class MediaGone(frappe.ValidationError):
@@ -120,7 +123,21 @@ def settle(property: str, number: str, until) -> int:
 		"from_number": ("in", _forms(number) or [number]), "creation": ("<=", until)})
 	if rows:
 		frappe.db.set_value("WhatsApp Message", {"name": ("in", rows)}, "answered", 1, update_modified=False)
+		messages_changed(property)
 	return len(rows)
+
+
+# a message that waits for the hotel, and the guest's number in it. «+598…» and «598…» are one
+# guest: Meta stores a number without the plus, the desk may send with it (assistant_conversations._forms)
+_WAITS = "direction = 'Inbound' AND answered = 0"
+_NUMBER = "TRIM(LEADING '+' FROM CASE WHEN direction = 'Inbound' THEN from_number ELSE to_number END)"
+
+
+def count_unanswered(property: str) -> int:
+	"""How many conversations of the desk's list (`threads`) wait for an answer."""
+	return frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- values are parameterized; the interpolated text is a module constant
+		f"""SELECT COUNT(DISTINCT NULLIF({_NUMBER}, '')) FROM `tabWhatsApp Message`
+		WHERE property = %s AND {_WAITS}""", property)[0][0]
 
 
 def desk_templates(property: str) -> set[str]:
@@ -146,32 +163,53 @@ def _conn(property: str):
 	return frappe.get_doc("Channel Provider Connection", name) if name else None
 
 
-def _post_graph(conn, payload: dict) -> tuple[bool, str]:
-	"""One Meta Cloud API call. Split out so tests can intercept."""
+class GraphError(Exception):
+	"""A call to Meta that did not go well: the HTTP `status` of its refusal (0: no answer) and `phrase`, a sentence
+	for the desk."""
+
+	def __init__(self, status: int, phrase: str):
+		self.status, self.phrase = status, phrase
+		super().__init__(phrase)
+
+
+def _ask_graph(conn, path: str, *, timeout: int = 8, **request) -> dict:
+	"""One POST to the connection's number at Meta (messages, media): its answer, or GraphError."""
 	import requests
 
 	token = conn.get_password("credentials", raise_exception=False)
 	if not (token and conn.external_account_id):
-		return False, "connection missing token or phone number ID"
+		raise GraphError(400, "connection missing token or phone number ID")
 	try:
 		res = requests.post(
-			f"{GRAPH_BASE}/{conn.external_account_id}/messages",
-			json=payload,
+			f"{GRAPH_BASE}/{conn.external_account_id}/{path}",
 			headers={"Authorization": f"Bearer {token}"},
-			timeout=8,
+			timeout=timeout, **request,
 		)
-		if 200 <= res.status_code < 300:
-			mid = ""
-			try:
-				mid = res.json()["messages"][0]["id"]
-			except Exception:
-				pass  # Graph can succeed without a message id; delivery still counts
-			return True, mid
-		# a sentence for the desk; Meta's body is not kept (it can quote the message)
-		return False, _meta_detail(res.status_code, res.text)
 	except Exception:
 		# never str(exc): a network error can carry the URL
-		return False, _("Could not reach WhatsApp. Try again in a moment.")
+		raise GraphError(0, _("Could not reach WhatsApp. Try again in a moment.")) from None
+	if not 200 <= res.status_code < 300:
+		# a sentence for the desk; Meta's body is not kept (it can quote the message)
+		raise GraphError(res.status_code, _meta_detail(res.status_code, res.text))
+	try:
+		return res.json()
+	except Exception:
+		return {}
+
+
+def _message_id(answer) -> str:
+	try:
+		return answer["messages"][0]["id"]
+	except Exception:
+		return ""  # Graph can succeed without a message id; delivery still counts
+
+
+def _post_graph(conn, payload: dict) -> tuple[bool, str]:
+	"""One Meta Cloud API message. Split out so tests can intercept."""
+	try:
+		return True, _message_id(_ask_graph(conn, "messages", json=payload))
+	except GraphError as exc:
+		return False, exc.phrase
 
 
 # Meta's error code -> what it means for the desk, in words (translated where used)
@@ -184,6 +222,7 @@ META_ERRORS: dict[int, str] = {
 	131048: "WhatsApp is limiting this number's messages for spam: wait before writing again.",
 	131049: "Meta held back this marketing message so as not to overload the user.",
 	131056: "Too many messages to the same number in a short time: wait a moment.",
+	131053: "WhatsApp could not process the file.",
 	131042: "There is a problem with the WhatsApp payment method: check it in Meta.",
 	190: "The WhatsApp access permission has expired: reconnect WhatsApp in Kamra.",
 	100: "WhatsApp rejected the request (a value is not valid).",
@@ -236,12 +275,14 @@ def _unreachable():
 	frappe.throw(_("Could not reach WhatsApp. Try again in a moment."), AssistantChannelError)
 
 
-def _media_gone():
-	frappe.throw(_("The audio is no longer on WhatsApp: listen to it on the phone."), MediaGone)
+def _media_gone(image: bool = False):
+	frappe.throw(_("The photo is no longer on WhatsApp: see it on the phone.") if image else
+	             _("The audio is no longer on WhatsApp: listen to it on the phone."), MediaGone)
 
 
-def _media_too_large():
-	frappe.throw(_("The audio is over 16 MB: listen to it on the phone."), MediaTooLarge)
+def _media_too_large(image: bool = False):
+	frappe.throw(_("The photo is over 16 MB: see it on the phone.") if image else
+	             _("The audio is over 16 MB: listen to it on the phone."), MediaTooLarge)
 
 
 def _is_meta_url(url) -> bool:
@@ -255,9 +296,9 @@ def _is_meta_url(url) -> bool:
 	return parts.scheme == "https" and host.endswith((".fbsbx.com", ".facebook.com", ".whatsapp.net"))
 
 
-def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
+def fetch_media(conn, media_id: str, image: bool = False) -> tuple[bytes, str]:
 	"""A received media's bytes and mime, from Meta, on the fly (nothing is
-	stored): its details (the download URL lives 5 minutes), then the file,
+	stored; `image`: what is missing is a photo, not an audio): its details (the download URL lives 5 minutes), then the file,
 	read up to MEDIA_MAX_BYTES. MediaGone (410) if Meta no longer has it,
 	MediaTooLarge (413) past 16 MB, AssistantChannelError (502) otherwise."""
 	import requests
@@ -266,13 +307,13 @@ def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 	if not (conn and media_id and conn.get_password("credentials", raise_exception=False)):
 		_unreachable()
 	if not re.fullmatch(r"[0-9]+", str(media_id)):
-		_media_gone()  # not one of Meta's ids: never part of the address the token goes to
+		_media_gone(image)  # not one of Meta's ids: never part of the address the token goes to
 	try:
 		res = _get_graph(conn, f"{GRAPH_BASE}/{media_id}")
 	except requests.RequestException:
 		_unreachable()
 	if res.status_code == 404 or (res.status_code == 400 and _meta_code(res.text) == 100):
-		_media_gone()
+		_media_gone(image)
 	if not 200 <= res.status_code < 300:
 		frappe.throw(_meta_detail(res.status_code, res.text), AssistantChannelError)
 	try:
@@ -287,12 +328,12 @@ def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 	except (TypeError, ValueError):
 		size = 0
 	if size > MEDIA_MAX_BYTES:
-		_media_too_large()
+		_media_too_large(image)
 	try:
 		res = _get_graph(conn, str(info["url"]), stream=True, timeout=20)
 		try:
 			if res.status_code == 404:
-				_media_gone()
+				_media_gone(image)
 			if not 200 <= res.status_code < 300:
 				frappe.throw(_("WhatsApp did not accept the message (HTTP {0}).").format(res.status_code),
 				             AssistantChannelError)
@@ -300,7 +341,7 @@ def fetch_media(conn, media_id: str) -> tuple[bytes, str]:
 			for chunk in res.iter_content(chunk_size=64 * 1024):
 				data += chunk
 				if len(data) > MEDIA_MAX_BYTES:
-					_media_too_large()
+					_media_too_large(image)
 		finally:
 			res.close()
 	except requests.RequestException:
@@ -331,6 +372,127 @@ def _serve_media(row) -> None:
 		"content_type": mime if audio else "application/octet-stream",
 		"display_content_as": "inline" if audio else "attachment",
 	})
+
+
+# --- photos: a copy stays with the message (Meta keeps them a week) ----------
+
+
+def _is_image(meta_type) -> bool:
+	return _wa_type(meta_type) == "Image"
+
+
+def _image_viewable(row) -> bool:
+	"""Kept, or Meta still has it. By `modified` and not by `creation`: a photo of the history keeps its own time, up to
+	two weeks before Meta gave us its id."""
+	return bool(row.media_file) or media_live(row.media_id, row.modified)
+
+
+def _image(name: str) -> bytes:
+	"""The photo of a message: its copy, or Meta's, which is copied on the way. MediaGone and the rest of fetch_media's
+	errors. Saves (commits) by itself: a GET and a background job, never in the middle of something else."""
+	row = frappe.db.get_value("WhatsApp Message", name,
+	                          ["name", "property", "media_id", "media_file", "modified"], as_dict=True)
+	if row.media_file:
+		kept = frappe.db.get_value("File", {"file_url": row.media_file, "attached_to_doctype": "WhatsApp Message",
+		                                    "attached_to_name": name})
+		try:
+			if kept:
+				return frappe.get_doc("File", kept).get_content()
+		except OSError:
+			pass  # not on the disk
+	if not media_live(row.media_id, row.modified):
+		_media_gone(image=True)
+	conn = _conn(row.property)
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- ends the read: Meta takes seconds, and the row may change
+	try:
+		image = chat_images.clean(fetch_media(conn, row.media_id, image=True)[0])
+	except (MediaGone, MediaTooLarge, chat_images.NotAnImage) as exc:
+		# there will never be one: nobody asks Meta for it again
+		frappe.db.set_value("WhatsApp Message", {"name": name, "media_id": row.media_id}, "media_id", "",
+		                    update_modified=False)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- what follows is an error, and this stays
+		if isinstance(exc, chat_images.NotAnImage):
+			frappe.clear_last_message()
+			frappe.throw(_("This photo cannot be shown here: see it on the phone."), chat_images.NotAnImage)
+		raise
+	try:
+		now = frappe.db.get_value("WhatsApp Message", name, ["media_id", "media_file"], as_dict=True, for_update=True)
+		# not if somebody else copied it meanwhile, or the guest was erased
+		if now and now.media_id == row.media_id and (not now.media_file or now.media_file == row.media_file):
+			_keep_image(name, image)
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- a GET saves nothing by itself
+	except Exception:
+		frappe.db.rollback()  # it is seen all the same; the hourly pass copies it
+		_log_not_kept(name)
+	return image
+
+
+def _keep_image(name: str, image: bytes) -> None:
+	"""The photo of a message (clean, chat_images), in a private file that hangs from it: who may open the conversation
+	may open it (authz.file_has_permission)."""
+	from frappe.utils.file_manager import save_file
+	kept = save_file(fname=f"whatsapp-{name}.jpg", content=image, dt="WhatsApp Message", dn=name, df="media_file",
+	                 is_private=1, folder="Home/Attachments")
+	frappe.db.set_value("WhatsApp Message", name, "media_file", kept.file_url, update_modified=False)
+
+
+def _log_not_kept(name: str) -> None:
+	from kamra.privacy import guest_traceback
+	frappe.log_error(title=f"WhatsApp photo not kept ({name})", message=guest_traceback(("WhatsApp Message", name)))
+
+
+def keep_images(messages: list[str]) -> list[str]:
+	"""Background job: copy the photos of these messages. The ones it could not are left for the hourly pass; returned."""
+	from kamra.assistant_conversations import AssistantChannelError
+	left = []
+	for name in messages:
+		try:
+			_image(name)
+		except (MediaGone, MediaTooLarge, chat_images.NotAnImage):
+			pass  # there is none to keep
+		except AssistantChannelError:
+			left.append(name)
+		except Exception:
+			frappe.db.rollback()
+			_log_not_kept(name)
+			left.append(name)
+		frappe.clear_messages()
+	return left
+
+
+IMAGES_PER_PASS = 50
+FAILED_IN_A_ROW = 3  # Meta is not answering for this hotel: its turn is over
+
+
+def keep_missed_images() -> int:
+	"""Every hour: the photos of the last days with no copy yet, in any order. How many it asked for."""
+	import random
+	from collections import Counter
+
+	from frappe.utils import add_days, now_datetime
+	rows = frappe.get_all("WhatsApp Message", fields=["name", "property"], filters={
+		"message_type": "Image", "media_id": ("is", "set"), "media_file": ("is", "not set"),
+		"modified": (">", add_days(now_datetime(), -MEDIA_DAYS))}, order_by="modified asc")
+	random.shuffle(rows)  # the ones that always fail do not keep the turn of the rest
+	asked, failed = 0, Counter()
+	for row in rows:
+		if asked == IMAGES_PER_PASS:
+			break
+		if failed[row.property] == FAILED_IN_A_ROW:
+			continue
+		asked += 1
+		failed[row.property] = failed[row.property] + 1 if keep_images([row.name]) else 0
+	return asked
+
+
+def _keep_later(messages: list[str]) -> None:
+	if messages:
+		frappe.enqueue("kamra.whatsapp.keep_images", queue="short", enqueue_after_commit=True, messages=messages)
+
+
+def _serve_image(name: str) -> None:
+	image = _image(name)
+	chat_images.serve(image, f"photo-{name}.jpg", chat_images.mime_of(image))
 
 
 def without_checkin_link(text: str | None) -> str:
@@ -366,6 +528,8 @@ def _log(property, conn, direction, to_number, from_number, message_type,
 	if at:  # a message from before now (an echo, the history): its own time
 		frappe.db.set_value("WhatsApp Message", doc.name, {"creation": at, "modified": at},
 		                    update_modified=False)
+	if direction == "Inbound" and not answered:
+		messages_changed(property)
 	return doc.name
 
 
@@ -822,7 +986,10 @@ def _handle_inbound(value: dict) -> None:
 	if not conn_name:
 		return
 	conn = frappe.get_doc("Channel Provider Connection", conn_name)
+	for status in value.get("statuses") or []:
+		_refused_later(conn.property, status)
 
+	images = []
 	for msg in value.get("messages") or []:
 		# a guest with a WhatsApp username comes as a BSUID, without the number
 		from_number = msg.get("from") or msg.get("from_user_id") or ""
@@ -837,6 +1004,8 @@ def _handle_inbound(value: dict) -> None:
 		            _wa_type(msg.get("type")), text, guest=guest, reservation=reservation,
 		            status="Received", meta_message_id=msg.get("id"),
 		            media_id=media.get("id"), media_mime=media.get("mime_type"))
+		if _is_image(kind) and media.get("id"):
+			images.append(name)
 		if _consent_keyword(conn, from_number, text):
 			frappe.db.set_value("WhatsApp Message", name, "answered", 1, update_modified=False)
 			continue  # an opt-out or opt-in, not a service request
@@ -861,6 +1030,22 @@ def _handle_inbound(value: dict) -> None:
 				"reservation": reservation,
 				"source": "WhatsApp",
 			}).insert(ignore_permissions=True)
+	_keep_later(images)
+
+
+def _refused_later(property: str, status: dict) -> None:
+	"""Meta took a message of the hotel's and then could not deliver it: the message says so, and why. What else Meta
+	tells of a message (sent, delivered, read) changes nothing here."""
+	if not isinstance(status, dict) or status.get("status") != "failed" or not status.get("id"):
+		return
+	name = frappe.db.get_value("WhatsApp Message", {"property": property, "direction": "Outbound",
+	                                                "meta_message_id": status["id"]})
+	if not name:
+		return
+	error = next((e for e in status.get("errors") or [] if isinstance(e, dict)), {})
+	with kept_language():
+		phrase = _meta_detail(400, json.dumps({"error": {"code": error.get("code")}}))
+	frappe.db.set_value("WhatsApp Message", name, {"status": "Failed", "error": phrase}, update_modified=False)
 
 
 def _handle_echoes(value: dict) -> None:
@@ -875,19 +1060,30 @@ def _handle_echoes(value: dict) -> None:
 	if not conn_name:
 		return
 	conn = frappe.get_doc("Channel Provider Connection", conn_name)
+	images = []
 	for e in value.get("message_echoes") or []:
 		to = e.get("to") or e.get("to_user_id")
 		if not (to and e.get("id")) or _seen(conn.property, e["id"]):
 			continue
 		guest, reservation = _caller(to, conn.property)
 		at = _at(e.get("timestamp"))
-		_log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(e.get("type")),
-		     _body(e), guest=guest, reservation=reservation, status="Sent",
-		     meta_message_id=e["id"], at=at)
+		image = _image_in(e)
+		name = _log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(e.get("type")),
+		            _body(e), guest=guest, reservation=reservation, status="Sent",
+		            meta_message_id=e["id"], at=at, media_id=image.get("id"), media_mime=image.get("mime_type"))
+		if image:
+			images.append(name)
 		if _automatic(conn.property, to, at):
 			continue
 		staff_replied(conn.property, "whatsapp", to, source="external", at=at,
 		              text=_body(e) if _wa_type(e.get("type")) == "Text" else "")
+	_keep_later(images)
+
+
+def _image_in(msg: dict) -> dict:
+	"""Meta's photo of a message ({"id", "mime_type", ...}), or {}."""
+	image = msg.get(str(msg.get("type") or "").lower()) if _is_image(msg.get("type")) else None
+	return image if isinstance(image, dict) and image.get("id") else {}
 
 
 def _automatic(property: str, number: str, at) -> bool:
@@ -905,6 +1101,7 @@ def _automatic(property: str, number: str, at) -> bool:
 
 
 HISTORY_COMMIT_EVERY = 200
+PLACEHOLDER = "media_placeholder"
 
 
 def import_history(value: dict) -> int:
@@ -913,7 +1110,9 @@ def import_history(value: dict) -> int:
 	own time (so it opens no 24-hour window and the thread stays in order);
 	nothing is told to the assistant, no ticket, no pause, nothing waiting for
 	an answer (they were answered on the phone, or not). Only what the
-	property's message retention keeps comes in. Returns the rows created."""
+	property's message retention keeps comes in. A photo of the last two weeks
+	comes twice, in any order: as a "media_placeholder" among the chats, and by
+	itself, in a notice with no chats. Returns the rows created."""
 	from frappe.utils import add_days, cint, get_datetime, now_datetime
 
 	log = frappe.logger("kamra.whatsapp")
@@ -925,7 +1124,47 @@ def import_history(value: dict) -> int:
 	cutoff = add_days(now_datetime(), -days) if days > 0 else None
 	own = "".join(ch for ch in str((value.get("metadata") or {}).get("display_phone_number")
 	                               or conn.phone_number or "") if ch.isdigit())
-	created = 0
+	created, images = 0, []
+
+	def keep(m: dict, number: str, guest: str | None, outbound: bool | None = None) -> None:
+		nonlocal created
+		image = _image_in(m)
+		if image and _fill_placeholder(conn.property, m, image):
+			images.append(m["id"])
+			return
+		if not m.get("id") or _seen(conn.property, m["id"]):
+			return
+		at = _at(m.get("timestamp"))
+		if cutoff and get_datetime(at) < cutoff:
+			return
+		sender = str(m.get("from") or "")
+		if outbound is not None:
+			pass
+		elif "to" in m or "to_user_id" in m:
+			outbound = True
+		elif m.get("from_user_id"):
+			outbound = False  # only a guest has a user id
+		else:  # neither: the hotel's if it came from the hotel's number
+			outbound = not sender or "".join(ch for ch in sender if ch.isdigit()) == own
+		what = {"guest": guest, "meta_message_id": m["id"], "at": at,
+		        "media_id": image.get("id"), "media_mime": image.get("mime_type")}
+		if outbound:
+			to = m.get("to") or m.get("to_user_id") or number
+			if not to:
+				return  # to nobody Kamra can tell
+			name = _log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(m.get("type")),
+			            _body(m), status="Sent", **what)
+		else:
+			from_number = sender or m.get("from_user_id") or number
+			name = _log(conn.property, conn, "Inbound", conn.phone_number, from_number,
+			            _wa_type(m.get("type")), _body(m), status="Received", answered=1, **what)
+		if image:
+			frappe.db.set_value("WhatsApp Message", name, "modified", now_datetime(), update_modified=False)
+			images.append(m["id"])
+		created += 1
+		if created % HISTORY_COMMIT_EVERY == 0:
+			frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job: thousands of rows in batches
+
 	for errors in [value.get("errors")] + [h.get("errors") for h in value.get("history") or []]:
 		if errors:  # e.g. 2593109: the business did not share its history
 			log.warning(f"WhatsApp history not shared for {conn.name}: {json.dumps(errors)[:500]}")
@@ -934,32 +1173,30 @@ def import_history(value: dict) -> int:
 			number = t.get("id") or (t.get("context") or {}).get("user_id") or ""
 			guest = _caller(number, conn.property)[0]
 			for m in t.get("messages") or []:
-				if not m.get("id") or _seen(conn.property, m["id"]):
-					continue
-				at = _at(m.get("timestamp"))
-				if cutoff and get_datetime(at) < cutoff:
-					continue
-				sender = str(m.get("from") or "")
-				if "to" in m or "to_user_id" in m:
-					outbound = True
-				elif m.get("from_user_id"):
-					outbound = False  # only a guest has a user id
-				else:  # neither: the hotel's if it came from the hotel's number
-					outbound = not sender or "".join(ch for ch in sender if ch.isdigit()) == own
-				if outbound:
-					to = m.get("to") or m.get("to_user_id") or number
-					_log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(m.get("type")),
-					     _body(m), guest=guest, status="Sent", meta_message_id=m["id"], at=at)
-				else:
-					from_number = sender or m.get("from_user_id") or number
-					_log(conn.property, conn, "Inbound", conn.phone_number, from_number,
-					     _wa_type(m.get("type")), _body(m), guest=guest, status="Received",
-					     meta_message_id=m["id"], at=at, answered=1)
-				created += 1
-				if created % HISTORY_COMMIT_EVERY == 0:
-					frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job: thousands of rows in batches
+				keep(m, number, guest)
+	for field, outbound in (("messages", None), ("message_echoes", True)):
+		for m in value.get(field) or []:
+			if _image_in(m):
+				ends = ("to", "to_user_id") if outbound else ("from", "from_user_id")
+				number = next((str(m[k]) for k in ends if m.get(k)), "")
+				if "".join(ch for ch in number if ch.isdigit()) == own:
+					number = ""  # the hotel's own: the guest's is with the placeholder
+				keep(m, number, _caller(number, conn.property)[0], outbound)
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit -- background job: the last batch
+	keep_images(frappe.get_all("WhatsApp Message", pluck="name", filters={
+		"property": conn.property, "meta_message_id": ("in", images)}) if images else [])
 	return created
+
+
+def _fill_placeholder(property: str, m: dict, image: dict) -> bool:
+	"""The photo of the message the history brought as a placeholder. Only while it is one: not what was erased since."""
+	name = frappe.db.get_value("WhatsApp Message", {
+		"property": property, "meta_message_id": m.get("id"), "content": PLACEHOLDER}) if m.get("id") else None
+	if name:
+		frappe.db.set_value("WhatsApp Message", name, {
+			"message_type": "Image", "content": without_checkin_link(_body(m))[:MAX_CONTENT],
+			"media_id": image["id"], "media_mime": image.get("mime_type")})
+	return bool(name)
 
 
 DISCONNECT_EVENTS = {"PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "ACCOUNT_DISCONNECTED"}
@@ -995,45 +1232,37 @@ def _account_update(waba_id: str | None, value: dict) -> None:
 @frappe.whitelist()
 @require_perm("WhatsApp Message", "reply_messages")
 def threads(property: str):
-	"""One row per guest number: who, the last message, when, and whether
-	the guest waits for an answer: those first, however old. The desk's
-	inbox - modeled on Frappe CRM's WhatsApp tab, but per hotel."""
-	from kamra.assistant_conversations import _digits, _forms
-	fields = ["name", "direction", "to_number", "from_number", "content",
-	          "guest", "reservation", "status", "template_name", "creation"]
-	rows = frappe.get_all("WhatsApp Message", filters={"property": property}, fields=fields,
-	                      order_by="creation desc", limit=500)
-
-	def key(number: str) -> str:
-		return _digits(number) or str(number or "")
-
-	waiting = {key(n): n for n in frappe.get_all("WhatsApp Message", filters={
-		"property": property, "direction": "Inbound", "answered": 0, "from_number": ("is", "set")},
-		pluck="from_number", distinct=True)}
-	listed = {key(r.from_number if r.direction == "Inbound" else r.to_number) for r in rows}
-	for number in (n for k, n in waiting.items() if k not in listed):
-		forms = _forms(number) or [number]
-		rows += frappe.get_all("WhatsApp Message", filters={"property": property}, fields=fields,
-		                       or_filters=[["from_number", "in", forms], ["to_number", "in", forms]],
-		                       order_by="creation desc", limit=1)
-	out, seen = [], set()
+	"""One row per guest number (the THREADS latest conversations, and every one
+	that waits, however old): who, the last message, when, and whether the guest
+	waits for an answer: those first. The desk's inbox - modeled on Frappe
+	CRM's WhatsApp tab, but per hotel."""
+	last = frappe.db.sql(  # nosemgrep: frappe-sql-format-injection -- values are parameterized; the interpolated text is a module constant
+		f"""
+		SELECT SUBSTRING(MAX(CONCAT(creation, name)), 27) AS name, MAX({_WAITS}) AS waits,
+			MAX(creation) AS at, {_NUMBER} AS number
+		FROM `tabWhatsApp Message` WHERE property = %s
+		GROUP BY number HAVING number <> '' ORDER BY at DESC, name DESC""", property)
+	waits = {name: bool(w) for i, (name, w, *_rest) in enumerate(last) if w or i < THREADS}
+	rows = frappe.get_all("WhatsApp Message", filters={"name": ("in", list(waits))}, fields=[
+		"name", "direction", "message_type", "to_number", "from_number", "content", "guest",
+		"reservation", "status", "creation"], order_by="creation desc, name desc") if waits else []
+	guests = {r.guest for r in rows if r.guest}
+	names = dict(frappe.get_all("Guest", filters={"name": ("in", list(guests))},
+	                            fields=["name", "full_name"], as_list=True)) if guests else {}
+	out = []
 	for r in rows:
 		number = r.from_number if r.direction == "Inbound" else r.to_number
-		if not number or key(number) in seen:
-			continue
-		seen.add(key(number))
-		guest_name = (frappe.db.get_value("Guest", r.guest, "full_name")
-		              if r.guest else None)
 		out.append({
 			"number": number,
 			"guest": r.guest,
-			"guest_name": guest_name or number,
+			"guest_name": names.get(r.guest) or number,
 			"reservation": r.reservation,
 			"last_message": r.content,
+			"last_type": r.message_type,
 			"last_direction": r.direction,
 			"last_status": r.status,
 			"last_at": str(r.creation),
-			"unanswered": key(number) in waiting,
+			"unanswered": waits[r.name],
 		})
 	out.sort(key=lambda t: not t["unanswered"])  # stable: the latest first within each group
 	return out
@@ -1063,17 +1292,19 @@ def thread(property: str, number: str):
 		or_filters=[["to_number", "in", forms], ["from_number", "in", forms]],
 		fields=["name", "direction", "message_type", "template_name",
 		        "content", "status", "error", "creation", "guest",
-		        "reservation", "media_id", "media_mime", "transcript"],
+		        "reservation", "media_id", "media_mime", "media_file", "modified", "transcript"],
 		order_by="creation desc", limit=THREAD_MESSAGES)
 	rows.reverse()
 	from frappe.utils import add_to_date, get_datetime, now_datetime
 	last_in = [r.creation for r in rows if r.direction == "Inbound"]
 	session_open = bool(last_in) and get_datetime(max(last_in)) > \
 		add_to_date(now_datetime(), hours=-24)
-	# Meta's media id stays on the server: the desk gets whether it can still be played
+	# where the media is stays on the server: the desk gets whether it can still be played or seen
 	return {
-		"messages": [{**{k: v for k, v in r.items() if k != "media_id"}, "creation": str(r.creation),
-		              "media": media_live(r.media_id, r.creation)} for r in rows],
+		"messages": [{**{k: v for k, v in r.items() if k not in ("media_id", "media_file", "modified")},
+		              "creation": str(r.creation),
+		              "media": _image_viewable(r) if r.message_type == "Image" else media_live(r.media_id, r.creation)}
+		             for r in rows],
 		"session_open": session_open,
 	}
 
@@ -1082,10 +1313,13 @@ def thread(property: str, number: str):
 @require_perm("WhatsApp Message", "reply_messages")
 def media_file(property: str, message: str):
 	"""A guest's voice note, fetched from Meta now and played inline in the
-	desk; 410 once Meta no longer keeps it (7 days)."""
+	desk, or a photo of the conversation, the guest's or the hotel's, from its
+	copy; 410 once Meta no longer keeps it (7 days) and there is no copy."""
 	row = frappe.db.get_value("WhatsApp Message", str(message or ""),
 	                          ["name", "property", "direction", "message_type", "media_id", "creation"],
 	                          as_dict=True)
+	if row and row.property == property and row.message_type == "Image":
+		return _serve_image(row.name)
 	if not row or row.property != property or row.direction != "Inbound" \
 			or row.message_type != "Audio" or not row.media_id:
 		frappe.throw(_("Audio not found."), frappe.DoesNotExistError)
@@ -1122,6 +1356,61 @@ def reply(property: str, number: str, text: str):
 	# the assistant steps back 24 h
 	staff_replied(property, "whatsapp", number, source="kamra", text=text.strip())
 	return {**out, "via": via}
+
+
+MAX_CAPTION = 1024  # Meta's
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("WhatsApp Message", "reply_messages")
+@chat_images.sends_once("whatsapp", conversation="number")
+@retry_lost_race
+def reply_image(property: str, number: str, data: str, client_id: str, caption: str = ""):
+	"""Desk reply with an image (a data URL) and its caption, inside the guest's 24-hour window. {"sent": True, "id"},
+	or {"sent": False} with "busy" (the first request with this client_id is still at it) or "unsure" (it may have gone
+	out). What was refused raises, as in `reply`."""
+	caption = (caption or "").strip()
+	if len(caption) > MAX_CAPTION:
+		frappe.throw(_("The text of an image can have 1,024 characters at most."))
+	conn = _conn(property)
+	if not conn:
+		frappe.throw(_("WhatsApp is not connected"))
+	if not _window_open(property, number):
+		frappe.throw(_(META_ERRORS[131047]))
+	image = chat_images.clean(chat_images.from_data_url(data))
+
+	def upload() -> str:
+		answer = _ask_graph(conn, "media", timeout=20, data={"messaging_product": "whatsapp", "type": "image/jpeg"},
+		                    files={"file": ("image.jpg", image, "image/jpeg")})
+		if not answer.get("id"):
+			raise GraphError(400, _("WhatsApp could not process the file."))
+		return answer["id"]
+
+	def post(media_id: str) -> str:
+		return _message_id(_ask_graph(conn, "messages", timeout=20, json={
+			"messaging_product": "whatsapp", **_recipient(number), "type": "image",
+			"image": {"id": media_id, **({"caption": caption} if caption else {})}}))
+
+	sent, answer = once(("whatsapp image", property, number, client_id),
+	                    lambda: chat_images.deliver(upload, post, GraphError))
+	if not sent:
+		if answer is None:
+			return {"sent": False, "unsure": True}
+		frappe.throw(_("WhatsApp did not accept the message: {0}").format(answer.phrase))
+	name = _log(property, conn, "Outbound", number, conn.phone_number, "Image", caption or "image",
+	            guest=_caller(number, property)[0], status="Sent", meta_message_id=answer or None,
+	            media_mime="image/jpeg")
+	frappe.db.savepoint("wa_image")
+	try:
+		_keep_image(name, image)
+	except frappe.QueryDeadlockError:
+		raise  # the message is gone with it: another go writes both
+	except Exception:
+		frappe.db.rollback(save_point="wa_image")  # it went out: the conversation says so, without the photo
+		_log_not_kept(name)
+	from kamra.assistant_conversations import staff_replied
+	staff_replied(property, "whatsapp", number, source="kamra", text="")  # the assistant steps back 24 h
+	return {"sent": True, "id": name}
 
 
 FOLLOWUP_MAX = 900  # of the template body's 1,024, with the hotel's own words around it

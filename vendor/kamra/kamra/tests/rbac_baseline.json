@@ -3916,6 +3916,15 @@
 "Hotel Admin",
 "System Manager"
 ],
+"reservation_search.search": [
+"Administrator",
+"Finance",
+"Front Desk",
+"Hotel Admin",
+"Kamra Agent",
+"Revenue Manager",
+"System Manager"
+],
 "rooms.room_availability": [
 "Administrator",
 "Finance",
@@ -4267,6 +4276,7 @@
 "Front Desk",
 "Hotel Admin",
 "Kamra Agent",
+"Night Auditor",
 "System Manager"
 ],
 "whatsapp.send_marketing": [
@@ -4281,6 +4291,7 @@
 "Front Desk",
 "Hotel Admin",
 "Kamra Agent",
+"Night Auditor",
 "System Manager"
 ],
 "whatsapp.threads": [
@@ -4288,6 +4299,7 @@
 "Front Desk",
 "Hotel Admin",
 "Kamra Agent",
+"Night Auditor",
 "System Manager"
 ]
 }

@@ -82,7 +82,8 @@ export function PlatformPill({ provider, platform }: { provider: string; platfor
         "mr-1 inline-block rounded-md px-1.5 py-px text-[10px] font-semibold",
         provider === "BookingCom" && "bg-blue-50 text-blue-700",
         provider === "Expedia" && "bg-amber-50 text-amber-800",
-        provider !== "BookingCom" && provider !== "Expedia" && "bg-rose-50 text-rose-700",
+        provider === "WhatsApp" && "bg-green-50 text-green-800",
+        !["BookingCom", "Expedia", "WhatsApp"].includes(provider) && "bg-rose-50 text-rose-700",
       )}
     >
       {platform}
@@ -148,7 +149,7 @@ export default function OtaMessagesCard({ reservation }: { reservation: string }
           return (
             <Link
               key={r.thread}
-              to={`/ota-messages?thread=${encodeURIComponent(r.thread)}`}
+              to={`/messages?thread=${encodeURIComponent(r.thread)}`}
               title={state}
               aria-label={`${heading} · ${state}`}
               className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 transition-colors hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-400"

@@ -46,6 +46,7 @@ from frappe.utils import add_to_date, cint, get_datetime, now_datetime
 from kamra.authz import require_perm
 from kamra.lost_race import retry_lost_race
 from kamra.panel_language import kept_language
+from kamra.realtime import messages_changed
 
 DT = "Assistant Conversation"
 SETTINGS = "Messaging Assistant Settings"
@@ -696,6 +697,7 @@ def _deliver(facts, text: str, answers: datetime | None = None) -> tuple[str, da
 			             AssistantChannelError)
 		values = cmsg.sent_values(facts.conversation, created, answers)
 		frappe.db.set_value(cmsg.DT, facts.conversation, values)
+		messages_changed(facts.property)
 		frappe.cache.delete_value(cmsg._LIVE.format(connection=conn.name))
 		return str(created.get("id") or ""), values["last_message_at"]
 	from kamra import whatsapp
@@ -1011,6 +1013,7 @@ def no_reply_needed(property: str, channel: str, conversation: str) -> dict:
 		frappe.throw(_("{0} did not accept the message: {1}").format("Booking.com", str(detail)[:200]),
 		             AssistantChannelError)
 	frappe.db.set_value(cmsg.DT, facts.conversation, "no_reply_needed", 1)
+	messages_changed(property)
 	name = row_name(property, facts.channel, facts.conversation)
 	if frappe.db.exists(DT, name):
 		frappe.db.set_value(DT, name, _PENDING_CLEARED)

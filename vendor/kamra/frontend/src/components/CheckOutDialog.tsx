@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { Check, ExternalLink, Lightbulb, Loader2, Printer, TriangleAlert } from "lucide-react"
+import { Check, ExternalLink, Lightbulb, Loader2, TriangleAlert } from "lucide-react"
 import { call, newIdempotencyKey } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
 import { MAX_LINES, allocate, isCash, splitProblem, splitTotals, type PayLine } from "../lib/splitPayment"
@@ -34,16 +34,16 @@ import { chargeText } from "../lib/chargeText"
      -> Payment (collect what is owed or refund what is due; a held
         security deposit goes back through its own refund)
      -> Guest moment (the property's SOP, optional)
-     -> Check out
-     -> Invoice (close each folio and issue its invoice, print links).
+     -> Check out, and the sheet says so: nothing else to do.
    Every number and refusal comes from kamra.api.checkout_context, which
    writes nothing; each button calls the one existing endpoint for that
    action, and check_out stays the only write that departs the guest.
-   The invoice comes after check-out on purpose: check-out may still post
-   the last night and move the company's share to the city ledger, and a
-   folio invoiced before that is frozen and stops the check-out. When the
-   till is already open, Check out closes ready folios automatically;
-   Finish will not dismiss while an invoice is still owed. */
+   The stay's settled bills close on the server, in that same check_out and
+   after the guest has left (kamra.checkout.close_settled_bills): check-out
+   may still post the last night and move the company's share to the city
+   ledger, and a bill closed before that is frozen and stops it. No till is
+   asked for, and one that could not close never holds the guest. The
+   guest's invoice does not come from here. */
 
 interface ChargeLine {
   name: string
@@ -244,7 +244,7 @@ export interface CheckoutContext {
 type EarlyFee = "None" | "One Night" | "All Nights"
 const EARLY_FEES: EarlyFee[] = ["None", "One Night", "All Nights"]
 
-type StepKey = "early" | "review" | "late" | "company" | "settle" | "guest" | "confirm" | "invoice"
+type StepKey = "early" | "review" | "late" | "company" | "settle" | "guest" | "confirm"
 
 const GROUP_ORDER = ["Room", "Restaurant", "Laundry", "Spa", "Damages", "Discounts", "Extras"]
 const EPS = 0.009
@@ -438,34 +438,29 @@ export default function CheckOutDialog(props: {
       settleProblems.length || !ctx.settled)),
     guest: Boolean(inHouse && guestSteps.length),
     confirm: true,
-    invoice: true,
   }
   for (const k of Object.keys(need) as StepKey[]) if (need[k]) shown.current.add(k)
 
   const settleDone = Boolean(ctx?.settled && !settleProblems.length)
   const steps: FlowStep[] = useMemo(() => {
-    const done = (k: StepKey) => checkedOut && k !== "invoice"
-    const allInvoiced = Boolean(ctx && ctx.folios.filter((f) => f.side !== "group" && f.has_charges)
-      .every((f) => f.status === "Closed"))
     const list: (FlowStep & { key: StepKey })[] = [
       // first: shortening the stay changes the bill every later step shows
       { key: "early", label: t("Leaving early"), optional: !earlyProblems.length,
-        status: done("early") || early?.applied ? "done"
+        status: checkedOut || early?.applied ? "done"
           : earlyProblems.length ? "blocked" : skipped.early ? "skipped" : undefined },
       { key: "review", label: t("Bill"),
-        status: done("review") ? "done" : reviewProblems.length ? "blocked" : undefined },
+        status: checkedOut ? "done" : reviewProblems.length ? "blocked" : undefined },
       { key: "late", label: t("Late check-out"), optional: true,
-        status: done("late") || ctx?.late_checkout?.already_charged ? "done"
+        status: checkedOut || ctx?.late_checkout?.already_charged ? "done"
           : skipped.late ? "skipped" : undefined },
       { key: "company", label: t("Company bill"),
-        status: done("company") || companyOk ? "done"
+        status: checkedOut || companyOk ? "done"
           : creditBlocked && !credit?.can_override ? "blocked" : undefined },
       { key: "settle", label: t("Payment"),
-        status: done("settle") || settleDone ? "done" : settleProblems.length ? "blocked" : undefined },
+        status: checkedOut || settleDone ? "done" : settleProblems.length ? "blocked" : undefined },
       { key: "guest", label: t("Guest moment"), optional: true,
-        status: done("guest") ? "done" : skipped.guest ? "skipped" : undefined },
+        status: checkedOut ? "done" : skipped.guest ? "skipped" : undefined },
       { key: "confirm", label: t("Check out"), status: checkedOut ? "done" : undefined },
-      { key: "invoice", label: t("Invoice"), status: allInvoiced && checkedOut ? "done" : undefined },
     ]
     return list.map((s) => ({ ...s, hidden: !shown.current.has(s.key) }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -525,9 +520,9 @@ export default function CheckOutDialog(props: {
     flow.goTo("early")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [early, checkedOut])
-  // a stay that is already checked out opens on its invoices
+  // a stay that is already checked out opens on its last step, which says so
   useEffect(() => {
-    if (checkedOut) flow.goTo("invoice")
+    if (checkedOut) flow.goTo("confirm")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkedOut])
 
@@ -661,30 +656,6 @@ export default function CheckOutDialog(props: {
     })
   }
 
-  /** Open charge-bearing folios ready to close (zero balance, not group). */
-  function readyToInvoice(c: CheckoutContext | null | undefined) {
-    if (!c) return [] as FolioRow[]
-    return c.folios.filter((f) =>
-      f.side !== "group" && f.status === "Open" && f.has_charges && Math.abs(f.balance) <= EPS)
-  }
-
-  async function invoice(folios: string[]): Promise<boolean> {
-    setBusy(true)
-    setError(null)
-    try {
-      if (ctx?.pin_required) await ensureUnlocked()
-      for (const f of folios) await call("kamra.api.close_folio", { folio: f })
-      await load()
-      return true
-    } catch (e) {
-      setError(serverError(e))
-      await load()
-      return false
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function doCheckOut() {
     setBusy(true)
     setError(null)
@@ -698,19 +669,6 @@ export default function CheckOutDialog(props: {
           .flatMap((w) => w.reasons.map((r) => `${w.company}: ${r}`)),
       )
       setCheckedOut(true)
-      const fresh = await load()
-      // Issue invoices in the same beat when the till is already open -
-      // Finish used to dismiss with folios still Open and no INV-.
-      try {
-        const ready = readyToInvoice(fresh)
-        if (fresh?.till.open && ready.length) {
-          if (fresh.pin_required) await ensureUnlocked()
-          for (const f of ready) await call("kamra.api.close_folio", { folio: f.folio })
-          await load()
-        }
-      } catch (invErr) {
-        setError(serverError(invErr))
-      }
     } catch (e) {
       const msg = serverError(e)
       setError(msg.replace(/^CREDIT_BLOCKED:\s*/, ""))
@@ -721,24 +679,7 @@ export default function CheckOutDialog(props: {
     }
   }
 
-  const readyInvoices = readyToInvoice(ctx)
-  const invoicesPending = checkedOut && readyInvoices.length > 0
-  const tillBlocksInvoice = Boolean(invoicesPending && ctx && !ctx.till.open)
-
-  async function finishCheckout() {
-    if (tillBlocksInvoice) {
-      setError(t("Open your till above to issue the invoice."))
-      flow.goTo("invoice")
-      return
-    }
-    if (invoicesPending) {
-      const ok = await invoice(readyInvoices.map((f) => f.folio))
-      if (!ok) return
-    }
-    props.onDone()
-  }
-
-  const close = checkedOut ? () => void finishCheckout() : props.onClose
+  const close = checkedOut ? props.onDone : props.onClose
   // Escape closes this dialog alone, never the booking under it: not while it
   // saves, nor once the desk has touched it; once checked out, it closes
   useEscapeLayer(() => {
@@ -772,29 +713,24 @@ export default function CheckOutDialog(props: {
     if (!settleDone && ctx && !ctx.till.open)
       disabledReason = t("Open your till above, then collect or refund.")
   }
-  if (current === "confirm") {
+  if (checkedOut) {
+    continueLabel = t("Finish")
+    onContinue = props.onDone
+  } else if (current === "confirm") {
     continueLabel = busy ? t("Checking out…") : t("Check out")
-    continueDisabled = checkedOut || !canCheckOut
+    continueDisabled = !canCheckOut
     onContinue = () => void doCheckOut()
     if (ctx && !ctx.actions.can_check_out_role) {
       continueDisabled = true
       disabledReason = t("Only Front Desk or a Hotel Admin can check the guest out.")
     }
   }
-  if (current === "invoice") {
-    continueLabel = invoicesPending ? t("Generate invoices & finish") : t("Finish")
-    continueDisabled = !checkedOut || tillBlocksInvoice
-    onContinue = () => void finishCheckout()
-    if (tillBlocksInvoice)
-      disabledReason = t("Open your till above to issue the invoice.")
-  }
-
   const footer = (
     <StepFlowFooter
-      start={<Button variant="outline" onClick={close}>{checkedOut ? t("Close") : t("Cancel")}</Button>}
+      start={checkedOut ? undefined : <Button variant="outline" onClick={close}>{t("Cancel")}</Button>}
       error={error}
       busy={busy || !ctx}
-      onBack={!flow.isFirst && !(checkedOut && current === "invoice") ? flow.back : undefined}
+      onBack={!flow.isFirst && !checkedOut ? flow.back : undefined}
       onSkip={flow.step?.optional && !checkedOut ? () => {
         setSkipped((s) => ({ ...s, [current]: true }))
         flow.next()
@@ -838,7 +774,6 @@ export default function CheckOutDialog(props: {
             current={current}
             onSelect={(k) => {
               if (checkedOut) return
-              if (k === "invoice") return
               flow.goTo(k)
             }}
           />
@@ -1541,7 +1476,7 @@ export default function CheckOutDialog(props: {
             </div>
           )}
 
-          {current === "confirm" && (
+          {current === "confirm" && !checkedOut && (
             <div className="space-y-4">
               <Problems items={ctx.blockers.filter((b) => !["owed", "refund", "credit_blocked"].includes(b.code))}
                 folioLink={folioLink} />
@@ -1607,70 +1542,17 @@ export default function CheckOutDialog(props: {
             </div>
           )}
 
-          {current === "invoice" && (
+          {checkedOut && (
             <div className="space-y-4">
-              {checkedOut ? (
-                <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-                  <Check className="me-1 inline size-4" aria-hidden />
-                  {t("{name} is checked out.", { name: r.guest_name })}
-                </p>
-              ) : (
-                <p className="text-sm text-zinc-600">{t("Invoices are issued once the guest is checked out.")}</p>
-              )}
+              <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                <Check className="me-1 inline size-4" aria-hidden />
+                {t("{name} is checked out.", { name: r.guest_name })}
+              </p>
               {creditWarnings.length > 0 && (
                 <Section title={t("Checked out with a company credit warning")} tone="warn">
                   <ul className="list-disc ps-5 text-sm">{creditWarnings.map((w) => <li key={w}>{translate(w)}</li>)}</ul>
                 </Section>
               )}
-              {checkedOut && (() => {
-                const own = ctx.folios.filter((f) => f.side !== "group")
-                return (
-                  <>
-                  {readyInvoices.length > 0 && (
-                    <TillCard till={ctx.till} onOpened={() => void load()}
-                      purpose={t("to issue the invoice")} />
-                  )}
-                  <Section title={t("Invoices")}>
-                    <ul className="divide-y divide-zinc-100 text-sm">
-                      {own.map((f) => (
-                        <li key={f.folio} className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between">
-                          <span>
-                            {t("{type} folio", { type: t(f.folio_type) })}{folioNo(f.folio)}
-                            {f.invoice_number ? (
-                              <span className="ms-2 font-medium text-emerald-700">{f.invoice_number}</span>
-                            ) : null}
-                          </span>
-                          {f.status === "Closed" ? (
-                            <a href={folioLink(f.folio)} target="_blank" rel="noreferrer"
-                              className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline">
-                              <Printer className="size-4" aria-hidden />
-                              {t("View or print")}
-                            </a>
-                          ) : !f.has_charges ? (
-                            <span className="text-xs text-zinc-500">{t("Nothing to invoice")}</span>
-                          ) : Math.abs(f.balance) > EPS ? (
-                            <a href={folioLink(f.folio)} target="_blank" rel="noreferrer"
-                              className="text-xs font-medium text-rose-700 underline">
-                              {t("Has a balance of {amount}: open the folio", { amount: fmt(f.balance) })}
-                            </a>
-                          ) : (
-                            <Button variant="outline" disabled={busy || !ctx.till.open} onClick={() => void invoice([f.folio])}>
-                              {t("Close and generate invoice")}
-                            </Button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    {readyInvoices.length > 1 && (
-                      <Button className="mt-3" disabled={busy || !ctx.till.open}
-                        onClick={() => void invoice(readyInvoices.map((f) => f.folio))}>
-                        {t("Generate all invoices")}
-                      </Button>
-                    )}
-                  </Section>
-                  </>
-                )
-              })()}
             </div>
           )}
         </div>
