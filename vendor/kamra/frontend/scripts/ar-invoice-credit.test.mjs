@@ -1,5 +1,6 @@
 // An invoice raised on a company over its credit limit: the server refuses it in the
 // language of the desk, and the form must still offer the reason that lets it through.
+// And a company's payment whose answer is lost: another one is never taken as already there.
 // The real Receivables screen runs in headless Chromium against a stubbed server.
 //
 //   node --test scripts/ar-invoice-credit.test.mjs
@@ -86,6 +87,8 @@ async function opened(lang) {
   page.setDefaultTimeout(5000)
   page.errors = []
   page.sent = []
+  page.payments = [] // as the server: a key it has is not posted again
+  page.cuts = 0
   page.on("pageerror", (e) => page.errors.push(String(e)))
   await page.addInitScript((l) => {
     localStorage.setItem("kamra-lang", l)
@@ -108,9 +111,16 @@ async function opened(lang) {
       case "kamra.api.property_locale":
         return reply(LOCALE)
       case "kamra.ledger.city_ledger_account":
-        return reply(ACCOUNT)
+        return reply({ ...ACCOUNT, payments: page.payments })
       case "kamra.ledger.city_ledger_history":
         return reply({ entries: [] })
+      case "kamra.ledger.city_ledger_settle": {
+        const { amount, mode, idempotency_key } = route.request().postDataJSON()
+        const replay = page.payments.some((p) => p.idempotency_key === idempotency_key)
+        if (!replay) page.payments.push({ name: `P${page.payments.length}`, posting_date: "2026-12-10", credit: amount, reference: mode, idempotency_key })
+        if (page.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
+        return reply({ payment: "P", balance: 0, applied: [], unapplied: 0, ...(replay ? { idempotent_replay: true } : {}) })
+      }
       case "kamra.receivables.create_ar_invoice": {
         const body = route.request().postDataJSON()
         page.sent.push(body.credit_override_reason ?? null)
@@ -157,4 +167,38 @@ describe("An invoice to a company whose credit is blocked", () => {
       assert.deepEqual(page.errors, [])
     })
   }
+})
+
+test("a company's payment after a cut: what arrived is said before another amount or mode is taken, and pressed again it is; the same one already there is said, and pressed once more it is another", async () => {
+  const page = await opened("en")
+  const form = page.getByRole("dialog")
+  const pay = async (amount, mode = "Cheque", cuts = 0) => {
+    page.cuts = cuts
+    if (!(await form.count())) await page.getByRole("button", { name: "Record payment", exact: true }).click()
+    await form.locator("input[type=number]").first().fill(String(amount))
+    await form.locator("select").first().selectOption(mode)
+    await form.getByRole("button", { name: "Review payment" }).click()
+    await form.getByRole("button", { name: /^Confirm/ }).click()
+    const done = form.getByText(/Payment recorded/)
+    const said = form.getByText(/This payment was already recorded before the connection dropped/)
+    const other = form.getByText(/The earlier payment, from before the connection dropped, was recorded/)
+    await done.or(said).or(other).or(form.getByText(/Can't reach Kamra right now/)).waitFor()
+    const out = await done.count() ? "recorded" : await said.count() ? "already there" : await other.count() ? "the other is there" : "cut"
+    if (out === "recorded") await form.getByRole("button", { name: "Done" }).click()
+    return [out, page.payments.map((p) => `${p.reference} ${p.credit}`)]
+  }
+  assert.deepEqual(await pay(10, "Cheque", 1), ["recorded", ["Cheque 10"]]) // one cut: it goes again by itself, once
+  await pay(100, "Cheque", 2)
+  assert.deepEqual(await pay(60), ["the other is there", ["Cheque 10", "Cheque 100"]])
+  assert.deepEqual(await pay(60), ["recorded", ["Cheque 10", "Cheque 100", "Cheque 60"]])
+  await pay(70, "Cheque", 2)
+  assert.deepEqual([(await pay(70, "Cash"))[0], page.payments.length], ["the other is there", 4])
+  assert.deepEqual((await pay(70, "Cash"))[1].slice(3), ["Cheque 70", "Cash 70"])
+  await pay(80, "Cheque", 2)
+  assert.deepEqual([(await pay(80))[0], page.payments.length], ["already there", 6])
+  assert.equal(await form.locator("input[type=number]").first().inputValue(), "")
+  assert.equal(await form.getByRole("button", { name: "Review payment" }).isDisabled(), true)
+  await form.locator("li").filter({ hasText: "80" }).first().waitFor() // and it shows among the recent ones
+  assert.deepEqual([(await pay(80))[0], page.payments.length], ["recorded", 7])
+  assert.deepEqual(page.errors, [])
 })

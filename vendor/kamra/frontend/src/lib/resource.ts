@@ -48,6 +48,7 @@ export async function createResource(
   return frappeFetch(`/api/resource/${encodeURIComponent(doctype)}`, {
     method: "POST",
     body: JSON.stringify(data),
+    once: true, // sent twice, it would be created twice
   })
 }
 

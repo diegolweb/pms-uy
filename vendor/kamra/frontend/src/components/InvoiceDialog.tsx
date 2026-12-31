@@ -31,6 +31,7 @@ import { fmtAmount } from "../lib/money"
 import { listDate, listStamp } from "../lib/localDates"
 import { isEmailComplete } from "../lib/email"
 import { countryName, useCountries } from "../lib/countries"
+import { isNetworkError } from "../lib/api"
 import { useEscapeLayer } from "../lib/escapeLayer"
 import {
   BUYER_DOC_TYPES,
@@ -47,6 +48,7 @@ import {
   liveAmount,
   methodName,
   needsBuyer,
+  readMovement,
   recordManual,
   sendInvoiceMail,
   serviceDown,
@@ -287,6 +289,7 @@ export default function InvoiceDialog(props: {
   const [mail, setMail] = useState<(MailOffer & { on: boolean }) | null>(null)
   const offerMail = (offer?: MailOffer) => offer && setMail((now) => now ?? { ...offer, on: true })
   const sending = useRef(false)
+  const cut = useRef(false)
   const inv = m.invoice
   const manual = !m.reservation
   const needs = new Set<BuyerField>(company ? COMPANY_FIELDS : pre?.needs ?? down?.needs ?? [])
@@ -320,13 +323,27 @@ export default function InvoiceDialog(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
 
-  async function run(fn: () => Promise<Movement>, after?: (next: Movement) => void) {
+  /** Reads the movement again: what was asked is there and shown (true), not there (false), or it could not be read (null). */
+  async function isThere(landed: (now: Movement) => boolean, after?: (next: Movement) => void) {
+    const now = await readMovement(m).catch(() => null)
+    if (!now || !landed(now)) return now && false
+    cut.current = false
+    changed(now)
+    after?.(now)
+    return true
+  }
+
+  /** `landed`: whether what was asked is already in the movement read again. */
+  async function run(fn: () => Promise<Movement>, after?: (next: Movement) => void, landed?: (now: Movement) => boolean) {
     if (sending.current) return // a second click never issues twice
     sending.current = true
     setBusy(true)
     setError(null)
     try {
+      // the last answer was lost and it may have got there since: a second credit note would go out
+      if (landed && cut.current && await isThere(landed, after)) return
       const next = await fn()
+      cut.current = false
       changed(next)
       after?.(next)
     } catch (e) {
@@ -335,6 +352,20 @@ export default function InvoiceDialog(props: {
         setAsk(asked)
         setInHand("") // never filled in: accepted unread, a guess gave the money back twice or never
         return
+      }
+      // the answer was lost, or another one had it: the movement says whether it is there
+      if (landed && (isNetworkError(e) || (e as { status?: number }).status === 409)) {
+        cut.current ||= isNetworkError(e)
+        const there = await isThere(landed, after)
+        if (there) {
+          // it may be this one, its answer lost, or somebody else's: it is shown, and none was made now
+          if (mode === "credit" && !isNetworkError(e))
+            setError("Another credit note for this invoice was made a moment ago. Check it before making another one.")
+          return
+        }
+        // the server never issues a second invoice; a credit note still on its way, it would
+        if (there === false && isNetworkError(e) && mode === "generate")
+          return setError("That didn't go through. Please try again.")
       }
       if (mode === "generate" && needsBuyer(e)) await loadPreview()
       setError((e as Error).message)
@@ -803,6 +834,7 @@ export default function InvoiceDialog(props: {
                   void run(
                     () => generateInvoice(m.name, needs.size || company ? buyer : undefined, mail?.on ? mail.to.trim() : undefined),
                     () => setMode("view"),
+                    (now) => !!now.invoice && (!now.can_invoice || now.invoice.uy_cfe !== inv?.uy_cfe),
                   )
                 }
               >
@@ -830,8 +862,9 @@ export default function InvoiceDialog(props: {
               <Button
                 disabled={busy || !creditCents || Number(creditCents) <= 0 || overLive || !reason.trim() || badHand}
                 onClick={() => void run(
-                  () => creditNote(m.name, creditCents!, reason.trim(), ask ? handCents! : undefined),
+                  () => creditNote(m, creditCents!, reason.trim(), ask ? handCents! : undefined),
                   () => { setAsk(null); setMode("view") },
+                  (now) => now.credit_notes.some((n) => !m.credit_notes.some((had) => had.uy_cfe === n.uy_cfe)),
                 )}
               >
                 {busy ? t("Saving…") : t("Issue credit note")}

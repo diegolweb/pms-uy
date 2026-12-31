@@ -1,6 +1,8 @@
 """A walk-in saves the party the desk was quoted for: the extra guests agreed
 above the room's capacity (and their charge) and the pets."""
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, flt, nowdate
@@ -59,3 +61,29 @@ class TestWalkInExtras(IntegrationTestCase):
 		res = frappe.get_doc("Reservation", self.walk_in(levy_exempt=1)["reservation"])
 		self.assertEqual(res.levy_exempt, 1)
 		self.assertAlmostEqual(flt(res.amount_after_tax), exempt, delta=0.01)
+
+	def test_asked_again_it_is_one_arrival_with_its_money_and_another_payment_is_refused(self):
+		"""The answer was lost: the same key books and collects once, says what it collected, and never answers
+		"already there" for another amount or mode."""
+		frappe.db.set_value("Property", self.prop, "require_cashier_pin", 0)
+		def arrive(amount, mode="Cash", key="ut-walk-k1", **k):
+			return self.walk_in(payment_amount=amount, payment_mode=mode if amount else None, idempotency_key=key, **k)
+		def rows():
+			return frappe.get_all("Folio Payment", filters={"parenttype": "Folio", "parent": first["folio"]}, fields=["amount", "mode"])
+
+		with patch("kamra.cashier.require_open_session", return_value=None):
+			first = arrive(100)
+			again = arrive(100)
+			self.assertEqual({k: again[k] for k in first}, first)
+			self.assertEqual(again["idempotent_replay"], 1)
+			for amount, mode in ((60, "Cash"), (100, "UPI"), (0, None)):
+				with self.assertRaisesRegex(frappe.ValidationError, f"{first['reservation']}.*Collected: .*100.*Cash"):
+					arrive(amount, mode)
+			self.assertEqual([(flt(r.amount), r.mode) for r in rows()], [(100, "Cash")])
+		self.assertEqual(frappe.db.count("Reservation", {"property": self.prop}), 1)
+
+	def test_an_arrival_with_nothing_collected_does_not_take_a_payment_in_silence(self):
+		first = self.walk_in(idempotency_key="ut-walk-k2")
+		with patch("kamra.cashier.require_open_session", return_value=None), self.assertRaisesRegex(frappe.ValidationError, "Collected: "):
+			self.walk_in(payment_amount=100, payment_mode="Cash", idempotency_key="ut-walk-k2")
+		self.assertEqual(self.walk_in(idempotency_key="ut-walk-k2")["reservation"], first["reservation"])

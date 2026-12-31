@@ -57,8 +57,9 @@ export type PaymentRow = {
 }
 
 // Share the lines across the folios that owe, in order, splitting a line where
-// one folio's balance ends. Each row carries a stable idempotency key (the
-// line's key plus the folio) so a retry never pays twice.
+// one folio's balance ends. Each row names its line and folio in idempotency_key
+// (two equal lines are two payments); the dialog sends the key of the whole row
+// (api.keyFor), so a retry never pays twice and an edited line is another payment.
 export function allocate(lines: PayLine[], owed: { folio: string; amount: number }[]): PaymentRow[] {
   const rows: PaymentRow[] = []
   const need = owed.map((o) => ({ folio: o.folio, left: cents(o.amount) }))

@@ -127,6 +127,7 @@ class Server {
     this.sold = []
     this.roomStatus = "Clean"
     this.roomsAfter = 0
+    this.cuts = 0
   }
 
   async answer(route) {
@@ -174,7 +175,9 @@ class Server {
         return reply([{ name: "R-101", room_number: "101", housekeeping_status: this.roomStatus }])
       case WALK_IN:
         this.created.push({ method, ...sent() })
-        return reply({ reservation: "RES-T-0001", room: "R-101", room_number: "101", folio: null, paid: 0 })
+        if (this.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
+        return reply({ reservation: "RES-T-0001", room: "R-101", room_number: "101", folio: null, paid: 0,
+          ...(this.created.length > 1 ? { idempotent_replay: 1, checked_in: 0 } : {}) })
       case CREATE:
         this.created.push({ method, ...sent() })
         return reply({ reservation: "RES-T-0001", room: null, amount_after_tax: 0 })
@@ -296,6 +299,28 @@ describe("The guest's document goes from the quote to the booking", () => {
     const [sent] = page.server.created
     assert.deepEqual([sent.method, sent.tax_resident, sent.payment_amount, sent.nationality], [WALK_IN, "1", 1232, undefined])
   })
+
+  for (const cuts of [1, 2]) {
+    test(`a walk-in booked with its answer lost ${cuts === 1 ? "once, asked again by itself: nothing said" : "twice: pressed again, the desk is told"}`, async () => {
+      const page = await opened()
+      await page.getByRole("radio", { name: "Walk-in", exact: true }).click()
+      await pickDocument(page, "Foreign document")
+      const go = page.getByRole("button", { name: /continue to check-in/i }).and(page.locator(":enabled"))
+      page.server.cuts = cuts
+      await go.click()
+      if (cuts > 1) {
+        await page.getByText(/Can't reach Kamra right now/).first().waitFor()
+        await go.click()
+      }
+      await page.getByText(/Check-in not finished yet/).first().waitFor()
+      const said = page.getByText(/This arrival was already booked before the connection dropped/)
+      // behind the check-in's window, and inside it, where it is read
+      assert.equal(await said.count(), (cuts - 1) * 2)
+      assert.equal(await page.getByRole("dialog").last().getByText(/This arrival was already booked/).count(), cuts - 1)
+      assert.equal(new Set(page.server.created.map((c) => c.idempotency_key)).size, 1)
+      assert.deepEqual(page.errors, [])
+    })
+  }
 
   // HR-500: the site already collected the stay; the server refuses to take it again
   for (const [site, name, due] of [["Airbnb", "Document from Uruguay", 112], ["Airbnb", "Foreign document", 0],

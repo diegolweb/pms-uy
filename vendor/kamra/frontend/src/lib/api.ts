@@ -53,7 +53,29 @@ export function isNetworkError(err: unknown): boolean {
   return Boolean((err as { network?: boolean }).network)
 }
 
-async function doFetch(path: string, init?: RequestInit, retried = false): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any -- whatever the method returns
+/** Writes where twice is not the same as once and the server cannot tell the second from the first: money, a
+ *  message to somebody, one more of something. Cut half way they are not sent again by themselves: whoever asked
+ *  looks first. What the server does recognize (an idempotency_key, a state already changed) is not here. */
+const ONCE = new Set([
+  "api.post_allowance", "api.post_discount", "api.split_folio_charge", "api.share_folio_charges",
+  "api.settle_group_bill", "api.refund_security_deposit", "api.withhold_security_deposit", "api.hk_post_consumable",
+  "api.create_group_booking", "api.create_group_with_rooming_list", "api.create_room_block", "api.create_ticket",
+  "api.add_stay_instruction", "api.hk_log_item", "api.run_night_audit",
+  "api.email_booking_summary", "api.email_payment_link", "payment_receipt.email_payment_receipt",
+  "ledger.issue_credit_note", "ledger.post_exchange",
+  "cashier.bank_deposit", "cashier.cash_drop", "cashier.post_paid_out", "cashier.post_petty_cash",
+  "receivables.create_ar_invoice", "receivables.write_off_ar_bill",
+  "statements.email_company_statement", "statements.email_monthly_bill", "statements.email_statements_bulk",
+  "custom_reports.email_custom_report",
+  "guest_contact.start_email", "guest_contact.start_ota", "guest_contact.start_whatsapp",
+  "whatsapp.reply", "channel_messages.reply",
+  "laundry.request_pickup", "tickets.add_ticket_note",
+].map((m) => `/api/method/kamra.${m}`))
+
+/** `once`: not sent again by itself if the connection is cut (see ONCE). */
+type Request = RequestInit & { once?: boolean }
+
+async function doFetch(path: string, init?: Request, retried = false): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any -- whatever the method returns
   const token = csrfToken()
   const request = () =>
     fetch(path, {
@@ -67,16 +89,20 @@ async function doFetch(path: string, init?: RequestInit, retried = false): Promi
       credentials: "include",
     })
   let res: Response
+  const online = navigator.onLine
   try {
     res = await request()
   } catch {
-    // a text to a guest may have gone out: only the desk sends it again
-    if (/^\/api\/method\/kamra\.(whatsapp|channel_messages)\.reply$/.test(path)) {
+    // it may have been done: the answer is what was lost (a discount's preview writes nothing)
+    if (online && (init?.once || (ONCE.has(path) && !String(init?.body).includes('"preview":1')))) {
       window.dispatchEvent(new Event("kamra:offline"))
-      throw Object.assign(new Error("Can't reach Kamra right now. Check your connection - we'll reconnect automatically."), { network: true })
+      throw Object.assign(
+        new Error("The connection dropped before Kamra answered, so we don't know if this was done. Check before doing it again."),
+        { network: true },
+      )
     }
-    // the request never left: wifi blip, server restarting. One quiet retry
-    // covers most of these without the user ever seeing an error.
+    // wifi blip, server restarting. One quiet retry covers most of these
+    // without the user ever seeing an error.
     await new Promise((r) => setTimeout(r, 800))
     try {
       res = await request()
@@ -316,7 +342,7 @@ export async function uploadTo(
 
 export async function frappeFetch<T = unknown>(
   path: string,
-  init?: RequestInit,
+  init?: Request,
 ): Promise<T> {
   return (await doFetch(path, init)) as T
 }
@@ -326,6 +352,57 @@ export function newIdempotencyKey(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+/** The key of what is asked: the same thing asked again before it was answered keeps its key, so the server does it
+ *  once. `kept` lives in the form (a ref) and is emptied when the answer arrives. `mark` goes in front of the key, for
+ *  the server to read (VIRTUAL_CARD_KEY): what is asked with it is another thing. */
+export function keyFor(kept: Kept, asked: unknown, mark = ""): string {
+  return (kept.current[mark + JSON.stringify(asked)] ??= mark + newIdempotencyKey())
+}
+type Kept = { current: Record<string, string> }
+
+export const CHARGED_BEFORE =
+  "This charge was already on the bill from before the connection dropped. If this is another one just like it, post it again."
+export const REFUNDED_BEFORE =
+  "This refund was already made before the connection dropped. If this is another one just like it, refund it again."
+export const PAID_BEFORE =
+  "This payment was already recorded before the connection dropped. If this is another one just like it, record it again."
+export const OTHER_PAID_BEFORE =
+  "The earlier payment, from before the connection dropped, was recorded. If this is a different one, record it again."
+export const ARRIVED_BEFORE =
+  "This arrival was already booked before the connection dropped: nothing was booked or collected twice."
+
+/** Post a charge, a payment or a refund with the key of what is asked (keyFor). `before`: an earlier press had already
+ *  done it, so nothing was posted now and the desk has to be told. A repeat doFetch made by itself is not that: it went well the
+ *  first time. Either way the caller forgets the key (forget), or all of them once a run of several is through. */
+export async function postOnce<T>(kept: Kept, method: string, asked: Record<string, unknown>, mark = ""): Promise<{ before: boolean; out: T }> {
+  const pressedBefore = mark + JSON.stringify(asked) in kept.current
+  const out = await call<T>(method, { ...asked, idempotency_key: keyFor(kept, asked, mark) })
+  return { before: pressedBefore && !!(out as { idempotent_replay?: number } | null)?.idempotent_replay, out }
+}
+
+/** `asked` was answered: the same thing asked again is another one. What is still unanswered keeps its key. */
+export function forget(kept: Kept, asked: unknown, mark = "") {
+  delete kept.current[mark + JSON.stringify(asked)]
+}
+
+/** The bill was read again: what already shows on it was answered, so the same thing asked again is another one. */
+export function forgetShown(kept: Kept, lines: object[]) {
+  const shown = new Set(lines.map((l) => (l as { idempotency_key?: string }).idempotency_key))
+  for (const [asked, key] of Object.entries(kept.current)) if (shown.has(key)) delete kept.current[asked]
+}
+
+/** Before taking a payment other than the one whose answer was lost: is that one among the payments, read again? Then
+ *  it is told first, for the desk may be asking for the same money by another mode. */
+export async function landedMeanwhile(kept: Kept, asked: unknown, mark: string, read: () => Promise<object[]>): Promise<boolean> {
+  const others = Object.entries(kept.current).filter(([was]) => was !== mark + JSON.stringify(asked)).map(([, key]) => key)
+  if (!others.length) return false
+  const paid = await read()
+  forgetShown(kept, paid)
+  // a refund that landed is no payment (its amount is below zero)
+  return (paid as { idempotency_key?: string; amount?: number }[]).some(
+    (l) => others.includes(String(l.idempotency_key)) && !((l.amount ?? 0) < 0))
 }
 
 /** Frappe's own (readable) cookie names the signed-in user: the offline
@@ -839,6 +916,7 @@ export const createBooking = (
     ota_commission_pct?: number
     marketing_consent?: number
     market_segment?: string
+    idempotency_key?: string
   },
 ) =>
   call<{

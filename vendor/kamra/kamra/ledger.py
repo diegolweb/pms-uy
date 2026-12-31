@@ -1411,7 +1411,8 @@ def city_ledger_settle(account: str, amount: float, mode: str = "Bank Transfer",
 	payments" setting on, a desk payment asks for the user's PIN too.
 
 	Pass idempotency_key (one per "Record payment" press): a retry with the
-	same key returns the first result and posts nothing. Two payments on
+	same key returns the first result and posts nothing; with another amount
+	or mode it is refused, saying what was recorded. Two payments on
 	one account at once run one after the other, so they never both clear
 	the same bill."""
 	from kamra.credit import _is_agent
@@ -1426,6 +1427,12 @@ def city_ledger_settle(account: str, amount: float, mode: str = "Bank Transfer",
 			if first["account"] != account:
 				frappe.throw(frappe._("This payment was already recorded on {0}.").format(
 					first["account"]))
+			if abs(first["amount"] - amount) > 0.009 or first["mode"] != mode:
+				# another payment, not that one: never answer "already there" for money nobody recorded
+				from kamra.localization import money_text
+				frappe.throw(_("A payment of {0} by {1} was already recorded here. To record another one, reload the page.").format(
+					money_text(frappe.db.get_value("City Ledger Account", account, "property"), first["amount"]),
+					_(first["mode"])))
 			return first
 	acc = frappe.get_doc("City Ledger Account", account)
 	if acc.disabled:
@@ -1553,6 +1560,7 @@ def _request_result(req) -> dict:
 		"request": req.name,
 		"account": req.account,
 		"amount": float(req.amount),
+		"mode": req.mode,
 		"applied": plan,
 		"unapplied": round(float(req.amount) - sum(a["amount"] for a in plan), 2),
 		"payment": req.payment,
@@ -1749,7 +1757,7 @@ def _settled_with_key(key: str) -> dict | None:
 	"""What city_ledger_settle returned the first time for this key, rebuilt
 	from the books, or None when no payment carries it."""
 	row = frappe.db.sql(
-		"""SELECT name, account, credit - debit AS amount FROM `tabCity Ledger Entry`
+		"""SELECT name, account, credit - debit AS amount, notes FROM `tabCity Ledger Entry`
 		   WHERE idempotency_key = %s AND kind = 'Payment' LIMIT 1 FOR UPDATE""",
 		key, as_dict=True)
 	if not row:
@@ -1765,6 +1773,8 @@ def _settled_with_key(key: str) -> dict | None:
 	applied = [{"folio": f, "amount": a} for f, a in per_folio.items()]
 	return {
 		"account": row.account,
+		"amount": float(row.amount or 0),
+		"mode": (row.notes or "").split(" · ")[0],  # as _post_company_payment writes it
 		"payment": row.name,
 		"balance": float(frappe.db.get_value("City Ledger Account", row.account, "balance",
 		                                        for_update=True) or 0),
@@ -1982,7 +1992,7 @@ def city_ledger_account(account: str):
 		"City Ledger Entry",
 		filters={"account": account, "kind": "Payment"},
 		fields=["name", "posting_date", "received_on", "credit", "debit",
-		        "reference", "notes", "reverses"],
+		        "reference", "notes", "reverses", "idempotency_key"],
 		order_by="posting_date desc, creation desc",
 		limit_page_length=10,
 	)

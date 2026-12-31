@@ -934,15 +934,23 @@ def _settle_with_another(res, movements: list, own=None) -> list[str]:
 	from kamra.channel_payments import _OUTSIDE_COUNTS
 	from kamra.checkout import settlement_position
 
-	if res.get("ota_collect") == VIRTUAL_CARD and card_due(res.name) > CENT:
-		return []  # esa parte es de la tarjeta de la plataforma
+	card = max(0.0, card_due(res.name)) if res.get("ota_collect") == VIRTUAL_CARD else 0.0
+
+	def mine() -> dict:
+		"""Lo que debe sin lo que aún se cobra a la tarjeta de la plataforma, que este dinero nunca paga: sus extras sí, como los paga
+		el del propio huésped; se le pedían en mano y luego la salida decía que sobraban (104A)."""
+		owed, left = _owes(res, settlement_position(res.name)), card
+		for folio in sorted(owed, key=owed.get, reverse=True) if left else ():
+			left, owed[folio] = max(0.0, round(left - owed[folio], 2)), max(0.0, round(owed[folio] - left, 2))
+		return {folio: x for folio, x in owed.items() if x > CENT}
+
 	waiting = [m for m in movements if m.stay_due_set and m.status not in (GONE, *ENDED) and (not own or m.reservation < res.name)]
 	# también lo de las que se cancelaron o no vinieron, sin lo que el hotel se quedó: es dinero del grupo, y las pantallas ya
 	# lo contaban; la salida pedía 200 y al final decía que sobraban 300 (74A)
 	# y al salir, lo de una que aún no ha llegado, sin lo que ella debe: la ficha ya decía 0 y la salida pedía 50 (97B)
 	counts = (*_OUTSIDE_COUNTS, GONE, *ENDED) if res.status == STAY else (STAY, GONE, *ENDED)
 	movements = [m for m in movements if m.status in counts and not _card_money(m)]
-	worth = _worth(movements) if _owes(res, settlement_position(res.name)) else {}
+	worth = _worth(movements) if mine() else {}
 	if not worth:
 		return []
 	short = 0.0
@@ -950,7 +958,7 @@ def _settle_with_another(res, movements: list, own=None) -> list[str]:
 		reach = _own_left(frappe._dict(name=m.reservation, group_booking=res.group_booking), m, got)
 		short += max(0.0, flt((stay_account(m.reservation, with_group=False) or {}).get("due")) - reach)
 	_lock_group(res.group_booking)
-	owes = _owes(res, settlement_position(res.name))
+	owes = mine()
 	_bill, lacks = _group_lacks(res.group_booking)
 	lines = []
 	for movement in movements:

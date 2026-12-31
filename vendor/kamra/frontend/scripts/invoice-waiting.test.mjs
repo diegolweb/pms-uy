@@ -24,7 +24,10 @@ const FACTURA = "/api/method/kamra_uy.caja.factura"
 const ENTRY = `
 import { createRoot } from "react-dom/client"
 import InvoiceDialog from "./components/InvoiceDialog"
+import { call } from "./lib/api"
 import { initLang } from "./lib/dir"
+
+;(window as any).__call = call
 
 const o = (window as any).__o
 initLang().then(() => createRoot(document.getElementById("root")!).render(
@@ -82,6 +85,7 @@ async function opened(o) {
     }
     if (pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle })
     const answer = o.server?.(pathname.replace(`${FACTURA}.`, ""), route.request().postDataJSON() ?? {})
+    if (answer === "cut") return route.abort() // it arrived; what is lost is the answer
     if (answer?.status) {
       return route.fulfill({ status: answer.status, contentType: "application/json", body: JSON.stringify(answer.body) })
     }
@@ -273,4 +277,131 @@ test("an email corrected too late says where the previous one went; with the gue
   const erased = await opened({ movement: sent({ to: null }), mode: "view", server: () => null })
   await erased.getByText(/^Invoice sent on .*2026/).waitFor()
   assert.equal(await erased.getByText("Not sent by email.").count(), 0)
+})
+
+const BY_BOOKING = "/api/method/kamra_uy.caja.api.movement_for_reservation"
+const LOST = /we don't know if this was done\. Check before doing it again/
+
+test("cut after it was issued, it is asked for once and shown as issued; not there, it can be asked for again", async () => {
+  const asked = []
+  const issued = movement({ invoice: invoice({ state: "issued", serie: "A", number: "123", way: null }) })
+  const ready = { cfe_type: "e-ticket", lines: [{ rate: "10", amount: "70.00" }], buyer: { name: "Ana" }, needs: [], amount: "70.00" }
+  const open = (now, generate = () => "cut") => opened({
+    movement: movement({ can_invoice: true }), mode: "generate",
+    server: (what) => {
+      asked.push(what)
+      if (what === "preview") return asked.filter((w) => w === "preview").length === 1 ? "cut" : ready // a read goes again
+      if (what === "generate") return generate()
+      return what === BY_BOOKING ? now() : null
+    },
+  })
+  const issue = (page) => page.getByRole("button", { name: "Issue invoice" }).click()
+  const times = (what) => asked.splice(0).filter((w) => w === what).length
+
+  const page = await open(() => ({ movement: issued }))
+  await issue(page)
+  await page.getByText(/A-123/).first().waitFor()
+  assert.equal(await page.getByRole("alert").count(), 0)
+  assert.equal(times("generate"), 1)
+
+  // it was still going out when the movement was read, twice: asked for again, the server says it is there
+  let there = false
+  let sent = 0
+  const slow = await open(() => ({ movement: there ? issued : movement({ can_invoice: true }) }), () => {
+    if (++sent === 1) return "cut"
+    there = true
+    return { status: 409, body: { exc_type: "CajaConflict", _server_messages: "[]" } }
+  })
+  await issue(slow)
+  await slow.getByText("That didn't go through. Please try again.").waitFor()
+  await issue(slow)
+  await slow.getByText(/A-123/).first().waitFor()
+  assert.equal(await slow.getByRole("alert").count(), 0)
+  assert.equal(times("generate"), 2)
+
+  // nor can it be read: nobody knows
+  const dark = await open(() => "cut")
+  await issue(dark)
+  await dark.getByText(LOST).waitFor()
+  assert.equal(times("generate"), 1)
+})
+
+test("a credit note cut after it was made is asked for once and shown, also if it was still on its way", async () => {
+  const asked = []
+  let there = true
+  const whole = invoice({ state: "issued", serie: "A", number: "123", way: null })
+  const note = { uy_cfe: "CFE-2", state: "issued", serie: "A", number: "9", amount: "20.00", date: "2026-12-31" }
+  const open = () => opened({
+    movement: movement({ invoice: whole }), mode: "credit", admin: true,
+    server: (what) => {
+      asked.push(what)
+      if (what === "credit_note") return "cut"
+      if (what !== BY_BOOKING) return null
+      return { movement: movement(there ? { invoice: { ...whole, credited: "20.00" }, credit_notes: [note] } : { invoice: whole }) }
+    },
+  })
+  const issue = async (page) => {
+    await page.getByRole("dialog").locator("input").first().fill("20")
+    await page.getByRole("dialog").locator("textarea, input").last().fill("Se cobró de más")
+    await page.getByRole("button", { name: "Issue credit note" }).click()
+  }
+  const page = await open()
+  await issue(page)
+  await page.getByText(/A-9\b/).first().waitFor()
+  assert.equal(asked.splice(0).filter((w) => w === "credit_note").length, 1)
+
+  there = false
+  const slow = await open()
+  await issue(slow)
+  await slow.getByText(LOST).waitFor()
+  there = true
+  await issue(slow)
+  await slow.getByText(/A-9\b/).first().waitFor()
+  assert.equal(asked.filter((w) => w === "credit_note").length, 1)
+})
+
+test("a credit note asked for again before the first was saved is refused by the server: the first is shown, and it says so", async () => {
+  const seen = []
+  let there = false
+  const whole = invoice({ state: "issued", serie: "A", number: "123", way: null })
+  const note = (uy_cfe, number) => ({ uy_cfe, state: "issued", serie: "A", number, amount: "20.00", date: "2026-12-31" })
+  const had = note("CFE-2", "8")
+  const page = await opened({
+    movement: movement({ invoice: { ...whole, credited: "20.00" }, credit_notes: [had] }), mode: "credit", admin: true,
+    server: (what, given) => {
+      if (what === BY_BOOKING)
+        return { movement: movement({ invoice: whole, credit_notes: there ? [had, note("CFE-3", "9")] : [had] }) }
+      if (what !== "credit_note") return null
+      seen.push(given.notes_seen)
+      if (seen.length === 1) return "cut"
+      there = true // the first one, saved while this one waited its turn
+      return { status: 409, body: { exc_type: "CajaConflict", _server_messages: "[]" } }
+    },
+  })
+  await page.getByRole("dialog").locator("input").first().fill("20")
+  await page.getByLabel("Reason (goes on the credit note)").fill("UT")
+  const issue = page.getByRole("button", { name: "Issue credit note", exact: true })
+  await issue.click()
+  await page.getByText(LOST).waitFor()
+  await issue.click()
+  await page.getByText(/A-9\b/).first().waitFor()
+  assert.equal(await page.getByRole("alert").innerText(),
+    "Another credit note for this invoice was made a moment ago. Check it before making another one.")
+  assert.deepEqual([seen, await issue.count()], [['["CFE-2"]', '["CFE-2"]'], 0])
+})
+
+test("what would be done twice is not sent again by itself, and says so; what the server recognizes is", async () => {
+  const asked = []
+  const page = await opened({ movement: movement({ invoice: invoice() }), server: (what) => (asked.push(what), "cut") })
+  const says = async (method, params = {}) => {
+    asked.length = 0
+    const error = await page.evaluate(([m, p]) => window.__call(m, p).then(() => "", (e) => e.message), [method, params])
+    return [asked.length, LOST.test(error)]
+  }
+  assert.deepEqual(await says("kamra.api.post_allowance"), [1, true])
+  assert.deepEqual(await says("kamra.whatsapp.reply"), [1, true])
+  assert.deepEqual(await says("kamra.api.post_discount"), [1, true])
+  assert.deepEqual(await says("kamra.api.post_discount", { preview: 1 }), [2, false])
+  assert.deepEqual(await says("kamra.api.add_folio_payment"), [2, false])
+  assert.deepEqual(await says("kamra.api.reservation_detail"), [2, false])
 })

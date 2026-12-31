@@ -5,13 +5,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Check, Copy, Link2, Mail, MessageCircle, X } from "lucide-react"
-import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
+import { call, forget, getCurrentProperty, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount, withCur } from "../lib/money"
 import { HomeMoneyNote, useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
-import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, paymentKeyFor, useVirtualCard, virtualCardMode } from "./VirtualCardCheck"
+import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, useVirtualCard, VIRTUAL_CARD_KEY, virtualCardMode } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import PaymentLinks, { markLinkSent, openLink, type PaymentLinkRow } from "./PaymentLinks"
@@ -120,10 +121,11 @@ export default function DepositPanel(props: {
   const charged = useVirtualCard(props.virtualCard, payMode, toCard)
   // a card payment of just the card's part, unticked: whose card it was is asked first (D-HR-169)
   const [askWhose, setAskWhose] = useState(false)
-  // one key per "Take advance": a retry after a lost response replays
-  const [advKey, setAdvKey] = useState(newIdempotencyKey)
+  // the key of the advance asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const told = useToldInSight(error)
   const [link, setLink] = useState<{
     url: string
     link_id: string
@@ -172,17 +174,24 @@ export default function DepositPanel(props: {
     setError(null)
     try {
       if (pinStatus?.required) await ensureUnlocked()
-      const r = await call<{ deposit: DepositState }>("kamra.api.record_advance", {
+      const asked = {
         reservation: props.reservation,
         amount: Number(amount),
         mode: payMode,
         reference: reference.trim() || undefined,
         currency: currency || undefined,
-        idempotency_key: paymentKeyFor(advKey, marked),
         ...(answer === false ? { guest_card: 1 } : {}),
         ...cardArgs(payMode, card.network, card.last4),
-      })
-      setAdvKey(newIdempotencyKey())
+      }
+      const mark = marked ? VIRTUAL_CARD_KEY : ""
+      if (await landedMeanwhile(unanswered, asked, mark, async () =>
+        (await call<{ payments: object[] } | null>("kamra.api.get_folio", { reservation: props.reservation }))?.payments ?? [])) {
+        props.onChanged((await call<{ deposit: DepositState }>("kamra.api.reservation_detail", { reservation: props.reservation })).deposit)
+        return setError(OTHER_PAID_BEFORE)
+      }
+      const { before, out: r } = await postOnce<{ deposit: DepositState }>(unanswered, "kamra.api.record_advance", asked, mark)
+      forget(unanswered, asked, mark)
+      if (before) setError(PAID_BEFORE)
       if (marked) setPayMode(null)  // the next one is the guest's
       props.onChanged(r.deposit)
       setMode(null)
@@ -553,7 +562,7 @@ export default function DepositPanel(props: {
       )}
 
       {error && (
-        <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+        <div ref={told} className="mt-3 scroll-my-20 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
           {translate(error)}
         </div>
       )}

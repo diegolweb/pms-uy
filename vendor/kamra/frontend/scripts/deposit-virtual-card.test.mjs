@@ -91,6 +91,8 @@ class Server {
   constructor(detail) {
     this.detail = detail
     this.unknown = []
+    this.taken = {} // key: amount, and what is taken twice with it is not
+    this.cuts = 0
   }
 
   async answer(route) {
@@ -112,9 +114,16 @@ class Server {
         return reply(LOCALE)
       case "kamra.api.reservation_detail":
         return reply(this.detail)
-      case "kamra.api.record_advance":
+      case "kamra.api.get_folio":
+        return reply({ payments: Object.entries(this.taken).map(([idempotency_key, amount]) => ({ idempotency_key, amount })) })
+      case "kamra.api.record_advance": {
+        const { idempotency_key: key, amount } = route.request().postDataJSON()
+        const replay = key in this.taken
+        this.taken[key] ??= amount
+        if (this.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
         this.detail = this.next
-        return reply({ deposit: this.next.deposit })
+        return reply({ deposit: this.next.deposit, ...(replay ? { idempotent_replay: 1 } : {}) })
+      }
       case "kamra.api.booking_summary_recipient":
       case "kamra.api.payment_link_recipient":
       case "kamra.payment_receipt.payment_receipt_recipient":
@@ -190,6 +199,34 @@ describe("What a booking the platform's virtual card pays asks for", () => {
     assert.deepEqual(await asks(page), { amount: "30", mode: "Cash", card: false })
     assert.deepEqual(await records(page, booking(0, 0, 0, "Hotel")), { amount: 30, mode: "Cash", card: false })
     assert.deepEqual(page.errors, [])
+  })
+
+  test("after a cut, what arrived is said before another amount is taken, and pressed again it is; the same one already there is said, and pressed once more it is another", async () => {
+    const page = await opened(booking(330, null, null, "Hotel"))
+    await page.setViewportSize({ width: 390, height: 500 })
+    page.server.next = booking(100, null, null, "Hotel")
+    const said = page.getByText(/This payment was already recorded before the connection dropped/)
+    const take = async (what, cuts = 0) => {
+      page.server.cuts = cuts
+      if (!(await amount(page).count())) await asks(page)
+      await amount(page).fill(String(what))
+      await page.getByRole("button", { name: /^Record US/ }).click()
+      if (cuts) await page.getByText(/Can't reach Kamra right now/).waitFor()
+      else await page.waitForTimeout(300)
+      return [Object.values(page.server.taken), await said.count()]
+    }
+    await take(100, 2)
+    assert.deepEqual(await take(60), [[100], 0])
+    assert.equal(await page.getByText(/The earlier payment, from before the connection dropped, was recorded/).count(), 1)
+    assert.equal(await amount(page).inputValue(), "60", "what was written stays")
+    assert.deepEqual(await take(60), [[100, 60], 0])
+    await take(70, 2)
+    assert.deepEqual(await take(70), [[100, 60, 70], 1])
+    await page.waitForTimeout(700) // it goes there smoothly
+    const { y, height } = await said.boundingBox()
+    assert.ok(y >= 0 && y + height <= 500, `in sight: ${y} to ${y + height}`)
+    assert.equal(await amount(page).count(), 0, "its form is closed, as when it goes well")
+    assert.deepEqual(await take(70), [[100, 60, 70, 70], 0])
   })
 
   test("before the card can be charged, the guest for theirs, by any way to pay; nothing when it is all the card's", async () => {

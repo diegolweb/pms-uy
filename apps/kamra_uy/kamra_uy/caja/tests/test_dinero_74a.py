@@ -981,6 +981,32 @@ class TestDinero74A(base.TestDinero73D):
 				frappe.db.rollback(save_point="ut_97g")
 				self.day(0)
 
+	def test_what_pays_the_extras_is_not_told_as_over_before_the_card_is_charged(self):
+		"""104A: 100 de extras de una con la tarjeta virtual (200) sin cobrar y, en Caja, 300 en la otra habitación. «Hoy» y «Por cobrar»
+		decían «devolver 100», y la salida los pedía en mano y luego decía que sobraban. Con 260 faltan 40; con 330 sobran 30."""
+		self.rate_of = 1.0
+		for amount, lacks, over in ((300.0, 0.0, 0), (260.0, 40.0, 0), (330.0, 0.0, 30.0)):
+			with self.subTest(amount):
+				frappe.db.savepoint("ut_104a")
+				card, pays = self.rooms_of(2)
+				for name in (card, pays):
+					frappe.db.set_value("Reservation", name, {"ota_collect": "Virtual card" if name == card else "Hotel", "channel": "Booking.com"})
+				self.enter(card, pays)
+				api.add_folio_charge(frappe.db.get_value("Folio", {"reservation": card, "folio_type": "Guest"}), "Misc", "UT", 100.0)
+				self.paid_in_caja(pays, amount)
+				self.assertEqual(sum(self.over(n)[1] for n in (card, pays)), over)
+				self.assertEqual((api.reservation_detail(card)["money"]["due"], self.dues(card)[1]), (200.0 + lacks,) * 2)
+				self.until(2)
+				saldo.settle_for_checkout(card)
+				frappe.local.document_cache = {}
+				asks = checkout.checkout_context(card)
+				self.assertEqual((sum(c["amount"] for c in asks["collect"]), asks["virtual_card"]["amount"]), (200.0 + lacks, 200.0))
+				self.by_card(card)
+				self.assertEqual(self.asked(card, pays), [lacks, 0.0])
+				self.assertEqual([self.leaves_paid(n)[0] for n in (card, pays)], [lacks, 0.0])
+				frappe.db.rollback(save_point="ut_104a")
+				self.day(0)
+
 	def test_what_is_over_is_marked_where_it_is_and_nobody_is_asked_for_it(self):
 		"""97E: dos de tarjeta virtual ya cobradas, en casa, con 100 de extras cada una. «Ya se le devolvió» apuntaba lo que sobraba en
 		el movimiento de la primera, que tenía lo suyo justo: pasaba a deberlo, y a la segunda se le seguía devolviendo."""

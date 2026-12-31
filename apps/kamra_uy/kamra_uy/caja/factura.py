@@ -16,7 +16,7 @@ Kamra que no incluye, menos lo que se devuelve (`caja/venta.py`). El contrato es
 - la estancia que cruza el cambio de IVA sale en DOS facturas (D-HR-57, HR-500): core no las emite juntas (422
   `split_required`) y `_split` hace de la fila pedida una por parte, cada una con su número, su estado y sus notas. Las
   partes llevan en `task` la fila pedida; `invoice.parts` las enseña, y el movimiento las cuenta como una sola venta.
-- `credit_note(name, amount, reason, guest_in_hand?)` (ADMIN): la nota de crédito de core (102/112/122) por `amount` ≤ lo facturado vivo
+- `credit_note(name, amount, reason, guest_in_hand?, notes_seen?)` (ADMIN): la nota de crédito de core (102/112/122) por `amount` ≤ lo facturado vivo
   (`invoice.total − invoice.credited`), repartida entre las líneas de la factura en proporción, con el motivo.
 
 Las filas UY CFE de un movimiento llevan `movement` y `purpose = "Movement"` y NO llevan `reservation`: el conector de la
@@ -93,6 +93,7 @@ SPLIT_REFUSED = ("El servicio de facturación pide partir esta factura en dos co
                  "Avise a Finanzas.")  # D-SC-6 (no se parte solo)
 NO_LIVE_INVOICE = "El movimiento no tiene una factura viva que acreditar."
 NOTE_NOT_YET = "La factura todavía no salió: la nota de crédito se pide cuando salga."
+NOTE_SINCE = "Ya se hizo otra nota de crédito de esta factura hace un momento. Revísela antes de hacer otra."
 BAD_NOTE_AMOUNT = "El importe de la nota de crédito tiene que ser mayor que 0 y como mucho {live} {currency}."
 NOTE_ASKS = "De estos {amount} {currency}, ¿cuánto se le devolvió al huésped en mano?"
 NOTE_ASKS_BESIDES = ("Ya hay {recorded} {currency} apuntados como devueltos al huésped. De estos {amount} {currency}, ¿cuánto se le "
@@ -1497,7 +1498,7 @@ def _note_given(doc, in_hand: float) -> None:
 @frappe.whitelist(methods=["POST"])
 @caja_roles(*ADMIN, scope={"name": DOCTYPE})
 @retry_lost_race(turn=property_of(DOCTYPE, "name"))
-def credit_note(name: str, amount, reason: str, guest_in_hand=None):
+def credit_note(name: str, amount, reason: str, guest_in_hand=None, notes_seen=None):
 	"""La nota de crédito de la factura viva del movimiento (D-SC-8, D-HR-153 punto 5), por `amount` ≤ lo facturado vivo
 	(`invoice.total − invoice.credited`, nunca el monto del movimiento). La total devuelve «Generar factura». De una
 	venta en dos facturas, una nota por factura (HR-500).
@@ -1508,9 +1509,16 @@ def credit_note(name: str, amount, reason: str, guest_in_hand=None):
 	una por llegar o alojada, desde cuánto la salida lo volvería a pedir, `spare`, y lo que cuesta, `price`). Queda
 	guardado en la nota y en «Ya se le devolvió», que es lo que leen la ficha, la salida y la factura siguiente (D-HR-199).
 
+	`notes_seen`: las notas (`uy_cfe`, en JSON) que tenía delante quien la pide. Con otra más, 409 y no se hace nada: la primera
+	pudo perder su respuesta, y la DGI no deshace la segunda (104D). Sin él (un panel de antes), no se mira.
+
 	Espera el turno del hotel, como la salida: a la vez, van una detrás de otra y cada una ve lo que hizo la otra. Lo suelta al
 	guardar la nota, antes de mandarla (`_keep`): nadie espera a que contesten core y la DGI (78D)."""
 	_locked(name)
+	if notes_seen is not None:
+		seen = frappe.parse_json(notes_seen)
+		if any(r.kind == "Credit note" and r.name not in seen for r in _rows(name)):
+			frappe.throw(NOTE_SINCE, rules.CajaConflict)
 	refresh_movement(name)
 	doc = frappe.get_doc(DOCTYPE, name)
 	invoice = _computed(doc)[2]

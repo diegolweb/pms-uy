@@ -324,10 +324,14 @@ def _unanswered_key(reference: str, amount) -> str:
 	return f"kamra_uy_refund_unanswered:{reference}:{money_text(amount)}"
 
 
-def refund_settled(reference: str, amount, refund_id: str | None) -> None:
+def refund_settled(reference: str, amount, refund_id: str | None, made: bool = True) -> None:
 	"""Llegó el aviso de una devolución (hecha o rechazada): si era la que se quedó sin respuesta, ya se sabe cómo acabó,
-	y otra igual pedida después es otra. La que core sí contestó no es esa: su aviso no toca la clave guardada."""
+	y otra igual pedida después es otra. La que core sí contestó no es esa: su aviso no toca la clave guardada.
+	Si no se hizo (`made`), su clave ya no sirve: core contestaría siempre lo de la primera vez, y el dinero no salió."""
 	if not frappe.cache.get_value(f"kamra_uy_refund_answered:{refund_id}", use_local_cache=False):
+		kept = frappe.cache.get_value(_unanswered_key(reference, amount), use_local_cache=False)
+		if kept and not made:
+			frappe.cache.set_value(f"kamra_uy_refund_not_made:{kept['key']}", 1, expires_in_sec=REFUND_KEY_SECONDS)
 		frappe.cache.delete_value(_unanswered_key(reference, amount))
 
 
@@ -349,6 +353,8 @@ def refund(settings, *, reference: str, amount: float, reason: str, idempotency_
 		key, body = kept["key"], kept["body"]  # el mismo cuerpo: core compara los dos
 	elif idempotency_key and not frappe.cache.get_value(refused, use_local_cache=False):
 		key = refund_idempotency_key(reference, idempotency_key)
+		if frappe.cache.get_value(f"kamra_uy_refund_not_made:{key}", use_local_cache=False):
+			key = str(uuid.uuid4())
 	else:
 		key = str(uuid.uuid4())
 	# antes de pedirla: si esta petición muere a medias, la siguiente usa la misma clave

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { Check, ExternalLink, Lightbulb, Loader2, TriangleAlert } from "lucide-react"
-import { call, newIdempotencyKey } from "../lib/api"
+import { call, CHARGED_BEFORE, forget, keyFor, newIdempotencyKey, PAID_BEFORE, postOnce, REFUNDED_BEFORE } from "../lib/api"
 import { useEscapeLayer, useTouched } from "../lib/escapeLayer"
-import { MAX_LINES, allocate, isCash, splitProblem, splitTotals, type PayLine } from "../lib/splitPayment"
+import { MAX_LINES, allocate, isCash, splitProblem, splitTotals, type PayLine, type PaymentRow } from "../lib/splitPayment"
 import { checkOutWithCredit } from "./CreditCheckout"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { serverError } from "../lib/resource"
@@ -526,6 +526,9 @@ export default function CheckOutDialog(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkedOut])
 
+  // the keys of the charge, payments or refunds asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
+
   async function run(fn: () => Promise<unknown>, money = true, read: () => Promise<unknown> = load) {
     setBusy(true)
     setError(null)
@@ -565,9 +568,14 @@ export default function CheckOutDialog(props: {
   function collect() {
     return run(async () => {
       // every line is posted in one request: all of them or none
-      await call("kamra.api.add_folio_payments", {
-        payments: allocate(payLines, ctx?.collect ?? []),
-      })
+      // a line keeps its key while it is asked the same: with another amount or mode it is another payment
+      const rows = allocate(payLines, ctx?.collect ?? [])
+      const mark = (r: PaymentRow) => r.idempotency_key.startsWith(VIRTUAL_CARD_KEY) ? VIRTUAL_CARD_KEY : ""
+      const pressed = Object.values(unanswered.current)
+      const payments = rows.map((r) => ({ ...r, idempotency_key: keyFor(unanswered, r, mark(r)) }))
+      const out = await call<{ idempotent_replay?: number } | null>("kamra.api.add_folio_payments", { payments })
+      for (const r of rows) forget(unanswered, r, mark(r))
+      if (out?.idempotent_replay && payments.some((p) => pressed.includes(p.idempotency_key))) return setError(PAID_BEFORE)
       // a fresh single line for whatever is owed next
       setPayLines([])
     })
@@ -576,6 +584,7 @@ export default function CheckOutDialog(props: {
   function refund() {
     const reason = refundReason.trim()
     return run(async () => {
+      let before = false
       for (const r of ctx?.refunds ?? []) {
         const mode = refundModes[refundKey(r)] || r.mode
         if (r.kind === "deposit") {
@@ -583,12 +592,15 @@ export default function CheckOutDialog(props: {
             reservation: props.reservation, amount: r.amount, mode, note: reason,
           })
         } else {
-          await call("kamra.api.refund_folio_payment", {
+          const asked = {
             folio: r.folio, amount: r.amount, mode, reason,
             ...(r.payment_row ? { payment_row: r.payment_row } : {}),
-          })
+          }
+          before = (await postOnce(unanswered, "kamra.api.refund_folio_payment", asked)).before || before
         }
       }
+      unanswered.current = {}
+      if (before) setError(REFUNDED_BEFORE)
     })
   }
 
@@ -616,11 +628,14 @@ export default function CheckOutDialog(props: {
     const lc = ctx?.late_checkout
     if (!lc?.folio) return
     return run(async () => {
-      await call("kamra.api.add_folio_charge", {
+      const asked = {
         folio: lc.folio, charge_type: "Late Checkout",
         description: lateDesc.trim() || t("Late check-out"),
         amount: Number(lateAmt), gst_rate: Number(lateRate || 0),
-      })
+      }
+      const { before } = await postOnce(unanswered, "kamra.api.add_folio_charge", asked)
+      forget(unanswered, asked)
+      if (before) setError(CHARGED_BEFORE)
       setLateAmt("")
     }, false)
   }

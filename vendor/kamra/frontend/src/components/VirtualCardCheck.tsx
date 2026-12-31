@@ -22,9 +22,6 @@ export const isCardMode = (mode: string, loc: Locale) => isCard(mode) || (loc.ca
 export const virtualCardMode = (loc: Locale) =>
   loc.payment_modes.find((m) => m === loc.virtual_card_payment_mode) ?? loc.payment_modes.find((m) => isCardMode(m, loc))
 
-/** The idempotency key to send: the card's mark in front when the payment is the virtual card's. */
-export const paymentKeyFor = (key: string, card: boolean) => (card ? VIRTUAL_CARD_KEY + key : key)
-
 /** Whether a payment by `mode` is the virtual card's: a card mode on such a stay, with the box ticked. */
 export function useVirtualCard(channel: string | null | undefined, mode: string, checked: boolean): boolean {
   const loc = useLocale()

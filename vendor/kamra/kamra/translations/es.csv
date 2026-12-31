@@ -1866,6 +1866,9 @@ Your current PIN is needed to change it.,Para cambiarlo hace falta su PIN actual
 Foreign Cash needs the currency of the notes received.,Con «Efectivo extranjero» hay que indicar la moneda de los billetes recibidos.
 Foreign currency is taken as Cash or Bank Transfer only. A card is charged in the hotel's currency.,La moneda extranjera solo se acepta en efectivo o por transferencia bancaria. La tarjeta se cobra en la moneda del hotel.
 Take a security deposit in the hotel's currency: it is refunded in that currency.,Tome el depósito de garantía en la moneda del hotel: se devuelve en esa moneda.
+"A payment of {0} by {1} was already recorded here. To record another one, reload the page.","Aquí ya se registró un pago de {0} con {1}. Para registrar otro, vuelva a cargar la página."
+"A refund of {0} was already requested before the connection dropped. If this one of {1} is another, request it again.","Ya se había pedido una devolución de {0} antes de que se cortara la conexión. Si esta de {1} es otra, vuelva a pedirla."
+"This arrival was already booked before the connection dropped ({0}). Collected: {1}. Record any other payment on that booking's bill.","Este check-in ya quedó registrado antes de que se cortara la conexión ({0}). Cobrado: {1}. Si hay otro cobro, apúntelo en la cuenta de esa reserva."
 Blocked by guardrail {0}: {1} is below the floor of {2}{3}.,Bloqueado por el límite de tarifas {0}: {1} está por debajo del mínimo de {2}{3}.
 Blocked by guardrail {0}: {1} is above the ceiling of {2}{3}.,Bloqueado por el límite de tarifas {0}: {1} está por encima del máximo de {2}{3}.
 "Blocked by the hurdle rate: occupancy for {0} is {1}%, so the minimum sell rate is {2} - {3} undercuts it.","Bloqueado por la tarifa mínima de venta: la ocupación del {0} es del {1}%, así que no se puede vender por menos de {2}, y {3} queda por debajo."

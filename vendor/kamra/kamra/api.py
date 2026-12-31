@@ -1032,6 +1032,27 @@ def _paid_with_key(key: str, *, reservation: str | None = None,
 		or [[None]])[0][0]
 
 
+def _already_paid(key: str, amount, mode: str | None, currency: str | None = None, **where) -> str | None:
+	"""_paid_with_key for a payment asked for again. With another amount, mode or currency it is not that payment: it is
+	refused, saying what was recorded, instead of answering "already there" for money nobody recorded."""
+	folio = _paid_with_key(key, **where)
+	if not folio:
+		return None
+	was = frappe.db.get_value("Folio Payment", {"parent": folio, "parenttype": "Folio", "idempotency_key": key},
+	                          ["amount", "fx_amount", "currency", "mode"], as_dict=True)
+	from kamra.ledger import home_currency
+	from kamra.localization import money_text
+	prop = frappe.db.get_value("Folio", folio, "property")
+	home = home_currency(prop)
+	notes = lambda m: "Cash" if m == "Foreign Cash" else m
+	taken = flt(was.fx_amount) or flt(was.amount)
+	if abs(taken - flt(amount)) > 0.009 or notes(was.mode) != notes(mode) \
+	   or (was.currency or home) != ((currency or "").strip().upper() or home):
+		frappe.throw(_("A payment of {0} by {1} was already recorded here. To record another one, reload the page.").format(
+			f"{was.currency} {taken:,.2f}" if flt(was.fx_amount) else money_text(prop, taken), _(was.mode)))
+	return folio
+
+
 def _deposit_reservation(reservation: str):
 	res = frappe.get_doc("Reservation", reservation)
 	from kamra.crs import assert_property_access
@@ -1070,7 +1091,7 @@ def record_advance(reservation: str, amount: float, mode: str = "Cash",
 		res = frappe.get_doc("Reservation", reservation)
 		from kamra.crs import assert_property_access
 		assert_property_access(res.property)
-		folio = _paid_with_key(key, reservation=res.name)
+		folio = _already_paid(key, amount, mode, currency, reservation=res.name)
 		if folio:
 			return {"folio": folio, "status": res.status,
 			        "deposit": _desk_deposit_state(res), "idempotent_replay": 1}
@@ -2048,14 +2069,30 @@ def _open_before_check_in(res) -> str:
 def add_folio_charge(folio: str, charge_type: str, description: str,
                      amount: float, gst_rate: float = 0,
                      posting_date: str | None = None, is_alcohol: int = 0,
-                     reservation: str | None = None):
+                     reservation: str | None = None, idempotency_key: str | None = None):
+	"""Put one charge on a bill, typed by the desk. Pass idempotency_key (one per charge): a retry with the same key
+	returns the folio without charging again."""
 	_refuse_opening_balance(charge_type)
 	_refuse_discount_charge(charge_type)
+	key = (idempotency_key or "").strip() or None
+	if landed := _charged_with_key(key, parent=folio):
+		return {**frappe.get_doc("Folio", landed).as_dict(), "idempotent_replay": 1}
 	# check what the caller sent, before the hotel's own rules pick a rate
 	_check_charge_amount_and_tax(
 		frappe.db.get_value("Folio", folio, "property"), amount, gst_rate)
 	return _post_folio_charge(folio, charge_type, description, amount,
-	                          gst_rate, posting_date, is_alcohol, reservation)
+	                          gst_rate, posting_date, is_alcohol, reservation, idempotency_key=key)
+
+
+def _charged_with_key(key: str | None, **where) -> str | None:
+	"""The folio a charge with this idempotency key already stands on: of that folio (parent), or of that stay
+	(reservation: its group's bill may be another room's). A voided one does not stand. The caller holds the property
+	(retry_lost_race's turn), so a double submit sees the first."""
+	if not key:
+		return None
+	rows = frappe.get_all("Folio Charge", filters={"idempotency_key": key, "parenttype": "Folio", **where},
+	                      fields=["name", "parent"])
+	return next((r.parent for r in rows if not frappe.db.exists("Folio Charge", {"reversal_of": r.name})), None)
 
 
 def _refuse_discount_charge(charge_type: str):
@@ -2204,7 +2241,7 @@ def add_folio_payment(folio: str, mode: str, amount: float,
 	if key:
 		# serialize posts on this folio so a double submit sees the first
 		frappe.db.get_value("Folio", folio, "name", for_update=True)
-		if _paid_with_key(key, folio=folio):
+		if _already_paid(key, amount, mode, currency, folio=folio):
 			out = frappe.get_doc("Folio", folio).as_dict()
 			out["idempotent_replay"] = 1
 			return out
@@ -2373,7 +2410,7 @@ def add_folio_payments(payments, pin: str | None = None):
 	posts it (till, ledger, activity log), and all rows share one
 	transaction, so if any row is refused none is kept and the folio is
 	never left half-paid. Returns the folios touched and how many rows
-	were posted."""
+	were posted (idempotent_replay: some were there already, by their key)."""
 	if isinstance(payments, str):
 		payments = json.loads(payments)
 	if not isinstance(payments, list) or not payments:
@@ -2386,12 +2423,13 @@ def add_folio_payments(payments, pin: str | None = None):
 		if float(row.get("amount") or 0) <= 0:
 			frappe.throw(_("Payment {0}: the amount must be positive.").format(i))
 	folios: list[str] = []
+	replay = False
 	# a savepoint, so a refused row undoes the rows before it even when the
 	# caller keeps the transaction open (a request would roll back anyway)
 	frappe.db.savepoint("split_payment")
 	try:
 		for row in payments:
-			add_folio_payment(
+			out = add_folio_payment(
 				row["folio"], row["mode"], float(row["amount"]),
 				reference=(row.get("reference") or "").strip() or None,
 				pin=pin, kind=row.get("kind") or "Payment",
@@ -2400,6 +2438,7 @@ def add_folio_payments(payments, pin: str | None = None):
 				card_network=row.get("card_network"),
 				card_last4=row.get("card_last4"),
 			)
+			replay = replay or bool(out.get("idempotent_replay"))
 			if row["folio"] not in folios:
 				folios.append(row["folio"])
 	except frappe.QueryDeadlockError:
@@ -2407,7 +2446,7 @@ def add_folio_payments(payments, pin: str | None = None):
 	except Exception:
 		frappe.db.rollback(save_point="split_payment")
 		raise
-	return {"posted": len(payments), "folios": folios}
+	return {"posted": len(payments), "folios": folios, **({"idempotent_replay": 1} if replay else {})}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -3040,13 +3079,19 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 @require_perm("Folio", "bill")
 @retry_lost_race(turn=stay_property)
 def post_stay_charge(reservation: str, charge_type: str, description: str,
-                     amount: float, gst_rate: float = 0, is_alcohol: int = 0):
+                     amount: float, gst_rate: float = 0, is_alcohol: int = 0,
+                     idempotency_key: str | None = None):
 	"""Post a charge to a stay letting the billing rules pick the folio -
 	corporate room/meals land on the Company folio, alcohol and anything
-	unruled lands on the guest. The agent-facing way to post charges."""
+	unruled lands on the guest. The agent-facing way to post charges.
+	A retry with the same idempotency_key charges once."""
 	res = frappe.get_doc("Reservation", reservation)
 	if res.status not in ("Confirmed", "Checked In", "Checked Out"):
 		frappe.throw(_("Reservation is not active."))
+	key = (idempotency_key or "").strip() or None
+	if landed := _charged_with_key(key, reservation=res.name):
+		return {**frappe.db.get_value("Folio", landed, ["name as folio", "folio_type", "balance"], as_dict=True),
+		        "idempotent_replay": 1}
 	from kamra.folio import target_folio
 	is_alcohol = 1 if int(is_alcohol or 0) else 0
 	_refuse_discount_charge(charge_type)
@@ -3059,7 +3104,7 @@ def post_stay_charge(reservation: str, charge_type: str, description: str,
 	folio_name = target_folio(res, charge_type, is_alcohol)
 	out = _post_folio_charge(folio_name, charge_type, description, amount,
 	                         gst_rate, is_alcohol=is_alcohol,
-	                         reservation=res.name)
+	                         reservation=res.name, idempotency_key=key)
 	return {"folio": folio_name, "folio_type": out.get("folio_type"),
 	        "balance": out.get("balance")}
 
@@ -6689,12 +6734,26 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 	folio_filter = {"reservation": reservation, "folio_type": "Guest"}
 
 	if booked.get("idempotent_replay"):
-		# a double-tap on the button: report what the first tap did
+		# a double-tap on the button: report what the first tap did, its money too. Another payment is
+		# refused: never answer "already there" for money nobody recorded
+		was = frappe.db.sql(
+			"""SELECT fp.amount, fp.mode FROM `tabFolio Payment` fp JOIN `tabFolio` f ON f.name = fp.parent
+			   WHERE fp.parenttype = 'Folio' AND f.reservation = %s AND fp.idempotency_key = %s LIMIT 1""",
+			(reservation, (idempotency_key or "").strip()), as_dict=True)
+		taken = flt(was[0].amount) if was else 0
+		if abs(taken - amount) > 0.009 or (was and was[0].mode != payment_mode):
+			from kamra.localization import money_text
+			frappe.throw(_("This arrival was already booked before the connection dropped ({0}). Collected: {1}. "
+			               "Record any other payment on that booking's bill.").format(
+				reservation, money_text(property, taken) + (f" ({_(was[0].mode)})" if was else "")))
 		return {
 			"reservation": reservation, "room": booked["room"],
 			"room_number": frappe.db.get_value(
 				"Room", booked["room"], "room_number"),
 			"folio": frappe.db.get_value("Folio", folio_filter),
+			**({} if booked["status"] == "Checked In" else {"checked_in": 0}),
+			"amount_after_tax": booked.get("amount_after_tax"),
+			"paid": taken,
 			"idempotent_replay": 1,
 		}
 
@@ -6717,7 +6776,8 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 		folio = None
 		if amount:
 			folio = record_advance(reservation, amount, mode=payment_mode,
-			                       reference=payment_reference, pin=pin)["folio"]
+			                       reference=payment_reference, pin=pin,
+			                       idempotency_key=idempotency_key)["folio"]
 		return {
 			"reservation": reservation, "room": room,
 			"room_number": frappe.db.get_value("Room", room, "room_number"),
@@ -6740,7 +6800,7 @@ def walk_in(property: str, room_type: str, room: str, check_out_date: str,
 		add_folio_payment(folio, payment_mode, amount,
 		                  reference=payment_reference, pin=pin,
 		                  kind="Advance", card_network=payment_card_network,
-		                  card_last4=payment_card_last4)
+		                  card_last4=payment_card_last4, idempotency_key=idempotency_key)
 
 	return {
 		"reservation": reservation,

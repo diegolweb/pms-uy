@@ -471,6 +471,9 @@ def _paid_outside(money: dict, shown: bool = False, here: bool = False) -> dict:
 		m, o = money[n], got.get(n)
 		theirs = r.ota_collect == VIRTUAL_CARD and o and o.get("card") is False \
 			and r.status in (*live, *ENDED, "Checked Out") and o.get("amount") is not None
+		if r.ota_collect == VIRTUAL_CARD and not o and taken.get(n, 0.0) > _CENT and card_due(n) > _CENT:
+			# its card still to be charged, and its mates' money pays its guest's part: as their own would (104A)
+			theirs, o = True, {"amount": taken[n], "by": where.get(r.group_booking)}
 		if shown and r.ota_collect == VIRTUAL_CARD and not (o and o.get("card") is True) and not theirs and (o or n not in taken):
 			continue  # the card first, whole (D-HR-169/170): what goes back after is the collection notice's
 		if theirs:
@@ -485,7 +488,8 @@ def _paid_outside(money: dict, shown: bool = False, here: bool = False) -> dict:
 						            "paid": round(flt(m.get("paid")) + take, 2),
 						            "outside": {"amount": round(take, 2), "by": o.get("by"), **_written(o, take)}}
 					continue
-				money[n] = {**m, "caja_guest": left}  # the card first, whole: this goes back after (D-HR-170)
+				# the card first, whole: this goes back after (D-HR-170), but its mates' (`caja_mates`), which is only what it pays
+				money[n] = {**m, "caja_guest": left, **({} if got.get(n) else {"caja_mates": left})}
 				continue
 			# the card was charged: this money pays what the guest still owes of their own, and the rest goes back
 			# to them until the desk records it was given back (HR-553b: nothing else here remembers it). What was charged
@@ -833,7 +837,8 @@ def paid_outside_now(res, said: bool = False) -> dict | None:
 	names = [res.name, *(frappe.get_all("Reservation", filters={"group_booking": res.group_booking}, pluck="name")
 	                     if res.get("group_booking") else ())]
 	got = paid_outside_bills_of(names)
-	if not got or (res.get("ota_collect") == VIRTUAL_CARD and res.name in got and got[res.name].get("card") is not True):
+	if not got or (res.get("ota_collect") == VIRTUAL_CARD and (got[res.name].get("card") is not True if res.name in got
+	                                                          else card_due(res.name) > _CENT)):  # its mates' (guest_part, 104A)
 		return None
 	from kamra.api import _stay_balance
 
@@ -981,9 +986,13 @@ def _outside_in_groups(money: dict, rooms: dict, got: dict, live: tuple, spare: 
 	rows.update({n: m for n, m in _stay_balances([n for n in need if n not in rows]).items()
 	             if not m.get("unknown")} if any(n not in rows for n in need) else {})
 	rows = {n: _own_part(m) for n, m in rows.items()}  # what each owes of its own (68N-8)
-	extras = [r for r in extras if flt((rows.get(r.name) or {}).get("due")) > _CENT and (r.name == charged or card_due(r.name) <= _CENT)]
+	# before the card is charged too, what they owe beyond it: it said 100 to give back that pay them (104A). `charged`, its
+	# `due` comes without the card already
+	waits = {r.name: 0.0 if r.name == charged else max(0.0, card_due(r.name)) for r in extras
+	         if flt((rows.get(r.name) or {}).get("due")) > _CENT}
+	extras = sorted((r for r in extras if r.name in waits and flt(rows[r.name]["due"]) - waits[r.name] > _CENT), key=lambda r: r.name)
 	alone = {r.name for r in [*owing, *extras] if flt((rows.get(r.name) or {}).get("over_apart")) > 0 and r.group_booking not in early}
-	dues = {n: 0.0 if n in alone else max(0.0, flt(m.get("due"))) for n, m in rows.items()}
+	dues = {n: 0.0 if n in alone else max(0.0, round(flt(m.get("due")) - waits.get(n, 0.0), 2)) for n, m in rows.items()}
 	own: dict = {}
 	beyond: dict = {}  # {group: {room: what its movement paid of others, no longer has and its own bill does not ask}}
 	inside = {r.group_booking for r in owing}  # with somebody still to ask
@@ -1847,6 +1856,8 @@ def collection(res, money: dict) -> dict | None:
 		# in house (their money outside Kamra's bills pays it, whatever its amount: D-HR-153)
 		if status == "Checked In" and money.get("caja_guest") is None:
 			guest_owes = max(0.0, round(owes - claim, 2))
+		elif status == "Checked In" and money.get("caja_mates"):  # by what it reaches, as the check-out (104A)
+			guest_owes = max(0.0, round(owes - claim - money["caja_mates"], 2))
 		due = claim
 	elif state == "to_collect" and collector == VIRTUAL_CARD and status not in ENDED and card > _CENT:
 		# to come or in house, what the card is charged, apart from what the guest owes of their own (the nights the hotel

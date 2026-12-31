@@ -191,7 +191,7 @@ class Server {
             }),
           })
         }
-        return reply({ status: answer.status, message: answer.message })
+        return reply({ status: answer.status, message: answer.message, ...(answer.replay ? { idempotent_replay: 1 } : {}) })
       }
       default:
         this.unknown.push(method)
@@ -414,6 +414,106 @@ describe("Refund through the gateway on the folio", () => {
     await page.waitForTimeout(300)
     assert.equal(server.refundAsks.length, 4)
     assert.notEqual(server.refundAsks[3].idempotency_key, keys[0], "another refund, another key")
+  })
+
+  test("a refund that arrived with its answer lost is said, its form closed or not; another one goes only when asked again", async () => {
+    const server = new Server()
+    const page = await opened(server)
+    await page.setViewportSize({ width: 390, height: 500 })
+    const asked = "A refund of $100.00 was already requested before the connection dropped."
+    const ask = async (amount, answers) => {
+      server.refundAnswers = [...server.refundAsks.map(() => null), ...answers]
+      let form = await startRefund(page)
+      await form.amount.fill(String(amount))
+      await form.reason.fill("Guest cancelled")
+      await form.submit.click()
+      return form
+    }
+    const cut = async (amount) => {
+      await ask(amount, [{ abort: true }, { abort: true }])
+      await page.getByText(/Can't reach Kamra right now/).waitFor()
+      await page.getByRole("button", { name: "Cancel", exact: true }).click()
+    }
+    const last = () => server.refundAsks.at(-1).idempotency_key
+    const ok = { status: "pending", message: "Refund asked of the gateway." }
+
+    await cut(100)
+    const first = last()
+    await ask(100, [{ ...ok, replay: true }])
+    const said = page.getByText(/This refund was already made before the connection dropped/)
+    await said.waitFor()
+    await page.waitForTimeout(700) // it goes there smoothly
+    const { y, height } = await said.boundingBox()
+    assert.ok(y >= 0 && y + height <= 500, `in sight: ${y} to ${y + height}`)
+    assert.equal(await page.getByRole("button", { name: "Cancel", exact: true }).count(), 0, "its form is closed")
+    assert.equal(last(), first)
+    await ask(100, [ok])
+    await page.getByText(ok.message).waitFor()
+    assert.notEqual(last(), first, "asked again, it is another")
+
+    await cut(100)
+    const second = last()
+    const form = await ask(50, [{ status: "rejected", message: asked, replay: true }, ok])
+    await page.getByText(asked).waitFor()
+    assert.equal(last(), second, "the server decides, by the key")
+    await form.submit.click()
+    await page.getByText(ok.message).waitFor()
+    assert.notEqual(last(), second)
+
+    // one cut, the request repeated by itself: nothing to say
+    await ask(30, [{ abort: true }, { ...ok, replay: true }])
+    await page.getByText(ok.message).waitFor()
+    assert.equal(await page.getByText(/already made before/).count(), 0)
+    assert.deepEqual(page.errors, [])
+  })
+
+  test("a refund with no answer, its form closed: once it shows on the bill the next is another; until then it is the same one", async () => {
+    const server = new Server()
+    const page = await opened(server)
+    const ok = { status: "pending", message: "Refund asked of the gateway." }
+    const silent = { error: "The gateway did not answer." }
+    const ask = async (amount, answer) => {
+      server.refundAnswers = [...server.refundAsks.map(() => null), answer]
+      const form = await startRefund(page)
+      await form.amount.fill(String(amount))
+      await form.reason.fill("Guest cancelled")
+      await form.submit.click()
+      await page.getByText(answer.error ?? answer.message).waitFor()
+      if (answer.error) await page.getByRole("button", { name: "Cancel", exact: true }).click()
+      else await form.submit.waitFor({ state: "detached" })
+      return server.refundAsks.at(-1).idempotency_key
+    }
+    let rows = 1
+    const arrives = async (amount) => {
+      const reference = `refund:${GATEWAY_REF}:r${++rows}`
+      server.payments.push({ payment_kind: "Refund", posting_date: "2026-11-19", mode: "Card", amount: -amount, reference })
+      await page.getByText(reference).waitFor({ timeout: 15000 })
+    }
+    // never reported here, and more than what arrives below: the bill is read again and again while it waits for them
+    for (let i = 0; i < 8; i++) await ask(30, ok)
+
+    const first = await ask(100, silent)
+    await arrives(100)
+    const second = await ask(100, silent)
+    assert.notEqual(second, first, "on the bill: the same amount is another refund")
+    await arrives(100)
+    const third = await ask(60, silent)
+    assert.notEqual(third, second, "and another amount too")
+    assert.equal(await ask(60, silent), third, "not on the bill: the same refund")
+    assert.equal(await ask(70, silent), third, "whatever its amount, for the server to say")
+    await arrives(100)
+    assert.equal(await ask(60, silent), third, "another one's arrival is not its own")
+    await arrives(60)
+
+    // two alike, the first answered and on its way, the second not: the first's arrival is not the second's
+    const fourth = await ask(80, ok)
+    const fifth = await ask(80, silent)
+    assert.notEqual(fifth, fourth)
+    await arrives(80)
+    assert.equal(await ask(80, silent), fifth, "still the same refund")
+    await arrives(80)
+    assert.notEqual(await ask(80, ok), fifth)
+    assert.deepEqual(page.errors, [])
   })
 
   test("a refusal keeps what the desk typed while it waited", async () => {

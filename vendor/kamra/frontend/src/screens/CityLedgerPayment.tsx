@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react"
-import { call, newIdempotencyKey } from "../lib/api"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { call, forget, forgetShown, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
 import { Sheet } from "../components/ui/sheet"
@@ -69,6 +70,7 @@ export default function CityLedgerPayment(props: {
   useUILanguage()
   const [acc, setAcc] = useState<Account | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const told = useToldInSight(err)
   const [amount, setAmount] = useState("")
   const [mode, setMode] = useState("Bank Transfer")
   const [reference, setReference] = useState("")
@@ -80,9 +82,8 @@ export default function CityLedgerPayment(props: {
   const [step, setStep] = useState<"form" | "confirm" | "done">("form")
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Result | null>(null)
-  // one key per payment: a retry of the same press sends it again and the
-  // server posts nothing the second time; a new key after it lands
-  const [payKey, setPayKey] = useState(newIdempotencyKey)
+  // the key of the payment asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
   // tax the company kept back, per bill (TDS and the like)
   const [withTax, setWithTax] = useState(false)
   const [tax, setTax] = useState("")
@@ -91,11 +92,15 @@ export default function CityLedgerPayment(props: {
   const [certNo, setCertNo] = useState("")
   const [certPeriod, setCertPeriod] = useState("")
 
-  useEffect(() => {
+  const load = useCallback(() => {
     call<Account>("kamra.ledger.city_ledger_account", { account: props.account })
-      .then(setAcc)
+      .then((a) => {
+        setAcc(a)
+        forgetShown(unanswered, a.payments)
+      })
       .catch((e) => setErr(serverError(e)))
   }, [props.account])
+  useEffect(load, [load])
 
   const amt = Number(amount) || 0
   const taxes = useMemo(() => acc?.withholding_taxes ?? [], [acc])
@@ -166,24 +171,42 @@ export default function CityLedgerPayment(props: {
     setBusy(true)
     setErr(null)
     try {
-      const out = await call<Result>("kamra.ledger.city_ledger_settle", {
+      const asked = {
         account: props.account,
         amount: amt,
         mode,
         reference: reference.trim() || undefined,
         allocations: manual ? JSON.stringify(plan) : undefined,
-        idempotency_key: payKey,
         received_on: receivedOn || undefined,
         pin: pin || undefined,
         withholdings: withheld.length ? JSON.stringify(withheld.map((w) => ({
           ...w, tax: taxDef?.code, rate: rate || undefined,
           certificate_number: certNo.trim() || undefined, certificate_period: certPeriod.trim() || undefined,
         }))) : undefined,
-      })
-      setPayKey(newIdempotencyKey())
+      }
+      if (await landedMeanwhile(unanswered, asked, "", async () =>
+        (await call<Account>("kamra.ledger.city_ledger_account", { account: props.account })).payments)) {
+        props.onPosted()
+        setErr(OTHER_PAID_BEFORE)
+        setStep("form")
+        return load()
+      }
+      const { before, out } = await postOnce<Result>(unanswered, "kamra.ledger.city_ledger_settle", asked)
+      forget(unanswered, asked)
+      props.onPosted()
+      if (before) {
+        setErr(PAID_BEFORE)
+        setAmount("")
+        setReference("")
+        setPicks({})
+        setHeld({})
+        setCertNo("")
+        setCertPeriod("")
+        setStep("form")
+        return load()
+      }
       setResult(out)
       setStep("done")
-      props.onPosted()
     } catch (e) {
       setErr(serverError(e))
       setStep("form")
@@ -224,7 +247,7 @@ export default function CityLedgerPayment(props: {
       footer={footer}
       wide
     >
-      {err ? <p className="mb-3 text-sm text-rose-600">{translate(err)}</p> : null}
+      {err ? <p ref={told} className="mb-3 scroll-my-20 text-sm text-rose-600">{translate(err)}</p> : null}
       {!acc ? (
         <p className="text-sm text-zinc-400">{translate("Loading account…")}</p>
       ) : step === "done" && result ? (

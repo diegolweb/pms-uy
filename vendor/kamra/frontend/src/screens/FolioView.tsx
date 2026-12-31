@@ -2,7 +2,8 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, ArrowRightLeft, Check, Copy, Download, Link2, Printer, Trash2, X } from "lucide-react"
 import { invoiceFileName, printAs, usePrinting } from "../lib/invoiceFile"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
-import { call, getCurrentProperty, newIdempotencyKey } from "../lib/api"
+import { call, CHARGED_BEFORE, forget, forgetShown, getCurrentProperty, landedMeanwhile, newIdempotencyKey, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce, REFUNDED_BEFORE } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { subscribeRealtime } from "../lib/realtime"
 import EditableNationality from "../components/EditableNationality"
 import LinkedRecords from "../components/LinkedRecords"
@@ -33,7 +34,7 @@ import { CardNetworkPicker } from "../components/CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { listDate, listStamp } from "../lib/localDates"
 import { shownDate } from "../lib/shownDates"
-import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, paymentKeyFor, virtualCardMode } from "../components/VirtualCardCheck"
+import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, VIRTUAL_CARD_KEY, virtualCardMode } from "../components/VirtualCardCheck"
 import { chargeText as lineText } from "../lib/chargeText"
 
 
@@ -348,6 +349,7 @@ export default function FolioView() {
   const paperLine = { date: (d: string) => listDate(d, lang), money: (n: number) => withCur(inr(n)) }
   const [siblings, setSiblings] = useState<SiblingFolio[]>([])
   const [error, setError] = useState<string | null>(null)
+  const told = useToldInSight(error)
   // the bill itself would not load (another property's folio, a lost connection): said, never "Loading…" for ever
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -378,7 +380,6 @@ export default function FolioView() {
     currency: "",
   })
   // one key per Record press; reused on retry (#550)
-  const [paymentKey, setPaymentKey] = useState(newIdempotencyKey)
   // foreign currencies the hotel set a rate for TODAY (the only rate the
   // server converts a payment at); "" = the hotel's own currency
   const [fxRates, setFxRates] = useState<{ currency: string; buy_rate: number }[]>([])
@@ -408,6 +409,10 @@ export default function FolioView() {
   const [askWhose, setAskWhose] = useState(false)
   const asCard = useRef(false)  // the form as it stands, for the next time the bill is read
   asCard.current = toVirtualCard
+  // the keys of the charge, payment or refund asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
+  // what the next reading of the bill leaves in the payment's form instead of proposing what is owed: what the desk typed, or nothing
+  const formAfter = useRef<"typed" | "empty" | null>(null)
   const [refund, setRefund] = useState<{ amount: string; mode: string; reason: string; row: string; currency: string } | null>(null)
   const [showCancel, setShowCancel] = useState(false)
   const [cancelReason, setCancelReason] = useState("")
@@ -447,20 +452,33 @@ export default function FolioView() {
   const [linkForm, setLinkForm] = useState<{ folio: string; amount: string } | null>(null)
   const [folioLinks, setFolioLinks] = useState<PaymentLinkRow[]>([])
   const [linksKey, setLinksKey] = useState(0)
+  // the key of each payment's refund not answered yet, kept if its form is closed and opened again, and how many
+  // refunds of each amount asked with it the bill had, counting those answered and still on their way (gwDue):
+  // with one more, it arrived, and the next one is another
+  const gwUnanswered = useRef<Record<string, { key: string; had: Record<string, number> }>>({})
+  const gwDue = useRef<Record<string, number>>({})  // "reference amount" -> the refunds of it the bill has or will have
   const gwAskingNow = useRef(false)  // two presses before a re-render ask once
   // refunds asked and not on the folio yet: payment reference -> how many
   // refund rows of it the folio will have once the gateway reports them
   const [gwWaiting, setGwWaiting] = useState<Record<string, number>>({})
   const [gwNote, setGwNote] = useState<string | null>(null)
+  const gwTold = useToldInSight(gwNote)
 
   const load = useCallback(() => {
     let got = false
+    const after = formAfter.current
+    formAfter.current = null
     if (name)
       call<InvoiceData>("kamra.api.folio_invoice", { folio: name })
         .then((d) => {
           got = true
           setLoadError(null)
           setData(d)
+          forgetShown(unanswered, [...d.folio.charges, ...d.folio.payments])
+          const siblingsOf = () => d.stay.reservation
+            ? call<SiblingFolio[]>("kamra.api.reservation_folios", { reservation: d.stay.reservation })
+            : []
+          if (after === "typed") return siblingsOf()
           // the virtual card's part is asked first, on its own: it opens with a card, not with cash, and marked as charged
           // to it, or check-out would ask for it again (once a payment: then it is the desk's pick). The rest is the guest's
           const card = d.stay.virtual_card_due ?? 0
@@ -472,7 +490,7 @@ export default function FolioView() {
           const due = cardAsked && (first || asCard.current || !(guest > 0)) ? card : guest
           setPayment((p) => {
             const currency = first ? "" : p.currency  // a card is charged in the hotel's
-            return { ...p, currency, amount: currency || !(due > 0) ? "" : String(due) }
+            return { ...p, currency, amount: currency || after === "empty" || !(due > 0) ? "" : String(due) }
           })
           if (first) {
             cardProposed.current = name
@@ -484,11 +502,7 @@ export default function FolioView() {
               setPayment((p) => ({ ...p, mode: locale().payment_modes[0] ?? p.mode }))
             cardProposed.current = null
           }
-          return d.stay.reservation
-            ? call<SiblingFolio[]>("kamra.api.reservation_folios", {
-                reservation: d.stay.reservation,
-              })
-            : []
+          return siblingsOf()
         })
         .then((s) => s && setSiblings(s))
         .catch((e) => {
@@ -645,7 +659,7 @@ export default function FolioView() {
   const recordPayment = (card?: boolean) => {
     const marked = toVirtualCard || card === true
     void act(async () => {
-      await call("kamra.api.add_folio_payment", withPin({
+      const asked = withPin({
         folio: folio.name,
         mode: payment.mode,
         kind: payment.kind,
@@ -653,13 +667,24 @@ export default function FolioView() {
         reference: payment.reference || undefined,
         currency: payment.currency || undefined,
         ...cardArgs(payment.mode, payment.network, payment.last4),
-        idempotency_key: paymentKeyFor(paymentKey, marked),
         ...(card === false ? { guest_card: 1 } : {}),
-      }))
+      })
+      const mark = marked ? VIRTUAL_CARD_KEY : ""
+      if (await landedMeanwhile(unanswered, asked, mark, async () =>
+        (await call<InvoiceData>("kamra.api.folio_invoice", { folio: folio.name })).folio.payments)) {
+        formAfter.current = "typed"
+        return setError(OTHER_PAID_BEFORE)
+      }
+      const { before } = await postOnce(unanswered, "kamra.api.add_folio_payment", asked, mark)
+      forget(unanswered, asked, mark)
+      if (before) {
+        formAfter.current = "empty"
+        setError(PAID_BEFORE)
+        setPayment((p) => ({ ...p, amount: "", reference: "" }))
+      }
       // the card details belong to that payment: the next one starts blank
       setPayment((p) => ({ ...p, network: "", last4: "" }))
       if (!marked) cardProposed.current = null  // the card's part, while it is left, is proposed again
-      setPaymentKey(newIdempotencyKey())
     })
   }
   const doc = printing ? data.document : data.document && { ...data.document, ...data.document.screen }
@@ -709,27 +734,49 @@ export default function FolioView() {
     : []
   const refundIn = refund && refundCurrencies.includes(refund.currency) ? refund.currency : ""
 
+  const gwBackOf = (reference: string, amount: number) => gatewayRefundsOf(
+    folio.payments.filter((p) => Math.abs(Math.abs(Number(p.amount)) - amount) < 0.005), reference)
+  function gwKey(reference: string) {
+    const kept = gwUnanswered.current[reference]
+    if (kept && Object.entries(kept.had).some(([amount, had]) => gwBackOf(reference, Number(amount)) > had)) {
+      delete gwUnanswered.current[reference]
+    }
+    return gwUnanswered.current[reference]?.key ?? newIdempotencyKey()
+  }
+
   /** Ask the gateway to give back (part of) one of its payments. One press,
-   *  one request; a retry after a failure keeps the form's key. */
+   *  one request; a retry after a failure keeps the form's key, whatever the
+   *  amount: real money leaves and the bill does not show it until the gateway
+   *  reports it, so the server says what was asked before another one goes. */
   async function askGatewayRefund() {
     const ask = gwRefund
     if (!ask || gwAskingNow.current) return
     gwAskingNow.current = true
     setGwAsking(true)
+    const kept = gwUnanswered.current[ask.reference]
+    const pressedBefore = kept?.key === ask.key
+    const amount = Number(ask.amount)
+    const due = `${ask.reference} ${amount}`
+    const had = (pressedBefore ? kept.had[amount] : undefined)
+      ?? Math.max(gwBackOf(ask.reference, amount), gwDue.current[due] ?? 0)
     // the same form, as the desk left it while waiting
-    const failed = (error: string) =>
-      setGwRefund((now) => (now && now.key === ask.key ? { ...now, error } : now))
+    const failed = (error: string, key = ask.key) =>
+      setGwRefund((now) => (now && now.key === ask.key ? { ...now, error, key } : now))
     try {
-      const out = await call<{ status: string; message?: string }>(
+      const out = await call<{ status: string; message?: string; idempotent_replay?: number }>(
         "kamra.payments.refund_via_gateway", {
-          folio: folio.name, reference: ask.reference, amount: Number(ask.amount),
+          folio: folio.name, reference: ask.reference, amount,
           reason: ask.reason.trim(), idempotency_key: ask.key,
         })
+      delete gwUnanswered.current[ask.reference]
       if (out?.status === "rejected") {
-        failed(out.message || t("That didn't go through. Please try again."))
+        // an earlier one had gone through and is told: asked again, this is another
+        failed(out.message || t("That didn't go through. Please try again."), out.idempotent_replay ? newIdempotencyKey() : ask.key)
+        if (out.idempotent_replay) load()
       } else {
+        gwDue.current[due] = had + 1
         setGwRefund(null)
-        setGwNote(out?.message || t("Requested"))
+        setGwNote(pressedBefore && out?.idempotent_replay ? REFUNDED_BEFORE : out?.message || t("Requested"))
         setGwWaiting((w) => ({
           ...w,
           [ask.reference]: (w[ask.reference] ?? gatewayRefundsOf(folio.payments, ask.reference)) + 1,
@@ -737,6 +784,7 @@ export default function FolioView() {
         load()
       }
     } catch (e) {
+      gwUnanswered.current[ask.reference] = { key: ask.key, had: { ...(pressedBefore ? kept.had : {}), [amount]: had } }
       failed(serverError(e))
     } finally {
       gwAskingNow.current = false
@@ -1112,7 +1160,7 @@ export default function FolioView() {
         </div>
       ) : null}
       {error && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700 print:hidden">
+        <div ref={told} className="mb-4 scroll-my-20 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-700 print:hidden">
           {translate(error)}
         </div>
       )}
@@ -1823,7 +1871,7 @@ export default function FolioView() {
                           title={refundable?.gateway ? `${t("Gateway")}: ${refundable.gateway}` : undefined}
                           onClick={() => setGwRefund({
                             reference: gw.reference, amount: String(gw.left), reason: "",
-                            key: newIdempotencyKey(), error: null,
+                            key: gwKey(gw.reference), error: null,
                           })}>
                           {t("Refund")}
                         </button>
@@ -1863,7 +1911,7 @@ export default function FolioView() {
                 })}
               </ul>
               {gwNote && (
-                <p role="status" className="mt-1 text-xs text-emerald-700 print:hidden">{gwNote}</p>
+                <p ref={gwTold} role="status" className="mt-1 scroll-my-20 text-xs text-emerald-700 print:hidden">{gwNote === REFUNDED_BEFORE ? t(gwNote) : gwNote}</p>
               )}
               {refund ? (
                 <div className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2 print:hidden">
@@ -1902,12 +1950,15 @@ export default function FolioView() {
                     value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} />
                   <Button variant="outline" className="text-rose-600" disabled={busy || !refund.amount || !refund.reason.trim()}
                     onClick={() => act(async () => {
-                      await call("kamra.api.refund_folio_payment", withPin({
+                      const asked = {
                         folio: folio.name, amount: Number(refund.amount),
                         mode: refund.mode, reason: refund.reason,
                         ...(refund.row ? { payment_row: refund.row } : {}),
                         ...(refundIn ? { currency: refundIn } : {}),
-                      }))
+                      }
+                      const { before } = await postOnce(unanswered, "kamra.api.refund_folio_payment", withPin(asked))
+                      forget(unanswered, asked)
+                      if (before) setError(REFUNDED_BEFORE)
                       setRefund(null)
                     })}>
                     {t("Refund")}
@@ -2035,8 +2086,8 @@ export default function FolioView() {
               <Button
                 disabled={busy || !charge.amount || (fixedRate === null && shownRate === "")}
                 onClick={() =>
-                  act(() =>
-                    call("kamra.api.add_folio_charge", {
+                  act(async () => {
+                    const asked = {
                       folio: folio.name,
                       ...charge,
                       charge_type: chargeType,
@@ -2046,8 +2097,14 @@ export default function FolioView() {
                         ? fixedRate
                         : Number(shownRate || (rates[0] ?? 0)),
                       is_alcohol: charge.is_alcohol ? 1 : 0,
-                    }),
-                  )
+                    }
+                    const { before } = await postOnce(unanswered, "kamra.api.add_folio_charge", asked)
+                    forget(unanswered, asked)
+                    if (before) {
+                      setError(CHARGED_BEFORE)
+                      setCharge((c) => ({ ...c, description: "", amount: "", is_alcohol: false }))
+                    }
+                  })
                 }
               >
                 {t("Post")}

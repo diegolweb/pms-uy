@@ -26,13 +26,15 @@ import { createRoot } from "react-dom/client"
 import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { AuthProvider } from "./lib/auth"
 import FolioView from "./screens/FolioView"
+import { StayBilling } from "./components/RoomStayPanels"
 import { initLang } from "./lib/dir"
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
   <MemoryRouter initialEntries={["/billing/${FOLIO}" + location.search]}>
     <AuthProvider>
       <Routes>
-        <Route path="/billing/:name" element={<FolioView />} />
+        <Route path="/billing/:name" element={location.search === "?room"
+          ? <StayBilling d={{ stay: { name: "RES-T-1" } } as any} onChanged={() => {}} /> : <FolioView />} />
       </Routes>
     </AuthProvider>
   </MemoryRouter>,
@@ -121,6 +123,9 @@ class Server {
     this.bill = bill
     this.unknown = []
     this.posted = []
+    this.cuts = 0
+    this.gone = 0
+    this.company = [] // the charges that went on the company's bill
   }
 
   async answer(route) {
@@ -144,10 +149,28 @@ class Server {
       case "kamra.api.property_locale":
         return reply(this.locale)
       case "kamra.api.add_folio_charge":
-        this.posted.push(route.request().postDataJSON())
-        return reply({ ok: true })
+      case "kamra.api.post_stay_charge":
       case "kamra.api.add_folio_payment":
-        return reply({ ok: true })
+      case "kamra.api.refund_folio_payment": {
+        const asked = route.request().postDataJSON()
+        this.posted.push(asked)
+        if (this.cuts <= 0 && this.gone-- > 0) return route.abort() // it never arrived
+        // as the server: a key it has is not done again
+        const { charges, payments } = this.bill.folio
+        const line = { name: `L${this.posted.length}`, posting_date: "2026-12-10", total: asked.amount, ...asked,
+          ...(method.endsWith("refund_folio_payment") ? { amount: -asked.amount } : {}) }
+        const on = method.endsWith("post_stay_charge") ? this.company : method.endsWith("payment") ? payments : charges
+        const replay = on.some((l) => l.idempotency_key === asked.idempotency_key)
+        if (!replay && on === this.company) on.push(line)
+        else if (!replay)
+          this.bill = { ...this.bill, folio: { ...this.bill.folio, [on === payments ? "payments" : "charges"]: [...on, line] } }
+        if (this.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
+        return reply({ ok: true, ...(replay ? { idempotent_replay: 1 } : {}) })
+      }
+      case "kamra.api.get_folio":
+        return reply(this.bill.folio)
+      case "kamra.api.reservation_folios":
+        return reply([{ name: FOLIO, folio_type: "Guest", status: "Open", grand_total: 0, payments_total: 0, balance: this.bill.folio.balance }])
       case "kamra.ledger.list_exchange_rates":
         return reply({ business_date: "2026-12-10", rates: [] })
       case "kamra.ledger.list_reason_codes":
@@ -186,7 +209,7 @@ async function opened(locale, bill, query = "") {
   page.on("pageerror", (e) => page.errors.push(String(e)))
   await page.route(`${ORIGIN}/**`, (route) => server.answer(route))
   await page.goto(`${ORIGIN}/${query}`)
-  await page.getByText("Post a charge").waitFor()
+  await page.getByText("Post a charge").first().waitFor()
   page.server = server
   return page
 }
@@ -243,6 +266,195 @@ describe("The folio's hand-posted charge types", () => {
     assert.deepEqual(page.errors, [])
   })
 })
+
+test("a charge whose answer is lost goes again with its key, by itself and by hand; the next one has another", async () => {
+  const page = await opened({ ...LOCALE, desk_panel: PANEL })
+  page.server.cuts = 2
+  await post(page)
+  await page.getByText(/Can't reach Kamra right now/).waitFor()
+  await post(page)
+  await page.getByText(/Can't reach Kamra right now/).waitFor({ state: "detached" })
+  await page.waitForTimeout(200)
+  await post(page)
+  const keys = page.server.posted.map((b) => b.idempotency_key)
+  assert.equal(keys.length, 4)
+  assert.ok(keys[0])
+  assert.deepEqual(keys.map((k) => k === keys[0]), [true, true, true, false])
+})
+
+// a phone's screen, long enough a page for the notice at its top to be out of sight
+async function onPhone(page) {
+  await page.setViewportSize({ width: 390, height: 500 })
+  await page.addStyleTag({ content: "#root { padding-bottom: 600px } button { scroll-margin: 40px }" })
+}
+async function inSight(page, said) {
+  await page.waitForTimeout(700) // it goes there smoothly
+  const { y, height } = await page.getByText(said).boundingBox()
+  assert.ok(y >= 0 && y + height <= 500, `in sight: ${y} to ${y + height}`)
+}
+
+const CUT = /Can't reach Kamra right now/
+const CHARGED = /This charge was already on the bill from before the connection dropped/
+const PAID = /This payment was already recorded before the connection dropped/
+const OTHER = /The earlier payment, from before the connection dropped, was recorded/
+const REFUNDED = /This refund was already made before the connection dropped/
+
+test("a charge that arrived with its answer lost, seen on the bill after something else, and another one the same: two", async () => {
+  const page = await opened({ ...LOCALE, desk_panel: PANEL })
+  Object.assign(page.server, { cuts: 1, gone: 1 })
+  await post(page)
+  await page.getByText(CUT).waitFor()
+  const read = page.waitForResponse((r) => r.url().includes("kamra.api.folio_invoice"))
+  await page.locator("input[type='number']").last().fill("10")
+  await page.getByRole("button", { name: "Record", exact: true }).click()
+  await read
+  await page.waitForTimeout(200)
+  await post(page)
+  await page.waitForTimeout(200)
+  assert.equal(page.server.bill.folio.charges.length, 2)
+  assert.equal(await page.getByText(CHARGED).count(), 0)
+})
+
+test("asked for again after a cut, what was already done is said, not taken for another; written again it is", async () => {
+  // the room's sheet, and the charge went on the company's bill, that it does not show
+  const page = await opened(LOCALE, BILL, "?room")
+  await onPhone(page)
+  const done = () => page.server.company.length
+  const box = page.getByRole("button", { name: "Post charge" }).locator("xpath=..")
+  const press = () => page.getByRole("button", { name: "Post charge" }).click()
+  const fill = async (what = "Taxi") => {
+    await box.locator("input[inputmode='decimal']").fill("150")
+    await box.getByPlaceholder("Two club sandwiches").fill(what)
+  }
+  // one cut, that the panel's own repeat gets over: it went well the first time
+  page.server.cuts = 1
+  await fill()
+  await press()
+  await page.getByText("Charge posted.").waitFor()
+  assert.deepEqual([done(), page.server.posted.length, await page.getByText(CHARGED).count()], [1, 2, 0])
+  page.server.cuts = 2
+  await fill()
+  await press()
+  await page.getByText(CUT).waitFor()
+  await fill("Parking") // another one in between, answered
+  await press()
+  await page.getByText("Charge posted.").waitFor()
+  await fill()
+  await press()
+  await page.getByText(CHARGED).waitFor()
+  assert.deepEqual([done(), await page.getByText("Charge posted.").count()], [3, 0])
+  await inSight(page, CHARGED)
+  // nothing is left written: pressed again, nothing goes
+  assert.equal(await box.locator("input[inputmode='decimal']").inputValue(), "")
+  assert.equal(await box.getByPlaceholder("Two club sandwiches").inputValue(), "")
+  assert.equal(await page.getByRole("button", { name: "Post charge" }).isDisabled(), true)
+  await fill()
+  await press()
+  await page.getByText("Charge posted.").waitFor()
+  assert.deepEqual([done(), await page.getByText(CHARGED).count()], [4, 0])
+})
+
+test("on the bill, a charge that was already there is said in sight, and leaves nothing written to post again", async () => {
+  const page = await opened({ ...LOCALE, desk_panel: PANEL })
+  await onPhone(page)
+  page.server.cuts = 2
+  await form(page).getByPlaceholder("Description").fill("Taxi")
+  await post(page)
+  await page.getByText(CUT).waitFor()
+  await post(page)
+  await page.getByText(CHARGED).waitFor()
+  await inSight(page, CHARGED)
+  assert.equal(await form(page).locator("input[type='number']").first().inputValue(), "")
+  assert.equal(await form(page).getByPlaceholder("Description").inputValue(), "")
+  assert.equal(await form(page).getByRole("button", { name: "Post", exact: true }).first().isDisabled(), true)
+  assert.equal(page.server.bill.folio.charges.length, 1)
+})
+
+test("a refund asked for again after a cut says it was already made and closes its form; asked for once more it is another", async () => {
+  const page = await opened(LOCALE, { ...BILL, folio: { ...BILL.folio, balance: -300, payments_total: 300,
+    payments: [{ name: "P1", posting_date: "2026-12-10", mode: "Cash", payment_kind: "Payment", amount: 300 }] } })
+  await onPhone(page)
+  const refunds = () => page.server.bill.folio.payments.length - 1
+  const fill = async () => {
+    await page.getByRole("button", { name: /^Refund money/ }).click()
+    await page.getByPlaceholder("Reason (required - e.g. deposit returned)").fill("Paid twice")
+  }
+  await fill()
+  const press = () => page.getByRole("button", { name: "Refund", exact: true }).click()
+  page.server.cuts = 2
+  await press()
+  await page.getByText(CUT).waitFor()
+  await press()
+  await page.getByText(REFUNDED).waitFor()
+  assert.equal(refunds(), 1)
+  await inSight(page, REFUNDED)
+  assert.equal(await page.getByRole("button", { name: "Refund", exact: true }).count(), 0)
+  await fill()
+  await press()
+  await page.getByText(REFUNDED).waitFor({ state: "detached" })
+  await page.waitForTimeout(200)
+  assert.equal(refunds(), 2)
+})
+
+// the bill's screen and the room's sheet: how each takes a payment
+const TAKES = {
+  "the bill": { query: "", amount: (page) => page.locator("input[type='number']").last(), record: "Record",
+    mode: (page) => page.locator("select:has(option[value='Payment Link'])").first() },
+  "the room's sheet": { query: "?room", record: "Record payment",
+    amount: (page) => page.getByRole("button", { name: "Record payment", exact: true }).locator("xpath=..").locator("input[inputmode='decimal']").first(),
+    mode: (page) => page.getByRole("button", { name: "Record payment", exact: true }).locator("xpath=..").getByLabel("How") },
+}
+for (const [where, at] of Object.entries(TAKES)) {
+  test(`${where}: after a cut, one that arrived is said before another amount or mode is taken, and pressed again it is; the same one seen on the bill is another`, async () => {
+    // something is owed all along: what is left is proposed, but never after "already recorded"
+    const page = await opened({ ...LOCALE, payment_modes: ["Cash", "Cheque"] }, { ...BILL, folio: { ...BILL.folio, balance: 500 } }, at.query)
+    await onPhone(page)
+    const record = page.getByRole("button", { name: at.record, exact: true })
+    const paid = () => page.server.bill.folio.payments.map((p) => `${p.mode} ${p.amount}`)
+    await page.waitForTimeout(200)
+    const take = async (amount, mode = "Cash", cuts = 0) => {
+      page.server.cuts = cuts
+      await at.mode(page).selectOption(mode)
+      await at.amount(page).fill(String(amount))
+      await page.getByRole("button", { name: at.record, exact: true }).click()
+      if (cuts > 1) await page.getByText(CUT).waitFor()
+      else await page.waitForTimeout(cuts ? 1200 : 300)
+      return page.getByText(PAID).count()
+    }
+    // what arrived is said, and nothing taken; the same press again takes it
+    const told = async (amount, mode) => {
+      const had = paid().length
+      assert.equal(await take(amount, mode), 0)
+      assert.deepEqual([await page.getByText(OTHER).count(), await page.getByText("Payment recorded.").count(), paid().length], [1, 0, had])
+      await inSight(page, OTHER)
+      assert.equal(await at.amount(page).inputValue(), String(amount), "what was written stays")
+      await record.click()
+      await page.waitForTimeout(300)
+      assert.equal(paid().length, had + 1)
+      assert.equal(await page.getByText(OTHER).count(), 0)
+    }
+    assert.equal(await take(10, "Cash", 1), 0) // one cut: it goes again by itself, once and with nothing said
+    assert.deepEqual(paid(), ["Cash 10"])
+    await take(100, "Cash", 2)
+    await told(60)
+    assert.deepEqual(paid(), ["Cash 10", "Cash 100", "Cash 60"], "another amount")
+    assert.equal(await take(100), 0)
+    assert.deepEqual(paid().slice(3), ["Cash 100"], "the same, seen on the bill")
+    await take(70, "Cash", 2)
+    await told(70, "Cheque")
+    assert.deepEqual(paid().slice(4), ["Cash 70", "Cheque 70"], "another mode")
+    await take(80, "Cash", 2)
+    assert.equal(await take(80), 1)
+    assert.equal(await page.getByText("Payment recorded.").count(), 0)
+    assert.equal(paid().length, 7)
+    await inSight(page, PAID)
+    assert.equal(await at.amount(page).inputValue(), "")
+    assert.equal(await record.isDisabled(), true)
+    assert.equal(await take(80), 0)
+    assert.equal(paid().length, 8)
+    assert.deepEqual(page.errors, [])
+  })
+}
 
 describe("The way to pay a payment opens with", () => {
   const CARDS = { ...LOCALE, payment_modes: ["Cash", "Local card", "Foreign card"], card_payment_modes: ["Card", "Local card", "Foreign card"],

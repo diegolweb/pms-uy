@@ -4,6 +4,7 @@ import { htmlToText } from "../lib/utils"
 import { useNavigate } from "react-router-dom"
 import { ChevronDown, Loader2, Megaphone, Plus, ShieldAlert, Star, Trash2, X } from "lucide-react"
 import {
+  ARRIVED_BEFORE,
   call,
   createBooking,
   getBookingOptions,
@@ -14,6 +15,7 @@ import {
   type BookingOptions,
   type GuestAlert,
   type GuestHit,
+  keyFor,
   type Quote,
 } from "../lib/api"
 import { pickDefaultRoomType } from "../lib/bookingDefaults"
@@ -126,6 +128,7 @@ interface WalkInResult {
   amount_after_tax?: number
   /** 0: booked and room assigned, check-in still to finish (defer_check_in) */
   checked_in?: 0 | 1
+  idempotent_replay?: 1
 }
 
 const inr = (n: number) =>
@@ -170,6 +173,8 @@ export function BookingDialog(props: {
     room: string | null
     waitlist?: boolean
     walkIn?: WalkInResult
+    // an earlier press had already booked it: the desk is told
+    before?: boolean
     /** several rooms: what was asked, what was booked and why the rest was not */
     group?: { asked: number; booked: number; reasons: string[]; rooms: string[] | null }
     /** a single booking: take the deposit right here (#114) */
@@ -811,13 +816,18 @@ export function BookingDialog(props: {
     return false
   }
 
+  // the same booking asked again after a cut keeps its key: the server gives back the one it made
+  const unanswered = useRef<Record<string, string>>({})
+  const book = (asked: Parameters<typeof createBooking>[0]) =>
+    createBooking({ ...asked, idempotency_key: keyFor(unanswered, asked) })
+
   async function submit(waitlist = false) {
     if (!residenceAsked()) return
     setBusy(true)
     setError(null)
     try {
       if (waitlist) {
-        const res = await createBooking({
+        const res = await book({
           over_capacity_reason: extraReason || undefined,
           over_capacity_guests: extraGuests || undefined,
           over_capacity_charge: extraCharge || undefined,
@@ -913,7 +923,7 @@ export function BookingDialog(props: {
         props.onBooked()
         return
       }
-      const res = await createBooking({
+      const res = await book({
         over_capacity_reason: extraReason || undefined,
           over_capacity_guests: extraGuests || undefined,
           over_capacity_charge: extraCharge || undefined,
@@ -995,12 +1005,15 @@ export function BookingDialog(props: {
     }
   }
 
-  // one key per open dialog: a double-tap replays instead of double-booking
+  // one key per open dialog, whatever is changed in it: a double-tap replays instead of double-booking,
+  // and the server refuses another payment with it, saying what was collected
   const [walkInKey] = useState(() =>
     typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `walkin-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   )
+
+  const walkInUnanswered = useRef(false)
 
   async function submitWalkIn() {
     if (!residenceAsked()) return
@@ -1049,10 +1062,11 @@ export function BookingDialog(props: {
         defer_check_in: 1,
       })
       await addOthers(res.reservation)
-      setDone({ ref: res.reservation, room: res.room, walkIn: res })
+      setDone({ ref: res.reservation, room: res.room, walkIn: res, before: walkInUnanswered.current && !!res.idempotent_replay })
       setGuidedCheckIn(res.checked_in === 0 ? res.reservation : null)
       props.onBooked()
     } catch (e) {
+      walkInUnanswered.current = true
       setError(shortErr(e))
     } finally {
       setBusy(false)
@@ -1323,6 +1337,7 @@ export function BookingDialog(props: {
                       })
                     : t("Nothing collected yet - it's all on the bill.")}
                 </p>
+                {done.before && <p role="status" className="mt-1 text-sm font-medium text-amber-800">{t(ARRIVED_BEFORE)}</p>}
               </div>
             ) : done.waitlist ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-4 text-amber-800">
@@ -3110,6 +3125,7 @@ export function BookingDialog(props: {
       {guidedCheckIn && (
         <CheckInDialog
           reservation={guidedCheckIn}
+          note={done?.before ? t(ARRIVED_BEFORE) : undefined}
           onClose={() => setGuidedCheckIn(null)}
           onDone={() => {
             setGuidedCheckIn(null)

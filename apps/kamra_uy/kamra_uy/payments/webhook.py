@@ -100,7 +100,7 @@ def receive(payload: bytes, headers: dict) -> dict:
 		_mail_finance(doc, event, action)
 		_ring_the_desk(doc, event, action)
 	if event["type"] in ("payment.refunded", "payment.refund_rejected"):
-		refund_settled(event["payment_id"], event["amount"], event.get("refund_id"))
+		refund_settled(event["payment_id"], event["amount"], event.get("refund_id"), made=event["type"] == "payment.refunded")
 	return {"ok": True, "status": status}
 
 

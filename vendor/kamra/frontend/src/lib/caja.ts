@@ -291,10 +291,12 @@ function given(params: Record<string, unknown>) {
 /** A read: POST like every other call (see the header), never cached. */
 const get = <T>(method: string, params: Record<string, unknown> = {}) => post<T>(method, given(params))
 
-async function post<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+/** `once`: twice is not the same as once, so a cut half way does not send it again by itself (lib/api). */
+async function post<T>(method: string, params: Record<string, unknown> = {}, once = false): Promise<T> {
   const r = await frappeFetch<{ message: T }>(`/api/method/${method}`, {
     method: "POST",
     body: JSON.stringify(params),
+    once,
   })
   return r.message
 }
@@ -307,7 +309,7 @@ export const paidBefore = (reservation: string, f: {
 }) => get<PaidBefore | null>(`${API}.paid_before`, { reservation, ...f, amount: f.amount ?? "" })
 
 export const saveMovement = (data: MovementInput, confirmMismatch = false) =>
-  post<Movement>(`${API}.save_movement`, { data: JSON.stringify(data), confirm_mismatch: confirmMismatch ? 1 : 0 })
+  post<Movement>(`${API}.save_movement`, { data: JSON.stringify(data), confirm_mismatch: confirmMismatch ? 1 : 0 }, !data.name && !data.reservation)
 
 /** HR-559: whether a saved «Tarjeta» or «Otro» movement was the platform's virtual card, answered on the booking. */
 export const answerMovementCard = (movement: string, card: boolean) =>
@@ -324,6 +326,13 @@ export const deleteMovement = (name: string) => post<{ ok: true }>(`${API}.delet
 export const listMovements = (f: CashFilters, start = 0, pageLength = 100) =>
   get<MovementList>(`${API}.list_movements`, { ...f, start, page_length: pageLength })
 
+/** A movement as it is now; null if it is not there. One without a booking is only in the list, which is an admin's. */
+export const readMovement = async (m: Movement): Promise<Movement | null> =>
+  (m.reservation
+    ? [(await movementForReservation(m.reservation)).movement]
+    : (await listMovements({ date_from: m.movement_date, date_to: m.movement_date, q: m.name })).rows
+  ).find((r) => r?.name === m.name) ?? null
+
 export const movementHistory = (name: string) => get<HistoryEntry[]>(`${API}.history`, { name })
 
 export const invoicePreview = (name: string) => get<InvoicePreview>(`${FACTURA}.preview`, { name })
@@ -331,11 +340,11 @@ export const invoicePreview = (name: string) => get<InvoicePreview>(`${FACTURA}.
 export const generateInvoice = (name: string, buyer?: Buyer, mailTo?: string) =>
   post<Movement>(`${FACTURA}.generate`, {
     name, ...(buyer && { buyer: JSON.stringify(buyer) }), ...(mailTo && { mail_to: mailTo }),
-  })
+  }, true)
 
 /** Emails an issued invoice now; one still waiting to go out only changes its address. */
 export const sendInvoiceMail = (uyCfe: string, email: string) =>
-  post<Movement>(`${FACTURA}.send_mail`, { uy_cfe: uyCfe, email })
+  post<Movement>(`${FACTURA}.send_mail`, { uy_cfe: uyCfe, email }, true)
 
 /** The serie and number of a document made by hand in Factura Express's
  *  portal: the invoice or one of its credit notes (`issued_at` as the desk
@@ -345,9 +354,13 @@ export const recordManual = (uy_cfe: string, serie: string, number: string, issu
   post<Movement & { already_issued?: boolean }>(`${FACTURA}.record_manual`,
     { uy_cfe, serie, number, issued_at, ...(unverifiedOk && { unverified_ok: 1 }) })
 
-/** `guestInHand`: how much of it was given back to the guest by hand, only when the server asks (`creditAsk`). */
-export const creditNote = (name: string, amount: string, reason: string, guestInHand?: string) =>
-  post<Movement>(`${FACTURA}.credit_note`, { name, amount, reason, ...(guestInHand !== undefined && { guest_in_hand: guestInHand }) })
+/** `guestInHand`: how much of it was given back to the guest by hand, only when the server asks (`creditAsk`).
+ *  With a credit note that `m` does not show, the server refuses (409): the one before may have lost its answer. */
+export const creditNote = (m: Movement, amount: string, reason: string, guestInHand?: string) =>
+  post<Movement>(`${FACTURA}.credit_note`, {
+    name: m.name, amount, reason, notes_seen: JSON.stringify(m.credit_notes.map((n) => n.uy_cfe)),
+    ...(guestInHand !== undefined && { guest_in_hand: guestInHand }),
+  }, true)
 
 /** What credit_note needs answered before it issues: of `amount`, how much was given back to the guest by hand
  *  (`guess`, what it would read by itself; `top`, the most it can be); with `recorded`, what is already marked as given

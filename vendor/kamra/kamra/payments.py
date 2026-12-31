@@ -1092,7 +1092,8 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 	With an idempotency key (one per refund the desk asks, kept on its
 	retries) a repeat - a double press, a retry after a lost answer - gets
 	the first answer back, with "idempotent_replay", and the gateway is not
-	asked again. A refused refund is not remembered: asking again asks. A
+	asked again; with another amount or payment it is "rejected", saying what
+	was asked. A refused refund is not remembered: asking again asks. A
 	provider whose refund() takes `idempotency_key` gets it too, so a retry
 	that does reach the gateway is the same refund there."""
 	from kamra import localization as loc
@@ -1105,7 +1106,15 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 		frappe.db.get_value("Folio", folio, "name", for_update=True)
 		first = frappe.cache.get_value(replay_key)
 		if first:
-			return {**first, "idempotent_replay": 1}
+			asked = first.get("asked")
+			if asked and (asked[0] != reference or abs(asked[1] - amount) > 0.005):
+				# another refund, not that one: nothing is asked, and the desk is told what was
+				prop = frappe.db.get_value("Folio", folio, "property")
+				return {"status": "rejected", "idempotent_replay": 1, "message": frappe._(
+					"A refund of {0} was already requested before the connection dropped. "
+					"If this one of {1} is another, request it again.").format(
+						loc.money_text(prop, asked[1]), loc.money_text(prop, amount))}
+			return {**{k: v for k, v in first.items() if k != "asked"}, "idempotent_replay": 1}
 	if amount <= 0:
 		frappe.throw(frappe._("Refund amount must be positive."))
 	if not (reason or "").strip():
@@ -1137,7 +1146,7 @@ def refund_via_gateway(folio: str, reference: str, amount: float,
 	out = refund(settings, reference=reference, amount=amount,
 	             reason=reason.strip(), **extra)
 	if replay_key and (out or {}).get("status") != "rejected":
-		frappe.cache.set_value(replay_key, dict(out or {}),
+		frappe.cache.set_value(replay_key, {**(out or {}), "asked": [reference, amount]},
 		                       expires_in_sec=REFUND_REPLAY_SECONDS)
 	from kamra.savings import log_action
 	rationale = (f"{loc.money_text(doc.property, amount)} of {reference} "

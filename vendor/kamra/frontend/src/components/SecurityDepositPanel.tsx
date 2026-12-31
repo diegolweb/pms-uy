@@ -6,9 +6,10 @@
     is asked for where money moves, as on the folio. Used in the
     reservation drawer, which is also where check-out happens. */
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { ShieldCheck } from "lucide-react"
-import { call, newIdempotencyKey } from "../lib/api"
+import { call, forget, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { useAuth } from "../lib/auth"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
@@ -94,8 +95,9 @@ export default function SecurityDepositPanel(props: {
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // one key per Collect press; reused on retry (#550)
-  const [collectKey, setCollectKey] = useState(newIdempotencyKey)
+  const told = useToldInSight(error)
+  // the key of the deposit asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
 
   const allowed = (m: Mode) => may(PERMS[m][0], PERMS[m][1], GATES[m])
   const nothingYet = d.status === "None" && d.history.length === 0
@@ -127,7 +129,6 @@ export default function SecurityDepositPanel(props: {
         Object.assign(args, {
           amount: Number(amount), mode: payMode,
           reference: text.trim() || undefined,
-          idempotency_key: collectKey,
         })
       } else if (mode === "waive") {
         method = "kamra.api.waive_security_deposit"
@@ -139,8 +140,16 @@ export default function SecurityDepositPanel(props: {
         method = "kamra.api.refund_security_deposit"
         Object.assign(args, { amount: Number(amount), mode: payMode, note: text.trim() || undefined })
       }
-      await call(method, args)
-      if (mode === "collect") setCollectKey(newIdempotencyKey())
+      if (mode === "collect") {
+        if (await landedMeanwhile(unanswered, args, "", async () =>
+          (await call<{ payments: object[] } | null>("kamra.api.get_folio", { reservation: props.reservation }))?.payments ?? [])) {
+          props.onChanged()
+          return setError(OTHER_PAID_BEFORE)
+        }
+        const { before } = await postOnce(unanswered, method, args)
+        forget(unanswered, args)
+        if (before) setError(PAID_BEFORE)
+      } else await call(method, args)
       setMode(null)
       props.onChanged()
     } catch (e) {
@@ -344,7 +353,7 @@ export default function SecurityDepositPanel(props: {
       )}
 
       {error && (
-        <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+        <div ref={told} className="mt-3 scroll-my-20 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
           {translate(error)}
         </div>
       )}

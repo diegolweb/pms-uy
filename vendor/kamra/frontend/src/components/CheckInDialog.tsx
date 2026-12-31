@@ -438,6 +438,8 @@ type Residence = { where: "" | "home" | "abroad"; country: string }
 
 export default function CheckInDialog(props: {
   reservation: string
+  /** what the desk has to read first, on top of the steps */
+  note?: string
   onDone: () => void
   onClose: () => void
 }) {
@@ -1024,6 +1026,9 @@ export default function CheckInDialog(props: {
       }
     >
       <div className="contents" {...touchProps}>
+      {props.note && (
+        <p role="status" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">{props.note}</p>
+      )}
       {!flow && !error && (
         <p className="flex items-center gap-2 text-sm text-zinc-500">
           <Loader2 className="size-4 animate-spin" aria-hidden />

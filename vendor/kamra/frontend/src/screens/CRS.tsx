@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { Search, BedDouble, MapPin, Loader2, Plus, X, Printer, ExternalLink } from "lucide-react"
-import { call, newIdempotencyKey, setCurrentProperty } from "../lib/api"
+import { call, forget, keyFor, PAID_BEFORE, postOnce, setCurrentProperty } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { reservationPath, toFullPath } from "../lib/routing"
 import { Badge } from "../components/ui/badge"
 import { serverError } from "../lib/resource"
@@ -144,6 +145,8 @@ export default function CRS() {
   const [adults, setAdults] = useState(2)
   const [children, setChildren] = useState(0)
   const [data, setData] = useState<Results | null>(null)
+  // the key of the booking or trip asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [booking, setBooking] = useState<{
@@ -196,10 +199,12 @@ export default function CRS() {
     setBusy(true)
     setError(null)
     try {
-      const r = await call<Itinerary>("kamra.crs.create_itinerary", {
+      const asked = {
         legs: trip, guest_name: traveller.name, phone: traveller.phone || null,
         adults, children,
-      })
+      }
+      const r = await call<Itinerary>("kamra.crs.create_itinerary", { ...asked, idempotency_key: keyFor(unanswered, asked) })
+      unanswered.current = {}
       setDone(t("Trip {ref} booked: {n} stays.", { ref: r.name, n: r.legs.length }))
       setTrip([])
       setTraveller({ name: "", phone: "" })
@@ -235,7 +240,7 @@ export default function CRS() {
     setBusy(true)
     setError(null)
     try {
-      const r = await call<{ reservation: string }>("kamra.api.create_booking", {
+      const asked = {
         property: booking.property,
         room_type: booking.rt.room_type,
         check_in_date: checkIn,
@@ -246,7 +251,9 @@ export default function CRS() {
         adults,
         children,
         source: "Manual",
-      })
+      }
+      const r = await call<{ reservation: string }>("kamra.api.create_booking", { ...asked, idempotency_key: keyFor(unanswered, asked) })
+      unanswered.current = {}
       setDone(t("Booked {ref} at {property}.", { ref: r.reservation, property: booking.property_name }))
       setData(null)
     } catch (e) {
@@ -519,9 +526,12 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
   const [reason, setReason] = useState(REASONS[0])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const told = useToldInSight(error)
   const loc = useLocale()
   const { ensureUnlocked } = useCashierAuth()
-  const [adv, setAdv] = useState<{ amount: string; mode: string; plan: AdvancePlan | null; key: string } | null>(null)
+  const [adv, setAdv] = useState<{ amount: string; mode: string; plan: AdvancePlan | null } | null>(null)
+  // the key of the advance asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
 
   const load = () => call<Itinerary>("kamra.crs.get_itinerary", { itinerary: name })
     .then(setD).catch((e) => setError(serverError(e)))
@@ -549,9 +559,7 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
     try {
       const plan = await call<AdvancePlan>("kamra.crs.trip_advance_preview", {
         itinerary: name, ...(amount ? { amount: Number(amount) } : {}) })
-      setAdv({ amount: amount ?? String(plan.amount), mode: adv?.mode ?? loc.payment_modes[0] ?? "Cash", plan,
-        // one key per "Take advance": a retry after a lost response replays
-        key: adv?.key ?? newIdempotencyKey() })
+      setAdv({ amount: amount ?? String(plan.amount), mode: adv?.mode ?? loc.payment_modes[0] ?? "Cash", plan })
     } catch (e) {
       setError(serverError(e))
       if (adv) setAdv({ ...adv, plan: null })
@@ -564,9 +572,12 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
     try {
       // money action: the till's cashier PIN, as on a single booking's deposit
       await ensureUnlocked()
-      setD(await call<Itinerary>("kamra.crs.record_trip_advance", {
-        itinerary: name, amount: adv.plan.amount, mode: adv.mode, idempotency_key: adv.key }))
+      const asked = { itinerary: name, amount: adv.plan.amount, mode: adv.mode }
+      const { before, out } = await postOnce<Itinerary>(unanswered, "kamra.crs.record_trip_advance", asked)
+      forget(unanswered, asked)
+      setD(out)
       setAdv(null)
+      if (before) setError(PAID_BEFORE)
       onChanged()
     } catch (e) { setError(serverError(e)) } finally { setBusy(false) }
   }
@@ -595,7 +606,7 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
     >
       {!d && !error && <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>}
       {error && (
-        <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{translate(error)}</div>
+        <div ref={told} className="mb-3 scroll-my-20 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{translate(error)}</div>
       )}
       {d && (
         <div className="space-y-4">

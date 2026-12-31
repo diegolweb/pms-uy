@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { Plus, Star, Trash2 } from "lucide-react"
 
-import { call, newIdempotencyKey } from "../lib/api"
+import { call, forget, keyFor, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { useRealtime } from "../lib/realtime"
 import { serverError, type Row } from "../lib/resource"
 import LinkedRecords from "./LinkedRecords"
@@ -179,14 +180,15 @@ export default function GroupControl({
   const name = String(row.name)
   const [d, setD] = useState<Detail | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const noticeBox = useToldInSight(error)
   const [busy, setBusy] = useState(false)
   const [tab, setTab] = useState<Tab | null>(null)
   const [blocks, setBlocks] = useState<BlockDraft[]>([])
   const [cutoff, setCutoff] = useState("")
   const [terms, setTerms] = useState({ attrition_pct: "", deposit_due: "" })
   const [deposit, setDeposit] = useState<{ amount: string; mode: string; network?: string; last4?: string } | null>(null)
-  // one key per Take deposit press; reused on retry (#550)
-  const [depositKey, setDepositKey] = useState(newIdempotencyKey)
+  // the key of the guest being added, or of the deposit, until the server answers (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
   const [pick, setPick] = useState({ room_type: "", guest_name: "", phone: "" })
   const [settle, setSettle] = useState<{ mode: string; amount: string; cityLedger: boolean; network?: string; last4?: string } | null>(null)
   const [checkingIn, setCheckingIn] = useState<string | null>(null)
@@ -275,12 +277,13 @@ export default function GroupControl({
   const takeDeposit = (amount: number, mode: string, card?: { network?: string; last4?: string }) =>
     act(async () => {
       const { folio } = await call<{ folio: string }>("kamra.api.group_master_folio", { group_booking: name })
-      await call("kamra.api.add_folio_payment", {
-        folio, mode, amount, kind: "Advance", idempotency_key: depositKey,
-        ...cardArgs(mode, card?.network, card?.last4),
-      })
-      setDepositKey(newIdempotencyKey())
+      const asked = { folio, mode, amount, kind: "Advance", ...cardArgs(mode, card?.network, card?.last4) }
+      if (await landedMeanwhile(unanswered, asked, "", async () =>
+        (await call<{ folio: { payments: object[] } }>("kamra.api.folio_invoice", { folio })).folio.payments)) return setError(OTHER_PAID_BEFORE)
+      const { before } = await postOnce(unanswered, "kamra.api.add_folio_payment", asked)
+      forget(unanswered, asked)
       setDeposit(null)
+      if (before) return setError(PAID_BEFORE)
       setNotice(translate("Deposit of {v0} received on the group bill.", { v0: inr(amount) }))
     }, true)
 
@@ -577,7 +580,7 @@ export default function GroupControl({
         </div>
       )}
 
-      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{translate(error)}</div>}
+      {error && <div ref={noticeBox} className="scroll-my-20 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{translate(error)}</div>}
       {notice && <div className="whitespace-pre-line rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</div>}
 
       {/* tabs */}
@@ -825,10 +828,12 @@ export default function GroupControl({
                   disabled={busy || !pick.guest_name.trim() || !pick.room_type}
                   onClick={() =>
                     act(async () => {
-                      await call("kamra.api.pickup_group_room", {
+                      const asked = {
                         group_booking: name, room_type: pick.room_type,
                         guest_name: pick.guest_name.trim(), phone: pick.phone || null,
-                      })
+                      }
+                      await call("kamra.api.pickup_group_room", { ...asked, idempotency_key: keyFor(unanswered, asked) })
+                      unanswered.current = {}
                       setPick((pk) => ({ ...pk, guest_name: "", phone: "" }))
                       setNotice(translate("Guest added."))
                     })

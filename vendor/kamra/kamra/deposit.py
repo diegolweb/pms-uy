@@ -140,8 +140,8 @@ def collect_deposit(reservation: str, amount: float, *, mode: str = "Cash",
 	returns the first result instead of posting again."""
 	key = (idempotency_key or "").strip() or None
 	if key:
-		from kamra.api import _paid_with_key
-		folio = _paid_with_key(key, reservation=reservation)
+		from kamra.api import _already_paid
+		folio = _already_paid(key, amount, mode, reservation=reservation)
 		if folio:
 			res = _reservation(reservation)
 			state = deposit_state(res)

@@ -307,6 +307,21 @@ class TestGatewaySettlement(AuditTestCase):
 		payments.refund_via_gateway(folio, "pay_1", 50, "No key")
 		self.assertEqual(provider.refund.call_count, 4)
 
+	def test_a_key_with_another_amount_asks_the_gateway_nothing_and_says_what_was_asked(self):
+		_, folio = self.booking()
+		payments.settle_payment_link(folio, "plink_1", 500, reference="pay_1")
+		provider = self.refunding({"status": "pending", "message": "asked"})
+		key = self.key()
+		payments.refund_via_gateway(folio, "pay_1", 200, "Guest cancelled", idempotency_key=key)
+		for amount in (150, 250):
+			out = payments.refund_via_gateway(folio, "pay_1", amount, "Guest cancelled", idempotency_key=key)
+			self.assertEqual((out["status"], out["idempotent_replay"]), ("rejected", 1))
+			self.assertRegex(out["message"], f"refund of .*200.* was already requested .*{amount}")
+		# and what was asked is still answered as the first time
+		again = payments.refund_via_gateway(folio, "pay_1", 200, "Guest cancelled", idempotency_key=key)
+		self.assertEqual(again, {"status": "pending", "message": "asked", "idempotent_replay": 1})
+		self.assertEqual(provider.refund.call_count, 1)
+
 	def test_a_replay_answers_even_once_the_refund_is_on_the_folio(self):
 		_, folio = self.booking()
 		payments.settle_payment_link(folio, "plink_1", 500, reference="pay_1")

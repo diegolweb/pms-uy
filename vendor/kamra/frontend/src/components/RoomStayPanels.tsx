@@ -4,9 +4,10 @@
     advance_ticket, post_stay_charge (billing rules pick the folio) and
     add_folio_payment (cashier PIN and open till rules). */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
-import { call, newIdempotencyKey } from "../lib/api"
+import { call, CHARGED_BEFORE, forget, forgetShown, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { useToldInSight } from "../lib/toldInSight"
 import { serverError } from "../lib/resource"
 import { fmtMoney, loadLocale, locale, sellsAlcohol, useLocale } from "../lib/money"
 import { usePathShown } from "../lib/apps"
@@ -19,7 +20,7 @@ import type { RoomDetail } from "../lib/rooms"
 import { CardNetworkPicker } from "./CardNetworkPicker"
 import { cardArgs, cardProblem, isCard } from "../lib/cardNetwork"
 import { shownDate } from "../lib/shownDates"
-import VirtualCardCheck, { VirtualCardAsk, asksWhose, paymentKeyFor, useVirtualCard } from "./VirtualCardCheck"
+import VirtualCardCheck, { VirtualCardAsk, asksWhose, useVirtualCard, VIRTUAL_CARD_KEY } from "./VirtualCardCheck"
 import { chargeText } from "../lib/chargeText"
 
 
@@ -36,11 +37,12 @@ const CHARGE_TYPES = [
   "Early Check-in", "Late Checkout", "Pet Charge", "Stolen / Damaged Items", "Misc",
 ]
 
-function Note({ tone, children }: { tone: "error" | "ok"; children: React.ReactNode }) {
+function Note({ tone, children, ref }: { tone: "error" | "ok"; children: React.ReactNode; ref?: React.Ref<HTMLDivElement> }) {
   return (
     <div
+      ref={ref}
       className={cn(
-        "mb-3 rounded-lg border px-3 py-2 text-sm",
+        "mb-3 scroll-my-20 rounded-lg border px-3 py-2 text-sm",
         tone === "error"
           ? "border-rose-200 bg-rose-50 text-rose-700"
           : "border-emerald-200 bg-emerald-50 text-emerald-800",
@@ -253,6 +255,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
   const [folios, setFolios] = useState<FolioRow[] | null>(null)
   const [guest, setGuest] = useState<FolioDoc | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const told = useToldInSight(error)
   const [ok, setOk] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [rates, setRates] = useState<number[]>(locale().tax_rates)
@@ -264,8 +267,10 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
     is_alcohol: false,
   })
   const [pay, setPay] = useState({ folio: "", mode: locale().payment_modes[0] ?? "Cash", amount: "", reference: "", network: "", last4: "" })
-  // one key per Collect press: a retry after a lost response replays (#550)
-  const [payKey, setPayKey] = useState(newIdempotencyKey)
+  // the keys of the charge or payment asked for and not answered yet (keyFor)
+  const unanswered = useRef<Record<string, string>>({})
+  // the next reading of the bill leaves the payment's amount empty instead of proposing what is owed
+  const leaveEmpty = useRef(false)
   // a card payment charged to the platform's virtual card carries its mark (HR-461g)
   const [toCard, setToCard] = useState(false)
   const toVirtualCard = useVirtualCard(stay.virtual_card, pay.mode, toCard)
@@ -274,18 +279,23 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
   /** Record the payment in the form: `card`, the desk's answer to whose card it was (VirtualCardAsk). */
   const recordPayment = (card?: boolean) =>
     void act(async () => {
-      await call("kamra.api.add_folio_payment", {
+      const asked = {
         folio: pay.folio,
         mode: pay.mode,
         kind: "Payment",
         amount: Number(pay.amount),
         reference: pay.reference || undefined,
         ...cardArgs(pay.mode, pay.network, pay.last4),
-        idempotency_key: paymentKeyFor(payKey, toVirtualCard || card === true),
         ...(card === false ? { guest_card: 1 } : {}),
-      })
-      setPayKey(newIdempotencyKey())
+      }
+      const mark = toVirtualCard || card === true ? VIRTUAL_CARD_KEY : ""
+      if (await landedMeanwhile(unanswered, asked, mark, async () =>
+        (await call<FolioDoc | null>("kamra.api.get_folio", { reservation: stay.name }))?.payments ?? [])) return OTHER_PAID_BEFORE
+      const { before } = await postOnce(unanswered, "kamra.api.add_folio_payment", asked, mark)
+      forget(unanswered, asked, mark)
       setPay({ ...pay, amount: "", reference: "", network: "", last4: "" })
+      leaveEmpty.current = before
+      if (before) return PAID_BEFORE
     }, t("Payment recorded."))
 
   useEffect(() => {
@@ -293,6 +303,8 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
   }, [])
 
   const load = useCallback(() => {
+    const empty = leaveEmpty.current
+    leaveEmpty.current = false
     Promise.all([
       call<FolioRow[]>("kamra.api.reservation_folios", { reservation: stay.name }),
       call<FolioDoc | null>("kamra.api.get_folio", { reservation: stay.name }),
@@ -300,25 +312,28 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
       .then(([rows, g]) => {
         setFolios(rows)
         setGuest(g)
+        forgetShown(unanswered, [...(g?.charges ?? []), ...(g?.payments ?? [])])
         const open = rows.find((r) => r.status === "Open" && r.folio_type === "Guest") ?? rows[0]
         setPay((p) => ({
           ...p,
           folio: p.folio || open?.name || "",
-          amount: p.amount || (open && open.balance > 0 ? String(open.balance) : ""),
+          amount: p.amount || (!empty && open && open.balance > 0 ? String(open.balance) : ""),
         }))
       })
       .catch((e) => setError(serverError(e)))
   }, [stay.name])
   useEffect(load, [load])
 
-  async function act(fn: () => Promise<unknown>, done: string) {
+  /** `fn` gives back what to say instead of `done`, when what was asked was not done now. */
+  async function act(fn: () => Promise<string | void>, done: string) {
     setBusy(true)
     setError(null)
     setOk(null)
     try {
       if (pinStatus?.required) await ensureUnlocked()
-      await fn()
-      setOk(done)
+      const instead = await fn()
+      if (instead) setError(instead)
+      else setOk(done)
       load()
       onChanged()
     } catch (e) {
@@ -350,7 +365,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
   return (
     <div>
       {error && (
-        <Note tone="error">
+        <Note tone="error" ref={told}>
           {translate(error)}{" "}
           {/till|session|cashier/i.test(error) && (
             <Link to="/cashier" className="font-medium underline">
@@ -498,15 +513,18 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
           disabled={busy || !(Number(charge.amount) > 0) || !charge.description.trim()}
           onClick={() =>
             act(async () => {
-              await call("kamra.api.post_stay_charge", {
+              const asked = {
                 reservation: stay.name,
                 charge_type: charge.charge_type,
                 description: charge.description.trim(),
                 amount: Number(charge.amount),
                 gst_rate: Number(charge.gst_rate),
                 is_alcohol: charge.is_alcohol ? 1 : 0,
-              })
+              }
+              const { before } = await postOnce(unanswered, "kamra.api.post_stay_charge", asked)
+              forget(unanswered, asked)
               setCharge({ ...charge, description: "", amount: "", is_alcohol: false })
+              if (before) return CHARGED_BEFORE
             }, t("Charge posted."))
           }
         >

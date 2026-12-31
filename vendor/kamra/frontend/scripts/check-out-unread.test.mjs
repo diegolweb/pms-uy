@@ -89,6 +89,8 @@ async function opened(fails, bill = (page) => asks(page.settled ? 40 : 73)) {
   page.setDefaultTimeout(5000)
   page.calls = []
   page.sent = {}
+  page.taken = {} // key: amount, and what is taken twice with it is not
+  page.cuts = 0
   await page.route(`${ORIGIN}/**`, (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === "/") {
@@ -114,6 +116,13 @@ async function opened(fails, bill = (page) => asks(page.settled ? 40 : 73)) {
     }
     // until what was paid outside is settled, the bill asks for it too
     if (method === CONTEXT) return reply(bill(page))
+    if (method === "kamra.api.add_folio_payments") {
+      const { payments } = route.request().postDataJSON()
+      const replay = payments.some((p) => p.idempotency_key in page.taken)
+      for (const p of payments) page.taken[p.idempotency_key] ??= p.amount
+      if (page.cuts-- > 0) return route.abort() // it arrived; what is lost is the answer
+      return reply({ posted: payments.length, folios: [], ...(replay ? { idempotent_replay: 1 } : {}) })
+    }
     if (method === "kamra.api.check_out") return reply({ ok: true, reservation: "RES-T-0001" })
     return reply(null)
   })
@@ -135,6 +144,36 @@ describe("a check-out sheet that could not work out the bill", () => {
       assert.doesNotMatch(await page.locator("body").innerText(), FAILED)
     })
   }
+})
+
+test("collected after a cut: what is owed by then is another payment; the same one already there is said", async () => {
+  let due = 73
+  let card = null
+  const page = await opened(null, () => ({ ...asks(due), virtual_card: card }))
+  const collect = async (cuts = 0) => {
+    page.cuts = cuts
+    await page.getByRole("button", { name: /^Collect US/ }).click()
+    if (cuts) await page.getByText(/Can't reach Kamra right now/).waitFor()
+    await page.waitForTimeout(300)
+    return [Object.values(page.taken), await page.getByText(/This payment was already recorded before the connection dropped/).count()]
+  }
+  await page.getByRole("button", { name: "Continue" }).click()
+  await page.getByRole("button", { name: /^Collect US/ }).waitFor()
+  due = 20 // it arrived; and something else was charged before the bill was read again
+  await collect(2)
+  assert.deepEqual(await collect(), [[73, 20], 0])
+  await collect(2)
+  assert.deepEqual(await collect(), [[73, 20, 20], 1]) // the bill was read before it arrived
+  assert.deepEqual(await collect(), [[73, 20, 20, 20], 0])
+
+  // the virtual card's line keeps the card's mark in front of its key, and two bills or lines never share one
+  card = { amount: 50, mode: "Cash", channel: "Booking.com" }
+  due = 73
+  await page.reload()
+  await page.getByRole("button", { name: "Continue" }).click()
+  page.taken = {}
+  assert.equal((await collect())[1], 0)
+  assert.deepEqual(Object.entries(page.taken).map(([k, a]) => [k.startsWith("virtual-card:"), a]), [[true, 50], [false, 23]])
 })
 
 describe("a check-out", () => {

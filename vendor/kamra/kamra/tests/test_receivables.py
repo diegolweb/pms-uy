@@ -155,6 +155,26 @@ class ReceivablesTestCase(cc.CreditControlTestCase):
 
 	# transfer between accounts -------------------------------------------------
 
+	def test_a_payment_key_with_another_amount_or_mode_is_refused_not_taken_as_there(self):
+		"""A key that comes back with another payment: nobody is told it is there, on the account or waiting for Finance."""
+		def pay(amount, mode="Bank Transfer", reference="UT · 7", key="ut-ar-k1"):
+			return ledger.city_ledger_settle(self.account, amount, mode, reference, idempotency_key=key)
+
+		def refused(key):
+			for amount, mode in ((60, "Bank Transfer"), (100, "Cheque")):
+				with self.assertRaisesRegex(frappe.ValidationError, "100.* by Bank Transfer was already recorded here"):
+					pay(amount, mode, key=key)
+
+		first = pay(100)
+		refused("ut-ar-k1")
+		again = pay(100)
+		self.assertEqual((again["payment"], again.get("idempotent_replay")), (first["payment"], True))
+		self.assertEqual([p.idempotency_key for p in ledger.city_ledger_account(self.account)["payments"]], ["ut-ar-k1"])
+		with patch("kamra.credit._is_agent", return_value=True):
+			self.assertTrue(pay(100, key="ut-ar-k2")["pending"])
+			refused("ut-ar-k2")
+			self.assertTrue(pay(100, key="ut-ar-k2").get("idempotent_replay"))
+
 	def test_transfer_moves_what_is_owed_and_keeps_the_bill_date(self):
 		parent = receivables.save_ar_account(
 			PROP_A, self.other_company(), account_number="UT-PARENT")["account"]

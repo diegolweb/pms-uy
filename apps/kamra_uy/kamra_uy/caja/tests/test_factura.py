@@ -648,6 +648,25 @@ class TestFactura(FiscalCase):
 		self.assertEqual((body["invoice_number"], headers["Idempotency-Key"]),
 		                 (f"{mov['name']}-F2", f"caja:{mov['name']}:F2"))
 
+	def test_a_partial_credit_note_asked_for_again_without_having_seen_the_first_is_not_made_twice(self):
+		# 104D: se perdió la respuesta de la primera y la ventana la pide otra vez con lo que tenía delante
+		mov = self.movement(self.booking())
+		self.generate(mov["name"])
+
+		def ask(seen):
+			return self.as_user(ADMIN_USER, factura.credit_note, mov["name"], "20.00", "UT ajuste", "0", json.dumps(seen))
+
+		[first] = ask([])["credit_notes"]
+		with self.assertRaises(rules.CajaConflict) as caught:
+			ask([])
+		self.assertEqual(str(caught.exception), factura.NOTE_SINCE)
+		self.assertEqual([n["uy_cfe"] for n in self.seen(mov["name"])["credit_notes"]], [first["uy_cfe"]])
+		# con la primera a la vista, otra igual es a propósito; y una retirada no cuenta como nueva
+		second = ask([first["uy_cfe"]])["credit_notes"][1]
+		self.assertEqual(self.seen(mov["name"])["invoice"]["credited"], "40.00")
+		frappe.db.set_value("UY CFE", second["uy_cfe"], "status", "Not needed")
+		self.assertEqual(len(ask([first["uy_cfe"]])["credit_notes"]), 2)
+
 	def test_a_partial_credit_note_for_the_difference_clears_the_mismatch_and_another_amount_does_not(self):
 		# L39X-4: la marca compara el monto con lo vivo de la factura (total − acreditado), no con su total
 		mov = self.movement(self.booking())

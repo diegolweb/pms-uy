@@ -190,6 +190,42 @@ class TestCoreEvent(CobrosCase):
 			ask("e")
 			self.assertEqual(keys[4], keys[3])
 
+	def test_a_refund_not_answered_and_then_rejected_goes_out_when_the_same_press_asks_again(self):
+		"""El panel guarda la clave de la que se quedó sin respuesta. Si el aviso dice que no se hizo, repetirla pide otra
+		(core contestaría a la vieja lo de la primera vez, y no saldría nada); si se hizo, sigue siendo la misma."""
+		_, folio = self.booking()
+		self.receive(event("payment.approved", folio))
+		keys, fail = [], [True]
+
+		class Core:
+			def __init__(self, *a, **k):
+				pass
+
+			def post(self, path, body, key):
+				keys.append(key)
+				if fail[0]:
+					raise CoreError(None, "upstream_unavailable", "", retryable=True)
+				return {"status": "pending", "refund_id": str(uuid.uuid4())}
+
+		self.addCleanup(frappe.cache.delete_value, f"kamra_uy_refund_unanswered:{PAY_1}:30.00")
+		with patch("kamra_uy.payments.mercadopago.CoreClient", Core), \
+				patch.dict(frappe.conf, {"hr_core_base_url": "http://core.example.com"}):
+			for kind, distinct in (("payment.refund_rejected", 2), ("payment.refunded", 1)):
+				keys.clear()
+				press = uuid.uuid4().hex
+				ask = lambda: kamra_payments.refund_via_gateway(folio, PAY_1, 30, "x", idempotency_key=press)  # noqa: B023, E731
+				fail[0] = True
+				for _again in range(2):  # sin respuesta ni aviso, repetirla es la misma
+					with self.assertRaises(frappe.ValidationError):
+						ask()
+				self.assertEqual(len(set(keys)), 1)
+				self.receive(event(kind, folio, amount="30.00"))
+				fail[0] = False
+				ask()
+				self.assertEqual(len(set(keys)), distinct, kind)
+				self.assertEqual(ask()["idempotent_replay"], 1)  # y ya contestada, no se pide más
+				self.assertEqual(len(keys), 3)
+
 	def test_a_total_refund_returns_the_whole_payment(self):
 		res, folio = self.booking()
 		self.receive(event("payment.approved", folio))
