@@ -618,10 +618,9 @@ class TestCajaHoy(AuditTestCase):
 			frappe.cache.delete_value(key)
 		self.assertEqual((state, due, back, row[1]), ("to_collect", card, round(1000 - own, 2), card))
 
-	def test_in_a_group_the_page_and_today_settle_its_own_bill_whole_as_the_check_out(self):
-		"""🟠 4 (B del hub): en un grupo, la ficha y «Hoy» contaban el movimiento hasta su importe también para su propia
-		cuenta, y la salida (HR-510) la salda entera. Ahora lo mismo que la salida: su cuenta entera, sin mirar el importe;
-		a las demás, solo lo que sobre."""
+	def test_in_a_group_the_page_and_today_ask_what_its_movement_lacks_as_the_check_out(self):
+		"""En un grupo, el movimiento paga de su propia cuenta lo que trae, y lo que falta se pide en la ficha, en «Hoy» y a la
+		salida (D-HR-165): hasta el 96A la saldaba entera, sin mirar el importe. A las demás, solo lo que sobre."""
 		stays = [self.stay() for _ in range(2)]
 		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT Caja Hoy suelto",
 		                        "status": "Confirmed", "check_in_date": d(0), "check_out_date": d(2)}).insert(
@@ -631,26 +630,26 @@ class TestCajaHoy(AuditTestCase):
 		frappe.local.document_cache = {}
 		whole = self.told(stays[0])[1]
 		self.assertEqual(whole, 2000.0)
-		self.move(stays[0], 1500)  # menos que su cuenta: la salda entera, y a la otra no le llega nada
-		self.assertEqual(self.told(stays[0]), ("collected", 0.0, 0.0, None))
+		self.move(stays[0], 1500)  # menos que su cuenta: se piden los 500, y a la otra no le llega nada
+		self.assertEqual(self.told(stays[0]), ("to_collect", 500.0, 0.0, ("now", 500.0)))
 		self.assertEqual(self.told(stays[1])[1], 2000.0)
 		frappe.db.set_value(saldo.DOCTYPE, {"reservation": stays[0].name}, "amount", 2500)  # lo que sobra, a la otra
 		self.assertEqual(self.told(stays[0]), ("collected", 0.0, 0.0, None))
 		self.assertEqual(self.told(stays[1]), ("to_collect", 1500.0, 0.0, ("now", 1500.0)))
-		# como la salida: alojada, su cuenta la salda el movimiento entera
+		# como la salida: alojada, el movimiento paga lo que trae
 		from kamra.folio import post_remaining_nights
 		from kamra.tests.audit_fixtures import guest_folio
 
 		frappe.db.set_value(saldo.DOCTYPE, {"reservation": stays[0].name}, "amount", 1500)
 		stays[0].db_set("status", "Checked In", update_modified=False)
-		self.assertEqual(self.told(stays[0])[:2], ("collected", 0.0))
+		self.assertEqual(self.told(stays[0])[:2], ("to_collect", 500.0))
 		post_remaining_nights(frappe.get_doc("Reservation", stays[0].name))
 		frappe.set_user(DESK_USER)
 		try:
 			saldo.settle_for_checkout(stays[0].name)
 		finally:
 			frappe.set_user("Administrator")
-		self.assertLessEqual(flt(frappe.db.get_value("Folio", guest_folio(stays[0].name), "balance")), 0.01)
+		self.assertEqual(flt(frappe.db.get_value("Folio", guest_folio(stays[0].name), "balance")), 500.0)
 
 	def test_in_a_group_a_virtual_card_charged_in_caja_is_paid_everywhere_as_the_check_out(self):
 		"""HR-553i (revisión del 65L, del 65I): en un grupo, la habitación con tarjeta virtual cobrada en Caja con «Sí» no

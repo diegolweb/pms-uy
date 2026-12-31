@@ -147,6 +147,8 @@ export default function CashMovementDialog(props: {
   const [invoice, setInvoice] = useState<InvoiceMode | null>(null)
   // `of`: what it was asked for, so a proposal for another amount is never saved
   const [asked, setAsked] = useState<(PaidBefore & { of: string }) | null | undefined>()
+  // what that answer was asked for; "any": this booking has nothing to ask, whatever the amount
+  const [checkedFor, setCheckedFor] = useState("")
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -265,9 +267,14 @@ export default function CashMovementDialog(props: {
     let live = true
     const [amount, currency, movement_date, collection_date] = JSON.parse(about)
     const timer = setTimeout(() => {
+      const answered = (r: typeof asked, of: string) => {
+        if (!live) return
+        setAsked(r)
+        setCheckedFor(of)
+      }
       paidBefore(reservation, { amount, currency, movement_date, collection_date }).then(
-        (r) => live && setAsked(r && { ...r, of: about }),
-        () => live && setAsked(null), // unanswered, the server works it out
+        (r) => answered(r && { ...r, of: about }, r ? about : "any"), // null: nothing to ask of this booking
+        () => answered(null, about), // unanswered, the server works it out
       )
     }, 250)
     return () => {
@@ -284,8 +291,13 @@ export default function CashMovementDialog(props: {
   const clicked = (asks?.paid === form.seen_paid && form.includes_paid) || null
   const kept = m && sameCents(amount, m.amount) && form.currency === m.currency ? m.includes_paid : null
   const includes: IncludesPaid | null = clicked || kept || (told?.of === about && told.includes) || null
+  // an amount that matches nothing comes with no answer: the front desk gives it before saving, and what
+  // is still being looked up is waited for (D-HR-167, D-HR-169)
+  const looking = !!reservation && !fiscalLocked && form.payment_method !== "Saldo MP" && checkedFor !== "any" && checkedFor !== about
+  const unanswered = !!asks && !fiscalLocked && !looking && amountOk && !!form.currency && !includes
   const pickHotel = !reservation && (hotels?.length ?? 0) > 1
   const valid =
+    !looking && !unanswered &&
     hotels !== null && (!pickHotel || !!form.property) &&
     !!form.movement_date && amountOk && !!form.currency && !!form.payment_method && !!form.description.trim()
   // what the invoice says no longer matches: warn before saving (D-SC-8)
@@ -487,6 +499,9 @@ export default function CashMovementDialog(props: {
                         </label>
                       ))}
                     </div>
+                    {unanswered && (
+                      <p role="status" className="mt-1 text-xs text-amber-700">{t("Choose one: with this amount, Kamra cannot tell.")}</p>
+                    )}
                   </fieldset>
                 )}
                 {(refs || Object.keys(settled).length > 0) && (

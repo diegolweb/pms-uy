@@ -1130,7 +1130,7 @@ class TestSaldoGroup(AuditTestCase):
 		a, b = self.rooms(link=100, nights=1, day=1)
 		self.assertEqual(asks(b, "33"), ("0.00", "No"))  # nada cobrado: no pregunta, y eso se guarda
 		self.assertEqual([asks(a, x) for x in ("", "153", "120", "253", "110", "70")],
-		                 [("100.00", x) for x in (None, "No", "No", "Sí", "Sí", "Sí")])
+		                 [("100.00", x) for x in (None, "No", "No", "Sí", "Sí", None)])  # 70 no cuadra con nada: lo dice recepción (96C)
 		self.assertEqual(api.save_movement(json.dumps({  # documenta lo de Kamra: no se pregunta
 			"reservation": a, "amount": "100", "currency": "USD", "payment_method": "Saldo MP"}))["includes_paid"], "Sí")
 		hotel.add_folio_payment(self.bill, "Cash", 25)  # después: cuenta si se cambia el monto, y no si sigue igual
@@ -1313,7 +1313,7 @@ class TestSaldoGroup(AuditTestCase):
 				frappe.db.savepoint("ut_llega")
 				if before:
 					hotel.add_folio_payment(open_folio(frappe.get_doc("Reservation", a)), "Cash", before)
-				saved = self.answers(a, 240, while_open=arrives)
+				saved = self.answers(a, 240, "Sí" if before else None, while_open=arrives)  # con la seña no cuadra: contesta recepción
 				self.assertEqual((saved["includes_paid"], float(saved["paid_before"]) > before), ("Sí", True))
 				sheet = api.paid_before(a, "240", "USD")
 				self.assertEqual(sheet["paid"], saved["paid_before"])

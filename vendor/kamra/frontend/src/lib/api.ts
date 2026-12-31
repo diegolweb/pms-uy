@@ -2544,6 +2544,8 @@ export interface PlatformCollectionRow {
   /** `left`: what is left there of a stay that costs less now (73C); then no text, `amount` says it */
   outside?: { text: string | null; by: string | null; left?: boolean; card?: boolean } | null
   folio: string | null
+  /** what the bill of its group still lacks, on the room that leaves last: no folio, its page collects it */
+  group?: boolean
   state: PlatformCollectionState
 }
 

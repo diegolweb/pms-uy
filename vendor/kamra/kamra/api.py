@@ -5874,7 +5874,7 @@ def front_desk_snapshot(property: str | None = None, date: str | None = None):
 		shown = paid_outside_shown(balances)
 		held = held_of_the_board(balances, shown)  # as the list of what is to give back and each page read them
 		money = with_left_in_caja(with_what_goes_back(guests_owe(shown), balances, held))
-		back = goes_back(money, held)  # what goes back to the guest: not just "Paid"
+		back = goes_back(held)  # what goes back to the guest: not just "Paid"
 	rooms = frappe.get_all(
 		"Room",
 		filters=room_filters,

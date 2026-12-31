@@ -1,7 +1,7 @@
 // A room of a group that had already paid something in Kamra (a deposit, a link, the
 // platform): «Cash movement» says how much and asks whether the amount holds it. The
-// server proposes the answer for each amount, the front desk may change it, and what is
-// saved is what the form shows. The real CashMovementDialog runs in headless Chromium
+// server proposes the answer for each amount it can tell, the front desk may change it, and
+// what is saved is what the form shows; with no answer, or while it is looked up, nothing is. The real CashMovementDialog runs in headless Chromium
 // against a stubbed server.
 //
 //   node --test scripts/cash-movement-includes.test.mjs
@@ -25,7 +25,7 @@ import CashMovementDialog from "./components/CashMovementDialog"
 import { initLang } from "./lib/dir"
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
-  <CashMovementDialog reservation="RES-T-0001" admin={false} onClose={() => {}} />,
+  <CashMovementDialog reservation="RES-T-0001" admin={false} intent={(window as any).intent} onClose={() => {}} />,
 ))
 `
 
@@ -76,9 +76,10 @@ beforeEach(async () => {
 // `proposes`: amount -> the answer of caja.api.paid_before; null, nothing to ask
 // `collected`: what it says Kamra had collected for an amount; `earlier`: what the amount held before
 async function opened({ saved = null, refs = null, proposes = () => "Sí", collected = () => "100.00", earlier = () => null,
-  channel = null } = {}) {
+  channel = null, intent = null, lang = "en" } = {}) {
   const context = await browser.newContext()
-  await context.addInitScript(() => localStorage.setItem("kamra-lang", "en"))
+  await context.addInitScript((i) => { window.intent = i ?? undefined }, intent)
+  await context.addInitScript((l) => localStorage.setItem("kamra-lang", l), lang)
   const page = await context.newPage()
   pages.push(page)
   page.setDefaultTimeout(5000)
@@ -99,6 +100,7 @@ async function opened({ saved = null, refs = null, proposes = () => "Sí", colle
         return reply({ movement: saved, defaults: { ...DEFAULTS, reference_amounts: refs, virtual_card_channel: channel } })
       case `${API}.paid_before`: {
         const includes = proposes(body.amount)
+        if (includes === "fails") return route.fulfill({ status: 500, contentType: "application/json", body: "{}" })
         return reply(includes === undefined ? null : {
           paid: collected(body.amount), currency: "USD", includes, earlier: earlier(body.amount),
         })
@@ -123,6 +125,8 @@ const marked = async (page) => {
   const on = question(page).getByRole("radio", { checked: true })
   return (await on.count()) ? on.evaluate((e) => e.parentElement.textContent) : null
 }
+const tells = (page) => page.getByText("Choose one: with this amount, Kamra cannot tell.")
+const button = (page, name = "Save") => page.getByRole("button", { name, exact: true })
 async function fill(page, amount, method = "Tarjeta") {
   await page.getByLabel("Movement amount").fill(amount)
   await page.getByLabel("Currency").selectOption("USD")
@@ -158,10 +162,53 @@ describe("what Kamra collected before a cash movement", () => {
     assert.equal(await save(page), "No")
   })
 
-  test("saved before its proposal arrives, the server is left to work it out", async () => {
-    const page = await opened({ proposes: PROPOSES })
+  test("an amount that matches nothing is not answered for the front desk, nor saved until it is", async () => {
+    for (const [answer, said] of [["No, it is separate", "No"], ["Yes, it is the total", "Sí"]]) {
+      const page = await opened({ proposes: (amount) => (amount === "800.00" ? null : "Sí") })
+      await fill(page, "800")
+      assert.equal(await marked(page), null)
+      assert.equal(await tells(page).count(), 1)
+      assert.ok(await button(page).isDisabled())
+      await question(page).getByLabel(answer).check()
+      assert.equal(await tells(page).count(), 0)
+      assert.equal(await save(page), said)
+      assert.equal(page.sent.length, 1)
+      assert.equal(page.sent[0].paid_before, "100.00")
+    }
+  })
+
+  test("«Save and generate invoice» waits for the answer too", async () => {
+    const page = await opened({ proposes: () => null, intent: "invoice" })
+    await fill(page, "800")
+    const go = button(page, "Save and generate invoice")
+    assert.ok(await go.isDisabled())
+    await question(page).getByLabel("No, it is separate").check()
+    await go.click()
+    await page.waitForTimeout(200)
+    assert.equal(page.sent.at(-1).includes_paid, "No")
+  })
+
+  test("with the amount changed, nothing is saved until what it holds is known", async () => {
+    const page = await opened({ proposes: (amount) => (amount === "800.00" ? null : PROPOSES(amount)) })
     await fill(page, "120")
+    await page.getByLabel("Movement amount").fill("800")
+    assert.ok(await button(page).isDisabled())
+    await page.waitForTimeout(500)
+    assert.ok(await button(page).isDisabled())
     await page.getByLabel("Movement amount").fill("220")
+    assert.equal(await save(page), "Sí") // the click waits for the proposal
+  })
+
+  test("if the server cannot say, there is no question and it is saved with no answer", async () => {
+    const page = await opened({ proposes: () => "fails" })
+    await fill(page, "800")
+    assert.equal(await question(page).count(), 0)
+    assert.equal(await save(page), null)
+  })
+
+  test("an invoiced movement, whose answer cannot be changed, is not held by it", async () => {
+    const page = await opened({ saved: movement({ can_edit_fiscal: false }), proposes: () => null })
+    await page.getByLabel("Description").fill("Otra")
     assert.equal(await save(page), null)
   })
 

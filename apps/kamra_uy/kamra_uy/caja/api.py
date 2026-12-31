@@ -525,6 +525,7 @@ def save_movement(data, confirm_mismatch=False):
 	before = {f: doc.get(f) for f in FISCAL}
 	method = doc.payment_method
 	was = None if doc.is_new() else (doc.reservation, doc.currency, flt(doc.amount, 2))
+	said = (cstr(doc.includes_paid), flt(doc.paid_before, 2))
 	if "includes_paid" in clean:
 		clean.setdefault("paid_before", 0)  # otra respuesta: la cifra de la anterior ya no vale
 	doc.update(clean)
@@ -578,10 +579,10 @@ def save_movement(data, confirm_mismatch=False):
 		_settle_saved(movement)  # en la misma transacción: si choca, se repite entero o no se guarda nada (HR-521)
 	# confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
 	frappe.db.commit()
-	if due_now:
+	if due_now or movement.reservation and said != (cstr(movement.includes_paid), flt(movement.paid_before, 2)):
 		from kamra_uy.caja import saldo
 
-		saldo.note_stay_due(movement)
+		saldo.note_stay_due(movement, answered=not due_now)
 	return _read_saved(movement)
 
 

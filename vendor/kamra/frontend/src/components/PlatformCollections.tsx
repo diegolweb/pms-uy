@@ -123,7 +123,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
         : r.collector === "Virtual card"
           ? t("virtual card")
           : r.state === "in_house"
-            ? t("to collect before check-out")
+            ? r.group ? t("The group owes {amount}", { amount: money(r.amount ?? 0) }) : t("to collect before check-out")
           : tn(r.nights, "arrives {date} · {n} night", "arrives {date} · {n} nights", { date: day(r.check_in_date) })
   const rows = all ? data.rows : data.rows.slice(0, SHOWN)
   const more = data.rows.length - SHOWN
@@ -149,7 +149,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
           {rows.map((r) => {
             const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house" || r.state === "left") && r.folio
             return (
-              <li key={`${r.name} ${r.folio} ${r.state}${r.outside ? " outside" : ""}`} className="py-2.5">
+              <li key={`${r.name} ${r.folio} ${r.state}${r.outside ? " outside" : ""}${r.group ? " group" : ""}`} className="py-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-sm font-medium text-zinc-900">{r.guest_name}</span>
@@ -178,7 +178,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
                       : reservationPath(r.name)}
                     className="shrink-0 text-xs font-medium text-brand-700 hover:underline"
                   >
-                    {r.state === "unknown" || r.state === "ask" || r.outside ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
+                    {r.state === "unknown" || r.state === "ask" || r.outside || r.group ? t("Open reservation") : r.state === "refund" ? t("Refund it") : t("Record payment")}
                   </Link>
                 </div>
                 {canBill && r.collector === "Virtual card" && (r.state === "no_show" || r.state === "cancelled" || r.state === "in_house" || r.state === "left") && (

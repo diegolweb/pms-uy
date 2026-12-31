@@ -3219,6 +3219,63 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			cp.mark_card_declined(ahead.name)
 
+	def rows_of(self, *names):
+		"""[(booking, state, amount, whether it is what its group owes)]: what «Por cobrar» says of these, in its order."""
+		frappe.local.document_cache = {}
+		return [(r["name"], r["state"], r["amount"], bool(r.get("group"))) for r in cp.to_collect(PROP)["rows"] if r["name"] in names]
+
+	def test_96b_a_what_a_group_still_owes_is_listed_once_with_several_in_house(self):
+		"""The main room pays them all: with two in, both pages said «The group owes» and the list nothing."""
+		make_room(PROP, self.rt, "382")
+		main, other, gone = (self.book("property", "credit_card", 0).name for _ in range(3))
+		names = (main, other, gone)
+		group = frappe.get_doc({"doctype": "Group Booking", "property": PROP, "group_name": "UT 96B", "status": "Confirmed",
+		                        "master_reservation": main, "master_pays": "Room only"})
+		group.insert(ignore_permissions=True, ignore_mandatory=True)
+		frappe.db.set_value("Reservation", {"name": ("in", names)}, "group_booking", group.name)
+		fee = flt(self.cancel(frappe.get_doc("Reservation", gone)).cancellation_fee)
+		self.assertGreater(fee, 0)
+		unpaid = (gone, "cancelled", fee, False)  # its own row asks it, and the group's does not again
+		api.check_in(other, room=self.room2)
+		self.assertCountEqual(self.rows_of(*names), [(main, "arrival", 2000.0, False), unpaid])  # to come, its own figure says it
+		api.check_in(main, room=self.room)
+		self.assertCountEqual(self.rows_of(*names), [(main, "in_house", 2000.0, True), unpaid])
+		row = next(r for r in cp.to_collect(PROP)["rows"] if r["group"])
+		self.assertEqual((row["folio"], row["collector"]), (None, "Hotel"))
+		api.add_folio_charge(guest_folio(main), "Misc", "Minibar", 40)
+		own = api._stay_balance(main)["due"]
+		api.add_folio_payment(open_group_folio(group.name), "Cash", 700, kind="Payment")
+		self.assertCountEqual(self.rows_of(*names), [(main, "in_house", own, False), (main, "in_house", 1300.0, True), unpaid])
+		# what its mate left in Caja Mayor for the others pays it too, as each page says
+		caja = {other: {"whole": False, "amount": 300.0, "slack": 0.01, "by": "Caja Mayor CM-96B"}}
+		with patch("kamra.reservation_state.paid_outside_bills_of", side_effect=lambda names, ask=False: {
+				n: dict(caja[n]) for n in names if n in caja}):
+			self.assertEqual(api.reservation_detail(other)["money"]["group_owes"], 1000.0 + fee)
+			self.assertCountEqual(self.rows_of(*names), [(main, "in_house", own, False), (main, "in_house", 1000.0, True), unpaid])
+		# it is told on the one that leaves last
+		frappe.db.set_value("Reservation", main, "check_out_date", add_days(self.today, 1))
+		self.assertEqual([r[0] for r in self.rows_of(*names) if r[3]], [other])
+		frappe.db.set_value("Reservation", main, "status", "Checked Out")  # only one left: its own figure says it
+		self.assertFalse([r for r in self.rows_of(*names) if r[3]])
+
+	def test_96b_b_what_a_platforms_guest_left_over_in_caja_is_listed_till_they_leave(self):
+		"""A stay its platform collects: 100 of extras paid in Caja Mayor and 60 more on its bill. Its page, «Hoy» and its
+		check-out said 60 to give back, and the list nothing; nor with all its nights on the bill, the day it leaves."""
+		name = self.book("ota", "bank_transfer", 0, channel="Airbnb").name
+		api.check_in(name, room=self.room)
+		self.assertEqual(self.rows_of(name), [])
+		api.add_folio_charge(guest_folio(name), "Misc", "Traslado", 100)
+		owed = api._stay_balance(name)["due"]
+		api.add_folio_payment(guest_folio(name), "Cash", 60, kind="Payment")
+		caja = {name: {"whole": True, "amount": None, "slack": 0.0, "by": "Caja Mayor CM-96B", "upto": owed, "keeps": owed}}
+		with patch("kamra.reservation_state.paid_outside_bills_of", side_effect=lambda names, ask=False: {
+				n: dict(caja[n]) for n in names if n in caja}):
+			for nights in ("to post", "posted"):
+				with self.subTest(nights=nights):
+					self.assertEqual(api.reservation_detail(name)["money"]["outside"]["over"]["amount"], 60.0)
+					self.assertEqual(self.rows_of(name), [(name, "refund", 60.0, False)])
+				post_remaining_nights(frappe.get_doc("Reservation", name))
+
 
 K1 = "UT 68K1 Tarjeta y huesped"
 K1_DAYS = ("folio", "business_date", "ledger", "checkin", "checkout", "api", "night_audit", "channel_payments")
