@@ -27,6 +27,7 @@ from urllib.parse import quote
 
 import frappe
 from frappe.utils import add_to_date, cint, now_datetime
+from kamra.lost_race import job_goes_again
 
 from kamra_uy.conserje import client
 
@@ -72,8 +73,11 @@ def on_guest_message(body: dict) -> None:
 	frappe.enqueue("kamra_uy.conserje.outbox.accept", queue="short", body=dict(body))
 
 
+@job_goes_again
 def accept(body: dict) -> None:
-	"""El trabajo encolado del aviso: una fila por event_id (el mismo aviso dos veces, una fila y un envío)."""
+	"""El trabajo encolado del aviso: una fila por event_id (el mismo aviso dos veces, una fila y un envío). Hasta que su
+	fila se guarda, ningún barrido lo conoce: si choca en la base, se repite entero. Lo que ya hubiera salido va otra vez
+	con la misma clave, y el conserje lo descarta."""
 	if not client.conf():
 		return
 	event_id = body.get("event_id") if isinstance(body, dict) else None

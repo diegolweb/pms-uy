@@ -17,6 +17,7 @@ from kamra import assistant_conversations as ac
 from kamra import assistant_knowledge as ak
 from kamra import privacy
 from kamra.tests.audit_fixtures import AuditTestCase, make_guest, make_reservation, make_room_type
+from kamra.tests.test_job_goes_again import queue_runs
 
 from kamra_uy.conserje import health as conserje_health
 from kamra_uy.conserje import knowledge, outbox, settings
@@ -131,6 +132,20 @@ class NoticeTestCase(ConserjeCase):
 		self.assertEqual(frappe.db.count(outbox.DT, {"kind": "guest_message"}), 1)
 		row = self.row("ota:th-ut-conserje:3")
 		self.assertEqual((row.status, row.body), ("Sent", None))
+
+	def test_a_notice_the_database_drops_is_kept_once(self):  # 110C
+		"""Al guardar la fila o ya enviada: sin repetirse, el aviso se perdía y ningún barrido lo sabía."""
+		key = "ota:th-ut-conserje:3"
+		for lost_at, replies in (("_insert", []), ("_finish", [(202, {"accepted": True}), (200, {"duplicate": True})])):
+			with self.subTest(lost_at=lost_at):
+				frappe.db.delete(outbox.DT)
+				self.fake.calls.clear()
+				self.fake.replies = list(replies)
+				queue_runs("kamra_uy.conserje.outbox.accept", f"kamra_uy.conserje.outbox.{lost_at}", body=notice())
+				self.assertEqual(frappe.get_all(outbox.DT, fields=["name", "status"]), [{"name": key, "status": "Sent"}])
+				# la segunda vez, con la misma clave: el conserje contesta «duplicate» y no hace nada
+				posts = self.fake.sent("/v1/events/guest-message")
+				self.assertEqual([p["headers"]["Idempotency-Key"] for p in posts], [key] * max(1, len(replies)))
 
 	def test_without_the_url_nothing_happens(self):
 		self.conf.pop("conserje_base_url")

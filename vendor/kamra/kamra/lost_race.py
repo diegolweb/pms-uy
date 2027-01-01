@@ -90,7 +90,7 @@ def went_out(goes) -> bool:
 
 def _keep_what_stays(goes) -> None:
 	"""The last go is lost and rolled back: what if_lost was told. Whoever asked has waited enough, so it waits little; if
-	whatever was in the way is still there, a worker writes it (frappe's own makes a job that waited too long again)."""
+	whatever was in the way is still there, a worker writes it: `method` is a job_goes_again."""
 	if not goes.if_lost:
 		return
 	stays = list(goes.if_lost)
@@ -111,6 +111,46 @@ def _keep_what_stays(goes) -> None:
 		frappe.db.rollback()
 	finally:
 		frappe.db.sql("set session innodb_lock_wait_timeout = %s", (wait,))
+
+
+def job_goes_again(fn):
+	"""For a job of the queue that nobody picks up later: when the database dropped its transaction, or it waited too
+	long, Frappe's worker makes it again from the start (up to 5 times, each after a longer wait). On its own Frappe does so
+	only for errors that are not LOST, and the job ends in the Error Log, undone.
+
+	Only when the queue runs `fn` itself: called from a screen, another job or a test, the error is the one it was. What
+	`fn` asks of somebody outside before it may be lost is asked again: it must leave there what the first time did."""
+	name = f"{fn.__module__}.{fn.__qualname__}"
+
+	@wraps(fn)
+	def wrapper(*args, **kwargs):
+		if (getattr(frappe.local, "job", None) or {}).get("method") != name:
+			return fn(*args, **kwargs)
+		_as_who_asked()
+		try:
+			return fn(*args, **kwargs)
+		except LOST as e:
+			frappe.flags.kamra_job_goes_again = True
+			raise frappe.RetryBackgroundJobError(f"{name}: {type(e).__name__}") from e
+	return wrapper
+
+
+def _as_who_asked() -> None:
+	"""Frappe makes a job again as Administrator: whoever asked for it is in the queue's own record of it."""
+	from rq import get_current_job
+
+	job = get_current_job()
+	user = job.kwargs.get("user") if job else None
+	if user and user != frappe.session.user:
+		frappe.set_user(user)  # nosemgrep: frappe-setuser -- the user the job was queued by, as Frappe sets it on the first go
+
+
+def after_job(**kwargs) -> None:
+	"""hooks.after_job. Frappe ends a job it made again by reading `frappe.local.job`, which the last go took with it: the
+	queue had it as failed, done and saved as it was."""
+	if getattr(frappe.local, "job", None) is None:
+		from frappe.utils import CallbackManager
+		frappe.local.job = frappe._dict(after_job=CallbackManager())
 
 
 def wait_turn(property: str | None) -> None:

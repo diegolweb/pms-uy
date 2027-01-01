@@ -320,7 +320,12 @@ class Position:
 		if not self.payer:
 			return 0.0
 		has = self._spare(self.main_name, self.kinds) - self._card_back(self.main_name)
-		return max(0.0, round(has - (0.0 if self.main_name in self.covered else self.to_bill[self.main_name]), 2))
+		nights = 0.0 if self.main_name in self.covered else self.to_bill[self.main_name]
+		if nights and self.main.ota_collect == "OTA" and self.last(self.main_name):
+			# the platform's own line on that folio pays them, not what its guest paid there for the group (a mate that left,
+			# its money put right to less): taken off it, the link asked those 200 again and the page gave them back (110F)
+			nights = max(0.0, round(nights - max(0.0, -self.payer.balance - self.payer.credit()), 2))
+		return max(0.0, round(has - nights, 2))
 
 	def _card_back(self, name: str) -> float:
 		"""What of a room's money here is its virtual card's, beyond its part."""

@@ -671,7 +671,8 @@ after_request = [
 # Job Events
 # ----------
 # before_job = ["kamra.utils.before_job"]
-# after_job = ["kamra.utils.after_job"]
+# a job made again after a lost race ends well (kamra.lost_race.job_goes_again)
+after_job = ["kamra.lost_race.after_job"]
 
 # User Data Protection
 # --------------------

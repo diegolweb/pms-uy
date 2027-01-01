@@ -164,7 +164,7 @@ def _inside(res, doc, own: float, margin: float, kamra: float) -> float:
 			at_home = sum(flt(p.amount) for p in saldo.apart_rows(room, bill if position and position.main_name == room else None)
 			              if p.mode == "OTA Prepaid") if res.get("ota_collect") == saldo.PLATFORM else 0.0
 			# si vino sin la comisión, la línea es mayor que lo suyo: lo demás del importe es del huésped y también se factura
-			return round(min(at_home, theirs) + saldo._guest_inside(doc, group, own - theirs, margin), 2)
+			return round(min(at_home, theirs) + saldo._guest_inside(doc, group, own - theirs), 2)
 		got = saldo._included(doc, group, own, margin, sale=False)
 		return got if got <= own + slack or doc.includes_paid == rules.YES else 0.0  # más de lo que trae, no lo incluye
 	at = saldo._collected_at(doc)
@@ -284,10 +284,11 @@ def _group_in_caja(res, money: dict, rooms: dict, got: dict) -> tuple[dict, floa
 	        if not m.get("unknown")}
 	# lo que paga de su propia habitación, como `_outside_in_groups`: de una con tarjeta virtual, lo de su huésped
 	asks: dict = {}  # y lo que ese dinero pagó por otras que ya salieron y ya no está (77B)
-	taken = _outside_in_groups({res.name: money}, rooms, got, _OUTSIDE_COUNTS, asks=asks)
+	late: dict = {}  # y lo que paga de las que ya salieron, un minibar cargado después (110B)
+	taken = _outside_in_groups({res.name: money}, rooms, got, _OUTSIDE_COUNTS, asks=asks, late=late)
 	own = {n: flt(taken.get(n)) for n in counted if rooms[n].ota_collect == VIRTUAL_CARD}
 	bill, others = 0.0, sum(owed for _room, _folio, owed in fees_alone(res.get("group_booking")))
-	others += sum(sum(x["of"].values()) for x in asks.values())
+	others += sum(sum(x["of"].values()) for x in asks.values()) + sum(late.values())
 	for n, m in live.items():
 		if rooms[n].ota_collect == VIRTUAL_CARD:
 			continue

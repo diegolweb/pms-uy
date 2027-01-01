@@ -24,6 +24,7 @@ from frappe import _
 from frappe.utils import flt, getdate
 
 from kamra.authz import assert_property_access, require_roles
+from kamra.lost_race import LOST, job_goes_again
 
 LEDGERS = ("Guest", "Deposit", "AR", "Package")
 
@@ -229,11 +230,15 @@ def reverse_daily_journal(property: str, business_date: str, reason: str):
 	return {"status": "reversed", "journal_entry": log.journal_entry}
 
 
+@job_goes_again
 def after_night_audit(property: str, business_date: str) -> None:
-	"""Background job enqueued by night audit. Never raises: a failure is
-	logged and the date can be posted from Settings later."""
+	"""Background job enqueued by night audit. A failure is logged and the date
+	can be posted from Settings later; only a lost race with another
+	transaction raises, and the job is made again."""
 	try:
 		_post_day(property, business_date)
+	except LOST:
+		raise
 	except Exception:
 		frappe.log_error(title=f"ERPNext posting failed for {property} {business_date}",
 		                 message=frappe.get_traceback(with_context=False))

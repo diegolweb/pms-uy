@@ -3160,6 +3160,55 @@ class ChannelPaymentsFlowTestCase(AuditTestCase):
 		self.assertIsNone(frappe.db.get_value("Reservation", res.name, cp.CARD_LEFT_ON))
 		self.assertIsNone(self.listed(res.name))
 
+	def test_110e_what_is_over_on_the_bill_of_one_that_left_goes_back_to_its_guest(self):
+		"""110E: el cargo de 40 que el huésped pagó se anula, se corrige o se descuenta cuando ya salió: su cuenta quedaba a su
+		favor y ni la ficha ni «Por cobrar» lo decían. Lo dicen las dos hasta devolverlo. Una noche que pagó la plataforma, o su
+		tarjeta virtual, no es suya y no se ofrece."""
+		from kamra.folio import post_allowance, post_remaining_nights, void_charge
+
+		def row_of(folio, **what):
+			return frappe.db.get_value("Folio Charge", {"parent": folio, **what}, "name")
+
+		undo = {"void": (40.0, lambda f: void_charge(f, row_of(f, description="UT 110E"), "UT")),
+		        "lower": (30.0, lambda f: api.correct_folio_charge(f, row_of(f, description="UT 110E"), "UT", amount=10)),
+		        "discount": (10.0, lambda f: post_allowance(f, 10, "UT")),
+		        "night": (0.0, lambda f: void_charge(f, row_of(f, charge_type="Room"), "UT"))}
+		for collector in ("Hotel", "OTA", "Virtual card"):
+			for how, (back, change) in undo.items():
+				with self.subTest(collector=collector, how=how):
+					frappe.db.savepoint("ut_110e")
+					res = self.net(nights=1, channel="Booking.com")
+					frappe.db.set_value("Reservation", res.name, "ota_collect", collector)
+					api.check_in(res.name, room=self.room)
+					self.same_day(res.name)
+					res.reload()
+					folio = guest_folio(res.name)
+					api.add_folio_charge(folio, "Misc", "UT 110E", 40)
+					post_remaining_nights(res)
+					if collector == "Virtual card":
+						self.charge_card(res, cp.card_due(res.name))
+					if (own := float(frappe.db.get_value("Folio", folio, "balance"))) > 0:
+						api.add_folio_payment(folio, "Cash", own, reference="UT 110E")
+					api.check_out(res.name)
+					self.assertIsNone(self.listed(res.name))
+					change(folio)
+					credit = -float(frappe.db.get_value("Folio", folio, "balance"))
+					self.assertGreater(credit, 0)
+					if how == "night" and collector == "Hotel":
+						back = credit  # the guest paid it all
+					row, c = self.listed(res.name), self.collection(res.name)
+					self.assertEqual((row and (row["state"], row["amount"]), c["refund"]), (("refund", back) if back else None, back))
+					if back:
+						money = api.reservation_detail(res.name)["money"]
+						self.assertEqual(round(money["paid"] - money["total"], 2), back)
+						if collector == "Virtual card":  # to the guest, never to the platform's card
+							self.assertEqual((row["parts"], c["refund_parts"]), ({"card": 0.0, "guest": back},) * 2)
+						api.refund_folio_payment(folio, back, "Cash", "UT 110E")
+						self.assertEqual((self.listed(res.name), self.collection(res.name)["refund"]), (None, 0.0))
+						with self.assertRaises(frappe.ValidationError):
+							api.refund_folio_payment(folio, back, "Cash", "UT 110E")
+					frappe.db.rollback(save_point="ut_110e")
+
 	def test_hr557_b_one_whose_card_did_not_go_through_takes_no_place_in_todays_cap(self):
 		# two no-shows of the card's that the guest paid in cash: with room for one, the older one, said not to
 		# have gone through, no longer holds the place for good against the one still to charge

@@ -10,7 +10,7 @@ import frappe
 from frappe.utils import now_datetime
 
 from kamra.authz import require_perm, require_roles
-from kamra.lost_race import LOST, if_lost
+from kamra.lost_race import LOST, if_lost, job_goes_again
 from kamra.over_paid import bell_if_over
 from kamra.panel_language import kept_lang, kept_language
 
@@ -57,7 +57,7 @@ def create_payment_link(folio_name: str, amount: float | None = None,
 	if folio.status == "Closed":
 		frappe.throw(frappe._("Folio is closed."))
 	amount = float(amount) if amount else (
-		most_a_link_may_charge(folio) if in_house_bill(folio) else float(folio.balance or 0))
+		most_a_link_may_charge(folio) if in_house_bill(folio) else left_to_ask(folio))
 	if not amount or amount <= 0:
 		frappe.throw(frappe._("Nothing due on this folio."))
 	pack = loc.pack_for(folio.property)
@@ -138,6 +138,19 @@ def in_house_bill(folio) -> bool:
 	left to pay is what they will owe at check-out, not today's balance."""
 	return bool(folio.reservation and (folio.folio_type or "Guest") == "Guest" and frappe.db.get_value(
 		"Reservation", folio.reservation, "status") == "Checked In")
+
+
+def left_to_ask(folio) -> float:
+	"""The balance of any other bill, less, of a group's room that left, what the group's money outside Kamra's bills pays
+	of it (channel_payments.paid_outside_now): its page said 4 left and its link asked 44 (110B)."""
+	due = float(folio.balance or 0)
+	if due <= 0 or not folio.reservation or (folio.folio_type or "Guest") != "Guest":
+		return due
+	from kamra.channel_payments import paid_outside_now
+	res = frappe.db.get_value("Reservation", folio.reservation, [
+		"name", "status", "ota_collect", "group_booking", "property"], as_dict=True)
+	got = paid_outside_now(res) if res and res.status == "Checked Out" else None
+	return min(due, got["left"]) if got else due
 
 
 def link_end(property: str):
@@ -251,6 +264,8 @@ def _paid_per_gateway(name: str) -> None:
 			frappe.db.set_value(RECORD, name, "state", "Paid", update_modified=False)
 
 	def mark_and_keep():
+		if frappe.flags.kamra_job_goes_again:
+			return  # the next go asks the gateway again, and tells the desk (job_goes_again)
 		mark()
 		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- after the request's rollback
 
@@ -297,6 +312,7 @@ def annul_link(link_id: str, state: str = "Annulled", keep_hold: bool = False,
 	return row.as_dict()
 
 
+@job_goes_again
 def keep_annulled(name: str, state: str, keep_hold: bool, outdated: bool, by: str) -> None:
 	"""A link the gateway no longer charges is not Open here either, though what annulled it was lost (if_lost)."""
 	_annulled(frappe.get_doc(RECORD, name), state, keep_hold, outdated, by)
@@ -615,6 +631,7 @@ def on_folio_payment(doc, method=None) -> None:
 		watch_group_links(group_of(doc.name))
 
 
+@job_goes_again
 def close_links_paid_another_way(folio: str, since: str) -> list[str]:
 	"""Annul the Open links of a guest bill sent before a payment that came in
 	another way (on_folio_payment); a link sent after it is left alone. Told
@@ -636,6 +653,7 @@ def charge_voided(folio: str) -> None:
 		frappe.enqueue("kamra.payments.close_links_over", queue="short", enqueue_after_commit=True, folio=folio)
 
 
+@job_goes_again
 def close_links_over(folio: str) -> list[str]:
 	"""Annul the links of a guest bill that ask for more than what is left for the
 	guest to pay now (channel_payments.guest_part; all that is left once the desk charged the platform's virtual
@@ -677,6 +695,8 @@ def _annul_and_tell(folio: str, rows: list, outdated: bool = False, keep_hold: b
 			came += float(row.amount)
 			give_back = give_back or over > 0
 			lines.append(_already_paid(doc.property, row.amount, over))
+		except LOST:
+			raise  # the whole transaction is gone, what was told of the others included
 		except Exception:
 			frappe.clear_last_message()
 			alarm = True
@@ -743,6 +763,7 @@ def watch_group_links(group: str | None) -> None:
 		frappe.enqueue("kamra.payments.close_group_links", queue="short", enqueue_after_commit=True, group=group)
 
 
+@job_goes_again
 def close_group_links(group: str) -> list[str]:
 	"""Annul the links of a group's guests in house that ask for more than what is
 	left to pay now; any other stands."""

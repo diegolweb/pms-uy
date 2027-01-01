@@ -627,6 +627,27 @@ class GroupPaidShownTestCase(AuditTestCase):
 		self.assertEqual([f.balance for f in frappe.get_all("Folio", or_filters={
 			"reservation": ("in", (a, b)), "group_booking": self.g}, fields=["balance"]) if abs(flt(f.balance)) > 0.009], [])
 
+	def test_the_group_s_job_that_the_database_drops_is_made_again(self):
+		from kamra import localization, payments
+		from kamra.tests.test_job_goes_again import queue_runs
+		frappe.get_doc({"doctype": "Payment Gateway Settings", "property": PROP, "gateway": "Razorpay", "enabled": 1,
+		                "test_mode": 1}).insert(ignore_permissions=True)
+		a, b = self.group()
+		for x, number in zip((a, b), self.rooms):
+			frappe.db.set_value("Reservation", x, "status", "Confirmed")
+			api.check_in(x, room=number)
+			api.post_stay_charge(x, "Laundry", "UT washed", 100)
+		links = [api.folio_payment_link(open_folio(frappe.get_doc("Reservation", x)), amount=api.stay_due(x))["link_id"]
+		         for x in (a, b)]
+		frappe.db.set_value("Payment Gateway Settings", {"property": PROP}, "test_mode", 0)
+		frappe.clear_document_cache("Payment Gateway Settings")
+		with patch.object(api, "stay_due", return_value=1.0), \
+				patch.object(localization, "cancel_gateway_link", return_value={}):
+			self.assertEqual(queue_runs("kamra.payments.close_group_links", "kamra.realtime.notify", group=self.g), links)
+		for x, link in zip((a, b), links):
+			self.assertEqual(frappe.db.get_value(payments.RECORD, {"link_id": link}, "state"), "Annulled")
+			self.assertEqual(frappe.db.count("Comment", {"reference_name": x, "content": ("like", "Payment link of%annulled.")}), 1)
+
 	def test_what_the_last_room_paid_in_part_is_all_told(self):  # HR-513c
 		from kamra import payments
 		from kamra.folio import paid_for_group
