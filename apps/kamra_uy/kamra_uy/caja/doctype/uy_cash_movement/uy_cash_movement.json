@@ -10,6 +10,8 @@
   "amount",
   "includes_paid",
   "paid_before",
+  "platform_part",
+  "platform_said",
   "recheck_group",
   "stay_due",
   "stay_due_set",
@@ -84,6 +86,26 @@
    "no_copy": 1,
    "read_only": 1,
    "description": "Lo que la hoja decía que ya se había cobrado en Kamra cuando se contestó, en la moneda del hotel: es lo que se le resta al monto con un «Sí». 0: lo cobrado hasta que se puso el monto."
+  },
+  {
+   "fieldname": "platform_part",
+   "fieldtype": "Currency",
+   "options": "currency",
+   "precision": "2",
+   "label": "Pagado por la plataforma",
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "En un grupo con alguna habitación que cobra la plataforma (Airbnb, Despegar), cuánto del monto pagó ella, según contestó recepción, en la moneda del movimiento (D-HR-231). Lo demás es dinero del huésped."
+  },
+  {
+   "fieldname": "platform_said",
+   "fieldtype": "Check",
+   "label": "Recepción dijo cuánto pagó la plataforma",
+   "default": "0",
+   "hidden": 1,
+   "no_copy": 1,
+   "read_only": 1,
+   "description": "Sin él, «Pagado por la plataforma» en 0 no significa nada: no se contestó, y Kamra lo calcula como antes."
   },
   {
    "fieldname": "recheck_group",
@@ -374,7 +396,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-26 12:00:00.000000",
+ "modified": "2026-12-31 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Caja",
  "name": "UY Cash Movement",

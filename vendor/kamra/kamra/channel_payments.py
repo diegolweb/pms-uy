@@ -456,6 +456,9 @@ def _paid_outside(money: dict, shown: bool = False, here: bool = False) -> dict:
 	# its guest, but part of the others' («for the rest of the group»): taken off `paid`, the page said −100 paid (78C)
 	for n, x in short.items():
 		if n in rows and x["amount"] > _CENT:
+			if back := flt(money[n].get("guest_back")):  # what they paid of it here does not go back to them: paid by a link, the page of one
+				# the platform collects itself asked those 250 again (106D)
+				money[n] = {**money[n], "guest_back": round(max(0.0, back - x["amount"]), 2)}
 			money[n] = {**money[n], "due": round(flt(money[n].get("due")) + x["amount"], 2),
 			            "for_others": round(flt(money[n].get("for_others")) + x["amount"], 2), **({} if shown else {"outside_asks": x["amount"]})}
 	for o in got.values():  # and once its check-out was opened, the same, on its bill already
@@ -2416,6 +2419,7 @@ SAME_MONEY = "ota_same_money"
 NIGHTS_CHARGED = "nights_charged"  # in Reservation.ota_sent (nights_charged)
 FEE_TO_COME = "fee_to_come"  # in a booking's flags: what marking it a no-show will change its bill by (after_no_show)
 FEE_ONLY = "fee_only"  # in a booking's flags: what the desk typed on its bills is left out of what its card pays (card_first)
+FEE_PAID = ":fee-"  # in the key of an OTA Prepaid line: the fee a platform that collects itself paid (platform_pays_fee)
 FEE_SENT = "fee"  # in Reservation.ota_sent: the cancellation fee the platform said, as charged (api._do_cancel)
 
 
@@ -3111,7 +3115,35 @@ def reverse_platform_payment(res, reason: str) -> float:
 	return total
 
 
-def adjust_platform_payment(res, revision: str | None) -> float:
+def platform_pays_fee(reservation: str, pays: bool) -> float:
+	"""The cancellation or no-show fee of a group's room whose guest paid a platform that collects itself: with `pays`, that
+	platform's money pays it, as an OTA Prepaid line on its bill (as the commission on the fee of a card that comes without it,
+	adjust_platform_payment), and no guest is asked it anywhere; without, or once the room is to come again, that line comes
+	off. Asked by who knows what the platform paid (kamra_uy's Caja Mayor, D-HR-231). The difference posted (+/-)."""
+	res = frappe.get_doc("Reservation", reservation)
+	fee = _billed(res)[0] if pays and res.ota_collect == PLATFORM and res.status in ENDED else 0.0
+	if fee <= _CENT and not any(FEE_PAID in r.idempotency_key for r in platform_payment_lines(res.name)):
+		return 0.0
+	if fee > _CENT:
+		# as corrected since, and never more than its bill charges: what the platform paid of a fee taken off is not the guest's to get back
+		fixed, total = frappe.db.sql(
+			"""SELECT COALESCE(SUM(IF(EXISTS (SELECT 1 FROM `tabFolio Charge` o WHERE o.parent = fc.parent AND o.name = fc.corrects_row
+			          AND o.auto_posted = 1), fc.total, 0)), 0), COALESCE(SUM(fc.total), 0)
+			   FROM `tabFolio Charge` fc JOIN `tabFolio` f ON f.name = fc.parent
+			   WHERE f.reservation = %s AND f.folio_type = 'Guest'""", res.name)[0]
+		fee = max(0.0, min(fee + flt(fixed), flt(total)))
+	return adjust_platform_payment(res, None, fee=round(fee, 2))
+
+
+def platform_fee_follows(reservation: str | None) -> float:
+	"""After the desk took off, corrected or allowed the fee a platform paid (platform_pays_fee), its line follows. Nothing for
+	any other booking."""
+	if not reservation or not any(FEE_PAID in r.idempotency_key for r in platform_payment_lines(reservation)):
+		return 0.0
+	return platform_pays_fee(reservation, True)
+
+
+def adjust_platform_payment(res, revision: str | None, fee: float | None = None) -> float:
 	"""A channel modification with the guest in house brings the platform's
 	payment on the bill up to date: what it sold less any advance (the
 	check-in's sum, post_platform_payment) against the OTA Prepaid lines
@@ -3132,24 +3164,28 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 	paid that commission to the platform (platform_keeps) there is no card to wait
 	for, and what they paid the hotel over the rest is theirs to get back.
 
+	With `fee`, only the line that pays that much of the fee of a stay that ended (platform_pays_fee).
+
 	Not whitelisted: the channel's modify and what moves the card's money call
 	it (follow_card). No try/except around the ledger: if it fails the
 	revision fails, and the channel retries it (it is not acked)."""
 	net, keeps = _nets_commission(res), platform_keeps(res)
 	ended = res.status in ENDED
-	if ended:
+	if fee is not None:
+		net, keeps = True, False
+	elif ended:
 		if not net or not (keeps or res.get("ota_collect") == VIRTUAL_CARD):
 			return 0.0
 	elif res.status != "Checked In" or not (net or res.get("ota_collect") == PLATFORM):
 		return 0.0
 	lines = platform_payment_lines(res.name)
-	if ended and not keeps and not lines and _card_kept(res) <= _CENT:
+	if fee is None and ended and not keeps and not lines and _card_kept(res) <= _CENT:
 		return 0.0  # the platform paid nothing of it yet
-	target = _platform_line(res)
+	target = _platform_line(res) if fee is None else fee
 	if keeps and not lines and target <= _CENT:
 		return 0.0  # no bill is opened for nothing
 	from kamra.folio import _recalculate, open_folio
-	folio = open_folio(res)
+	folio = open_folio(res) if fee is None else open_folio(res, ended=True)
 	if net and frappe.db.get_value("Folio", folio, "status") != "Open":
 		# settled in part: an issued bill is not touched, the one still open is
 		folio = frappe.db.get_value("Folio", {"reservation": res.name, "folio_type": "Guest", "status": "Open"})
@@ -3157,10 +3193,12 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 			return 0.0
 	_lock_folios([folio, *(r.parent for r in lines)])
 	lines = platform_payment_lines(res.name)  # read again under the lock
-	if ended and not keeps:
+	if fee is not None:
+		lines = [r for r in lines if FEE_PAID in r.idempotency_key]
+	elif ended and not keeps:
 		target = _fee_line(res, flt(frappe.db.get_value("Folio", folio, "balance")) + sum(
 			flt(r.amount) for r in lines if r.parent == folio))
-	if res.ota_collect == PLATFORM and (not lines or (net and _charged_to_a_card(res))) \
+	if fee is None and res.ota_collect == PLATFORM and (not lines or (net and _charged_to_a_card(res))) \
 			and _hand_payments(res) > _CENT:
 		# no platform line and money on the bill beyond the advance (the kamra_uy
 		# patch skips a stay whose folio had a payment the desk took by hand):
@@ -3174,9 +3212,9 @@ def adjust_platform_payment(res, revision: str | None) -> float:
 	if abs(diff) <= _CENT:
 		return 0.0
 	channel = res.get("channel") or "OTA"
-	why = "stay changed" if revision or res.ota_collect != VIRTUAL_CARD else "virtual card"
+	why = "cancellation fee" if fee is not None else "stay changed" if revision or res.ota_collect != VIRTUAL_CARD else "virtual card"
 	if diff > 0:
-		key = f"{platform_payment_key(res.name)}:{revision or frappe.generate_hash(length=10)}"
+		key = f"{platform_payment_key(res.name)}{FEE_PAID if fee is not None else ':'}{revision or frappe.generate_hash(length=10)}"
 		from kamra.api import _paid_with_key
 		if _paid_with_key(key, reservation=res.name):
 			return 0.0  # the same revision again

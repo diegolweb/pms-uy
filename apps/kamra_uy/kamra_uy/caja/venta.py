@@ -158,6 +158,13 @@ def _inside(res, doc, own: float, margin: float, kamra: float) -> float:
 		return 0.0
 	slack = saldo.ROUNDING + own * (margin - 1)
 	if group:
+		if theirs := saldo._said(doc, group, own):
+			# lo que pagó la plataforma va en el importe: su línea de la cuenta no se suma otra vez (D-HR-231)
+			(position, bill), room = saldo._group_bill(group), doc.reservation
+			at_home = sum(flt(p.amount) for p in saldo.apart_rows(room, bill if position and position.main_name == room else None)
+			              if p.mode == "OTA Prepaid") if res.get("ota_collect") == saldo.PLATFORM else 0.0
+			# si vino sin la comisión, la línea es mayor que lo suyo: lo demás del importe es del huésped y también se factura
+			return round(min(at_home, theirs) + saldo._guest_inside(doc, group, own - theirs, margin), 2)
 		got = saldo._included(doc, group, own, margin, sale=False)
 		return got if got <= own + slack or doc.includes_paid == rules.YES else 0.0  # más de lo que trae, no lo incluye
 	at = saldo._collected_at(doc)

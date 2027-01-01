@@ -27,6 +27,31 @@ const METHOD_NAMES: Record<PaymentMethod, string> = {
 }
 export const methodName = (method: string) => METHOD_NAMES[method as PaymentMethod] ?? method
 
+/** What «Changes» calls each field, for t(): the form's own names. A field that is not here keeps the server's. */
+const FIELD_NAMES: Record<string, string> = {
+  property: "Hotel",
+  reservation: "Booking",
+  guest_name: "Customer",
+  movement_date: "Movement date",
+  amount: "Movement amount",
+  currency: "Currency",
+  platform_part: "Paid by the platform",
+  includes_paid: "The amount includes what was already collected in Kamra",
+  paid_before: "Collected in Kamra",
+  description: "Description",
+  payment_method: "Payment method",
+  virtual_card: "Virtual card",
+  reference: "Reference",
+  collection_date: "Collection date",
+  resident: "Uruguayan resident",
+  invoice_cfe: "Invoice",
+  invoice_date: "Invoicing date",
+  invoice_serie: "Series",
+  invoice_number: "Invoice number",
+  invoice_mismatch: "The invoice does not match",
+}
+export const fieldName = (field: string) => FIELD_NAMES[field] ?? field
+
 /** What is done with a document not issued yet: "retry", it goes out on its
  *  own (making it in the portal would issue it twice); "call", the same, but it
  *  may never do; "portal", it does not: an admin makes it there and records its
@@ -117,6 +142,8 @@ export interface Movement {
   virtual_card?: Resident | null
   /** what the form said Kamra had collected when that was answered; null: not kept */
   paid_before?: string | null
+  /** how much of the amount the platform paid, in its currency (D-HR-231); null: not answered */
+  platform_part?: string | null
   /** the one its stay was charged as; null: nothing to warn about, or a row of the list */
   resident_charged?: Resident | null
   invoice: CashInvoice | null
@@ -168,6 +195,8 @@ export interface MovementInput {
   paid_before: string | null
   /** whether «Tarjeta» or «Otro» was the platform's virtual card (HR-559); left out: not asked */
   virtual_card?: Resident | null
+  /** how much of the amount the platform paid (D-HR-231); null: not answered; left out: not asked */
+  platform_part?: string | null
 }
 
 /** Whether a movement's amount holds what Kamra had collected: all of it, none,
@@ -182,6 +211,8 @@ export interface PaidBefore {
   currency: string
   includes: IncludesPaid | null
   earlier?: string | null
+  /** who collects for a room of the group, and what was answered it paid of this movement (D-HR-231); null: not asked */
+  platform?: { name: string; part: string | null } | null
 }
 
 /** A hotel a manual movement may go to: the Uruguayan properties the user sees. */
@@ -305,8 +336,8 @@ export const movementForReservation = (reservation: string) =>
   get<{ movement: Movement | null; defaults: MovementDefaults }>(`${API}.movement_for_reservation`, { reservation })
 
 export const paidBefore = (reservation: string, f: {
-  amount: string | null; currency: string; movement_date: string; collection_date: string
-}) => get<PaidBefore | null>(`${API}.paid_before`, { reservation, ...f, amount: f.amount ?? "" })
+  amount: string | null; currency: string; movement_date: string; collection_date: string; platform_part: string | null
+}) => get<PaidBefore | null>(`${API}.paid_before`, { reservation, ...f, amount: f.amount ?? "", platform_part: f.platform_part ?? "" })
 
 export const saveMovement = (data: MovementInput, confirmMismatch = false) =>
   post<Movement>(`${API}.save_movement`, { data: JSON.stringify(data), confirm_mismatch: confirmMismatch ? 1 : 0 }, !data.name && !data.reservation)

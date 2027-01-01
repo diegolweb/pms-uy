@@ -8576,5 +8576,18 @@
   "Another room type is available now: {now}. The booking moves to it: check the total and confirm again.": "Ahora hay otro tipo de habitación disponible: {now}. La reserva pasa a ese tipo: revise el total y confirme otra vez.",
   "No {before} is left for these dates: it is now {now}, at its own price.": "No queda ninguna {before} para estas fechas: ahora es {now}, con su precio.",
   "No {type} is free every night. You can book it without a room number and then move another booking to a different room to free one up.": "Ninguna {type} está libre todas las noches. Se puede reservar sin número de habitación y, después, cambiar de habitación otra reserva para dejarle una libre.",
-  "The {type} is charged as a full room, for {n} guests, while a {smaller} is left for these dates.": "La {type} se cobra completa, para {n} personas, mientras quede una {smaller} para estas fechas."
+  "The {type} is charged as a full room, for {n} guests, while a {smaller} is left for these dates.": "La {type} se cobra completa, para {n} personas, mientras quede una {smaller} para estas fechas.",
+  "How much of this amount did {platform} pay?": "¿Cuánto de este importe lo pagó {platform}?",
+  "How much of this amount did {a} and {b} pay?": "¿Cuánto de este importe lo pagaron {a} y {b}?",
+  "All of it": "Todo",
+  "None of it": "Nada",
+  "Part of it": "Una parte",
+  "Choose one: it cannot be saved without an answer.": "Elija una: sin contestar no se puede guardar.",
+  "That part cannot be more than the amount of the movement.": "Esa parte no puede ser más que el importe del movimiento.",
+  "Write how much. If it was zero, choose «None of it».": "Escriba cuánto. Si no fue nada, elija «Nada».",
+  "The guest paid none of this amount.": "El huésped no pagó nada de este importe.",
+  "The rest, {amount}, was paid by the guest.": "El resto, {amount}, lo pagó el huésped.",
+  "Paid by the platform": "Pagado por la plataforma",
+  "The amount includes what was already collected in Kamra": "El monto incluye lo ya cobrado en Kamra",
+  "Virtual card": "Tarjeta virtual"
 }

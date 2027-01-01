@@ -33,6 +33,8 @@ DESK_MOVES_RESERVATION = "Solo el administrador cambia la reserva de un movimien
 NO_AGENT = "El conserje no usa la caja."
 BAD_FIELD = "Valor no válido en «{field}»: {value}"
 BAD_DATE = "Fecha no válida: {value}"
+# D-HR-231: lo que recepción dice que pagó Airbnb o Despegar
+PLATFORM_PART = "Lo que pagó {platform} no puede ser más que el importe del movimiento."
 # HR-559 (D-HR-169): «Tarjeta» u «Otro» en una reserva con la tarjeta virtual por cobrar; Kamra pregunta, no adivina
 ASK_VIRTUAL_CARD = "¿Es la tarjeta virtual de {channel}? Contéstelo antes de guardar el movimiento."
 NO_ASK_VIRTUAL_CARD = "Este movimiento no se cobró con tarjeta: no hay nada que contestar."

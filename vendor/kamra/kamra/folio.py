@@ -2322,6 +2322,8 @@ def post_allowance(folio_name: str, amount: float, reason: str,
 	if folio.reservation and frappe.db.get_value("Reservation", folio.reservation, "status") == "Checked In":
 		from kamra.channel_payments import follow_card
 		follow_card(folio.reservation)  # what had gone back to the platform's card was for this
+	from kamra.channel_payments import platform_fee_follows
+	platform_fee_follows(folio.reservation)
 	return folio.name
 
 

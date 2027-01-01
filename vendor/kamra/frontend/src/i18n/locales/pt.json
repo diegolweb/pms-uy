@@ -8577,5 +8577,18 @@
   "Another room type is available now: {now}. The booking moves to it: check the total and confirm again.": "Agora há outro tipo de quarto disponível: {now}. A reserva passa para esse tipo: confira o total e confirme de novo.",
   "No {before} is left for these dates: it is now {now}, at its own price.": "Não há mais quarto {before} para estas datas: agora é {now}, com o preço dele.",
   "No {type} is free every night. You can book it without a room number and then move another booking to a different room to free one up.": "Nenhum quarto {type} está livre em todas as noites. É possível reservar sem número de quarto e, depois, mudar outra reserva de quarto para liberar um.",
-  "The {type} is charged as a full room, for {n} guests, while a {smaller} is left for these dates.": "O quarto {type} é cobrado inteiro, para {n} pessoas, enquanto houver um {smaller} para estas datas."
+  "The {type} is charged as a full room, for {n} guests, while a {smaller} is left for these dates.": "O quarto {type} é cobrado inteiro, para {n} pessoas, enquanto houver um {smaller} para estas datas.",
+  "How much of this amount did {platform} pay?": "Quanto deste valor foi pago por {platform}?",
+  "How much of this amount did {a} and {b} pay?": "Quanto deste valor foi pago por {a} e {b}?",
+  "All of it": "Tudo",
+  "None of it": "Nada",
+  "Part of it": "Uma parte",
+  "Choose one: it cannot be saved without an answer.": "Escolha uma: sem resposta não é possível salvar.",
+  "That part cannot be more than the amount of the movement.": "Essa parte não pode ser maior que o valor do movimento.",
+  "Write how much. If it was zero, choose «None of it».": "Digite quanto. Se não foi nada, escolha «Nada».",
+  "The guest paid none of this amount.": "O hóspede não pagou nada deste valor.",
+  "The rest, {amount}, was paid by the guest.": "O restante, {amount}, foi pago pelo hóspede.",
+  "Paid by the platform": "Pago pela plataforma",
+  "The amount includes what was already collected in Kamra": "O valor inclui o que já foi recebido no Kamra",
+  "Virtual card": "Cartão virtual"
 }

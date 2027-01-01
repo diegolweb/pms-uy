@@ -24,7 +24,11 @@
     and asks whether the amount holds it, starting from what the server works
     out of the amount (caja.api.paid_before). Saved, the answer rules, with the
     figure it was given for, until the amount changes: then it proposes again, and
-    the amount may hold only what it held before. The method that documents what Kamra collected always holds it: nothing is asked. */
+    the amount may hold only what it held before. The method that documents what Kamra collected always holds it: nothing is asked.
+
+    A group with a room whose money the platform collects (Airbnb, Despegar): before that, the form asks how much of
+    the amount the platform paid (D-HR-231), unmarked, and what it answers rules. A movement from before the question
+    keeps being read without it until its amount or its currency changes. */
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Printer, Receipt, Save, Trash2, TriangleAlert, X } from "lucide-react"
@@ -45,6 +49,7 @@ import {
   PAYMENT_METHODS,
   methodName,
   deleteMovement,
+  fieldName,
   invoiceLive,
   isInvoiceMismatch,
   isVirtualCardAsk,
@@ -82,16 +87,24 @@ interface Form {
   /** chosen here, seeing `seen_paid`; "": the saved one or the server's proposal */
   includes_paid: IncludesPaid | ""
   seen_paid: string
+  /** how much of the amount the platform paid (D-HR-231); "": not answered */
+  platform: PlatformShare | ""
+  platform_text: string
 }
+
+type PlatformShare = "all" | "part" | "none"
 
 const EMPTY: Form = {
   property: "", movement_date: "", amount: "", currency: "", description: "", payment_method: "", reference: "",
   collection_date: "", resident: "", includes_paid: "", seen_paid: "",
+  platform: "", platform_text: "",
 }
 
 const shownAmount = (m: Movement) => fmtAmount(m.amount, m.currency)
 
 function formOf(m: Movement): Form {
+  const part = m.platform_part ?? null
+  const platform = part === null ? "" : sameCents(part, m.amount) ? "all" : Number(part) === 0 ? "none" : "part"
   return {
     property: m.property,
     movement_date: m.movement_date,
@@ -104,6 +117,8 @@ function formOf(m: Movement): Form {
     resident: m.resident ?? "",
     includes_paid: "",
     seen_paid: "",
+    platform,
+    platform_text: platform === "part" ? fmtAmount(part, m.currency) : "",
   }
 }
 
@@ -146,7 +161,9 @@ export default function CashMovementDialog(props: {
   const [deleting, setDeleting] = useState(false)
   const [invoice, setInvoice] = useState<InvoiceMode | null>(null)
   // `of`: what it was asked for, so a proposal for another amount is never saved
-  const [asked, setAsked] = useState<(PaidBefore & { of: string }) | null | undefined>()
+  const [asked, setAsked] = useState<(PaidBefore & { of: string; part: string | null }) | null | undefined>()
+  // who collects in this group (D-HR-231): kept when a later look-up fails, so an answer is never lost with it
+  const [payer, setPayer] = useState<PaidBefore["platform"]>(null)
   // what that answer was asked for; "any": this booking has nothing to ask, whatever the amount
   const [checkedFor, setCheckedFor] = useState("")
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
@@ -261,22 +278,35 @@ export default function CashMovementDialog(props: {
   })
   const amount = parsedAmount(form.amount)
   const amountOk = amount !== null && (!reservation || Number(amount) > 0)
-  const about = JSON.stringify([amountOk ? amount : null, form.currency, form.movement_date, form.collection_date])
+  // what the platform paid of it, as answered; null: not answered, or not an amount that fits
+  const typed = parsedAmount(form.platform_text)
+  const tooMuch = amountOk && typed !== null && Number(typed) > Number(amount)
+  const part = !amountOk || !form.platform ? null : form.platform === "all" ? amount : form.platform === "none" ? "0.00"
+    : typed !== null && Number(typed) > 0 && !tooMuch ? typed : null
+  const about = JSON.stringify([amountOk ? amount : null, form.currency, form.movement_date, form.collection_date, part])
   useEffect(() => {
     if (!reservation || !loaded) return
     let live = true
-    const [amount, currency, movement_date, collection_date] = JSON.parse(about)
-    const timer = setTimeout(() => {
+    const [amount, currency, movement_date, collection_date, platform_part] = JSON.parse(about)
+    let timer: ReturnType<typeof setTimeout>
+    const ask = (again: number[]) => {
       const answered = (r: typeof asked, of: string) => {
         if (!live) return
         setAsked(r)
         setCheckedFor(of)
       }
-      paidBefore(reservation, { amount, currency, movement_date, collection_date }).then(
-        (r) => answered(r && { ...r, of: about }, r ? about : "any"), // null: nothing to ask of this booking
-        () => answered(null, about), // unanswered, the server works it out
+      paidBefore(reservation, { amount, currency, movement_date, collection_date, platform_part }).then(
+        (r) => {
+          answered(r && { ...r, of: about, part: platform_part }, r ? about : "any") // null: nothing to ask of this booking
+          if (live) setPayer(r?.platform ?? null)
+        },
+        () => {
+          answered(null, about) // unanswered, the server works it out
+          if (live && again.length) timer = setTimeout(() => ask(again.slice(1)), again[0])
+        },
       )
-    }, 250)
+    }
+    timer = setTimeout(() => ask([1000, 3000]), 250)
     return () => {
       live = false
       clearTimeout(timer)
@@ -285,19 +315,37 @@ export default function CashMovementDialog(props: {
   const told = asked && form.payment_method !== "Saldo MP" ? asked : null
   // with nothing collected nothing is asked, and what the server answers for it is saved:
   // a link paid with the form open is not inside the amount
-  const asks = told && Number(told.paid) > 0 ? told : null
+  const paidInKamra = told && Number(told.paid) > 0 ? told : null
+  // «Tarjeta» or «Otro» keeps the answer it had while it stays the same way to pay
+  const byCard = form.payment_method === "Tarjeta" || form.payment_method === "Otro"
+  const keptCard = m && m.payment_method === form.payment_method ? m.virtual_card ?? null : null
+  // D-HR-231: not of what documents Kamra's own money nor of the virtual card's
+  const platform = payer && amountOk && form.currency && form.payment_method !== "Saldo MP" && !(byCard && keptCard === "Sí") ? payer : null
+  const sameMoney = !!m && sameCents(amount, m.amount) && form.currency === m.currency
+  // one from before the question may stay without its answer while its amount and its currency do
+  // (not one that was never asked: Kamra's own money, or the virtual card's, that is now another way to pay)
+  const wasAsked = m?.payment_method !== "Saldo MP" && m?.virtual_card !== "Sí"
+  const needsPart = !!platform && !fiscalLocked && part === null && (!!form.platform || !sameMoney || !wasAsked)
+  // the other question is about the guest's money: it waits for this answer, and for what the server says with it;
+  // with no amount yet, too: it would come and go
+  const asks = payer && !fiscalLocked && !(byCard && keptCard === "Sí") && (part === null || asked?.part === null) ? null : paidInKamra
   // a click answers for the figure it was made on; the saved answer, for the amount
   // it was saved with; otherwise the server proposes again, and the form shows it
   const clicked = (asks?.paid === form.seen_paid && form.includes_paid) || null
-  const kept = m && sameCents(amount, m.amount) && form.currency === m.currency ? m.includes_paid : null
-  const includes: IncludesPaid | null = clicked || kept || (told?.of === about && told.includes) || null
+  // (and for the guest's money it was saved with: another part of the platform's is another question, and the first
+  // answer too, «None of it» as well: what was said before it counted the platform's money)
+  const samePart = part === null || m?.platform_part == null ? part === (m?.platform_part ?? null) : sameCents(part, m.platform_part)
+  const kept = m && sameMoney && (!platform || samePart) ? m.includes_paid : null
+  // a question that is not on the form is not answered for the front desk
+  const proposed = told?.of === about && (asks || !paidInKamra) ? told.includes : null
+  const includes: IncludesPaid | null = clicked || kept || proposed || null
   // an amount that matches nothing comes with no answer: the front desk gives it before saving, and what
   // is still being looked up is waited for (D-HR-167, D-HR-169)
   const looking = !!reservation && !fiscalLocked && form.payment_method !== "Saldo MP" && checkedFor !== "any" && checkedFor !== about
   const unanswered = !!asks && !fiscalLocked && !looking && amountOk && !!form.currency && !includes
   const pickHotel = !reservation && (hotels?.length ?? 0) > 1
   const valid =
-    !looking && !unanswered &&
+    !looking && !needsPart && !unanswered &&
     hotels !== null && (!pickHotel || !!form.property) &&
     !!form.movement_date && amountOk && !!form.currency && !!form.payment_method && !!form.description.trim()
   // what the invoice says no longer matches: warn before saving (D-SC-8)
@@ -306,10 +354,9 @@ export default function CashMovementDialog(props: {
     (!sameCents(amount, m.amount) || form.currency !== m.currency || (form.resident || null) !== m.resident)
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
-
-  // «Tarjeta» or «Otro» keeps the answer it had while it stays the same way to pay
-  const byCard = form.payment_method === "Tarjeta" || form.payment_method === "Otro"
-  const keptCard = m && m.payment_method === form.payment_method ? m.virtual_card ?? null : null
+  // another platform's answer is another question about the guest's money
+  const setPlatform = (v: Partial<Pick<Form, "platform" | "platform_text">>) =>
+    setForm((f) => ({ ...f, ...v, includes_paid: "", seen_paid: "" }))
 
   async function save(confirm: boolean, card?: Resident, invoice = false): Promise<Movement | null> {
     if (sending.current) return null // a second click never saves twice
@@ -340,6 +387,7 @@ export default function CashMovementDialog(props: {
       includes_paid: includes === "earlier" ? "Sí" : includes,
       paid_before: (!clicked && kept ? m?.paid_before : includes === "earlier" ? asks?.earlier : includes && asks?.paid) || null,
       ...(byCard && (card || keptCard) ? { virtual_card: card || keptCard } : {}),
+      ...(platform && !fiscalLocked && !(byCard && card === "Sí") ? { platform_part: part } : {}), // left out: not asked
     }
     try {
       const saved = await saveMovement(data, confirm)
@@ -401,10 +449,21 @@ export default function CashMovementDialog(props: {
   }
   const sign: Record<string, string> = { USD: "US$", UYU: "$" }
   const money = (v: string, c: string) => withCur(fmtAmount(v, c), sign[c] ?? `${c} `)
+  // a value of «Changes», as the form shows it
+  const shown = (field: string, v: unknown) => {
+    if (field === "invoice_mismatch") return Number(v) ? t("Yes") : t("No")
+    if (v === null || v === undefined || v === "") return field === "platform_part" || field === "includes_paid" ? t("No answer") : "—"
+    if (["amount", "platform_part", "paid_before"].includes(field) && Number.isFinite(Number(v))) return fmtAmount(String(v), m?.currency ?? "")
+    if (field.endsWith("_date")) return listDate(String(v), lang)
+    if (field === "payment_method") return t(methodName(String(v)))
+    if (["resident", "includes_paid", "virtual_card"].includes(field)) return v === "Sí" ? t("Yes") : t("No")
+    return String(v)
+  }
   const settled = (m?.settled ?? []).reduce<Record<string, number>>((acc, s) => {
     acc[s.currency] = (acc[s.currency] ?? 0) + Number(s.amount)
     return acc
   }, {})
+  const payers = (platform?.name ?? "").split(" y ") // «Airbnb y Despegar»: said in the reader's language
   const goesOn = props.intent === "invoice" && !inv
   const title = reservation ? t("Cash movement") : m ? t("Manual movement") : t("Add manual movement")
   const sub = [m?.name, reservation, guest].filter(Boolean).join(" · ")
@@ -472,7 +531,11 @@ export default function CashMovementDialog(props: {
                   <label className="block">
                     <span className="mb-1 block text-zinc-500">{t("Currency")}</span>
                     <select className={inputCls} disabled={fiscalLocked} value={form.currency}
-                      onChange={(e) => set("currency", e.target.value as CashCurrency)}>
+                      onChange={(e) => {
+                        const currency = e.target.value as CashCurrency
+                        // the part was written in the other currency
+                        setForm((f) => ({ ...f, currency, platform_text: currency === f.currency ? f.platform_text : "" }))
+                      }}>
                       <option value="">—</option>
                       {CASH_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
                     </select>
@@ -482,6 +545,45 @@ export default function CashMovementDialog(props: {
                   <p className="text-xs text-rose-700">
                     {reservation ? t("Write an amount above zero.") : t("Write an amount other than zero.")}
                   </p>
+                )}
+                {platform && (
+                  <fieldset>
+                    <legend className="mb-1 text-zinc-700">
+                      {payers.length > 1
+                        ? t("How much of this amount did {a} and {b} pay?", { a: payers[0], b: payers[1] })
+                        : t("How much of this amount did {platform} pay?", { platform: platform.name })}
+                    </legend>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      {(["all", "none", "part"] as PlatformShare[]).map((r) => (
+                        <label key={r} className="flex items-center gap-2">
+                          <input type="radio" name="platform_part" className="size-4 accent-brand-600" disabled={fiscalLocked}
+                            checked={form.platform === r} onChange={() => setPlatform({ platform: r })} />
+                          {r === "all" ? t("All of it") : r === "none" ? t("None of it") : t("Part of it")}
+                        </label>
+                      ))}
+                    </div>
+                    {form.platform === "part" && (
+                      <label className="mt-2 flex items-center gap-2">
+                        <input className={`${inputCls} max-w-40`} inputMode="decimal" disabled={fiscalLocked} value={form.platform_text}
+                          aria-label={t("Part of it")} aria-invalid={needsPart}
+                          onChange={(e) => setPlatform({ platform_text: e.target.value })} />
+                        <span className="text-zinc-500">{form.currency}</span>
+                      </label>
+                    )}
+                    {needsPart ? (
+                      <p role="status" className="mt-1 text-xs text-amber-700">
+                        {!form.platform ? t("Choose one: it cannot be saved without an answer.")
+                          : tooMuch ? t("That part cannot be more than the amount of the movement.")
+                            : t("Write how much. If it was zero, choose «None of it».")}
+                      </p>
+                    ) : part !== null && form.platform !== "none" && (
+                      <p role="status" className="mt-1 text-xs text-zinc-600">
+                        {sameCents(part, amount ?? "") ? t("The guest paid none of this amount.")
+                          : t("The rest, {amount}, was paid by the guest.",
+                            { amount: money((Number(amount) - Number(part)).toFixed(2), form.currency) })}
+                      </p>
+                    )}
+                  </fieldset>
                 )}
                 {asks && (
                   <fieldset>
@@ -510,7 +612,7 @@ export default function CashMovementDialog(props: {
                       <>
                         <dt>{t("Booking total")}</dt>
                         <dd className="whitespace-nowrap text-zinc-900">{money(refs.total, refs.currency)}</dd>
-                        {!asks && asked !== undefined && (  /* the question says it already; the same figure with nothing to ask */
+                        {!asks && asked !== undefined && !(platform && asked && asked.part !== null) && (  /* the question says it already; the same figure with nothing to ask; with the platform's part answered it is only what the guest's part may hold */
                           <>
                             <dt>{t("Collected in Kamra")}</dt>
                             <dd className="whitespace-nowrap text-zinc-900">{asked ? money(asked.paid, asked.currency) : money(refs.paid, refs.currency)}</dd>
@@ -634,7 +736,7 @@ export default function CashMovementDialog(props: {
                               <ul className="ms-3">
                                 {h.changes.map((c, j) => (
                                   <li key={j}>
-                                    {c.field}: {String(c.from ?? "—")} → {String(c.to ?? "—")}
+                                    {t(fieldName(c.field))}: {shown(c.field, c.from)} → {shown(c.field, c.to)}
                                   </li>
                                 ))}
                               </ul>

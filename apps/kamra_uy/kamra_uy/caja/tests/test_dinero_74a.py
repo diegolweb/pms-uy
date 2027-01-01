@@ -9,7 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
+from frappe.utils import flt
 from kamra import api, channel_payments, checkout, night_audit, party_change, payments
+from kamra.folio import post_allowance
 from kamra.tests.audit_fixtures import d
 
 from kamra_uy.caja import api as caja
@@ -891,6 +893,187 @@ class TestDinero74A(base.TestDinero73D):
 				self.until(2)
 				self.assertEqual([self.leaves_paid(n)[0] for n in names], asks)
 				frappe.db.rollback(save_point="ut_97f")
+				self.day(0)
+
+	def with_airbnb(self, *collect: str) -> list[str]:
+		"""Un grupo de habitaciones de 200: «H», la cobra el hotel; «O», Airbnb, que se queda 40 de comisión (D-HR-231)."""
+		self.rate_of = 1.0
+		names = self.rooms_of(len(collect))
+		for name, who in zip(names, collect, strict=True):
+			frappe.db.set_value("Reservation", name, {"ota_collect": "OTA", "channel": "Airbnb", "source": "OTA", "commission_amount": 40}
+			                    if who == "O" else {"ota_collect": "Hotel", "channel": "Booking.com"})
+		return names
+
+	def paid_with(self, name: str, amount: float, part: float | None, says: str = "No", **more) -> str:
+		return caja.save_movement(json.dumps({"reservation": name, "amount": f"{amount:.2f}", "currency": "USD", "payment_method": "Efectivo",
+		                                      "includes_paid": says, "platform_part": None if part is None else f"{part:.2f}", **more}))["name"]
+
+	def told(self, *names) -> tuple[list[float], float]:
+		"""(lo que se pide a cada una, igual en la ficha, «Hoy», «Por cobrar» —que nunca dice lo que debe aquí el huésped de una de
+		Airbnb— y la salida; lo que sobra, igual en la ficha y en la lista)."""
+		over, asks = [self.over(n) for n in names], []
+		self.assertEqual(sum(flt(said.get("amount")) for said, _x in over), sum(x for _said, x in over))
+		for name in names:
+			if frappe.db.get_value("Reservation", name, "ota_collect") != "OTA" or frappe.db.get_value("Reservation", name, "status") != "Checked In":
+				asks += self.asked(name)
+				continue
+			with patch.object(channel_payments, "to_collect", return_value={"rows": [
+					{"name": name, "state": "in_house", "amount": max(0.0, api.reservation_detail(name)["money"]["due"])}]}):
+				asks += self.asked(name)
+		return asks, sum(x for _said, x in over)
+
+	def test_what_the_desk_says_airbnb_paid_is_never_the_guests_whole_or_net_of_its_fee(self):
+		"""D-HR-231, reglas 1 a 3: una del hotel y otra de Airbnb, de 200. (lo del hotel; lo de Airbnb y cuánto pagó ella) → lo que se pide y
+		lo que sobra. 190 con 160 suyos son 30 del huésped; con 180, 10: calculado, los dos importes se leían igual."""
+		for hotel, amount, part, extra, asks, over in (
+				(200, 160, 160, 0, 0, 0), (200, 200, 200, 0, 0, 0), (200, 190, 160, 0, 0, 30), (200, 190, 180, 0, 0, 10), (170, 190, 160, 0, 0, 0),
+				(200, 230, 230, 0, 0, 0), (200, 200, 200, 50, 50, 0), (200, 200, 160, 50, 10, 0), (0, 400, 200, 0, 0, 0), (0, 360, 200, 0, 40, 0)):
+			with self.subTest((hotel, amount, part, extra)):
+				frappe.db.savepoint("ut_231")
+				pays, theirs = self.with_airbnb("H", "O")
+				self.enter(pays, theirs)
+				if extra:
+					api.add_folio_charge(frappe.db.get_value("Folio", {"reservation": theirs, "folio_type": "Guest"}), "Misc", "UT", extra)
+				if hotel:
+					self.paid_with(pays, hotel, 0)
+				self.paid_with(theirs, amount, part)
+				self.assertEqual((lambda x: (sum(x[0]), x[1]))(self.told(pays, theirs)), (asks, over))
+				self.until(2)
+				self.assertEqual(sum(self.leaves_paid(n)[0] for n in (pays, theirs)), asks)
+				frappe.db.rollback(save_point="ut_231")
+				self.day(0)
+
+	def test_the_invoice_of_airbnbs_net_payment_takes_the_guests_part_too(self):
+		"""D-HR-231, regla 7: Airbnb manda 160 de 200 (sin su comisión) y en el mismo importe va dinero del huésped. La factura es la venta
+		entera y lo que se queda del huésped: ni sus 50 de extras se pierden, ni los 30 que se le devuelven se quitan de la venta."""
+		for amount, extra, invoice in ((160, 0, 200), (210, 50, 250), (190, 0, 200), (180, 50, 220)):
+			with self.subTest((amount, extra)):
+				frappe.db.savepoint("ut_231h")
+				pays, theirs = self.with_airbnb("H", "O")
+				self.enter(pays, theirs)
+				if extra:
+					api.add_folio_charge(frappe.db.get_value("Folio", {"reservation": theirs, "folio_type": "Guest"}), "Misc", "UT", extra)
+				self.paid_with(pays, 200, 0)
+				doc = frappe.get_doc("UY Cash Movement", self.paid_with(theirs, amount, 160))
+				self.assertEqual(sum(p["amount"] for p in venta.collected(doc)), invoice)
+				frappe.db.rollback(save_point="ut_231h")
+				self.day(0)
+
+	def test_what_airbnb_paid_stays_hers_when_her_room_is_cancelled(self):
+		"""D-HR-231, regla 4: 400 en la del hotel, 200 de ellos de Airbnb. Cancelada la suya, no sobra nada."""
+		pays, theirs = self.with_airbnb("H", "O")
+		self.paid_with(pays, 400, 200)
+		self.assertEqual(self.told(pays, theirs), ([0.0, 0.0], 0))
+		api.cancel_reservation(theirs, "Guest request", waive_fee=1)
+		self.assertEqual(self.told(pays, theirs), ([0.0, 0.0], 0))
+		self.enter(pays)
+		self.assertEqual(self.told(pays), ([0.0], 0))
+
+	def test_the_fee_of_airbnbs_room_that_does_not_come_is_hers_once_all_is_answered(self):
+		"""D-HR-231: 250 en la del hotel, que cuesta 200, y 160 de Airbnb. La suya, cancelada con cargo o no presentada: el cargo lo paga
+		Airbnb, no se le pide a nadie y al huésped le vuelven sus 50 enteros. Si luego no se sabe cuánto pagó, como siempre."""
+		def balance(name: str) -> float:
+			return flt(frappe.db.get_value("Folio", {"reservation": name, "folio_type": "Guest"}, "balance"))
+
+		for how in ("cancelada", "no presentada", "contestada después"):
+			with self.subTest(how):
+				frappe.db.savepoint("ut_231f")
+				pays, theirs = self.with_airbnb("H", "O")
+				self.enter(pays)
+				self.paid_with(pays, 250, 0)
+				move = self.paid_with(theirs, 160, None if how == "contestada después" else 160, "")
+				if how == "no presentada":
+					night_audit.eod_mark_no_show(theirs, "UT")
+				else:
+					api.cancel_reservation(theirs, "Guest request")
+				fee = channel_payments._billed(frappe.get_doc("Reservation", theirs))[0]
+				self.assertGreater(fee, 0)
+				if how == "contestada después":
+					self.put(move, 160, platform_part="160")
+				self.assertEqual((balance(theirs), api.reservation_detail(theirs)["money"]["due"]), (0, 0))
+				self.assertEqual(self.told(pays), ([0.0], 50.0))
+				# quitado, corregido o descontado el cargo, la línea de Airbnb va con él: no son 210 «por devolver» al huésped
+				folio = frappe.db.get_value("Folio", {"reservation": theirs, "folio_type": "Guest"})
+				line = frappe.db.get_value("Folio Charge", {"parent": folio, "auto_posted": 1, "total": (">", 0)})
+				for off in (lambda: api.void_folio_charge(folio, line, "UT"), lambda: api.correct_folio_charge(folio, line, "UT", amount=30),
+				            lambda: post_allowance(folio, 25, "UT")):
+					frappe.db.savepoint("ut_231g")
+					off()
+					self.assertEqual((balance(theirs), self.told(pays)), (0, ([0.0], 50.0)))
+					self.assertFalse(flt((api.reservation_detail(theirs)["collection"] or {}).get("refund")))
+					frappe.db.rollback(save_point="ut_231g")
+				self.put(move, 160, platform_part="")
+				self.assertEqual(sum(flt(p.amount) for p in channel_payments.platform_payment_lines(theirs)), 0)
+				self.assertGreater(balance(theirs), 0)
+				frappe.db.rollback(save_point="ut_231f")
+				self.day(0)
+
+	def test_the_amount_of_airbnbs_room_put_right_after_it_left_is_asked_beside_a_main_room(self):
+		"""D-HR-231, regla 8 con principal: la de Airbnb salió con sus 50 de extras pagados (250, 200 de ella) y su monto baja a 210. Los
+		40 que ya no están se le piden a la principal, que sigue dentro; no los pedía nadie."""
+		main, gone = self.with_airbnb("H", "O")
+		api.set_group_master(frappe.db.get_value("Reservation", main, "group_booking"), main)
+		self.enter(main, gone)
+		api.add_folio_charge(frappe.db.get_value("Folio", {"reservation": gone, "folio_type": "Guest"}), "Misc", "UT", 50.0)
+		self.paid_with(main, 200, 0)
+		move = self.paid_with(gone, 250, 200)
+		self.until(2)
+		self.assertEqual(self.leaves_paid(gone), (0.0, 0.0, 0.0))
+		self.put(move, 210, platform_part="200")
+		self.assertEqual(api.reservation_detail(main)["money"]["due"], 40)
+		self.assertEqual(self.leaves_paid(main)[0], 40)
+
+	def test_a_sale_said_in_one_movement_is_not_looked_for_in_the_one_not_answered(self):
+		"""D-HR-231, regla 5: 360 en la del hotel, 160 de Airbnb; los 50 sin contestar de la suya son del huésped, y sobran. Los dos sin
+		contestar, nada se dice: como siempre."""
+		pays, theirs = self.with_airbnb("H", "O")
+		self.enter(pays, theirs)
+		move = self.paid_with(pays, 360, 160)
+		self.paid_with(theirs, 50, None)
+		self.assertEqual(self.told(pays, theirs), ([0.0, 0.0], 50.0))
+		self.put(move, 360, platform_part="")
+		self.assertIsNone(caja.movement_for_reservation(pays)["movement"]["platform_part"])
+		self.assertEqual(saldo._sale_said(frappe.db.get_value("Reservation", pays, "group_booking")), {})
+
+	def test_the_other_question_speaks_only_of_the_guests_money(self):
+		"""D-HR-231, regla 6: 30 pagados en Kamra de los 50 de extras de la de Airbnb, con sus 200 ya en la cuenta. De 250 con 200 de
+		ella, los 30 van dentro («Sí»); de 220, no («No»); y si todo es de ella, no hay nada que preguntar."""
+		pays, theirs = self.with_airbnb("H", "O")
+		self.enter(pays, theirs)
+		folio = frappe.db.get_value("Folio", {"reservation": theirs, "folio_type": "Guest"})
+		api.add_folio_charge(folio, "Misc", "UT", 50.0)
+		api.add_folio_payment(folio, "Cash", 30.0, reference="UT")
+		self.paid_with(pays, 200, 0)
+		for amount, part, paid, says, over in ((250, 200, "30.00", "Sí", 0), (220, 200, "30.00", "No", 0), (200, 200, "0.00", "No", 0), (260, 200, "30.00", "Sí", 10)):
+			with self.subTest(amount):
+				got = caja.paid_before(theirs, amount=str(amount), currency="USD", platform_part=str(part))
+				self.assertEqual((got["platform"], got["paid"]), ({"name": "Airbnb", "part": f"{part}.00"}, paid))
+				self.assertIn(got["includes"], (says, None) if amount == 260 else (says,))
+				frappe.db.savepoint("ut_231c")
+				self.paid_with(theirs, amount, part, says, paid_before=paid)
+				self.assertEqual(self.told(pays, theirs), ([0.0, 20.0 if amount == 200 else 0.0], over))
+				frappe.db.rollback(save_point="ut_231c")
+		self.assertIsNone(caja.paid_before(theirs, amount="250", currency="USD")["platform"]["part"])
+		with self.assertRaisesRegex(frappe.ValidationError, "Lo que pagó Airbnb no puede ser más"):
+			self.paid_with(theirs, 100, 100.5)
+
+	def test_the_amount_put_right_after_it_left_is_asked_once_it_is_known_what_airbnb_paid(self):
+		"""104A con D-HR-231, regla 8: una ya fuera y su monto corregido de 200 a 150. Entre dos del hotel, o con una de Airbnb y todo
+		contestado, los 50 se piden a la que queda; con algo sin contestar en el grupo de Airbnb, como siempre."""
+		for who, part, lacks in (("H", None, 50.0), ("O", 160.0, 50.0), ("O", None, 0.0)):
+			with self.subTest((who, part)):
+				frappe.db.savepoint("ut_231d")
+				gone, stays = self.with_airbnb("H", who)
+				self.enter(gone, stays)
+				answer = {} if who == "H" or part is None else {"platform_part": "0"}
+				move = self.paid_with(gone, 200, 0 if answer else None)
+				self.paid_with(stays, 200 if who == "H" else 160, part, "Sí" if who == "O" and part is None else "No")
+				self.until(2)
+				self.assertEqual(self.leaves_paid(gone), (0.0, 0.0, 0.0))
+				self.put(move, 150.0, **answer)
+				self.assertEqual(self.told(gone, stays), ([0.0, lacks], 0))
+				self.assertEqual(self.leaves_paid(stays)[0], lacks)
+				frappe.db.rollback(save_point="ut_231d")
 				self.day(0)
 
 	def test_with_a_group_gone_what_is_over_in_the_one_that_paid_at_the_hotel_is_listed(self):

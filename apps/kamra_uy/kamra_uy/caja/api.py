@@ -55,9 +55,9 @@ MAX_PAGE = 500
 NO_DELETE_FISCAL = "Un movimiento con un intento de factura no se borra: se guarda su rastro fiscal."
 # lo que una persona escribe en el formulario; lo demás (factura, banderas, autor) lo pone el sistema
 EDITABLE = ("movement_date", "amount", "currency", "description", "payment_method", "reference", "collection_date",
-            "resident", "includes_paid", "paid_before", "virtual_card")
+            "resident", "includes_paid", "paid_before", "virtual_card", "platform_part")
 FISCAL = ("amount", "currency", "resident")  # D-SC-8: lo que la factura emitida fija
-MONEY_FIELDS = ("amount", "paid_before", "invoice_amount", "invoice_credited")
+MONEY_FIELDS = ("amount", "paid_before", "platform_part", "invoice_amount", "invoice_credited")
 LIKE_FIELDS = ("m.name", "m.reservation", "m.guest_name", "m.description", "m.reference", "m.payment_method")
 
 # columnas de la exportación (todas las del listado, con la moneda)
@@ -214,6 +214,8 @@ def _movement(doc, *, heavy: bool = True) -> dict:
 		"resident": doc.resident or None,
 		"includes_paid": doc.includes_paid or None,
 		"paid_before": _money(doc.paid_before) if flt(doc.paid_before) else None,
+		# D-HR-231: lo que recepción dijo que pagó la plataforma («0.00» es una respuesta); null, sin contestar
+		"platform_part": _money(doc.platform_part) if doc.platform_said else None,
 		"virtual_card": doc.virtual_card or None,  # HR-559: si «Tarjeta» u «Otro» fue la tarjeta virtual
 		"resident_charged": _resident_charged_of(doc) if heavy else None,
 		"invoice": invoice,
@@ -317,20 +319,31 @@ def movement_for_reservation(reservation: str):
 @frappe.whitelist(methods=READ_METHODS)
 @caja_roles(*RES)
 @reads_only
-def paid_before(reservation: str, amount=None, currency=None, movement_date=None, collection_date=None):
+def paid_before(reservation: str, amount=None, currency=None, movement_date=None, collection_date=None, platform_part=None):
 	"""HR-512: en una habitación de un grupo, lo que se cobró en Kamra antes de este movimiento y si el monto parece incluirlo
 	(`{paid, currency, includes: "Sí" | "No" | "earlier" | null, earlier}`); `null` si no es de un grupo. Con `paid` a 0 no hay nada
 	que preguntar, y la hoja guarda ese «No» (HR-515b). `earlier`, lo que ya incluía antes de cambiarle el monto, si después se
-	cobró algo más (HR-515); se guarda como «Sí» con esa cifra."""
+	cobró algo más (HR-515); se guarda como «Sí» con esa cifra. `platform` (D-HR-231): `{name, part}` si una del grupo la cobra
+	Airbnb o Despegar, y entonces la hoja pregunta cuánto del monto pagó: `part`, lo contestado (`platform_part` o, con el monto
+	guardado, lo guardado), y lo demás de la respuesta habla solo del dinero del huésped; `null` si no hay que preguntarlo."""
 	from kamra_uy.caja import saldo
 
 	res = frappe.db.get_value("Reservation", reservation, ["name", "property", "status", "group_booking"], as_dict=True)
 	if not res:
 		frappe.throw(rules.NO_RESERVATION.format(name=reservation), frappe.DoesNotExistError)
 	values = _clean({"amount": amount or "0", "currency": currency, "movement_date": movement_date or nowdate(),
-	                 "collection_date": collection_date})
-	asked = saldo.asks_includes(res, values)
-	return asked and {"paid": _money(asked["paid"]), "includes": asked["includes"],
+	                 "collection_date": collection_date, "platform_part": platform_part})
+	platform = saldo.platform_of(res.name)
+	if platform and values["platform_part"] is None:
+		saved = frappe.db.get_value(DOCTYPE, {"reservation": res.name}, ["amount", "currency", "platform_said", "platform_part"], as_dict=True)
+		if saved and saved.platform_said and flt(saved.amount, 2) == values["amount"] and saved.currency == values["currency"]:
+			values["platform_part"] = flt(saved.platform_part, 2)
+	part = values["platform_part"] if platform else None
+	if part is not None and not 0 <= part <= max(0.0, values["amount"]):
+		frappe.throw(rules.PLATFORM_PART.format(platform=platform))
+	asked = saldo.asks_includes(res, {**values, "platform_said": int(part is not None), "platform_part": flt(part)})
+	return asked and {"platform": platform and {"name": platform, "part": None if part is None else _money(part)},
+	                  "paid": _money(asked["paid"]), "includes": asked["includes"],
 	                  "earlier": _money(asked["earlier"]) if asked.get("earlier") else None, "currency": frappe.get_cached_value("Property", res.property, "currency")}
 
 
@@ -369,6 +382,12 @@ def _clean(values: dict) -> dict:
 				frappe.throw(rules.BAD_FIELD.format(field="amount", value=value or "-"))
 			out[field] = flt(value.replace(",", "."), 2)
 			continue
+		if field == "platform_part":  # lo que pagó la plataforma; vacío, sin contestar (D-HR-231)
+			value = value.replace(",", ".")
+			if value and not re.fullmatch(r"-?\d+(\.\d{1,2})?", value):
+				frappe.throw(rules.BAD_FIELD.format(field=field, value=value))
+			out[field] = flt(value, 2) if value else None
+			continue
 		if field == "paid_before":  # la cifra que enseñó la hoja (HR-515)
 			if value and not re.fullmatch(r"\d+(\.\d{1,2})?", value):
 				frappe.throw(rules.BAD_FIELD.format(field=field, value=value))
@@ -384,6 +403,20 @@ def _clean(values: dict) -> dict:
 			frappe.throw(rules.BAD_FIELD.format(field=field, value=value))
 		out[field] = value or None
 	return out
+
+
+def _platform_said(clean: dict, doc, reservation: str | None) -> dict:
+	"""Lo que recepción dijo que pagó la plataforma, en los dos campos del movimiento (D-HR-231). Sin contestar si no lo dijo o si no
+	se pregunta: nadie del grupo cobra por ella, el medio Saldo MP o la tarjeta virtual («Sí»)."""
+	from kamra_uy.caja import saldo
+
+	part, now = clean["platform_part"], frappe._dict({**doc.as_dict(), **clean, "reservation": reservation})
+	platform = saldo.platform_of(reservation) if part is not None else None
+	if not platform or now.payment_method == rules.FROM_KAMRA or saldo._card_money(now):
+		return {"platform_said": 0, "platform_part": 0}
+	if not 0 <= part <= max(0.0, flt(now.amount, 2)):
+		frappe.throw(rules.PLATFORM_PART.format(platform=platform))
+	return {"platform_said": 1, "platform_part": part}
 
 
 def _insert(doc, asked: dict) -> str:
@@ -425,10 +458,10 @@ def _same_click(existing: str, asked: dict) -> None:
 	como guardado haría creer a recepción que quedó apuntado lo suyo: 409 con el que ya hay, sin guardar nada."""
 	# lo que el formulario dejó vacío lo pone el servidor al guardar (la descripción por defecto…); la cifra de la hoja,
 	# también
-	fields = [f for f in asked if f in EDITABLE and f != "paid_before" and cstr(asked[f] or "")]
+	fields = [f for f in asked if f in (*EDITABLE, "platform_said") and f != "paid_before" and (asked[f] or f == "platform_part")]
 	row = frappe.db.get_value(DOCTYPE, existing, list(dict.fromkeys(
 		["name", "reservation", "property", "amount", "currency", *fields])), as_dict=True)
-	if all(flt(row[f], 2) == flt(asked[f], 2) if f == "amount" else cstr(row[f] or "") == cstr(asked[f] or "")
+	if all(flt(row[f], 2) == flt(asked[f], 2) if f in ("amount", "platform_part") else cstr(row[f] or "") == cstr(asked[f] or "")
 	       for f in fields):
 		return
 	from kamra_uy.caja import saldo
@@ -525,12 +558,16 @@ def save_movement(data, confirm_mismatch=False):
 	before = {f: doc.get(f) for f in FISCAL}
 	method = doc.payment_method
 	was = None if doc.is_new() else (doc.reservation, doc.currency, flt(doc.amount, 2))
-	said = (cstr(doc.includes_paid), flt(doc.paid_before, 2))
+	said, told = (cstr(doc.includes_paid), flt(doc.paid_before, 2)), (cint(doc.platform_said), flt(doc.platform_part, 2))
+	if "platform_part" in clean:
+		clean.update(_platform_said(clean, doc, reservation))
 	if "includes_paid" in clean:
 		clean.setdefault("paid_before", 0)  # otra respuesta: la cifra de la anterior ya no vale
 	doc.update(clean)
 	if reservation is None or "reservation" in clean:
 		doc.reservation = reservation or None
+	if "platform_part" not in clean and was != (doc.reservation, doc.currency, flt(doc.amount, 2)):
+		doc.platform_said, doc.platform_part = 0, 0  # otro monto: lo contestado para el de antes no vale (D-HR-231)
 	if reservation and doc.includes_paid and "paid_before" in values and (
 			doc.is_new() or before["currency"] != doc.currency or flt(before["amount"], 2) != flt(doc.amount, 2)):
 		from kamra_uy.caja import saldo
@@ -571,7 +608,7 @@ def save_movement(data, confirm_mismatch=False):
 		saved = doc.name
 		# lo que cuenta de él cambió: puede que lo que ya pagó por el grupo no le alcance (HR-515). Marcado hasta que se mire
 		if doc.reservation and any(map(doc.has_value_changed, (
-				"amount", "currency", "payment_method", "includes_paid", "paid_before"))) and frappe.db.get_value(
+				"amount", "currency", "payment_method", "includes_paid", "paid_before", "platform_said", "platform_part"))) and frappe.db.get_value(
 				"Reservation", doc.reservation, "group_booking"):
 			doc.db_set("recheck_group", 1, update_modified=False)
 	movement = frappe.get_doc(DOCTYPE, saved)
@@ -579,14 +616,18 @@ def save_movement(data, confirm_mismatch=False):
 		_settle_saved(movement)  # en la misma transacción: si choca, se repite entero o no se guarda nada (HR-521)
 	# confirmado antes de leer la cuenta de la reserva: su proyección, si choca, ya no se lleva el cambio
 	frappe.db.commit()
-	answered = movement.reservation and said != (cstr(movement.includes_paid), flt(movement.paid_before, 2))
+	told = movement.reservation and told != (cint(movement.platform_said), flt(movement.platform_part, 2))
+	answered = told or movement.reservation and said != (cstr(movement.includes_paid), flt(movement.paid_before, 2))
 	if due_now or answered:
 		from kamra_uy.caja import saldo
 
-		# de una que ya salió, también con el monto cambiado: con «Sí», nuevo o de antes, lo que no le alcanza se pide (97G)
-		gone = due_now and was and was[0] == movement.reservation and (answered or movement.includes_paid == rules.YES) \
-			and frappe.db.get_value("Reservation", movement.reservation, "status") == saldo.GONE
-		saldo.note_stay_due(movement, answered=bool(gone or not due_now))
+		# de una que ya salió, también con el monto cambiado: con «Sí», nuevo o de antes, lo que no le alcanza se pide (97G); y con
+		# cualquier respuesta, si en el grupo se sabe de cada movimiento cuánto pagó la plataforma (104A, D-HR-231)
+		gone = due_now and was and was[0] == movement.reservation \
+			and frappe.db.get_value("Reservation", movement.reservation, "status") == saldo.GONE and (
+				answered or movement.includes_paid == rules.YES
+				or saldo.all_said(frappe.db.get_value("Reservation", movement.reservation, "group_booking")))
+		saldo.note_stay_due(movement, answered=bool(gone or not due_now), told=bool(told))
 	return _read_saved(movement)
 
 
@@ -613,6 +654,7 @@ def _settle_saved(movement) -> None:
 
 	saldo.keep_rate(movement)  # su cotización, guardada ya: si no, las pantallas y la salida daban otra cifra (HR-553m)
 	res = frappe.db.get_value("Reservation", movement.reservation, ["name", "status", "group_booking"], as_dict=True)
+	saldo.platform_fees(res.group_booking)  # el cargo de una de Airbnb cancelada, si se sabe cuánto pagó: antes que nada (D-HR-231)
 	if movement.recheck_group and res.group_booking:
 		# con lo devuelto con su nota aún apuntado, como al hacerla: cambiar el medio de pago no deja debiendo la cuenta (74D)
 		saldo.give_back(res, noted=res.status == saldo.GONE and saldo.given_back(movement) > saldo.CENT)
@@ -879,6 +921,10 @@ def history(name: str):
 		except ValueError:
 			continue
 		changes = [{"field": f, "from": _plain(f, old), "to": _plain(f, new)} for f, old, new in data.get("changed") or []]
+		if told := next((c for c in changes if c["field"] == "platform_said"), None):  # contestado o quitado: 0 no es «sin contestar»
+			part = next((c for c in changes if c["field"] == "platform_part"), None) or {"from": "0.00", "to": "0.00"}
+			changes = [c for c in changes if c["field"] not in ("platform_said", "platform_part")] + [{
+				"field": "platform_part", "from": part["from"] if cint(told["from"]) else None, "to": part["to"] if cint(told["to"]) else None}]
 		if changes:
 			out.append({"at": _stamp(v.creation), "by": get_fullname(v.owner), "changes": changes})
 	return out

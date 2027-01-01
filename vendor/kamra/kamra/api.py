@@ -2948,8 +2948,9 @@ def void_folio_charge(folio: str, charge_row: str, reason: str = "",
 	out = void_charge(folio, charge_row, str(reason_text))
 	settle_folio(folio)
 	if reservation := frappe.db.get_value("Folio", folio, "reservation"):
-		from kamra.channel_payments import follow_card
+		from kamra.channel_payments import follow_card, platform_fee_follows
 		follow_card(reservation)  # a fee taken off a stay that ended
+		platform_fee_follows(reservation)
 		from kamra.payments import charge_voided
 		charge_voided(folio)
 	return out
@@ -3071,6 +3072,9 @@ def correct_folio_charge(folio: str, charge_row: str, reason: str = "",
 	           before_snapshot={"row": orig.name, "charge_type": orig.charge_type,
 	                            "amount": orig.amount, "gst_rate": orig.gst_rate},
 	           after_snapshot={"reversal": rev.name, "repost": rep.name})
+	from kamra.channel_payments import platform_fee_follows
+	if platform_fee_follows(doc.reservation):
+		doc.reload()
 	return {"ok": True, "folio": doc.name, "reversal": rev.name,
 	        "repost": rep.name, "balance": doc.balance}
 
