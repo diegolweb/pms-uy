@@ -217,6 +217,25 @@ class TestTheDeskRate(FxCase):
 		row = frappe.get_doc("Folio", out["folio"]).payments[-1]
 		self.assertEqual((row.mode, row.currency, row.fx_amount, row.payment_kind), ("Foreign Cash", "UYU", pesos, "Advance"))
 
+	def test_without_the_bcu_the_desk_and_caja_mayor_use_the_same_last_kept_quote(self):
+		# 2-ene-2027: el BCU calla desde la víspera y el día de Kamra cambia sin su fila. Recepción sigue con la última
+		# guardada, los mismos pesos que los saldos de Caja Mayor, y dice de qué día del BCU es
+		self.hourly()
+		with self.bcu():
+			fx.fiscal_rate(PROP, "USD", "2026-11-24")
+		frappe.db.set_value("Exchange Rate", {"property": PROP}, "rate_date", "2026-11-24")
+		later = "2026-11-26"
+		with patch("kamra.ledger.get_business_date", return_value=later), self.bcu(up=False):
+			shown = ledger.rate_to_show(PROP)
+			self.assertEqual((shown["last_kept"], shown["rate_date"]), (True, "2026-11-24"))
+			self.assertEqual((shown["rate_source"], shown["source_date"]), ("BCU", "2026-11-23"))
+			known = fx.last_known(PROP, "USD", later)
+			self.assertEqual(known, Decimal("40.721"))
+			for dollars in ("100", "297", "1233.33", "7890.45"):
+				with self.subTest(dollars=dollars):
+					pesos = (Decimal(dollars) * known).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+					self.assertEqual(Decimal(str(ledger.home_to_fx(dollars, shown["rate"]))), pesos)
+
 
 class TestTheCfeWaitsForTheRate(FxCase):
 	def setUp(self):

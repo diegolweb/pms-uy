@@ -5,12 +5,13 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Check, Copy, Link2, Mail, MessageCircle, X } from "lucide-react"
-import { call, forget, getCurrentProperty, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { call, forget, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
 import { useToldInSight } from "../lib/toldInSight"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { cur, useLocale, fmtAmount, withCur } from "../lib/money"
-import { HomeMoneyNote, useShownMoney } from "./ShownMoney"
+import { loadTillRates, type TillRate } from "../lib/secondCurrency"
+import { HomeMoneyNote, RateUsed, useShownMoney } from "./ShownMoney"
 import { useT, t as translate } from "../lib/i18n"
 import VirtualCardCheck, { VirtualCardAsk, asksWhose, isCardMode, useVirtualCard, VIRTUAL_CARD_KEY, virtualCardMode } from "./VirtualCardCheck"
 import { Button } from "./ui/button"
@@ -135,17 +136,15 @@ export default function DepositPanel(props: {
   const [copied, setCopied] = useState(false)
   const [links, setLinks] = useState<PaymentLinkRow[]>([])
   const [linksKey, setLinksKey] = useState(0)
-  // money of another currency, as on the folio: notes or a transfer, at TODAY's rate; "" = the hotel's own
-  const [fxRates, setFxRates] = useState<{ currency: string; buy_rate: number }[]>([])
+  // money of another currency, as on the folio: notes or a transfer, at the rate the till takes today; "" = the hotel's own
+  const [fxRates, setFxRates] = useState<TillRate[]>([])
   const [currency, setCurrency] = useState("")
   useEffect(() => {
     if (mode !== "record") return
-    call<{ business_date: string; rates: { currency: string; buy_rate: number; rate_date: string }[] }>(
-      "kamra.ledger.list_exchange_rates", { property: getCurrentProperty() })
-      .then((r) => setFxRates(r.rates.filter((x) => x.rate_date === r.business_date)))
-      .catch(() => setFxRates([]))
+    loadTillRates().then(setFxRates, () => setFxRates([]))
   }, [mode])
-  const fxRate = fxRates.find((r) => r.currency === currency)?.buy_rate
+  const fx = fxRates.find((r) => r.currency === currency)
+  const fxRate = fx?.buy_rate
 
   if (!deposit.can_take && !deposit.paid && !props.figuresOnly) return null
 
@@ -455,6 +454,7 @@ export default function DepositPanel(props: {
               {fxRate && Number(amount) > 0 && (
                 <p className="text-xs text-zinc-500">
                   {t("About {cur}{amount} at {rate}", { cur: cur(), amount: fmtAmount(Number(amount) * fxRate), rate: fxRate })}
+                  {fx.last_kept && <><br /><RateUsed c={fx} /></>}
                 </p>
               )}
               {isCard(payMode) && (

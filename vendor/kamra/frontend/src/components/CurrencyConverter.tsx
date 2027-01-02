@@ -150,7 +150,7 @@ export default function CurrencyConverter({ property }: { property: string }) {
         {(out || problem) && (
           <div
             role="status"
-            className="max-w-72 @max-5xl:mt-3 @5xl:absolute @5xl:end-0 @5xl:top-11 @5xl:z-50 @5xl:w-max @5xl:rounded-lg @5xl:border @5xl:border-zinc-200 @5xl:bg-white @5xl:p-3 @5xl:shadow-lg"
+            className="max-w-96 @max-5xl:mt-3 @5xl:absolute @5xl:end-0 @5xl:top-11 @5xl:z-50 @5xl:w-max @5xl:rounded-lg @5xl:border @5xl:border-zinc-200 @5xl:bg-white @5xl:p-3 @5xl:shadow-lg"
           >
             {out ? (
               <>

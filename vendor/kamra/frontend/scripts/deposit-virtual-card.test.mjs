@@ -133,7 +133,7 @@ class Server {
       case "kamra.api.payment_links":
         return reply([])
       case "kamra.ledger.list_exchange_rates":
-        return reply({ business_date: "2026-12-17", rates: [{ currency: "UYU", buy_rate: 0.025, rate_date: "2026-12-17" }] })
+        return reply({ business_date: "2026-12-17", rates: [{ currency: "UYU", buy_rate: 0.025, rate_date: "2026-12-17", in_use: true }] })
       default:
         this.unknown.push(method)
         return reply(null)

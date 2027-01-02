@@ -622,9 +622,9 @@ override_whitelisted_methods = {
 # registration card then declares it (kamra.guest_card).
 # kamra_guest_card_outside = ["acme_kamra.cash.guests_card"]
 # An app that knows where the rates Kamra fetched come from (kamra.ledger.rate_origin):
-# each is called with the property and {"currency", "rate", "rate_date"} of today's
-# rate, once per answer of rate_to_show and folio_in_currency (a typed one is never
-# asked), and returns {"source": "ECB", "date": "2026-12-18"} when that rate is the
+# each is called with the property and {"currency", "rate", "rate_date"} of the rate in
+# use, once per answer of rate_to_show and folio_in_currency, and by list_exchange_rates
+# for one kept from an earlier day (a typed one is never asked), and returns {"source": "ECB", "date": "2026-12-18"} when that rate is the
 # source's quote of that day, or None. The desk then says «ECB rate of 18/12/2026»
 # instead of the business date it is kept for.
 # kamra_rate_origin = ["acme_kamra.fx.rate_origin"]

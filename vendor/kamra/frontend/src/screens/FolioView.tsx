@@ -10,7 +10,8 @@ import LinkedRecords from "../components/LinkedRecords"
 import AllowanceRequests from "../components/AllowanceRequests"
 import FolioDiscount from "../components/FolioDiscount"
 import { pickedRate } from "../lib/pickedRate"
-import { rateText } from "../lib/secondCurrency"
+import { loadTillRates, rateText, rateUnbroken, type TillRate } from "../lib/secondCurrency"
+import { RateUsed } from "../components/ShownMoney"
 import ChangeCompany from "../components/ChangeCompany"
 import FiscalDocuments, { type FiscalDocumentsData } from "../components/FiscalDocuments"
 import { EmailPaymentLink } from "../components/DepositPanel"
@@ -380,22 +381,19 @@ export default function FolioView() {
     currency: "",
   })
   // one key per Record press; reused on retry (#550)
-  // foreign currencies the hotel set a rate for TODAY (the only rate the
-  // server converts a payment at); "" = the hotel's own currency
-  const [fxRates, setFxRates] = useState<{ currency: string; buy_rate: number }[]>([])
+  // foreign currencies the server converts a payment in today; "" = the hotel's own currency
+  const [fxRates, setFxRates] = useState<TillRate[]>([])
   const [showIn, setShowIn] = useState("")
   const [shown, setShown] = useState<{
     currency: string; rate: number; rate_date: string; home_currency: string
     rate_source: string | null; source_date: string | null; symbol: string
-    grand_total: number; balance: number
+    last_kept: boolean; grand_total: number; balance: number
   } | null>(null)
   useEffect(() => {
-    call<{ business_date: string; rates: { currency: string; buy_rate: number; rate_date: string }[] }>(
-      "kamra.ledger.list_exchange_rates", { property: getCurrentProperty() })
-      .then((r) => setFxRates(r.rates.filter((x) => x.rate_date === r.business_date)))
-      .catch(() => setFxRates([]))
+    loadTillRates().then(setFxRates, () => setFxRates([]))
   }, [])
-  const fxRate = fxRates.find((r) => r.currency === payment.currency)?.buy_rate
+  const fx = fxRates.find((r) => r.currency === payment.currency)
+  const fxRate = fx?.buy_rate
   const payModes = fxRate ? PAY_MODES.filter((m) => m === "Cash" || m === "Bank Transfer") : PAY_MODES
   // a card payment charged to the platform's virtual card carries its mark (HR-461g); «Record payment»
   // of a virtual-card row in Today opens the bill with it ticked
@@ -1787,7 +1785,12 @@ export default function FolioView() {
               )}
               {shown && (
                 <p className="text-xs text-zinc-600">
-                  {shown.rate_source && shown.source_date
+                  {shown.last_kept
+                    ? g("Approx. {cur} {total} (balance {cur} {balance}). Last rate kept, of {date}: {rate}. Tax invoice amounts are in {home}.", {
+                      cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
+                      rate: rateUnbroken(shown), date: listDate(shown.source_date ?? shown.rate_date, lang), home: shown.home_currency,
+                    })
+                    : shown.rate_source && shown.source_date
                     ? g("Approx. {cur} {total} (balance {cur} {balance}) at {rate}, {source} rate of {date}. Tax invoice amounts are in {home}.", {
                       cur: shown.currency, total: inr(shown.grand_total), balance: inr(shown.balance),
                       rate: rateText(shown), source: shown.rate_source, date: listDate(shown.source_date, lang), home: shown.home_currency,
@@ -2355,6 +2358,7 @@ export default function FolioView() {
                   {t("About {cur}{amount} at {rate}", {
                     cur: cur(), amount: inr(Number(payment.amount) * fxRate), rate: fxRate,
                   })}
+                  {fx.last_kept && <><br /><RateUsed c={fx} /></>}
                 </span>
               )}
               <Button

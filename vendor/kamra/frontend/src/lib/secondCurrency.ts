@@ -11,9 +11,11 @@ export interface SecondCurrency {
   currency: string
   symbol: string
   home_currency: string
-  /** Home units per 1 foreign; null while today has no rate. */
+  /** Home units per 1 foreign; null while there is none to use. */
   rate: number | null
   rate_date: string | null
+  /** Today has none of its own: this is the last one kept, and the screen says so. */
+  last_kept?: boolean
   /** Whose quote the rate is and of what day ("2026-12-18"), when an app says so
    *  (kamra.ledger.rate_origin); null for a rate typed on the Currency Desk. */
   rate_source?: string | null
@@ -24,6 +26,15 @@ export type Rated = SecondCurrency & { rate: number; rate_date: string }
 /** null: the hotel has no second currency. Asked each time it is needed: a desk stays open for days. */
 export const loadSecondCurrency = () =>
   call<SecondCurrency | null>("kamra.ledger.rate_to_show", { property: getCurrentProperty() })
+
+/** A foreign currency the till takes today, with the rate it takes it at. */
+export type TillRate = Rated & { buy_rate: number }
+
+/** The ones the server would take (`in_use`): which they are is its rule, not the screen's. */
+export const loadTillRates = () =>
+  call<{ rates: (Omit<TillRate, "rate"> & { in_use: boolean })[] }>(
+    "kamra.ledger.list_exchange_rates", { property: getCurrentProperty() })
+    .then((r) => r.rates.filter((x) => x.in_use).map((x): TillRate => ({ ...x, rate: x.buy_rate })))
 
 export const hasRate = (c: SecondCurrency | null | undefined): c is Rated => Number(c?.rate) > 0
 
@@ -64,6 +75,9 @@ export function rateText(c: Rated): string {
   const figure = n.toLocaleString(moneyLocale(), { maximumFractionDigits: perHome ? 6 : 9 })
   return perHome ? `${withCur(1)} = ${withCur(figure, c.symbol)}` : `${withCur(1, c.symbol)} = ${withCur(figure)}`
 }
+
+/** The same, never split between two lines: for inside a sentence. */
+export const rateUnbroken = (c: Rated) => rateText(c).replaceAll(" ", "\u00a0")
 
 const PESOS = ["ARS", "CLP", "COP", "CUP", "DOP", "MXN", "PHP", "UYU"]
 

@@ -2388,16 +2388,42 @@ def group_checkout(group: str, pin: str | None = None, reservations=None):
 
 # ── FX desk ──────────────────────────────────────────────────────────────────
 
+_RATE_FIELDS = ["name", "currency", "rate_date", "buy_rate", "sell_rate", "service_tax_pct",
+                "max_exchange", "source", "set_by", "market_rate"]
+LAST_KEPT_DAYS = 7
+
+
+def _rate_in_use(property: str, currency: str) -> dict | None:
+	"""The Exchange Rate row the hotel works with today: the one rule behind what
+	the desk shows, takes, gives back and exchanges. The business date's; while it
+	has none (the source is down, or the date just rolled), the last one fetched in
+	the LAST_KEPT_DAYS before, with `last_kept` set so the screens say so. Never a
+	typed rate of another day, and nothing at all when today's was disabled by hand."""
+	bd = get_business_date(property)
+	of = {"property": property, "currency": currency}
+	todays = frappe.get_all("Exchange Rate", filters={**of, "rate_date": bd},
+	                        fields=[*_RATE_FIELDS, "disabled"], order_by="disabled asc, modified desc", limit=1)
+	rows = todays or frappe.get_all(
+		"Exchange Rate",
+		filters={**of, "source": "Online", "disabled": 0,
+		         "rate_date": ("between", [add_days(bd, -LAST_KEPT_DAYS), add_days(bd, -1)])},
+		fields=_RATE_FIELDS, order_by="rate_date desc, modified desc", limit=1)
+	if not rows or rows[0].pop("disabled", 0) or float(rows[0].buy_rate or 0) <= 0:
+		return None
+	rows[0].last_kept = not todays
+	return rows[0]
+
+
 @frappe.whitelist()
 @require_perm("Exchange Rate", "use_currency_desk")
 def list_exchange_rates(property: str):
+	"""One row per currency: the rate the till takes today (`in_use`; the last
+	one kept when today has none, _rate_in_use), else the latest one set."""
 	today = get_business_date(property)
 	rows = frappe.get_all(
 		"Exchange Rate",
 		filters={"property": property, "disabled": 0},
-		fields=["name", "currency", "rate_date", "buy_rate", "sell_rate",
-		        "service_tax_pct", "max_exchange", "source", "set_by",
-		        "market_rate"],
+		fields=_RATE_FIELDS,
 		order_by="currency asc, rate_date desc",
 	)
 	# Keep latest per currency
@@ -2407,7 +2433,13 @@ def list_exchange_rates(property: str):
 		if r.currency in seen:
 			continue
 		seen.add(r.currency)
-		latest.append(r)
+		used = _rate_in_use(property, r.currency)
+		row = used or r
+		row.in_use = bool(used)
+		if used and used.last_kept:  # the screens say whose it is and of what day
+			row.update(symbol=_shown_symbol(property, r.currency), home_currency=home_currency(property),
+			           **rate_origin(property, {**used, "rate": float(used.buy_rate), "rate_date": str(used.rate_date)}))
+		latest.append(row)
 	return {"business_date": today, "rates": latest}
 
 
@@ -2668,15 +2700,10 @@ def auto_fetch_exchange_rates():
 def currency_calculator(property: str, currency: str, fx_amount: float,
                         direction: str = "Buy"):
 	currency = (currency or "").strip().upper()
-	bd = get_business_date(property)
-	# today's rate only, like payment_rate: an old rate is refused, not reused
-	rate_row = frappe.db.get_value(
-		"Exchange Rate",
-		{"property": property, "currency": currency, "rate_date": bd, "disabled": 0},
-		["buy_rate", "sell_rate", "service_tax_pct", "max_exchange"], as_dict=True)
+	rate_row = _rate_in_use(property, currency)
 	if not rate_row:
 		frappe.throw(_("No {0} rate set for {1}. Finance fetches or types today's "
-			"rate on the Currency Desk first.").format(currency, bd))
+			"rate on the Currency Desk first.").format(currency, get_business_date(property)))
 	rate = float(rate_row.buy_rate if direction == "Buy" else rate_row.sell_rate)
 	local = float(fx_amount) * rate
 	tax = local * float(rate_row.service_tax_pct or 0) / 100.0
@@ -2685,6 +2712,8 @@ def currency_calculator(property: str, currency: str, fx_amount: float,
 		"direction": direction,
 		"fx_amount": float(fx_amount),
 		"exchange_rate": rate,
+		"rate_date": str(rate_row.rate_date),
+		"last_kept": rate_row.last_kept,
 		"local_amount": round(local, 2),
 		"service_tax": round(tax, 2),
 		"total": round(local + (tax if direction == "Buy" else 0), 2),
@@ -2790,8 +2819,7 @@ def home_to_fx(amount, rate) -> float:
 
 def payment_rate(property: str, currency: str) -> dict:
 	"""The rate a foreign-currency payment converts at: the hotel's BUY
-	rate (it is buying the guest's foreign money) set for the current
-	business date. A rate from an earlier day is refused, not reused."""
+	rate (it is buying the guest's foreign money) in use today (_rate_in_use)."""
 	currency = (currency or "").strip().upper()
 	if currency == home_currency(property):
 		frappe.throw(_("{0} is this hotel's own currency.").format(currency))
@@ -2803,21 +2831,15 @@ def payment_rate(property: str, currency: str) -> dict:
 
 
 def _todays_rate(property: str, currency: str) -> dict | None:
-	row = frappe.db.get_value(
-		"Exchange Rate",
-		{"property": property, "currency": currency,
-		 "rate_date": get_business_date(property), "disabled": 0},
-		["buy_rate", "rate_date"], as_dict=True)
-	if not row or float(row.buy_rate or 0) <= 0:
-		return None
-	return {"currency": currency, "rate": float(row.buy_rate),
-	        "rate_date": str(row.rate_date)}
+	row = _rate_in_use(property, currency)
+	return row and {"currency": currency, "rate": float(row.buy_rate),
+	                "rate_date": str(row.rate_date), "last_kept": row.last_kept}
 
 
 def rate_origin(property: str, row: dict | None) -> dict:
 	"""Who set the rate the desk is shown, and of what day, as an app says (hook
-	kamra_rate_origin; asked once per answer, never per row): {"rate_source":
-	"…", "source_date": "2026-12-18"}, both None when no app claims it, and the
+	kamra_rate_origin; asked once per answer, and in a list only for a rate kept
+	from an earlier day): {"rate_source": "…", "source_date": "2026-12-18"}, both None when no app claims it, and the
 	desk then says the business date the rate is kept for. `row` is the answer
 	of _todays_rate; a rate typed on the Currency Desk is the hotel's own."""
 	none = {"rate_source": None, "source_date": None}
@@ -2869,8 +2891,9 @@ def _shown_symbol(property: str, currency: str) -> str:
 def rate_to_show(property: str) -> dict | None:
 	"""The hotel's second currency and the rate its amounts are SHOWN at: the
 	one a payment in it converts at (payment_rate), so the desk reads what the
-	till would take. `rate` is None while the business date has none; the whole
-	answer is None for a hotel with no second currency. Nothing is stored.
+	till would take. `rate` is None while there is none to use (_rate_in_use),
+	`last_kept` says it is not the business date's own; the whole answer is None
+	for a hotel with no second currency. Nothing is stored.
 	`rate_source`/`source_date`: whose quote it is and of what day (rate_origin)."""
 	currency = second_currency(property)
 	if not currency:
@@ -2878,14 +2901,14 @@ def rate_to_show(property: str) -> dict | None:
 	row = _todays_rate(property, currency)
 	return {"currency": currency, "symbol": _shown_symbol(property, currency),
 	        "home_currency": home_currency(property),
-	        **(row or {"rate": None, "rate_date": None}), **rate_origin(property, row)}
+	        **(row or {"rate": None, "rate_date": None, "last_kept": False}), **rate_origin(property, row)}
 
 
 @frappe.whitelist()
 @require_perm("Folio", "view_folio")
 def folio_in_currency(folio: str, currency: str):
-	"""A folio's total and balance shown in another currency, at today's
-	rate. Display only: the bill and tax invoice stay in home currency."""
+	"""A folio's total and balance shown in another currency, at the
+	rate in use today. Display only: the bill and tax invoice stay in home currency."""
 	doc = frappe.get_doc("Folio", folio)
 	r = payment_rate(doc.property, currency)
 	return {

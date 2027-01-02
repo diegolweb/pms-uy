@@ -186,6 +186,101 @@ class MultiCurrencyTestCase(AuditTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			ledger.folio_in_currency(self.folio, "EUR")
 
+	def online(self, day, buy=80, sell=81, **kw):
+		"""The row the hourly fetch keeps for that business date."""
+		return frappe.get_doc({"doctype": "Exchange Rate", "property": PROP_A, "currency": "USD",
+		                       "rate_date": day, "buy_rate": buy, "sell_rate": sell, "source": "Online",
+		                       "market_rate": buy, **kw}).insert().name
+
+	def read_everywhere(self):
+		"""(rate, its day, whether it is the last one kept) as each desk entry point gives it."""
+		shown = ledger.rate_to_show(PROP_A)
+		asked = [shown, ledger.payment_rate(PROP_A, "USD"), ledger.folio_in_currency(self.folio, "USD")]
+		desk = [ledger.currency_calculator(PROP_A, "USD", 10), ledger.post_exchange(PROP_A, "USD", 10)]
+		[listed] = ledger.list_exchange_rates(PROP_A)["rates"]
+		self.assertTrue(listed["in_use"])
+		return {*((r["rate"], str(r["rate_date"]), r["last_kept"]) for r in asked),
+		        *((r["exchange_rate"], str(r["rate_date"]), r["last_kept"]) for r in desk),
+		        (listed["buy_rate"], str(listed["rate_date"]), listed["last_kept"])}
+
+	def assert_no_rate(self):
+		self.assertIsNone(ledger.rate_to_show(PROP_A)["rate"])
+		for ask in (lambda: ledger.payment_rate(PROP_A, "USD"),
+		            lambda: ledger.folio_in_currency(self.folio, "USD"),
+		            lambda: ledger.currency_calculator(PROP_A, "USD", 10),
+		            lambda: ledger.post_exchange(PROP_A, "USD", 10)):
+			with self.assertRaisesRegex(frappe.ValidationError, "No USD rate set for"):
+				ask()
+		self.assertFalse(any(r["in_use"] for r in ledger.list_exchange_rates(PROP_A)["rates"]))
+
+	def test_without_todays_rate_the_last_fetched_one_is_used_everywhere_and_says_so(self):
+		self.online(d(-2), buy=79)
+		self.online(YESTERDAY, buy=80)
+		self.assertEqual(self.read_everywhere(), {(80, YESTERDAY, True)})
+		# today's arrives: that one, and nothing is said
+		self.online(TODAY, buy=82)
+		self.assertEqual(self.read_everywhere(), {(82, TODAY, False)})
+
+	def test_the_last_fetched_rate_is_used_for_seven_days(self):
+		row = self.online(d(-8))
+		self.assert_no_rate()
+		frappe.db.set_value("Exchange Rate", row, "rate_date", d(-7))
+		self.assertEqual(self.read_everywhere(), {(80, d(-7), True)})
+
+	def test_todays_rate_taken_out_by_hand_is_not_replaced(self):
+		self.online(YESTERDAY)
+		self.online(TODAY, buy=82, disabled=1)
+		self.assert_no_rate()
+
+	def test_a_typed_or_disabled_rate_of_another_day_is_passed_over(self):
+		self.online(d(-3), buy=78)
+		self.online(d(-2), buy=79, disabled=1)
+		self.online(YESTERDAY, buy=90, source="Manual")
+		# the list shows the one the till takes, not the newer one it does not
+		self.assertEqual(self.read_everywhere(), {(78, d(-3), True)})
+
+	def test_a_bill_paid_at_the_last_kept_rate_is_settled_and_stays_so(self):
+		self.online(YESTERDAY, buy=80)
+		api._post_folio_charge(self.folio, "Misc", "Airport transfer", 1000)
+		due = frappe.get_doc("Folio", self.folio).balance
+		shown = ledger.folio_in_currency(self.folio, "USD")["balance"]
+		api.add_folio_payment(self.folio, "Cash", shown, currency="USD")
+		doc = frappe.get_doc("Folio", self.folio)
+		pay = doc.payments[-1]
+		self.assertEqual((pay.exchange_rate, pay.fx_amount, pay.amount), (80, shown, ledger.fx_to_home(shown, 80)))
+		self.assertTrue(0 <= pay.amount - due < 80 * 0.01, (pay.amount, due))
+		api.add_folio_payment(self.folio, "Cash", 10, currency="USD")  # ten too many, to give back later
+		doc.reload()
+		after = (doc.balance, doc.payments_total)
+		# the good one arrives: what was taken stays as it was
+		self.online(TODAY, buy=82)
+		doc.save(ignore_permissions=True)
+		doc.reload()
+		self.assertEqual((doc.balance, doc.payments_total), after)
+		self.assertEqual([(p.exchange_rate, p.amount) for p in doc.payments[-2:]], [(80, pay.amount), (80, 800)])
+		# and it goes back at its own rate, not today's
+		over = doc.payments[-1].name
+		self.assertEqual(api.refund_fx_preview(self.folio, 800, "USD", "Cash", over)["fx_amount"], 10)
+		api.refund_folio_payment(self.folio, 800, "Cash", "Paid too much", currency="USD", payment_row=over)
+		back = frappe.get_doc("Folio", self.folio).payments[-1]
+		self.assertEqual((back.exchange_rate, back.fx_amount, back.amount), (80, -10, -800))
+
+	def test_whose_quote_the_last_kept_rate_is(self):
+		from unittest.mock import patch
+		self.online(YESTERDAY)
+
+		def quote(prop, row):
+			return {"source": "ECB", "date": d(-2)} if row["rate_date"] == YESTERDAY else None
+
+		with patch("frappe.get_hooks", side_effect=lambda hook=None, *a, _real=frappe.get_hooks, **kw:
+		           ["kamra.tests.x"] if hook == "kamra_rate_origin" else _real(hook, *a, **kw)), \
+		     patch("frappe.get_attr", side_effect=lambda path, _real=frappe.get_attr:
+		           quote if path == "kamra.tests.x" else _real(path)):
+			[listed] = ledger.list_exchange_rates(PROP_A)["rates"]
+			for r in (ledger.rate_to_show(PROP_A), ledger.folio_in_currency(self.folio, "USD"), listed):
+				self.assertEqual((r["rate_source"], r["source_date"], r["symbol"], r["home_currency"]),
+				                 ("ECB", d(-2), "$", "INR"))
+
 
 def _reply(resp, payload):
 	import json

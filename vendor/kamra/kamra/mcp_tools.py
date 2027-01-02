@@ -866,8 +866,8 @@ TOOLS: tuple[ToolSpec, ...] = (
 		(default), Advance, or Security Deposit.
 		Foreign money: pass currency (e.g. USD) and the foreign amount
 		as amount, mode Cash or Bank Transfer; the PMS converts at the
-		hotel's rate for today (see exchange_rates) and refuses if none
-		is set. Confirm the amount and currency with staff before calling.""",
+		hotel's rate in use (see exchange_rates) and refuses if there is
+		none. Confirm the amount and currency with staff before calling.""",
 		{
 			"folio": _p("string"),
 			"mode": _p("string"),
@@ -892,8 +892,10 @@ TOOLS: tuple[ToolSpec, ...] = (
 		currency (home-currency units per 1 foreign unit), the date each
 		was set, and its source: Manual (typed in by set_by) or Online
 		(fetched market_rate with the hotel's margin). Foreign payments
-		convert at the buy rate set for today's business date. Finance
-		fetches or types missing rates; agents cannot. Read-only.""",
+		convert at the buy rate of the row with in_use: today's business
+		date's, or the last one fetched in the past 7 days (last_kept)
+		while today has none. Finance fetches or types missing rates;
+		agents cannot. Read-only.""",
 		{},
 		property=True,
 		group="Billing",

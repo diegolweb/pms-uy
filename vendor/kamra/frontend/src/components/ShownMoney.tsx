@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react"
 import { serverError } from "../lib/resource"
 import { t as translate, useT } from "../lib/i18n"
 import {
-  currencyNames, hasRate, homeSign, loadSecondCurrency, moneyIn, rateText, type Rated, type SecondCurrency,
+  currencyNames, hasRate, homeSign, loadSecondCurrency, moneyIn, rateText, rateUnbroken, type Rated, type SecondCurrency,
 } from "../lib/secondCurrency"
 import { shownDate } from "../lib/shownDates"
 
@@ -79,12 +79,14 @@ export function useShowIn() {
 
 /** "BCU rate of 18/12/2026: US$1 = $41,524": the day of the quote, when the app
  *  that fetched it says whose and of what day; else "Rate of 19/12/2026: …",
- *  the business date the rate is kept for. */
+ *  the business date the rate is kept for. Not today's own: "Last rate kept, of …". */
 export function RateUsed({ c }: { c: Rated }) {
   const { t } = useT()
   return (
     <span className="text-xs tabular-nums text-zinc-500">
-      {c.rate_source && c.source_date
+      {c.last_kept
+        ? t("Last rate kept, of {date}: {rate}", { date: shownDate(c.source_date ?? c.rate_date), rate: rateUnbroken(c) })
+        : c.rate_source && c.source_date
         ? t("{source} rate of {date}: {rate}", { source: c.rate_source, date: shownDate(c.source_date), rate: rateText(c) })
         : t("Rate of {date}: {rate}", { date: shownDate(c.rate_date), rate: rateText(c) })}
     </span>
