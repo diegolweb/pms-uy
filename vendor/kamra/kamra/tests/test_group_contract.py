@@ -96,6 +96,17 @@ class GroupContractTestCase(IntegrationTestCase):
 			self.assertIn(note, " ".join(out["notes"]))
 
 		preview("January needs a stay of at least 5 nights.")
+		# a minimum that is the property's own, no season's
+		self.addCleanup(setattr, frappe.local, "lang", frappe.local.lang)
+		frappe.db.set_value("Property", self.property, "minimum_nights", 6)
+		frappe.clear_document_cache("Property", self.property)
+		for lang, why in {"es": "Para estas fechas, la estadía mínima es de 6 noches.",
+		                  "pt": "Para essas datas, a estadia mínima é de 6 noites.",
+		                  "en": "These dates need a stay of at least 6 nights."}.items():
+			frappe.local.lang = lang
+			preview(why)
+		frappe.db.set_value("Property", self.property, "minimum_nights", 1)
+		frappe.clear_document_cache("Property", self.property)
 		rule = frappe.get_doc({"doctype": "Rate Restriction", "property": self.property, "restriction_name": "Five",
 			"start_date": self.ci, "end_date": end, "min_nights": 5}).insert(ignore_permissions=True)
 		preview("needs at least 5 nights")

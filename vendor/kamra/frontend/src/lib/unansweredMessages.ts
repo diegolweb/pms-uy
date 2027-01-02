@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { call } from "./api"
-import { subscribeRealtime } from "./realtime"
+import { onChangedHere, subscribeRealtime } from "./realtime"
 
 /*  How many conversations wait for the hotel's answer: the «Unanswered (n)» of the
     Message Center over every channel, for the menu and the top bar of any screen.
@@ -12,10 +12,15 @@ const EVERY_MS = 60_000
 
 const listeners = new Set<() => void>()
 
-/** A guest wrote, or somebody answered: on any screen, computer or phone. */
+/** A guest wrote, or somebody answered: on any screen, computer or phone. Or the booking open over the conversations
+ *  changed: they say its dates and its guest. */
 export function onMessagesChanged(listener: () => void): () => void {
   listeners.add(listener)
-  return () => void listeners.delete(listener)
+  const stop = onChangedHere(listener)
+  return () => {
+    listeners.delete(listener)
+    stop()
+  }
 }
 
 let ask = () => {}

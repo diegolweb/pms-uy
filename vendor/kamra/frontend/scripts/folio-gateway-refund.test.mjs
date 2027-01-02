@@ -584,6 +584,30 @@ describe("Record a payment (HR, J2-2)", () => {
     assert.equal(await amountOf(await opened(credit)).inputValue(), "")
   })
 
+  test("paid on its booking, open over the bill (lib/reservationLayer): the old balance is not there to record again, and what the desk typed stays", async () => {
+    const server = new Server()
+    const page = await opened(server)
+    const amount = amountOf(page)
+    assert.equal(await amount.inputValue(), "349.5")
+    const paidOnTheBooking = async (sum) => {
+      server.payments.push({ payment_kind: "Payment", posting_date: "2026-11-19", mode: "Cash", amount: sum, reference: null })
+      const read = page.waitForResponse((r) => r.url().includes("kamra.api.folio_invoice"), { timeout: 4000 })
+      await page.evaluate(() => window.dispatchEvent(new Event("kamra:changed-here"))) // what the booking's panel says (lib/realtime)
+      await read
+      await page.waitForTimeout(200)
+    }
+    await paidOnTheBooking(49.5)
+    assert.equal(await amount.inputValue(), "300")
+    await amount.fill("120")
+    await paidOnTheBooking(10)
+    assert.equal(await amount.inputValue(), "120")
+    await amount.fill("290")
+    await page.getByRole("button", { name: "Record", exact: true }).click()
+    await page.waitForTimeout(400)
+    assert.equal(await amount.inputValue(), "", "all paid: nothing is proposed")
+    assert.deepEqual(page.errors, [])
+  })
+
   test("while a refund is on its way the bill is read again and again: what the desk typed stays, and what is owed is proposed only while nobody typed", async () => {
     const server = new Server()
     const page = await opened(server)

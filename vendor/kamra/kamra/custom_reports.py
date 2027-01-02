@@ -1059,6 +1059,9 @@ def _fetch_service_tickets(property: str, from_date: str, to_date: str,
 		order_by="creation desc",
 		limit_page_length=MAX_ROWS,
 	)
+	# housekeeping runs this report too: whose ticket it is, only for who sees bookings
+	from kamra.tickets import _sees_stays
+	sees = _sees_stays()
 	out = []
 	for r in rows:
 		out.append({
@@ -1069,7 +1072,7 @@ def _fetch_service_tickets(property: str, from_date: str, to_date: str,
 			"status": r.get("status"),
 			"source": r.get("source"),
 			"room": r.get("room"),
-			"guest_name": r.get("guest_name") or "",
+			"guest_name": (r.get("guest_name") or "") if sees else "",
 			"assigned_to_user": r.get("assigned_to_user") or "",
 			"breached": 1 if r.get("breached") else 0,
 			"tickets": 1,

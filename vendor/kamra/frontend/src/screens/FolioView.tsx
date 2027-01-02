@@ -4,7 +4,7 @@ import { invoiceFileName, printAs, usePrinting } from "../lib/invoiceFile"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { call, CHARGED_BEFORE, forget, forgetShown, getCurrentProperty, landedMeanwhile, newIdempotencyKey, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce, REFUNDED_BEFORE } from "../lib/api"
 import { useToldInSight } from "../lib/toldInSight"
-import { subscribeRealtime } from "../lib/realtime"
+import { subscribeRealtime, useChangedHere } from "../lib/realtime"
 import EditableNationality from "../components/EditableNationality"
 import LinkedRecords from "../components/LinkedRecords"
 import AllowanceRequests from "../components/AllowanceRequests"
@@ -513,6 +513,7 @@ export default function FolioView() {
     formKeeps.current = null
     load()
   }, [load])
+  useChangedHere(load)  // paid or changed on its booking, open over the bill: never the old balance to charge again
   useEffect(() => {
     call<{ name: string; description: string }[]>("kamra.ledger.list_reason_codes", { category: "Adjust" })
       .then(setAdjustCodes).catch(() => {})

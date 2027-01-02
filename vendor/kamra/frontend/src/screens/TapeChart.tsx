@@ -121,6 +121,13 @@ interface HourlyBooking extends TapeBooking {
   from_hour?: string
   to_hour?: string
 }
+/** What the stay's panel starts from: its own dates and hours. */
+const stayDraft = (b: TapeBooking) => ({
+  check_in: b.check_in_date,
+  check_out: b.check_out_date,
+  from_time: hhmm(b.planned_check_in_time) || (b as HourlyBooking).from_hour || "",
+  to_time: hhmm(b.planned_check_out_time) || (b as HourlyBooking).to_hour || "",
+})
 interface HourlyRoom {
   name: string
   room_number: string
@@ -286,14 +293,23 @@ export default function TapeChart() {
     setError(null)
     setDatePreview(null)
     setDatesOpen(!!dates)
-    const hb = b as HourlyBooking
-    setDraft({
-      check_in: dates?.check_in ?? b.check_in_date,
-      check_out: dates?.check_out ?? b.check_out_date,
-      from_time: hhmm(b.planned_check_in_time) || hb.from_hour || "",
-      to_time: hhmm(b.planned_check_out_time) || hb.to_hour || "",
-    })
+    setDraft({ ...stayDraft(b), ...dates })
   }
+
+  // the stay with its panel open, as the calendar says it now: changed from its booking, over this screen, the panel
+  // follows it with what is half written kept; off the calendar (cancelled), it closes
+  useEffect(() => {
+    const rooms: { bookings: TapeBooking[] }[] | undefined = mode === "day" ? data?.rooms : hourly?.rooms
+    if (!sel || !rooms) return
+    const now = rooms.flatMap((r) => r.bookings).find((b) => b.name === sel.name)
+    if (!now) return setSel(null)
+    if (JSON.stringify(now) === JSON.stringify(sel)) return
+    const [was, is] = [stayDraft(sel), stayDraft(now)]
+    setSel(now)
+    setDraft((d) => Object.fromEntries(Object.entries(d).map(([k, v]) =>
+      [k, v === was[k as keyof typeof d] ? is[k as keyof typeof d] : v])) as typeof d)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, hourly])
 
   const roomNumber = (room: string) =>
     data?.rooms.find((r) => r.name === room)?.room_number ??

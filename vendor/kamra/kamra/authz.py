@@ -449,8 +449,9 @@ def restricted_out_of_history(doc, method: str | None = None) -> bool:
 	"""Version's before_insert: Frappe's form hands a booking's history to anyone
 	who reads the booking, so what only an administrator reads in it (permlevel:
 	the pre-check-in link, the signature, the key cards, the ID scan) is not
-	written there. True when something was taken out."""
-	if doc.ref_doctype != "Reservation":
+	written there. Nor, in a service ticket's, its booking and its guest, which
+	housekeeping does not read. True when something was taken out."""
+	if doc.ref_doctype not in ("Reservation", "Service Ticket"):
 		return False
 	data = frappe.parse_json(doc.data or "{}")
 	hidden = {df.fieldname for df in frappe.get_meta(doc.ref_doctype).fields if df.permlevel}
@@ -459,6 +460,21 @@ def restricted_out_of_history(doc, method: str | None = None) -> bool:
 		return False
 	doc.data = frappe.as_json({**data, "changed": kept}, indent=None, separators=(",", ":"))
 	return True
+
+
+@frappe.whitelist()
+def client_get(doctype: str, name: str | int | None = None,
+               filters: str | list | dict | None = None, parent: str | None = None):
+	"""Frappe's `get` finds a record by any filter, also by a field the user may
+	not read: housekeeping could ask for the ticket whose guest starts with "Z",
+	letter by letter. A ticket is looked up as in a list, which does ask."""
+	from frappe.client import get
+	if doctype == "Service Ticket" and filters and not name:
+		found = frappe.get_list(doctype, filters=frappe.parse_json(filters), pluck="name", limit_page_length=1)
+		if not found:
+			raise frappe.DoesNotExistError
+		name, filters = found[0], None
+	return get(doctype, name, filters, parent)
 
 
 @frappe.whitelist(methods=["POST"])

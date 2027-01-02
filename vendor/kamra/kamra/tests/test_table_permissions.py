@@ -313,6 +313,119 @@ class TestTablesRefuseWhatScreensDo(TablePermissionsCase):
 		self.refused("housekeeping", save_guest_profile, self.res.guest, {"vip": 0})
 
 
+class TestWhoseTicketItIs(TablePermissionsCase):
+	"""A service ticket's booking and guest (permlevel 1) are for whoever sees
+	bookings: housekeeping works the ticket and never learns whose it is."""
+
+	WHO = ("reservation", "guest", "guest_name")
+
+	def setUp(self):
+		super().setUp()
+		self.guest = make_guest("Zenobia Quirincio")
+		self.res = make_reservation(PROP_A, self.rt, d(0), d(2), status="Checked In", room=self.room, guest=self.guest)
+		self.whose = (self.res.name, self.guest, self.res.guest_name)
+		self.assertTrue(all(self.whose))
+		self.ticket = frappe.get_doc({
+			"doctype": "Service Ticket", "property": PROP_A, "subject": "Towels", "category": "Housekeeping",
+			"room": self.room, "reservation": self.res.name, "guest": self.guest}).insert().name
+
+	def stored(self, ticket: str) -> tuple:
+		return frappe.db.get_value("Service Ticket", ticket, self.WHO)
+
+	def readings(self):
+		"""(way, what it gives) through Frappe's own doors and Kamra's report."""
+		from kamra.custom_reports import run_custom_report
+		dt, fields = "Service Ticket", ["name", *self.WHO]
+		frappe.local.form_dict = frappe._dict(fields=json.dumps(fields))
+		yield "GET /api/resource list", v1.document_list(dt)
+		yield "GET /api/resource", v1.read_doc(dt, self.ticket).as_dict()
+		yield "get", authz.client_get(dt, self.ticket)
+		yield "get_list", client.get_list(dt, fields=fields)
+		yield "get_list *", client.get_list(dt, fields=["*"])
+		yield "get_value", client.get_value(dt, fields, self.ticket)
+		yield "PUT", self.put(dt, self.ticket, {"priority": "High"}).as_dict()
+		yield "set_value", client.set_value(dt, self.ticket, "priority", "Low")
+		day = str(frappe.db.get_value(dt, self.ticket, "creation").date())
+		yield "report", run_custom_report(PROP_A, "service_tickets", day, day, columns=["name", "guest_name"])
+
+	def test_housekeeping_does_not_read_whose_ticket_it_is(self):
+		for role in ("Housekeeping", "Housekeeping Supervisor"):
+			self.as_(role)
+			for way, got in self.readings():
+				with self.subTest(f"{role}: {way}"):
+					text = frappe.as_json(got)
+					self.assertIn(self.ticket, text)
+					self.assertEqual([w for w in self.whose if w in text], [])
+			# nor by asking for the ticket of a guest whose name starts with...
+			for filters in ({"guest_name": ["like", "Zen%"]}, {"reservation": self.res.name}, {"guest": self.guest}):
+				self.refused(f"{role}: get by {filters}", authz.client_get, "Service Ticket", filters=filters)
+				self.refused(f"{role}: list by {filters}", client.get_list, "Service Ticket", filters=filters)
+			self.assertEqual(authz.client_get("Service Ticket", filters={"subject": "Towels"})["name"], self.ticket)
+			# nor writes it: what it sends there is left as it was
+			self.put("Service Ticket", self.ticket, {"reservation": None, "guest": None, "status": "In Progress"})
+			self.assertEqual(self.stored(self.ticket), self.whose)
+		self.assertEqual(frappe.get_hooks("override_whitelisted_methods")["frappe.client.get"][-1], "kamra.authz.client_get")
+
+	def test_who_sees_bookings_still_reads_whose_it_is(self):
+		for role in ("Front Desk", "Hotel Admin", "Kamra Agent"):
+			self.as_(role)
+			for way, got in self.readings():
+				with self.subTest(f"{role}: {way}"):
+					self.assertIn(self.res.guest_name, frappe.as_json(got))
+			self.assertEqual(authz.client_get("Service Ticket", filters={"guest": self.guest})["name"], self.ticket)
+
+	def test_a_ticket_keeps_its_booking_whoever_opens_or_moves_it(self):
+		from kamra import checkin, tickets
+		for role in ("Front Desk", "Hotel Admin", "Kamra Agent"):
+			self.as_(role)
+			opened = api.create_ticket(PROP_A, f"UT {role}", "Housekeeping", room=self.room,
+			                           reservation=self.res.name, guest=self.guest)["ticket"]
+			self.assertEqual(self.stored(opened), self.whose, role)
+			for mover in ("Housekeeping", "Housekeeping Supervisor", "Front Desk"):
+				self.as_(mover)
+				tickets.start_ticket(opened) if mover == "Housekeeping" else tickets.assign_ticket(opened, self.users[mover])
+				self.assertEqual(self.stored(opened), self.whose, f"{role}, {mover}")
+			self.as_("Housekeeping")
+			tickets.resolve_ticket(opened, "Done")
+			tickets.reopen_ticket(opened, "Again")
+			self.assertEqual(self.stored(opened), self.whose, role)
+		# the night auditor has no tickets of its own: its check-in's requests go out as the agent
+		arriving = make_reservation(PROP_A, self.rt, d(0), d(1), room=self.room2, guest=self.guest)
+		self.as_("Night Auditor")
+		for ticket in checkin.log_checkin_requests(arriving.name, ["wake_up_call"])["tickets"]:
+			self.assertEqual(self.stored(ticket)[0], arriving.name)
+
+	def test_the_history_does_not_keep_whose_it_was(self):
+		changed = [["guest_name", "A", "Zenobia Quirincio"], ["reservation", None, self.res.name], ["status", "Open", "Closed"]]
+		version = frappe.get_doc({"doctype": "Version", "ref_doctype": "Service Ticket", "docname": self.ticket,
+		                          "data": frappe.as_json({"changed": changed})}).insert(ignore_permissions=True)
+		self.assertEqual(frappe.parse_json(version.data)["changed"], [changed[2]])
+		# and the rows written before lose it once
+		version.db_set("data", frappe.as_json({"changed": changed}))
+		from kamra.patches.v48.ticket_guest_only_for_who_sees_bookings import execute
+		execute()
+		kept = frappe.db.get_value("Version", version.name, "data")
+		self.assertEqual(frappe.parse_json(kept)["changed"], [changed[2]])
+
+	def test_a_site_with_its_own_permissions_gets_the_level_too(self):
+		from kamra.patches.v48.ticket_guest_only_for_who_sees_bookings import execute
+		self.addCleanup(frappe.clear_cache, doctype="Service Ticket")
+		row = {"doctype": "Custom DocPerm", "parent": "Service Ticket", "parenttype": "DocType",
+		       "parentfield": "permissions", "permlevel": 0, "read": 1, "write": 1, "work_requests": 1}
+		for role, more in (("Front Desk", {"create": 1, "handle_requests": 1}), ("Housekeeping", {})):
+			frappe.get_doc({**row, "role": role, **more}).insert(ignore_permissions=True)
+		execute()
+		execute()  # once
+		level1 = frappe.get_all("Custom DocPerm", filters={"parent": "Service Ticket", "permlevel": 1},
+		                        fields=["role", "read", "write"])
+		self.assertEqual([dict(r) for r in level1], [{"role": "Front Desk", "read": 1, "write": 1}])
+		self.as_("Front Desk")
+		opened = api.create_ticket(PROP_A, "UT own", "Housekeeping", reservation=self.res.name, guest=self.guest)["ticket"]
+		self.assertEqual(self.stored(opened), self.whose)
+		self.as_("Housekeeping")
+		self.assertNotIn(self.res.name, frappe.as_json(authz.client_get("Service Ticket", opened)))
+
+
 class TestEachRoleStillWorks(TablePermissionsCase):
 	"""The day's work of an account with one role and nothing else, through the
 	functions the screens call."""

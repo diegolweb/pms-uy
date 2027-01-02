@@ -10,6 +10,7 @@ import {
   Wallet,
 } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
+import { useChangedHere } from "../lib/realtime"
 import { serverError } from "../lib/resource"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { Button } from "../components/ui/button"
@@ -119,6 +120,7 @@ export default function CashierTill() {
   useEffect(() => {
     void load()
   }, [load])
+  useChangedHere(load)
 
   const act = async (fn: () => Promise<void>) => {
     setBusy(true)

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { call, CHARGED_BEFORE, forget, forgetShown, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce } from "../lib/api"
+import { useChangedHere } from "../lib/realtime"
 import { useToldInSight } from "../lib/toldInSight"
 import { serverError } from "../lib/resource"
 import { fmtMoney, loadLocale, locale, sellsAlcohol, useLocale } from "../lib/money"
@@ -323,6 +324,7 @@ export function StayBilling({ d, onChanged }: { d: RoomDetail; onChanged: () => 
       .catch((e) => setError(serverError(e)))
   }, [stay.name])
   useEffect(load, [load])
+  useChangedHere(load)
 
   /** `fn` gives back what to say instead of `done`, when what was asked was not done now. */
   async function act(fn: () => Promise<string | void>, done: string) {

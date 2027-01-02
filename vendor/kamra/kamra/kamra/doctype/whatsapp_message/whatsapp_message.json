@@ -23,6 +23,7 @@
   "sb_body",
   "content",
   "meta_message_id",
+  "refers_to",
   "media_id",
   "media_mime",
   "media_file",
@@ -72,7 +73,7 @@
    "fieldname": "message_type",
    "fieldtype": "Select",
    "label": "Type",
-   "options": "Text\nTemplate\nAudio\nImage\nDocument\nLocation\nVideo\nOther"
+   "options": "Text\nTemplate\nAudio\nImage\nDocument\nLocation\nVideo\nReaction\nEdit\nDeleted\nOther"
   },
   {
    "fieldname": "template_name",
@@ -127,7 +128,16 @@
    "fieldname": "meta_message_id",
    "fieldtype": "Data",
    "label": "Meta Message ID",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "refers_to",
+   "fieldtype": "Data",
+   "label": "Refers To",
+   "read_only": 1,
+   "search_index": 1,
+   "description": "The Meta Message ID of the message this one reacts to, edits or deletes."
   },
   {
    "fieldname": "media_id",
@@ -253,5 +263,5 @@
  "actions": [],
  "states": [],
  "allow_rename": 0,
- "modified": "2026-12-31 07:00:00.000000"
+ "modified": "2027-01-02 09:30:00.000000"
 }

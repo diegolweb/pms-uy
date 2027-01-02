@@ -6,6 +6,7 @@ import { serverError } from "../lib/resource"
 import { useAuth } from "../lib/auth"
 import { Button } from "../components/ui/button"
 import { Card } from "../components/ui/card"
+import { NightsToPost } from "../components/NightsToPost"
 import { Sheet } from "../components/ui/sheet"
 import { cur, moneyLocale } from "../lib/money"
 import { getLang } from "../lib/dir"
@@ -53,6 +54,8 @@ interface Data {
     occupancy_pct: number
     rooms_sold: number
     room_nights_available: number
+    on_books_nights: number
+    unposted_nights: number
     adr: number | null
     revpar: number
     direct_nights_pct: number | null
@@ -95,6 +98,11 @@ function shiftMonth(period: string, by: number) {
   const [y, m] = period.split("-").map(Number)
   const d = new Date(y, m - 1 + by, 1)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
+}
+
+const daysIn = (period: string) => {
+  const [y, m] = period.split("-").map(Number)
+  return new Date(y, m, 0).getDate()
 }
 
 // --- pieces (the mockup's markup) ---------------------------------------------
@@ -189,7 +197,8 @@ function PaceTile() {
   if (sum < 0) value = value.replace(/^\+/, "−")
   const sub = behind
     ? <span className="text-rose-600">{tn(behind, "1 week behind", "{n} weeks behind")}</span>
-    : translate("None behind")
+    // with no occupancy target set nothing can be behind: say that, not that all is well
+    : translate(first.every((p) => p.status === "no_target") ? "No target" : "None behind")
   return <Tile label={translate("Pace of bookings")} value={value} sub={sub} extra={link} />
 }
 
@@ -360,8 +369,8 @@ function Month({ data, period, setPeriod }: { data: Data; period: string; setPer
   const to = w ? fmtDay(w.to, { day: "numeric", month: "long" }) : ""
   const sub = !w
     ? undefined
-    : data.period === data.today.slice(0, 7)
-      ? translate("From {from} to {to} (up to yesterday). Checked once a month.", { from, to })
+    : day(w.to).getDate() < daysIn(data.period)
+      ? translate("From {from} to {to} (the last closed day). Checked once a month.", { from, to })
       : translate("From {from} to {to}. Checked once a month.", { from, to })
   const nav = (
     <div className="flex items-center gap-1.5">
@@ -374,7 +383,7 @@ function Month({ data, period, setPeriod }: { data: Data; period: string; setPer
   return (
     <Section title={translate("The month")} sub={sub} right={nav}>
       {!m ? (
-        <p className="text-sm text-zinc-500">{translate("This month has not started yet.")}</p>
+        <p className="text-sm text-zinc-500">{translate("No day of this month has closed yet.")}</p>
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -400,6 +409,7 @@ function Month({ data, period, setPeriod }: { data: Data; period: string; setPer
           )}
           <ChannelTable data={data} />
           <div className="mt-3 space-y-1 text-xs text-zinc-500">
+            <NightsToPost pending={m.unposted_nights} total={m.on_books_nights} />
             <p>{translate("Room nights and revenue ({cur}) of the stays from {from} to {to}: before tax on website bookings; platform and manual ones as they came. Commission: what the platform sent or, if not, its % in Travel Agents.", { cur: cur(), from, to })}</p>
             <p>{translate("Payment and ads: from the month's figures below. Distribution cost: commission, payment and ads over the channel's revenue. Net rate: the average rate less those costs. Cancellations and no-shows: over the bookings arriving on those dates.")}</p>
           </div>

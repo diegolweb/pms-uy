@@ -595,11 +595,13 @@ class Reservation(Document):
 		# two-night minimum over New Year, say - and the rule lives on the
 		# Season that already prices those nights.
 		if rules["minimum_nights"] > nights and not short:
-			named = rules.get("minimum_rule") == rules["season"] and rules["season"]
+			# the name of the season is the hotel's own: a guest (the booking
+			# page, or one asking for other dates) is not told it
+			for_guest = self.source == "Website" or self.flags.get("guest_asks_dates")
+			named = not for_guest and rules.get("minimum_rule") == rules["season"] and rules["season"]
 			frappe.throw(
-				_("{0} needs a stay of at least {1} nights.").format(
-					named or _("These dates"),
-					rules["minimum_nights"]),
+				_("{0} needs a stay of at least {1} nights.").format(named, rules["minimum_nights"]) if named
+				else _("These dates need a stay of at least {0} nights.").format(rules["minimum_nights"]),
 				title=_("Minimum stay"),
 			)
 		# Rate Restrictions (#530), checked when what is sold changes (the

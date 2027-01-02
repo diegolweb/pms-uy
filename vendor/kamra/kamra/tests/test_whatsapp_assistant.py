@@ -683,15 +683,262 @@ class WhatsAppAssistantTestCase(IntegrationTestCase):
 
 	def test_the_night_auditor_answers_whatsapp_and_housekeeping_does_not(self):
 		self.message(NUMBER, text={"body": "Hola"})
+		message = self.rows()[0].name
 		for role in ("Night Auditor", "Housekeeping"):
 			user = ensure_user(f"ut.wa.{role.split()[0].lower()}@example.com", [role])
 			frappe.set_user(user)  # nosemgrep: frappe-setuser -- the role under test
 			if role == "Housekeeping":
 				for refused in (lambda: whatsapp.threads(self.property), lambda: whatsapp.thread(self.property, NUMBER),
-				                lambda: whatsapp.reply(self.property, NUMBER, "Hola")):
+				                lambda: whatsapp.reply(self.property, NUMBER, "Hola"),
+				                lambda: whatsapp.react(self.property, NUMBER, message, "👍")):
 					self.assertRaises(frappe.PermissionError, refused)
 				continue
 			self.assertEqual([t["number"] for t in whatsapp.threads(self.property)], [NUMBER])
 			self.assertEqual(whatsapp.thread(self.property, NUMBER)["messages"][0]["content"], "Hola")
 			whatsapp.reply(self.property, NUMBER, "Buenas noches")
 			self.assertEqual([p["text"]["body"] for p in self.graph], ["Buenas noches"])
+			whatsapp.react(self.property, NUMBER, message, "👍")
+			self.assertEqual(self.graph[1]["reaction"]["emoji"], "👍")
+
+	# --- a reaction, an edit and a deletion, on the message they are about (113E) ---
+
+	def event(self, kind, about, number=NUMBER, echo=False, at=None, **said) -> dict:
+		"""Meta's notice of something done to the message `about`, by the guest or (echo) on the hotel's phone."""
+		key = "message_id" if kind == "reaction" else "original_message_id"
+		msg = {"id": "wamid.ev" + frappe.generate_hash(length=10), "type": kind, kind: {key: about, **said},
+		       "timestamp": str(int((at or now_datetime()).timestamp())),
+		       **({"from": "59829000388", "to": number} if echo else {"from": number})}
+		self.notice(msg, echo)
+		return msg
+
+	def notice(self, msg, echo=False):
+		self.post("smb_message_echoes" if echo else "messages", {
+			"messaging_product": "whatsapp", "metadata": {"phone_number_id": self.wa_id},
+			"message_echoes" if echo else "messages": [msg]})
+
+	def shown(self, number=NUMBER) -> list:
+		return whatsapp.thread(self.property, number)["messages"]
+
+	def listed(self, number=NUMBER):
+		return next(t for t in whatsapp.threads(self.property) if t["number"].lstrip("+") == number)
+
+	def older(self, minutes, **filters):
+		"""The messages so far were `minutes` ago."""
+		for r in self.rows(**filters):
+			frappe.db.set_value("WhatsApp Message", r.name, "creation", now_datetime() - timedelta(minutes=minutes),
+			                    update_modified=False)
+
+	def test_a_guests_reaction_shows_on_its_message_and_waits_for_nobody(self):
+		self.settings("Auto")
+		self.message(NUMBER, text={"body": "¿A qué hora entramos?"})
+		whatsapp.reply(self.property, NUMBER, "¿Le va bien a las 14:00?")
+		ac.resume(self.property, "whatsapp", f"+{NUMBER}")
+		self.older(10)
+		asked = self.rows(direction="Outbound")[0].meta_message_id
+		frappe.db.set_value("WhatsApp Message", {"property": self.property}, "answered", 1)
+		NOTICES.clear()
+		now = now_datetime()
+
+		def reactions():
+			rows = self.shown()
+			self.assertEqual(len(rows), 2)  # never a message of its own
+			return rows[1]["reactions"]
+
+		with patch.object(ac, "ring_guest_message") as bell:
+			first = self.event("reaction", asked, emoji="👍", at=now - timedelta(seconds=60))
+			self.assertEqual(reactions(), [{"by": "guest", "emoji": "👍"}])
+			last = self.listed()
+			self.assertEqual((last["last_type"], last["last_message"], last["last_target"]["content"], last["unanswered"]),
+			                 ("Reaction", "👍", "¿Le va bien a las 14:00?", False))
+			self.event("reaction", asked, emoji="❤️", at=now - timedelta(seconds=30))  # another in its place
+			self.assertEqual(reactions(), [{"by": "guest", "emoji": "❤️"}])
+			self.notice(first)  # Meta tells the first again
+			self.event("reaction", asked, emoji="😮", at=now - timedelta(seconds=45))  # and one comes late
+			self.assertEqual(reactions(), [{"by": "guest", "emoji": "❤️"}])
+			self.assertEqual(self.listed()["last_message"], "❤️")
+			read = ac.context(self.property, "whatsapp", f"+{NUMBER}")
+			self.assertEqual([m.get("reactions") for m in read["messages"]], [None, [{"by": "guest", "emoji": "❤️"}]])
+			self.assertFalse(read["conversation"]["guest_waiting"])
+			self.event("reaction", asked, at=now - timedelta(seconds=10))  # without an emoji: taken away
+			self.assertEqual(reactions(), [])
+			self.assertEqual(self.listed()["last_message"], "¿Le va bien a las 14:00?")
+			bell.assert_not_called()
+		self.assertEqual((NOTICES, whatsapp.count_unanswered(self.property)), ([], 0))
+		self.assertEqual(frappe.db.count("Service Ticket", {"property": self.property}), 0)
+
+	def test_a_reaction_opens_no_window_and_touches_no_other_conversation(self):
+		mine = self.message(NUMBER, text={"body": "Hola"})
+		self.message(OTHER, text={"body": "Buenas"})
+		self.older(60 * 25)
+		self.event("reaction", mine["id"], number=OTHER, emoji="👍")
+		self.event("edit", mine["id"], number=OTHER, message={"type": "text", "text": {"body": "Cambiado"}})
+		self.event("revoke", mine["id"], number=OTHER)
+		got = self.shown()
+		self.assertEqual([(m["content"], m["reactions"], m["deleted"], m["edited_at"]) for m in got], [("Hola", [], False, None)])
+		read = whatsapp.thread(self.property, OTHER)
+		self.assertEqual((read["messages"][0]["content"], read["messages"][0]["reactions"]), ("Buenas", []))
+		self.assertFalse(read["session_open"])
+		self.assertFalse(whatsapp._window_open(self.property, OTHER))
+		self.assertFalse(ac.context(self.property, "whatsapp", f"+{OTHER}")["conversation"]["whatsapp_window_open"])
+
+		other_hotel = frappe.get_doc({"doctype": "Property", "property_name": "TEST WB " + self.tag,
+			"country": "Uruguay", "currency": "USD"}).insert(ignore_permissions=True).name
+		whatsapp._log(other_hotel, None, "Outbound", NUMBER, "", "Text", "De otro", meta_message_id="wamid.b" + self.tag)
+		self.event("reaction", "wamid.b" + self.tag, emoji="👍")
+		self.assertEqual(whatsapp.thread(other_hotel, NUMBER)["messages"][0]["reactions"], [])
+
+	def test_the_hotels_reaction_from_the_phone_answers_the_last_message_and_pauses_nobody(self):
+		self.settings("Auto")
+		first = self.message(NUMBER, text={"body": "Llegamos a las 15"})
+		self.older(10)
+		last = self.message(NUMBER, text={"body": "Gracias"})
+		self.older(5, meta_message_id=last["id"])
+		self.event("reaction", first["id"], echo=True, emoji="👍")
+		self.assertTrue(self.listed()["unanswered"])  # not the last one
+		self.event("reaction", last["id"], echo=True, emoji="🙏")
+		self.assertFalse(self.listed()["unanswered"])
+		self.assertEqual([m["reactions"] for m in self.shown()],
+		                 [[{"by": "property", "emoji": "👍"}], [{"by": "property", "emoji": "🙏"}]])
+		self.assertEqual(ac.effective_state(self.row(NUMBER)), "active")
+
+	def test_the_desk_reacts_and_what_meta_refuses_leaves_no_trace(self):
+		import requests
+		self.settings("Auto")
+		asked = self.message(NUMBER, text={"body": "¿Hay cochera?"})
+		name, sent = self.rows()[0].name, []
+		self.older(5)
+
+		def meta(status=200, body="{}"):
+			def post(url, headers=None, timeout=None, **request):
+				sent.append(request["json"])
+				return MagicMock(status_code=status, text=body, json=lambda: {"messages": [{"id": f"wamid.r{len(sent)}{self.tag}"}]})
+			return patch.object(requests, "post", side_effect=post)
+
+		with patch.object(whatsapp, "_post_graph", REAL_POST_GRAPH):
+			with meta(400, json.dumps({"error": {"code": 131009, "message": "Parameter value is not valid"}})), \
+					self.assertRaises(frappe.ValidationError) as refused:
+				whatsapp.react(self.property, NUMBER, name, "👍")
+			self.assertEqual(str(refused.exception), whatsapp.REACTION_REFUSED)
+			self.assertEqual((len(self.rows()), self.shown()[0]["reactions"], self.listed()["unanswered"]), (1, [], True))
+			with meta():
+				whatsapp.react(self.property, NUMBER, name, "👍")
+				self.assertEqual(self.shown()[0]["reactions"], [{"by": "property", "emoji": "👍"}])
+				self.assertFalse(self.listed()["unanswered"])
+				self.assertEqual(ac.effective_state(self.row(NUMBER)), "active")
+				# Meta could not deliver a later one: the one it had is back, and the message says why
+				whatsapp.react(self.property, NUMBER, name, "❤️")
+				self.post("messages", {"metadata": {"phone_number_id": self.wa_id}, "statuses": [{
+					"id": f"wamid.r{len(sent)}{self.tag}", "status": "failed", "errors": [{"code": 131009}]}]})
+				shown = self.shown()[0]
+				self.assertEqual((shown["reactions"], shown["reaction_error"]),
+				                 ([{"by": "property", "emoji": "👍"}], whatsapp.REACTION_REFUSED))
+				whatsapp.react(self.property, NUMBER, name, "")
+			self.assertEqual(self.shown()[0]["reactions"], [])
+			self.assertEqual(sent[1:], [{"messaging_product": "whatsapp", "recipient_type": "individual", "to": NUMBER,
+			                             "type": "reaction", "reaction": {"message_id": asked["id"], "emoji": e}}
+			                            for e in ("👍", "❤️", "")])
+
+			def refuses(message=name, number=NUMBER, emoji="👍"):
+				before = len(sent)
+				with meta(), self.assertRaises(frappe.ValidationError):
+					whatsapp.react(self.property, number, message, emoji)
+				self.assertEqual(len(sent), before)  # and Meta is not asked
+
+			self.message(OTHER, text={"body": "Hola"})
+			refuses(number=OTHER)  # a message of another conversation
+			refuses(emoji="ok")
+			self.assertTrue(self.shown()[0]["reactable"])
+			frappe.db.set_value("WhatsApp Message", name, "creation", now_datetime() - timedelta(days=31))
+			self.assertFalse(self.shown()[0]["reactable"])
+			self.message(NUMBER, text={"body": "Sigo aquí"})
+			refuses()  # over 30 days old
+			self.older(60 * 25, from_number=NUMBER)
+			refuses(self.rows(content="Sigo aquí")[0].name)  # past the 24 hours
+
+	def test_an_edited_message_reads_as_it_is_now_and_waits_again(self):
+		self.settings("Auto")
+		asked = self.message(NUMBER, text={"body": "Somos 2"})
+		self.older(10)
+		whatsapp.reply(self.property, NUMBER, "Perfecto")
+		self.older(5, direction="Outbound")
+		ac.resume(self.property, "whatsapp", f"+{NUMBER}")
+		self.assertFalse(self.listed()["unanswered"])
+		NOTICES.clear()
+		now = now_datetime()
+		self.event("edit", asked["id"], at=now - timedelta(seconds=20), message={"type": "text", "text": {"body": "Somos 3"}})
+		# one older than it comes late, and another says the same
+		self.event("edit", asked["id"], at=now - timedelta(seconds=40), message={"type": "text", "text": {"body": "Somos 4"}})
+		self.event("edit", asked["id"], at=now - timedelta(seconds=5), message={"type": "text", "text": {"body": "Somos 3"}})
+		got = self.shown()
+		self.assertEqual([(m["content"], bool(m["edited_at"])) for m in got], [("Somos 3", True), ("Perfecto", False)])
+		self.assertEqual(got[0]["before"][0], "Somos 2")
+		self.assertEqual([(n["message_type"], n["conversation"]) for n in NOTICES], [("text", f"+{NUMBER}")])
+		self.assertEqual((self.listed()["unanswered"], self.listed()["last_message"]), (True, "Somos 3"))
+		read = ac.context(self.property, "whatsapp", f"+{NUMBER}")
+		self.assertEqual([m["text"] for m in read["messages"]], ["Perfecto", "Somos 3"])  # it comes after the answer
+		self.assertTrue(read["conversation"]["guest_waiting"] and read["messages"][1]["edited_at"])
+
+		# without the new text: nothing is made up, somebody looks, and only the names of the fields are kept
+		self.event("edit", asked["id"], message={"type": "text", "secreto": "598123"})
+		self.assertEqual((self.shown()[0]["content"], self.shown()[0]["edit_lost"]), ("Somos 3", True))
+		kept = frappe.get_all("Error Log", filters={"method": ("like", f"%{self.property}%")}, pluck="error")
+		self.assertIn("edit.message: secreto, type", kept[0])
+		self.assertNotIn("598123", kept[0])
+
+	def test_the_assistant_takes_an_edit_or_a_deletion_for_news_and_its_answer_reaches_the_edit(self):
+		def last(number=NUMBER):
+			return [m for m in ac.context(self.property, "whatsapp", f"+{number}")["messages"] if m["sender"] == "guest"][-1]
+
+		self.settings("Draft")
+		asked = self.message(NUMBER, text={"body": "Somos 2"})
+		self.older(10)
+		read = last()
+		self.event("edit", asked["id"], message={"type": "text", "text": {"body": "Somos 5"}})
+		now = last()
+		self.assertEqual(now["text"], "Somos 5")
+		self.assertNotEqual(now["id"], read["id"])  # an answer to «Somos 2» under way is not sent: it reads again
+		draft = ac.suggest(self.property, "whatsapp", f"+{NUMBER}", "Perfecto, 5", read_until=now["at"])
+		ac.send_draft(self.property, "whatsapp", f"+{NUMBER}", draft["draft_id"], "Perfecto, 5")
+		self.assertFalse(self.listed()["unanswered"])  # the draft had read the edit
+
+		gone = self.message(OTHER, text={"body": "Cancelen todo"})
+		read = last(OTHER)
+		self.event("revoke", gone["id"], number=OTHER)
+		self.assertNotEqual(last(OTHER)["id"], read["id"])
+
+	def test_a_deleted_message_shows_no_text_anywhere_and_waits_for_nothing(self):
+		gone = self.message(NUMBER, text={"body": "Mi clave es 1234"})
+		self.event("edit", gone["id"], message={"type": "text", "text": {"body": "Mi clave es 9999"}})
+		self.event("reaction", gone["id"], echo=True, emoji="👍")
+		self.event("revoke", gone["id"])
+		for seen in (self.shown(), self.listed(), ac.context(self.property, "whatsapp", f"+{NUMBER}")["messages"]):
+			self.assertNotIn("Mi clave", json.dumps(seen, default=str))
+		self.assertEqual([(m["deleted"], m["reactions"], m["reactable"]) for m in self.shown()], [(True, [], False)])
+		self.assertEqual((self.listed()["last_deleted"], self.listed()["unanswered"]), (True, False))
+
+		self.event("revoke", "wamid.later" + self.tag, number=OTHER)  # it comes before its message
+		NOTICES.clear()
+		self.settings("Auto")
+		self.notice({"from": OTHER, "id": "wamid.later" + self.tag, "type": "text", "text": {"body": "Nada"},
+		             "timestamp": str(int(now_datetime().timestamp()))})
+		self.assertEqual(([m["content"] for m in self.shown(OTHER)], NOTICES), ([""], []))
+
+		whatsapp.send_text(self.property, NUMBER, "Habitación 7")  # the hotel deletes its own on the phone
+		self.event("revoke", self.rows(direction="Outbound", message_type="Text")[0].meta_message_id, echo=True)
+		self.assertEqual([(m["direction"], m["deleted"], m["content"]) for m in self.shown()],
+		                 [("Inbound", True, ""), ("Outbound", True, "")])
+
+	def test_the_history_brings_them_too_and_a_notice_without_its_message_makes_nothing_up(self):
+		at = str(int((now_datetime() - timedelta(days=3)).timestamp()))
+		whatsapp.import_history({"metadata": {"phone_number_id": self.wa_id, "display_phone_number": "59829000388"},
+			"history": [{"threads": [{"id": NUMBER, "messages": [
+				{"from": NUMBER, "id": "wamid.h1" + self.tag, "timestamp": at, "type": "text", "text": {"body": "Hola"}},
+				{"from": "59829000388", "to": NUMBER, "id": "wamid.h2" + self.tag, "timestamp": at, "type": "reaction",
+				 "reaction": {"message_id": "wamid.h1" + self.tag, "emoji": "👍"}}]}]}]})
+		self.assertEqual([(m["content"], m["reactions"]) for m in self.shown()], [("Hola", [{"by": "property", "emoji": "👍"}])])
+		self.settings("Auto")
+		NOTICES.clear()
+		self.notice({"from": NUMBER, "id": "wamid.x" + self.tag, "type": "reaction", "reaction": {"emoji": "👍"},
+		             "timestamp": str(int(now_datetime().timestamp()))})
+		self.assertEqual(([(m["message_type"], m["content"]) for m in self.shown()][1:], NOTICES, self.listed()["unanswered"]),
+		                 ([("Other", "reaction")], [], False))

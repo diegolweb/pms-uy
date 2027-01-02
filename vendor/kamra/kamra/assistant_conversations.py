@@ -78,7 +78,7 @@ WA_MESSAGES = 200
 WA_KINDS = {"text": "text", "audio": "audio", "voice": "audio", "image": "image", "sticker": "image",
             "document": "document", "location": "location"}
 _WA_TYPE_WORDS = frozenset(WA_KINDS) | {"video", "contacts", "reaction", "interactive", "button",
-                                        "order", "system", "unsupported", "unknown"}
+                                        "order", "system", "unsupported", "unknown", "edit", "revoke"}
 _DRAFT_CLEARED = {"draft_id": None, "draft_text": None, "draft_meta": None, "draft_at": None,
                   "draft_read_until": None}
 _PENDING_CLEARED = {"pending_since": None, "pending_rung": 0}
@@ -604,21 +604,37 @@ def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool, bool]:
 	guest waits for an answer."""
 	from kamra import channel_messages as cmsg
 	from kamra.whatsapp import desk_templates, media_live
-	rows = _wa_rows(facts, ["name", "direction", "content", "message_type", "creation", "media_id",
-	                        "transcript", "template_name", "answered"], WA_MESSAGES)
+	from kamra.whatsapp_changes import EVENTS, FIELDS, fold
+	kept = _wa_rows(facts, [*FIELDS, "media_id", "transcript", "template_name", "answered"], WA_MESSAGES)
+	day = add_to_date(now_datetime(), hours=-PAUSE_HOURS)
+	window = any(r.direction == "Inbound" and r.message_type not in EVENTS and get_datetime(r.creation) > day
+	             for r in kept)
+	waiting = any(r.direction == "Inbound" and not cint(r.answered) for r in kept)
+	# a reaction, an edit and a deletion are read on their message; of one that is not here, only its new text
+	rows = [r for r in fold(kept) if r.message_type not in EVENTS or (r.message_type == "Edit" and r.content)]
 	by_desk = desk_templates(facts.property)
 	automatic = {r.name for r in rows if r.message_type == "Template" and r.template_name not in by_desk}
 	automatic |= cmsg.sort_out(
 		[{"id": r.name, "sender": "guest" if r.direction == "Inbound" else "property",
 		  "inserted_at": get_datetime(r.creation).isoformat()} for r in rows if r.name not in automatic],
 		mine=assistant_ids).automatic
+	# what the guest edited or deleted is news: its id is the notice's, so an answer under way is written again, and what
+	# an edit says now was said then (after the hotel's answer to what it said before; answering it reaches there)
+	news = {r.refers_to: r.name for r in kept
+	        if r.refers_to and r.direction == "Inbound" and r.message_type in ("Edit", "Deleted")}
+	for r in rows:
+		if r.direction == "Inbound" and r.edited_at:
+			r.creation = max(r.creation, r.edited_at)
+	rows.sort(key=lambda r: (r.creation, str(r.name)))
 	out = []
 	for r in rows:
 		inbound = r.direction == "Inbound"
 		text = str(r.content or "")
 		word = text.strip().lower()
 		kind = "text"
-		if r.message_type and r.message_type not in ("Text", "Template"):
+		if r.deleted:
+			kind, text = "other", ""
+		elif r.message_type and r.message_type not in ("Text", "Template", "Edit"):
 			# a photo, a voice note...: its type; the text is its caption, if any
 			kind = whatsapp_kind(r.message_type.lower())
 			if word in _WA_TYPE_WORDS:
@@ -627,7 +643,7 @@ def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool, bool]:
 			# rows from before HR-388 kept Meta's type as the text, typed Text
 			kind, text = whatsapp_kind(word), ""
 		message = {
-			"id": r.name, "sender": "guest" if inbound else "property",
+			"id": (inbound and news.get(r.meta_message_id)) or r.name, "sender": "guest" if inbound else "property",
 			"by": None if inbound else ("assistant" if r.name in assistant_ids else
 			                            "automatic" if r.name in automatic else "staff"),
 			"text": text, "at": _iso_local(r.creation), "kind": kind,
@@ -635,11 +651,14 @@ def _wa_messages(facts, assistant_ids: set) -> tuple[list[dict], bool, bool]:
 		if inbound and r.message_type == "Audio":
 			# a voice note: its transcript once the assistant has given it, and whether
 			# Meta still keeps the audio for `media`
-			message.update(text=str(r.transcript or ""), media=media_live(r.media_id, r.creation))
+			message.update(text=str(r.transcript or ""), media=not r.deleted and media_live(r.media_id, r.creation))
+		if r.deleted:
+			message["deleted"] = True
+		if r.edited_at:
+			message["edited_at"] = _iso_local(r.edited_at)
+		if r.reactions:
+			message["reactions"] = r.reactions
 		out.append(message)
-	day = add_to_date(now_datetime(), hours=-PAUSE_HOURS)
-	window = any(r.direction == "Inbound" and get_datetime(r.creation) > day for r in rows)
-	waiting = any(r.direction == "Inbound" and not cint(r.answered) for r in rows)
 	return out, window, waiting
 
 
@@ -798,9 +817,11 @@ def _guest_audio(facts, message_id) -> frappe._dict:
 	if facts.channel == "whatsapp":
 		row = frappe.db.get_value("WhatsApp Message", str(message_id or ""),
 		                          ["name", "property", "direction", "message_type", "from_number", "media_id",
-		                           "creation"], as_dict=True)
+		                           "creation", "meta_message_id"], as_dict=True)
+	from kamra.whatsapp_changes import is_deleted
 	if not row or row.property != facts.property or row.direction != "Inbound" \
-			or row.message_type != "Audio" or row.from_number not in _forms(facts.conversation):
+			or row.message_type != "Audio" or row.from_number not in _forms(facts.conversation) \
+			or is_deleted(row.property, row.from_number, row.direction, row.meta_message_id):
 		frappe.throw(_("Audio not found."), frappe.DoesNotExistError)
 	return row
 
@@ -1277,7 +1298,7 @@ def _tell_waiting(facts, name: str) -> None:
 		if not rows:
 			return
 		count, at = len(rows), cmsg._local_to_utc(rows[-1].creation)
-		kinds = [whatsapp_kind(r.message_type) for r in rows]
+		kinds = ["text" if r.message_type == "Edit" else whatsapp_kind(r.message_type) for r in rows]
 	if row.draft_id and row.draft_read_until and get_datetime(row.draft_read_until) >= at:
 		return
 	on_guest_message(

@@ -518,6 +518,8 @@ override_whitelisted_methods = {
 		"kamra.setup_guard.initialize_system_settings_and_user",
 	# only an administrator writes a free email from the hotel's mailbox
 	"frappe.core.doctype.communication.email.make": "kamra.authz.make_communication",
+	# Frappe's `get` does not ask who may read the fields it filters by
+	"frappe.client.get": "kamra.authz.client_get",
 	# Frappe's zip does not ask who may download each file (both its names)
 	"frappe.core.api.file.zip_files": "kamra.authz.zip_files",
 	"frappe.core.doctype.file.file.zip_files": "kamra.authz.zip_files",

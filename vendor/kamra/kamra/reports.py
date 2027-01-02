@@ -475,6 +475,38 @@ def _month_bounds(period: str):
 	return str(start), str(nxt), date_diff(nxt, start)
 
 
+def nights_to_post(property: str, start, end) -> tuple[int, int]:
+	"""The nights sold in [start, end), and how many of them have no room charge
+	on their date yet. Stay by stay, not house totals: a no-show or cancellation
+	fee posts a Room charge for a stay that isn't on the books, and must not
+	hide another stay's gap. End of Day posts each night of who is in house; the
+	ones before the check-in of a guest who came later wait for the check-out."""
+	stays = frappe.db.sql(
+		"""
+		SELECT name, DATEDIFF(LEAST(check_out_date, %(e)s),
+		                      GREATEST(check_in_date, %(s)s)) AS nights
+		FROM `tabReservation`
+		WHERE property=%(p)s
+		  AND status IN ('Confirmed', 'Checked In', 'Checked Out')
+		  AND check_in_date < %(e)s AND check_out_date > %(s)s
+		""",
+		{"p": property, "s": start, "e": end}, as_dict=True)
+	on_books = sum(int(r.nights or 0) for r in stays)
+	posted_by_stay = dict(frappe.db.sql(
+		"""
+		SELECT COALESCE(fc.reservation, f.reservation) AS res,
+		       COUNT(DISTINCT fc.posting_date)
+		FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent=f.name
+		WHERE f.property=%(p)s AND fc.charge_type='Room'
+		  AND """ + STANDS_ON_ITS_DATE + """
+		  AND fc.posting_date>=%(s)s AND fc.posting_date<%(e)s
+		GROUP BY res
+		""",
+		{"p": property, "s": start, "e": end})) if stays else {}
+	return on_books, sum(max(0, int(r.nights or 0) - int(posted_by_stay.get(r.name) or 0))
+	                     for r in stays)
+
+
 @frappe.whitelist()
 @require_perm("Property", "view_performance")
 def budget_vs_actual(property: str, period: str | None = None):
@@ -521,34 +553,7 @@ def budget_vs_actual(property: str, period: str | None = None):
 	sold = int(agg.rooms_sold or 0)
 	room_rev = float(agg.room_revenue or 0) + sum(vouchers_by_night(
 		property, start, add_days(window_end, -1)).values())
-	# sold nights in the same elapsed window, whether posted yet or not -
-	# and, stay by stay, how many of them End of Day hasn't posted. Per stay,
-	# not house totals: a no-show or cancellation fee posts a Room charge for
-	# a stay that isn't on the books, and must not hide another stay's gap.
-	stays = frappe.db.sql(
-		"""
-		SELECT name, DATEDIFF(LEAST(check_out_date, %(e)s),
-		                      GREATEST(check_in_date, %(s)s)) AS nights
-		FROM `tabReservation`
-		WHERE property=%(p)s
-		  AND status IN ('Confirmed', 'Checked In', 'Checked Out')
-		  AND check_in_date < %(e)s AND check_out_date > %(s)s
-		""",
-		{"p": property, "s": start, "e": window_end}, as_dict=True)
-	on_books = sum(int(r.nights or 0) for r in stays)
-	posted_by_stay = dict(frappe.db.sql(
-		"""
-		SELECT COALESCE(fc.reservation, f.reservation) AS res,
-		       COUNT(DISTINCT fc.posting_date)
-		FROM `tabFolio Charge` fc JOIN `tabFolio` f ON fc.parent=f.name
-		WHERE f.property=%(p)s AND fc.charge_type='Room'
-		  AND """ + STANDS_ON_ITS_DATE + """
-		  AND fc.posting_date>=%(s)s AND fc.posting_date<%(e)s
-		GROUP BY res
-		""",
-		{"p": property, "s": start, "e": window_end})) if stays else {}
-	unposted = sum(max(0, int(r.nights or 0) - int(posted_by_stay.get(r.name) or 0))
-	               for r in stays)
+	on_books, unposted = nights_to_post(property, start, window_end)
 
 	actual = {
 		"room_revenue": round(room_rev, 0),
@@ -830,6 +835,7 @@ def pickup_pace(property: str, start: str | None = None, grain: str = "week") ->
 	from frappe.utils import now_datetime
 
 	from kamra import pickup_pace as pp
+	from kamra.change_log import saved_changes
 	from kamra.no_show import property_now
 
 	if grain not in ("week", "month"):
@@ -853,15 +859,7 @@ def pickup_pace(property: str, start: str | None = None, grain: str = "week") ->
 	                 getdate(r.check_in_date), getdate(r.check_out_date), r.source, r.channel)
 	         for r in rows if r.check_in_date and r.check_out_date]
 
-	changes: dict[str, list] = {}
-	if stays:
-		for v in frappe.db.sql(
-			"""
-			SELECT docname, creation, data FROM `tabVersion`
-			WHERE ref_doctype = 'Reservation' AND docname IN %(names)s
-			ORDER BY creation
-			""", {"names": tuple(s.name for s in stays)}, as_dict=True):
-			changes.setdefault(v.docname, []).append(pp.Change(v.creation, v.data))
+	changes = saved_changes("Reservation", [s.name for s in stays], pp.TRACKED)
 
 	months = sorted({d.strftime("%Y-%m") for s, e in spans for d in (s, e - timedelta(days=1))})
 	targets = {

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import type { AssistantChannel } from "../components/AssistantDraft"
 import type { ChatImages } from "../components/ChatImages"
+import type { Reaction } from "../components/MessageReactions"
 
 /* The one shape of the Message Center (screens/MessageCenter): each channel's hook
    (lib/otaInbox, lib/whatsappInbox) reads and sends its own way and gives this. */
@@ -44,6 +45,14 @@ export interface InboxBubble {
   failed?: string | null
   /** the platform still has its picture in hand */
   pending?: boolean
+  /** not a message: a line that says something happened, with no bubble */
+  quiet?: boolean
+  /** on its lower edge (WhatsApp) */
+  reactions?: Reaction[]
+  /** the channel takes a reaction to it now */
+  reactable?: boolean
+  /** whoever wrote it changed it: the texts it had before, none where they are not known */
+  edited?: { before: string[]; label: string }
 }
 
 export interface Inbox {
@@ -65,6 +74,8 @@ export interface Inbox {
   /** the pictures and `draft` with them; `sent`, once that text went out */
   sendImages: (key: string, chat: ChatImages, draft: string, sent: () => void) => Promise<void>
   noReply: (key: string) => Promise<void>
+  /** the hotel's reaction to the message `id`, "" to take it away: on the screen at once, and back if it is refused */
+  react?: (key: string, id: string, emoji: string) => Promise<void>
   /** the assistant's panel sent this one */
   assistantSent: (key: string, m: { message_id: string; text: string; at: string | null }) => void
 }

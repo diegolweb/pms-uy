@@ -14,6 +14,7 @@ import frappe
 from frappe.utils import get_datetime, getdate
 
 from kamra import sold_terms
+from kamra.change_log import real_value
 
 LIVE = ("Requested", "Held", "Pending Payment", "Confirmed", "Checked In")
 TIERS = "cancellation_tiers"
@@ -47,7 +48,9 @@ def policy_on(today: dict, history: list[tuple], when) -> dict | None:
 		for field, old, *_new in data.get("changed") or []:
 			if field in policy and field not in found:
 				found.add(field)
-				policy[field] = old
+				policy[field] = real_value("Property", field, old)
+				if old and policy[field] is None:
+					return None
 	return policy
 
 

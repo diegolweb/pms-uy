@@ -12,6 +12,7 @@ import { listDate, stayDates } from "../lib/localDates"
 import { fmtMoney, useLocale } from "../lib/money"
 import { serverError } from "../lib/resource"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import { cn } from "../lib/utils"
 
 type Booking = {
@@ -144,7 +145,9 @@ export default function RoomSwap() {
     setRows(await call<Booking[]>("kamra.room_swap.swap_candidates", { property: getCurrentProperty() }))
     setTurn((n) => n + 1)
   }, [])
-  useEffect(() => { load().catch((e) => setError(serverError(e))) }, [load])
+  const reload = useCallback(() => void load().catch((e) => setError(serverError(e))), [load])
+  useEffect(reload, [reload])
+  useChangedHere(reload)
 
   const [a, b] = picked.map((name) => rows?.find((r) => r.reservation === name) ?? null)
   const [one, two] = [a?.reservation, b?.reservation]

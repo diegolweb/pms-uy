@@ -98,7 +98,6 @@
  ingredient, ingredient, مكوّن, ingrediente, ingrediente, 食材,screens/Inventory.tsx,,translated
  invoice, invoice, فاتورة, factura, fatura, 发票,screens/AccountingExport.tsx,,translated
  is more than the bills it pays. It stays on the account as unapplied credit., is more than the bills it pays. It stays on the account as unapplied credit., يتجاوز الفواتير التي يسددها. يبقى في الحساب رصيدًا دائنًا غير مُطبّق., supera las facturas a las que se aplica. La diferencia queda como saldo a favor sin aplicar., é mais do que as faturas que quita. Permanece na conta como crédito não aplicado., 超过其应付账单。余额留存为未核销贷方余额。,screens/CityLedgerPayment.tsx,,translated
- isn't, isn't, ليس, aún no está, não é, 不是,screens/RevenueReports.tsx,,translated
  item, item, صنف, artículo, artigo, 项目,screens/BanquetDocument.tsx; screens/MenuImport.tsx,,translated
  kept as unapplied credit. It settles the company's next city-ledger bill., kept as unapplied credit. It settles the company's next city-ledger bill., محفوظ كرصيد دائن غير مُطبّق. تُسوّى به فاتورة دفتر المدينة التالية للشركة., conservado como saldo a favor sin aplicar. Se usará para la siguiente factura de la empresa., mantido como crédito não aplicado. Quita a próxima fatura faturada da empresa., 留存为未核销贷方余额，用于结清该公司下一张城市挂账账单。,screens/CityLedgerPayment.tsx,,translated
  ledger, ledger, دفتر, libro contable, livro razão, 台账,screens/Ledgers.tsx,,translated
@@ -118,7 +117,6 @@
  of hall-sessions sold, of hall-sessions sold, من جلسات القاعات المبيعة, de sesiones de salón vendidas, de sessões vendidas, 已售场次,screens/BanquetMonth.tsx,,translated
  of ingredients, of ingredients, من المكونات, de ingredientes, de ingredientes, 的食材,screens/banquet/Economics.tsx,,translated
  on hand, on hand, في المخزون, en existencia, disponível, 现有,screens/Inventory.tsx,,translated
- on the books this month so far). They count once End of Day runs for those dates., on the books this month so far). They count once End of Day runs for those dates., مسجلة هذا الشهر حتى الآن). تُحتسب بعد تشغيل إغلاق اليوم لتلك التواريخ., registradas en el mes a la fecha). Se incluirán cuando se ejecute el cierre del día de esas fechas., nos livros deste mês até agora). Eles contam uma vez que o Fim do Dia é executado nessas datas., 本月至今在手预订）。相应日期完成日结后即会计入。,screens/RevenueReports.tsx,,translated
  open, open, مفتوحة, pendientes, abrir, 打开,components/StayInstructions.tsx; screens/BanquetFunction.tsx,,translated
  past due, past due, متأخرة, de atraso, vencido, 已逾期,screens/OpsSLA.tsx,,translated
  pax, pax, أشخاص, personas, pax, 人,components/GroupControl.tsx; screens/BanquetDocument.tsx; screens/BanquetFunction.tsx; screens/BanquetMonth.tsx,,translated
@@ -130,7 +128,6 @@
  picked · , picked · , مختارة · , seleccionadas · , escolhido · , 已选 · ,,,translated
  piece, piece, قطعة, prenda, peça, 件,screens/HkLaundry.tsx,,translated
  posted, posted, مُرحّل, registrada, lançado, 已入账,screens/RevenueReports.tsx,,translated
- posted yet (, posted yet (, مُرحّلة بعد (, registradas (, lançado ainda (, 尚未入账（,screens/RevenueReports.tsx,,translated
  Print letter, Print letter, طباعة الخطاب, Imprimir carta, Imprimir carta, 打印函件,screens/CancellationLetter.tsx,,translated
  Promote to a room, Promote to a room, تخصيص غرفة, Asignar habitación, Promover para um quarto, 转为有房预订,screens/ReservationDetail.tsx,,translated
  rate., rate., ., ., taxa., 房价。,screens/BanquetFunction.tsx,,translated
@@ -145,7 +142,6 @@
  Sent to guest {v0}., Sent to guest {v0}., أُرسلت إلى الضيف في {v0}., Enviada al huésped el {v0}., Enviado ao hóspede {v0}., 已发送给宾客 {v0}。,screens/BanquetFunction.tsx,v0,translated
  short on the shelf, short on the shelf, ناقصة في المخزن, faltantes en almacén, falta na prateleira, 货架库存不足,screens/banquet/Economics.tsx,,translated
  skipped, skipped, تم تخطيها, omitidos, ignorado, 已跳过,screens/MenuImport.tsx,,translated
- sold room night, sold room night, ليلة غرفة مبيعة, noche de habitación vendida, noite do quarto vendido, 已售间夜,screens/RevenueReports.tsx,,translated
  stay, stay, إقامة, estancia, estadia, 住宿,screens/GuestJourney.tsx,,translated
  through {v0}, through {v0}, حتى {v0}, hasta {v0}, através de {v0}, 通过 {v0},screens/RevenueReports.tsx,v0,translated
  to , to , إلى , a , para , 到 ,screens/BanquetRegisters.tsx; screens/CancellationLetter.tsx,,translated
@@ -6071,7 +6067,6 @@ Running order,Running order,برنامج المناسبة,Programa del evento,Or
 Running tables,Running tables,طاولات شغّالة,Mesas con cuentas abiertas,Executando tabelas,在餐桌台,screens/POS.tsx,,translated
 Running…,Running…,جارٍ التشغيل…,Ejecutando…,Correndo…,运行中…,,,translated
 s,s,s,s,e,s,screens/AccountingExport.tsx; screens/BanquetDocument.tsx; screens/BanquetFunction.tsx; screens/BanquetMonth.tsx; screens/CancellationLetter.tsx; screens/GuestJourney.tsx; screens/HkLaundry.tsx; screens/Inventory.tsx; screens/MenuImport.tsx; screens/PosDashboard.tsx; screens/RevenueReports.tsx; screens/banquet/Economics.tsx,,translated
-s aren't,s aren't,s لم تكتمل بعد,s aún no están,não são,s 不是,screens/RevenueReports.tsx,,translated
 SAC,SAC,SAC,SAC,SAC,SAC,screens/FolioView.tsx,,translated
 SAC/HSN,SAC/HSN,SAC/HSN,SAC/HSN,SAC/HSN,SAC/HSN,,,translated
 Safe (no receipt),Safe (no receipt),الخزنة (بدون إيصال),Caja fuerte (sin confirmación de recepción),Seguro (sem recibo),保险柜（无收据）,screens/CashierTill.tsx,,translated
@@ -7228,7 +7223,7 @@ Unlock,Unlock,فتح القفل,Desbloquear,Desbloquear,解锁,components/PinPad
 Unlocks your till for {v0} minutes.,Unlocks your till for {v0} minutes.,يفتح صندوقك لمدة {v0} دقيقة.,Desbloquea su caja durante {v0} minutos.,Desbloqueia seu caixa por {v0} minutos.,解锁你的钱箱 {v0} 分钟。,lib/cashierAuth.tsx,v0,translated
 "Unnamed rooms are booked as ""Guest of {group}"" and named at check-in.","Unnamed rooms are booked as ""Guest of {group}"" and named at check-in.","تُحجز الغرف غير المسماة باسم ""ضيف {group}"" وتُسمّى عند تسجيل الدخول.","Las habitaciones sin nombre se reservan como ""Invitado de {group}"" y se nombran en el check-in.","Os quartos sem nome são reservados como ""Hóspede de {group}"" e identificados no check-in.",未填姓名的客房以「{group} 的宾客」预订，入住时再填姓名。,,group,translated
 Unpaid,Unpaid,غير مدفوع,Sin pagar,Não remunerado,未付款,screens/Today.tsx,,translated
-Unposted sold room nights: {pending} ({total} on the books this month). End of Day includes them once those dates close.,Unposted sold room nights: {pending} ({total} on the books this month). End of Day includes them once those dates close.,ليالي الغرف المباعة غير المرحّلة: {pending} ({total} في الدفاتر هذا الشهر). تُدرجها نهاية اليوم عند إغلاق تلك التواريخ.,Noches vendidas pendientes de registrar: {pending} (reservadas este mes: {total}). Se incluirán al ejecutar el cierre del día de esas fechas.,Diárias vendidas ainda não lançadas: {pending} ({total} reservadas este mês). O Fechamento de Dia as incluirá assim que essas datas forem encerradas.,未入账的已售间夜：{pending}（本月在手预订共 {total}）。相应日期完成日结后即会计入。,screens/RevenueReports.tsx,pending total,translated
+"Sold room nights the occupancy doesn't count yet: {pending} of {total}. Each night is posted when its day closes; if the guest arrived days later, the earlier ones are posted at check-out.","Sold room nights the occupancy doesn't count yet: {pending} of {total}. Each night is posted when its day closes; if the guest arrived days later, the earlier ones are posted at check-out.",,"Noches vendidas que la ocupación todavía no cuenta: {pending} de {total}. Cada noche se carga a la cuenta al cerrar su día; si el huésped llegó días después, las anteriores se cargan al hacer el check-out.","Diárias vendidas que a ocupação ainda não conta: {pending} de {total}. Cada diária é lançada na conta ao fechar o seu dia; se o hóspede chegou dias depois, as anteriores são lançadas ao fazer o check-out.",,components/NightsToPost.tsx,pending total,translated
 unreadable image,unreadable image,صورة غير مقروءة,imagen ilegible,imagem ilegível,图片无法读取,,,translated
 Unsaved,Unsaved,غير محفوظ,No guardado,Não salvo,未保存,screens/settings/ModulePage.tsx,,translated
 unscheduled,unscheduled,غير مجدول,sin programar,não programado,未排期,screens/BanquetFunction.tsx,,translated
@@ -7573,7 +7568,7 @@ Who,Who,من,Quién,Quem,谁,screens/Agents.tsx,,translated
 "Who approves an allowance the desk asks for. Until approved it stays off the bill. A manager approves on the spot with their PIN, or later from Allowances to approve. AI agents can ask, never approve.","Who approves an allowance the desk asks for. Until approved it stays off the bill. A manager approves on the spot with their PIN, or later from Allowances to approve. AI agents can ask, never approve.",من يوافق على خصم يطلبه الاستقبال. لا يدخل الفاتورة حتى تتم الموافقة. يوافق المدير فورًا برمز PIN الخاص به، أو لاحقًا من خصومات بانتظار الموافقة. وكلاء الذكاء الاصطناعي يمكنهم الطلب، ولا يمكنهم الموافقة أبدًا.,"Quién aprueba un ajuste que pide la recepción. Hasta que se aprueba no entra en la cuenta. Un gerente lo aprueba en el momento con su PIN, o después desde Ajustes por aprobar. Los agentes de IA pueden pedirlo, nunca aprobarlo.","Quem aprova um abatimento solicitado pela recepção. Até a aprovação, o item fica fora da fatura. Um gerente aprova na hora com seu PIN, ou depois em Abatimentos a aprovar. Agentes de IA nunca podem aprovar.",前台申请的减免由谁批准。批准前不计入账单。经理可当场用 PIN 批准，或稍后在「待批准减免」中处理。AI 智能体可申请，但不能批准。,,,translated
 "Who are you looking for? Type the guest's name, room number or booking number.","Who are you looking for? Type the guest's name, room number or booking number.",عمّن تبحث؟ اكتب اسم الضيف أو رقم الغرفة أو رقم الحجز.,"¿A quién busca? Escriba el nombre del huésped, el número de habitación o el número de reserva.","Quem você está procurando? Digite o nome do hóspede, número do quarto ou número da reserva.",要查找谁？请输入宾客姓名、房号或预订号。,components/AgentGuide.tsx,,translated
 Who arranged this stay,Who arranged this stay,من رتّب هذه الإقامة,Persona que organizó esta estancia,Quem organizou esta estadia,住宿安排人,components/BookingDialog.tsx,,translated
-Who brings the business - revenue and share by channel.,Who brings the business - revenue and share by channel.,مصادر الأعمال: الإيرادات والحصة حسب القناة.,Origen del negocio: ingresos y participación por canal.,Quem traz o negócio - receita e share por canal.,业务来源 - 按渠道统计收入与占比。,screens/RevenueReports.tsx,,translated
+"Who brings the business: the bookings arriving on these dates, with all their nights and revenue.","Who brings the business: the bookings arriving on these dates, with all their nights and revenue.",,"Origen del negocio: las reservas con llegada en estas fechas, con todas sus noches e ingresos.","De onde vem o negócio: as reservas com chegada nestas datas, com todas as suas diárias e receitas.",,screens/RevenueReports.tsx,,translated
 "Who can sign in, what each person can do and which properties they reach.","Who can sign in, what each person can do and which properties they reach.",من يمكنه تسجيل الدخول، وما يمكن لكل شخص فعله، والعقارات التي يصل إليها.,"Quién puede iniciar sesión, qué puede hacer cada persona y a qué alojamientos tiene acceso.","Quem pode entrar, o que cada pessoa pode fazer e quais imóveis alcança.",谁可登录、各自权限及可访问的酒店。,,,translated
 Who can use MCP,Who can use MCP,من يمكنه استخدام MCP,Quién puede usar MCP,Quem pode usar o MCP,谁可以使用 MCP,screens/settings/McpAccessPage.tsx,,translated
 Who cleaned,Who cleaned,من نظّف,Quién realizó la limpieza,Quem limpou,清洁人,,,translated
@@ -7814,9 +7809,9 @@ See the pace →,See the pace →,,Ver el ritmo →,Ver o ritmo →,,screens/Ind
 until {date},until {date},,hasta el {date},até {date},,screens/Indicators.tsx,date,translated
 "Pace of bookings: room nights booked in the last 7 days for the next 8 weeks, less the cancelled ones. Booked: what is already sold for those dates, as on the Revenue dashboard.","Pace of bookings: room nights booked in the last 7 days for the next 8 weeks, less the cancelled ones. Booked: what is already sold for those dates, as on the Revenue dashboard.",,"Ritmo de reservas: noches que entraron en los últimos 7 días para las 8 semanas que vienen, menos las canceladas. Reservado: lo ya vendido para esas fechas, como en el Panel de ingresos.","Ritmo de reservas: noites que entraram nos últimos 7 dias para as próximas 8 semanas, menos as canceladas. Reservado: o já vendido para essas datas, como no Painel de receitas.",,screens/Indicators.tsx,,translated
 The month,The month,,El mes,O mês,,screens/Indicators.tsx,,translated
-From {from} to {to} (up to yesterday). Checked once a month.,From {from} to {to} (up to yesterday). Checked once a month.,,Del {from} al {to} (hasta ayer). Se mira una vez al mes.,De {from} a {to} (até ontem). Confere-se uma vez por mês.,,screens/Indicators.tsx,from to,translated
+From {from} to {to} (the last closed day). Checked once a month.,From {from} to {to} (the last closed day). Checked once a month.,,Del {from} al {to} (el último día cerrado). Se mira una vez al mes.,De {from} a {to} (o último dia fechado). Confere-se uma vez por mês.,,screens/Indicators.tsx,from to,translated
 From {from} to {to}. Checked once a month.,From {from} to {to}. Checked once a month.,,Del {from} al {to}. Se mira una vez al mes.,De {from} a {to}. Confere-se uma vez por mês.,,screens/Indicators.tsx,from to,translated
-This month has not started yet.,This month has not started yet.,,Este mes aún no empezó.,Este mês ainda não começou.,,screens/Indicators.tsx,,translated
+No day of this month has closed yet.,No day of this month has closed yet.,,Todavía no hay ningún día cerrado de este mes.,Ainda não há nenhum dia fechado deste mês.,,screens/Indicators.tsx,,translated
 {a} of {b} room nights,{a} of {b} room nights,,{a} de {b} noches,{a} de {b} noites,,screens/Indicators.tsx,a b,translated
 per room night sold,per room night sold,,por noche vendida,por noite vendida,,screens/Indicators.tsx,,translated
 per room,per room,,por habitación,por quarto,,screens/Indicators.tsx,,translated
@@ -8386,3 +8381,34 @@ Virtual card,Virtual card,,Tarjeta virtual,Cartão virtual,,lib/caja.ts,,transla
 Money received,Money received,,Entrada,Entrada,,components/CashMovementDialog.tsx,,translated
 Money paid out,Money paid out,,Salida,Saída,,components/CashMovementDialog.tsx,,translated
 MO-TO MP,MO-TO MP,,MO-TO MP,MO-TO MP,,lib/caja.ts,,translated
+Reacted to a message,Reacted to a message,,Reaccionó a un mensaje,Reagiu a uma mensagem,,lib/whatsappInbox.tsx,,translated
+Edited a message; the new text was not saved,Edited a message; the new text was not saved,,Editó un mensaje; el texto nuevo no se guardó,Editou uma mensagem; o texto novo não foi salvo,,lib/whatsappInbox.tsx,,translated
+Deleted a message,Deleted a message,,Eliminó un mensaje,Apagou uma mensagem,,lib/whatsappInbox.tsx,,translated
+Shared a contact,Shared a contact,,Compartió un contacto,Compartilhou um contato,,lib/whatsappInbox.tsx,,translated
+Sent an order from the catalog,Sent an order from the catalog,,Hizo un pedido del catálogo,Fez um pedido do catálogo,,lib/whatsappInbox.tsx,,translated
+Answered with a button,Answered with a button,,Contestó con un botón,Respondeu com um botão,,lib/whatsappInbox.tsx,,translated
+WhatsApp notice,WhatsApp notice,,Aviso de WhatsApp,Aviso do WhatsApp,,lib/whatsappInbox.tsx,,translated
+A message that can only be seen on the hotel's phone,A message that can only be seen on the hotel's phone,,Un mensaje que solo se puede ver en el móvil del hotel,Uma mensagem que só pode ser vista no celular do hotel,,lib/whatsappInbox.tsx,,translated
+Sticker,Sticker,,Sticker,Figurinha,,lib/whatsappInbox.tsx,,translated
+Location,Location,,Ubicación,Localização,,lib/whatsappInbox.tsx,,translated
+Reacted with {emoji} to an earlier message,Reacted with {emoji} to an earlier message,,Reaccionó con {emoji} a un mensaje anterior,Reagiu com {emoji} a uma mensagem anterior,,lib/whatsappInbox.tsx,emoji,translated
+Deleted an earlier message,Deleted an earlier message,,Eliminó un mensaje anterior,Apagou uma mensagem anterior,,lib/whatsappInbox.tsx,,translated
+Deleted by the hotel,Deleted by the hotel,,Eliminado por el hotel,Apagada pelo hotel,,lib/whatsappInbox.tsx,,translated
+The guest deleted this message,The guest deleted this message,,El huésped eliminó este mensaje,O hóspede apagou esta mensagem,,lib/whatsappInbox.tsx,,translated
+{emoji} to “{text}”,{emoji} to “{text}”,,{emoji} a «{text}»,{emoji} a “{text}”,,lib/whatsappInbox.tsx,emoji;text,translated
+Edited,Edited,,Editado,Editada,,lib/whatsappInbox.tsx,,translated
+Edited; the new text was not saved,Edited; the new text was not saved,,Editado; el texto nuevo no se guardó,Editada; o texto novo não foi salvo,,lib/whatsappInbox.tsx,,translated
+It said before:,It said before:,,Antes decía:,Antes dizia:,,screens/MessageCenter.tsx,,translated
+Faces,Faces,,Caras,Rostos,,components/MessageReactions.tsx,,translated
+Hands and people,Hands and people,,Manos y personas,Mãos e pessoas,,components/MessageReactions.tsx,,translated
+Hearts and symbols,Hearts and symbols,,Corazones y símbolos,Corações e símbolos,,components/MessageReactions.tsx,,translated
+Animals and nature,Animals and nature,,Animales y naturaleza,Animais e natureza,,components/MessageReactions.tsx,,translated
+Food and drink,Food and drink,,Comida y bebida,Comida e bebida,,components/MessageReactions.tsx,,translated
+Travel,Travel,,Viajes,Viagens,,components/MessageReactions.tsx,,translated
+Things,Things,,Objetos,Objetos,,components/MessageReactions.tsx,,translated
+Remove the reaction,Remove the reaction,,Quitar la reacción,Remover a reação,,components/MessageReactions.tsx,,translated
+More emojis,More emojis,,Más emojis,Mais emojis,,components/MessageReactions.tsx,,translated
+React to this message,React to this message,,Reaccionar a este mensaje,Reagir a esta mensagem,,components/MessageReactions.tsx,,translated
+{name} reacted with {emoji},{name} reacted with {emoji},,{name} reaccionó con {emoji},{name} reagiu com {emoji},,components/MessageReactions.tsx,name;emoji,translated
+The hotel reacted with {emoji},The hotel reacted with {emoji},,El hotel reaccionó con {emoji},O hotel reagiu com {emoji},,components/MessageReactions.tsx,emoji,translated
+Attached document,Attached document,,Documento,Documento,,lib/whatsappInbox.tsx,,translated

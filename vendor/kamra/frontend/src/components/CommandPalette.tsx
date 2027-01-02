@@ -28,6 +28,7 @@ import {
 } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
 import { reservationPath } from "../lib/routing"
+import { useEscapeLayer } from "../lib/escapeLayer"
 import { useAuth } from "../lib/auth"
 import { itemVisible, usePathShown, visibleApps, type AppNavItem } from "../lib/apps"
 import type { Can } from "../lib/can"
@@ -104,6 +105,9 @@ export function CommandPalette() {
   const listRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
 
+  // over a booking opened from any screen, Escape closes the search and not the booking
+  useEscapeLayer(() => setOpen(false), open)
+
   // Global shortcut: ⌘K on Mac, Ctrl+K elsewhere.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -111,8 +115,6 @@ export function CommandPalette() {
       if (meta && e.key.toLowerCase() === "k") {
         e.preventDefault()
         setOpen((prev) => !prev)
-      } else if (e.key === "Escape" && open) {
-        setOpen(false)
       }
     }
     const onOpen = () => setOpen(true)
@@ -122,7 +124,7 @@ export function CommandPalette() {
       window.removeEventListener("keydown", onKey)
       window.removeEventListener("kamra:open-palette", onOpen)
     }
-  }, [open])
+  }, [])
 
   useEffect(() => {
     if (open) setTimeout(() => inputRef.current?.focus(), 20)

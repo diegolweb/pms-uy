@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { ArrowLeft, Printer } from "lucide-react"
 import { Link, useParams } from "react-router-dom"
 import { call } from "../lib/api"
@@ -7,6 +7,7 @@ import { fmtAmount, withCur } from "../lib/money"
 import { useT, useTIn } from "../lib/i18n"
 import { listDate, listStamp } from "../lib/localDates"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 
 /** Printable cancellation confirmation - the guest's proof, with the
  * cancellation number front and center. In the guest's language, as the mail
@@ -51,12 +52,14 @@ export default function CancellationLetter() {
   const [d, setD] = useState<Letter | null>(null)
   const { t: translate, lang, ready } = useTIn(d?.language)
 
-  useEffect(() => {
+  const load = useCallback(() => {
     if (name)
       call<Letter>("kamra.api.cancellation_letter", { reservation: name }).then(
         setD,
       )
   }, [name])
+  useEffect(load, [load])
+  useChangedHere(load)
 
   if (!d || !ready) return <p className="py-10 text-center text-zinc-400">{t("Loading…")}</p>
 

@@ -37,6 +37,7 @@ import { cn } from "../lib/utils"
 import { Sheet } from "./ui/sheet"
 import { Button } from "./ui/button"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import { Badge } from "./ui/badge"
 import { HkMediaView } from "./HkMedia"
 import { GuestRequests, StayBilling } from "./RoomStayPanels"
@@ -136,6 +137,7 @@ export default function RoomDrawer(props: {
   useEffect(() => {
     load()
   }, [load, props.reloadKey])
+  useChangedHere(load)
 
   async function act(fn: () => Promise<unknown>) {
     setBusy(true)

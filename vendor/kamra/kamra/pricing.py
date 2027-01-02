@@ -1239,13 +1239,13 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date,
 	"""Why the stay rules of these dates (a quote's "stay_rules": seasons and
 	stay restrictions, the ones a channel manager is sent) refuse the stay -
 	closed to new bookings, arrival or departure closed, too short, too long -
-	as the booking page says it; (None, None) when they allow it. The second
+	as the booking page says it, without the name of the season (it is the hotel's
+	own: the desk reads it in the panel); (None, None) when they allow it. The second
 	value is the nights the stay needs, only when it is too short. short_stay: a
 	stay of fewer nights the desk agreed; the minimum does not refuse it."""
 	nights = date_diff(check_out_date, check_in_date)
 	need = max(int(rules.get("minimum_nights") or 0),
 	           int(prop.get("minimum_nights") or 1))
-	season = rules.get("season") if rules.get("minimum_rule") == rules.get("season") else None
 	ci_date, co_date = _day_said(check_in_date), _day_said(check_out_date)
 	if rules.get("stop_sell"):
 		return _("These dates are closed to new bookings."), None
@@ -1254,9 +1254,7 @@ def stay_rules_refusal(prop, rules: dict, check_in_date, check_out_date,
 	if rules.get("closed_to_departure"):
 		return _("Departures are not possible on {0}.").format(co_date), None
 	if nights < need and not (short_stay and nights > 0):
-		return (_("These dates need a stay of at least {0} nights ({1}).").format(need, season)
-		        if season else
-		        _("These dates need a stay of at least {0} nights.").format(need)), need
+		return _("These dates need a stay of at least {0} nights.").format(need), need
 	if rules.get("max_stay") and nights > int(rules["max_stay"]):
 		most = int(rules["max_stay"])
 		return (_("These dates allow a stay of at most 1 night.") if most == 1 else

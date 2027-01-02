@@ -12114,7 +12114,8 @@ def _stay_rules_broken(property: str, room_type: str, check_in_date, check_out_d
 	out = []
 	if nights < need:
 		season = rules["season"] if rules["minimum_nights"] == need and rules["minimum_rule"] == rules["season"] else None
-		out.append(_("{0} needs a stay of at least {1} nights.").format(season or _("These dates"), need))
+		out.append(_("{0} needs a stay of at least {1} nights.").format(season, need) if season
+		           else _("These dates need a stay of at least {0} nights.").format(need))
 	out += _closed_stay_rules(rules, nights, check_in_date, check_out_date)
 	restriction = stay_restriction_error(property, room_type, None, check_in_date, check_out_date)
 	return [*out, restriction] if restriction else out

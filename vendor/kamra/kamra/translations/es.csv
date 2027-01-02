@@ -1253,7 +1253,6 @@ Contact from {0} could not be saved on the guest profile and is kept here: {1},C
 These dates allow a stay of at most 1 night.,"Para estas fechas, la estadía máxima es de 1 noche."
 These dates allow a stay of at most {0} nights.,"Para estas fechas, la estadía máxima es de {0} noches."
 These dates need a stay of at least {0} nights.,"Para estas fechas, la estadía mínima es de {0} noches."
-These dates need a stay of at least {0} nights ({1}).,"Para estas fechas, la estadía mínima es de {0} noches ({1})."
 Departures are not possible on {0}.,No se puede terminar la estadía el {0}.
 Arrivals are not possible on {0}.,No se puede llegar el {0}.
 These dates are closed to new bookings.,Estas fechas no están disponibles para reservar.
@@ -2453,3 +2452,17 @@ The photo is over 16 MB: see it on the phone.,La foto pesa más de 16 MB: véala
 This photo cannot be shown here: see it on the phone.,Esta foto no se puede mostrar aquí: véala en el móvil.
 "The text of an image can have 1,024 characters at most.",El texto de una imagen puede tener 1.024 caracteres como máximo.
 "The price changed while you were making this booking: it is now {0}, not {1}. Check it and confirm again.","El precio cambió mientras cargaba la reserva: ahora son {0}, no {1}. Revíselo y confirme otra vez."
+Sticker,Sticker
+Voice note,Audio
+Shared a contact,Compartió un contacto
+Sent an order from the catalog,Hizo un pedido del catálogo
+Answered with a button,Contestó con un botón
+WhatsApp notice,Aviso de WhatsApp
+Edited a message; the new text was not saved,Editó un mensaje; el texto nuevo no se guardó
+A message that can only be seen on the hotel's phone,Un mensaje que solo se puede ver en el móvil del hotel
+Video,Video
+Attached document,Documento
+Location,Ubicación
+WhatsApp does not allow a reaction to this message: it is over 30 days old or was deleted.,WhatsApp no deja reaccionar a este mensaje: tiene más de 30 días o se eliminó.
+Choose one emoji.,Elija un solo emoji.
+Message not found.,No se encontró el mensaje.

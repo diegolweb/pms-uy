@@ -34,7 +34,7 @@ import re
 import frappe
 from frappe import _
 
-from kamra import chat_images
+from kamra import chat_images, whatsapp_changes
 from kamra.authz import require_perm
 from kamra.lost_race import once, retry_lost_race
 from kamra.panel_language import kept_lang, kept_language
@@ -97,13 +97,22 @@ def _wa_type(meta_type) -> str:
 def _body(msg: dict) -> str:
 	"""The text a message shows in the thread: its text, the caption of a
 	photo, video or document, or else Meta's word for its type."""
-	text = (msg.get("text") or {}).get("body")
-	if not text:
-		for kind in ("image", "video", "document"):
-			text = (msg.get(kind) or {}).get("caption")
-			if text:
-				break
-	return str(text or msg.get("type") or "")
+	return whatsapp_changes.words_of(msg) or str(msg.get("type") or "")
+
+
+# what the desk's request says of a message without words, by Meta's type (translated where used)
+PHRASES = {"image": "Image", "sticker": "Sticker", "audio": "Voice note", "voice": "Voice note", "video": "Video",
+           "document": "Attached document", "location": "Location", "contacts": "Shared a contact",
+           "order": "Sent an order from the catalog", "button": "Answered with a button",
+           "interactive": "Answered with a button", "system": "WhatsApp notice",
+           "edit": "Edited a message; the new text was not saved"}
+
+
+def _in_words(msg: dict, text: str) -> str:
+	"""`text`, or a phrase for the message that has none: never Meta's word."""
+	kind = str(msg.get("type") or "").lower()
+	return text if text and (kind == "text" or text != msg.get("type")) else _(
+		PHRASES.get(kind, "A message that can only be seen on the hotel's phone"))
 
 
 def _seen(property: str, meta_message_id: str) -> bool:
@@ -131,6 +140,15 @@ def settle(property: str, number: str, until) -> int:
 # guest: Meta stores a number without the plus, the desk may send with it (assistant_conversations._forms)
 _WAITS = "direction = 'Inbound' AND answered = 0"
 _NUMBER = "TRIM(LEADING '+' FROM CASE WHEN direction = 'Inbound' THEN from_number ELSE to_number END)"
+
+
+# a conversation goes by its last message, and by the last reaction while it stands: one taken away, replaced, refused or
+# of a message deleted since is not the last thing that happened, nor is a deletion. `m`: the row
+_LISTED = """NOT (IFNULL(m.message_type, '') = 'Deleted' OR (IFNULL(m.message_type, '') = 'Reaction' AND (
+	IFNULL(m.content, '') = '' OR m.status = 'Failed' OR EXISTS (
+		SELECT 1 FROM `tabWhatsApp Message` AS n WHERE n.refers_to = m.refers_to AND n.property = m.property
+		AND (n.message_type = 'Deleted' OR (n.message_type = 'Reaction' AND n.direction = m.direction
+			AND n.status <> 'Failed' AND (n.creation > m.creation OR (n.creation = m.creation AND n.name > m.name))))))))"""
 
 
 def count_unanswered(property: str) -> int:
@@ -164,11 +182,11 @@ def _conn(property: str):
 
 
 class GraphError(Exception):
-	"""A call to Meta that did not go well: the HTTP `status` of its refusal (0: no answer) and `phrase`, a sentence
-	for the desk."""
+	"""A call to Meta that did not go well: the HTTP `status` of its refusal (0: no answer), `phrase`, a sentence
+	for the desk, and Meta's `code`, if it gave one."""
 
-	def __init__(self, status: int, phrase: str):
-		self.status, self.phrase = status, phrase
+	def __init__(self, status: int, phrase: str, code: int | None = None):
+		self.status, self.phrase, self.code = status, phrase, code
 		super().__init__(phrase)
 
 
@@ -190,7 +208,7 @@ def _ask_graph(conn, path: str, *, timeout: int = 8, **request) -> dict:
 		raise GraphError(0, _("Could not reach WhatsApp. Try again in a moment.")) from None
 	if not 200 <= res.status_code < 300:
 		# a sentence for the desk; Meta's body is not kept (it can quote the message)
-		raise GraphError(res.status_code, _meta_detail(res.status_code, res.text))
+		raise GraphError(res.status_code, _meta_detail(res.status_code, res.text), _meta_code(res.text))
 	try:
 		return res.json()
 	except Exception:
@@ -209,8 +227,13 @@ def _post_graph(conn, payload: dict) -> tuple[bool, str]:
 	try:
 		return True, _message_id(_ask_graph(conn, "messages", json=payload))
 	except GraphError as exc:
-		return False, exc.phrase
+		refused = payload.get("type") == "reaction" and exc.code == NOT_FOR_A_REACTION
+		return False, _(REACTION_REFUSED) if refused else exc.phrase
 
+
+# Meta's code for a value it does not take: of a reaction, the message it is for
+NOT_FOR_A_REACTION = 131009
+REACTION_REFUSED = "WhatsApp does not allow a reaction to this message: it is over 30 days old or was deleted."
 
 # Meta's error code -> what it means for the desk, in words (translated where used)
 META_ERRORS: dict[int, str] = {
@@ -506,7 +529,7 @@ def without_checkin_link(text: str | None) -> str:
 def _log(property, conn, direction, to_number, from_number, message_type,
          content, template_name=None, guest=None, reservation=None,
          status="Queued", meta_message_id=None, error=None, at=None,
-         media_id=None, media_mime=None, answered=0) -> str:
+         media_id=None, media_mime=None, answered=0, refers_to=None) -> str:
 	doc = frappe.get_doc({
 		"doctype": "WhatsApp Message",
 		"property": property,
@@ -521,6 +544,7 @@ def _log(property, conn, direction, to_number, from_number, message_type,
 		"reservation": reservation,
 		"status": status,
 		"meta_message_id": meta_message_id,
+		"refers_to": refers_to,
 		"error": error,
 		"media_id": media_id,
 		"media_mime": media_mime,
@@ -830,8 +854,8 @@ def _consent_keyword(conn, number: str, text: str) -> bool:
 	from kamra.assistant_conversations import _forms
 	from kamra.phone import guests_with
 	said = frappe.get_all("WhatsApp Message", filters={
-		"property": conn.property, "direction": "Outbound", "to_number": ("in", _forms(number) or [number])},
-		pluck="message_type", order_by="creation desc", limit=1)
+		"property": conn.property, "direction": "Outbound", "to_number": ("in", _forms(number) or [number]),
+		"message_type": ("not in", whatsapp_changes.EVENTS)}, pluck="message_type", order_by="creation desc", limit=1)
 	changed = [g for g in ([] if is_bsuid(number) else guests_with(f"+{number.lstrip('+')}", conn.property))
 	           if set_marketing_consent(g, opt_in, "WhatsApp Keyword", conn.property)]
 	if changed:
@@ -997,42 +1021,75 @@ def _handle_inbound(value: dict) -> None:
 		from_number = msg.get("from") or msg.get("from_user_id") or ""
 		if _seen(conn.property, msg.get("id")):
 			continue  # Meta retrying its webhook: the row is there already
-		text = _body(msg)
+		event = _change(conn.property, msg)
+		text = event.content if event else _body(msg)
 		guest, reservation = _caller(from_number, conn.property)
+		if event:
+			at = _at(msg.get("timestamp"))
+			waits = event.meta == "edit" and whatsapp_changes.says_something_new(conn.property, from_number, event, at)
+			name = _log(conn.property, conn, "Inbound", conn.phone_number, from_number, event.type, text, guest=guest,
+			            reservation=reservation, status="Received", meta_message_id=msg.get("id"),
+			            refers_to=event.refers_to, at=at, answered=0 if waits else 1)
+			if event.meta == "revoke" and event.refers_to:
+				whatsapp_changes.settle_deleted(conn.property, from_number, event.refers_to)
+			if waits:  # as a message with the new text
+				_guest_said(conn, from_number, reservation, {**msg, "type": event.kind}, name, text)
+			continue
+		gone = whatsapp_changes.is_deleted(conn.property, from_number, "Inbound", msg.get("id"))
 		kind = str(msg.get("type") or "").lower()
 		media = (msg.get(kind) or {}) if kind in MEDIA_TYPES else {}
 		media = media if isinstance(media, dict) else {}
 		name = _log(conn.property, conn, "Inbound", conn.phone_number, from_number,
 		            _wa_type(msg.get("type")), text, guest=guest, reservation=reservation,
 		            status="Received", meta_message_id=msg.get("id"),
-		            media_id=media.get("id"), media_mime=media.get("mime_type"))
+		            media_id=media.get("id"), media_mime=media.get("mime_type"), answered=1 if gone else 0)
+		if gone:
+			continue  # its deletion came first
 		if _is_image(kind) and media.get("id"):
 			images.append(name)
-		if _consent_keyword(conn, from_number, text):
-			frappe.db.set_value("WhatsApp Message", name, "answered", 1, update_modified=False)
-			continue  # an opt-out or opt-in, not a service request
-		# the connected assistant hears of it (kamra.assistant_conversations); while it
-		# takes WhatsApp here it opens the desk's request itself (create_request)
-		from kamra.assistant_conversations import ring_guest_message, whatsapp_guest_message
-		taken, ring = whatsapp_guest_message(conn.property, from_number, reservation, msg)
-		if ring and (taken or not (reservation and text)):  # the request below rings by itself
-			ring_guest_message(conn.property, "whatsapp", from_number, "WhatsApp", reservation)
-		if taken:
-			continue
-		if reservation and text:
-			# in-house guest wrote in - put it on the desk's queue
-			frappe.get_doc({
-				"doctype": "Service Ticket",
-				"property": conn.property,
-				"subject": f"WhatsApp: {text[:80]}",
-				"description": f"From {from_number} "
-				               f"(reservation {reservation}):\n\n{text}",
-				"category": "Front Desk",
-				"priority": "Medium",
-				"reservation": reservation,
-				"source": "WhatsApp",
-			}).insert(ignore_permissions=True)
+		_guest_said(conn, from_number, reservation, msg, name, text)
 	_keep_later(images)
+
+
+def _guest_said(conn, from_number: str, reservation: str | None, msg: dict, name: str, text: str) -> None:
+	"""A guest's message, kept as `name`, that waits for the hotel: the assistant and the desk hear of it."""
+	if _consent_keyword(conn, from_number, text):
+		frappe.db.set_value("WhatsApp Message", name, "answered", 1, update_modified=False)
+		return  # an opt-out or opt-in, not a service request
+	# the connected assistant hears of it (kamra.assistant_conversations); while it
+	# takes WhatsApp here it opens the desk's request itself (create_request)
+	from kamra.assistant_conversations import ring_guest_message, whatsapp_guest_message
+	taken, ring = whatsapp_guest_message(conn.property, from_number, reservation, msg)
+	if ring and (taken or not (reservation and text)):  # the request below rings by itself
+		ring_guest_message(conn.property, "whatsapp", from_number, "WhatsApp", reservation)
+	if taken:
+		return
+	if reservation and text:
+		# in-house guest wrote in - put it on the desk's queue
+		with kept_language():
+			said = _in_words(msg, text)
+		frappe.get_doc({
+			"doctype": "Service Ticket",
+			"property": conn.property,
+			"subject": f"WhatsApp: {said[:80]}",
+			"description": f"From {from_number} "
+			               f"(reservation {reservation}):\n\n{said}",
+			"category": "Front Desk",
+			"priority": "Medium",
+			"reservation": reservation,
+			"source": "WhatsApp",
+		}).insert(ignore_permissions=True)
+
+
+def _change(property: str, msg: dict, tell: bool = True) -> frappe._dict | None:
+	"""What the message says of an earlier one (whatsapp_changes.read), as it is kept. One that does not say of which,
+	or an edit without its text, leaves in the Error Log what it came with: the names of its fields, nothing else."""
+	event = whatsapp_changes.read(msg)
+	if event:
+		event.content = without_checkin_link(event.content)[:MAX_CONTENT]
+		if event.missing and tell:
+			frappe.log_error(title=f"WhatsApp {event.meta} without all it should say ({property})", message=event.missing)
+	return event
 
 
 def _refused_later(property: str, status: dict) -> None:
@@ -1040,13 +1097,16 @@ def _refused_later(property: str, status: dict) -> None:
 	tells of a message (sent, delivered, read) changes nothing here."""
 	if not isinstance(status, dict) or status.get("status") != "failed" or not status.get("id"):
 		return
-	name = frappe.db.get_value("WhatsApp Message", {"property": property, "direction": "Outbound",
-	                                                "meta_message_id": status["id"]})
+	name, kind = frappe.db.get_value("WhatsApp Message", {
+		"property": property, "direction": "Outbound", "meta_message_id": status["id"]},
+		["name", "message_type"]) or (None, None)
 	if not name:
 		return
 	error = next((e for e in status.get("errors") or [] if isinstance(e, dict)), {})
 	with kept_language():
 		phrase = _meta_detail(400, json.dumps({"error": {"code": error.get("code")}}))
+		if kind == "Reaction" and str(error.get("code")) == str(NOT_FOR_A_REACTION):
+			phrase = _(REACTION_REFUSED)
 	frappe.db.set_value("WhatsApp Message", name, {"status": "Failed", "error": phrase}, update_modified=False)
 
 
@@ -1069,6 +1129,14 @@ def _handle_echoes(value: dict) -> None:
 			continue
 		guest, reservation = _caller(to, conn.property)
 		at = _at(e.get("timestamp"))
+		event = _change(conn.property, e)
+		if event:
+			# reacting answers the guest's last message, and nobody took the conversation over: no pause
+			_log(conn.property, conn, "Outbound", to, conn.phone_number, event.type, event.content, guest=guest,
+			     reservation=reservation, status="Sent", meta_message_id=e["id"], refers_to=event.refers_to, at=at)
+			if event.type == "Reaction" and event.content:
+				whatsapp_changes.attend(conn.property, to, event.refers_to)
+			continue
 		image = _image_in(e)
 		name = _log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(e.get("type")),
 		            _body(e), guest=guest, reservation=reservation, status="Sent",
@@ -1148,18 +1216,22 @@ def import_history(value: dict) -> int:
 			outbound = False  # only a guest has a user id
 		else:  # neither: the hotel's if it came from the hotel's number
 			outbound = not sender or "".join(ch for ch in sender if ch.isdigit()) == own
-		what = {"guest": guest, "meta_message_id": m["id"], "at": at,
+		event = _change(conn.property, m, tell=False)
+		if event and event.missing:
+			log.warning(f"WhatsApp {event.meta} without all it should say: {event.missing}")
+		what = {"guest": guest, "meta_message_id": m["id"], "at": at, "refers_to": event.refers_to if event else None,
 		        "media_id": image.get("id"), "media_mime": image.get("mime_type")}
+		kind, text = (event.type, event.content) if event else (_wa_type(m.get("type")), _body(m))
 		if outbound:
 			to = m.get("to") or m.get("to_user_id") or number
 			if not to:
 				return  # to nobody Kamra can tell
-			name = _log(conn.property, conn, "Outbound", to, conn.phone_number, _wa_type(m.get("type")),
-			            _body(m), status="Sent", **what)
+			name = _log(conn.property, conn, "Outbound", to, conn.phone_number, kind, text,
+			            status="Sent", **what)
 		else:
 			from_number = sender or m.get("from_user_id") or number
 			name = _log(conn.property, conn, "Inbound", conn.phone_number, from_number,
-			            _wa_type(m.get("type")), _body(m), status="Received", answered=1, **what)
+			            kind, text, status="Received", answered=1, **what)
 		if image:
 			frappe.db.set_value("WhatsApp Message", name, "modified", now_datetime(), update_modified=False)
 			images.append(m["id"])
@@ -1242,12 +1314,13 @@ def threads(property: str):
 		f"""
 		SELECT SUBSTRING(MAX(CONCAT(creation, name)), 27) AS name, MAX({_WAITS}) AS waits,
 			MAX(creation) AS at, {_NUMBER} AS number
-		FROM `tabWhatsApp Message` WHERE property = %s
+		FROM `tabWhatsApp Message` AS m WHERE property = %s AND {_LISTED}
 		GROUP BY number HAVING number <> '' ORDER BY at DESC, name DESC""", property)
 	waits = {name: bool(w) for i, (name, w, *_rest) in enumerate(last) if w or i < THREADS}
 	rows = frappe.get_all("WhatsApp Message", filters={"name": ("in", list(waits))}, fields=[
-		"name", "direction", "message_type", "to_number", "from_number", "content", "guest",
-		"reservation", "status", "creation"], order_by="creation desc, name desc") if waits else []
+		*whatsapp_changes.FIELDS, "to_number", "from_number", "guest",
+		"reservation"], order_by="creation desc, name desc") if waits else []
+	said = _what_they_say(property, rows)
 	guests = {r.guest for r in rows if r.guest}
 	names = dict(frappe.get_all("Guest", filters={"name": ("in", list(guests))},
 	                            fields=["name", "full_name"], as_list=True)) if guests else {}
@@ -1259,8 +1332,7 @@ def threads(property: str):
 			"guest": r.guest,
 			"guest_name": names.get(r.guest) or number,
 			"reservation": r.reservation,
-			"last_message": r.content,
-			"last_type": r.message_type,
+			**said[r.name],
 			"last_direction": r.direction,
 			"last_status": r.status,
 			"last_at": str(r.creation),
@@ -1268,6 +1340,35 @@ def threads(property: str):
 		})
 	out.sort(key=lambda t: not t["unanswered"])  # stable: the latest first within each group
 	return out
+
+
+def _what_they_say(property: str, rows: list) -> dict:
+	"""{name: last_message, last_type, last_deleted and, for a reaction, last_target} of the last row of each
+	conversation, as it reads now: the message an edit or a reaction is about, with its current text."""
+	refs = list({ref for r in rows for ref in (r.meta_message_id, r.refers_to) if ref})
+	chats: dict = {}
+	if refs:
+		about = {r.name: r for field in ("meta_message_id", "refers_to") for r in frappe.get_all(
+			"WhatsApp Message", filters={"property": property, field: ("in", refs)},
+			fields=[*whatsapp_changes.FIELDS, "to_number", "from_number"])}
+		for r in about.values():
+			chats.setdefault(_guest_of(r), []).append(r)
+	now = {(number, m.meta_message_id): m for number, chat in chats.items()
+	       for m in whatsapp_changes.fold(chat) if m.message_type not in whatsapp_changes.EVENTS}
+	out = {}
+	for r in rows:
+		about = now.get((_guest_of(r), r.refers_to or r.meta_message_id))
+		shown = about if about and r.message_type != "Reaction" else r
+		out[r.name] = {"last_message": shown.content, "last_type": shown.message_type,
+		               "last_deleted": bool(shown.get("deleted"))}
+		if r.message_type == "Reaction":
+			out[r.name]["last_target"] = {"type": about.message_type, "content": about.content} if about else None
+	return out
+
+
+def _guest_of(row) -> str:
+	"""The guest's number of a message, without the plus: _NUMBER."""
+	return str((row.from_number if row.direction == "Inbound" else row.to_number) or "").lstrip("+")
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1278,6 +1379,10 @@ def no_reply_needed(property: str, number: str):
 	from frappe.utils import now_datetime
 	settle(property, number, now_datetime())
 	return {"ok": True}
+
+
+# what stays on the server of a message: where its media is, and Meta's ids
+_KEPT_HERE = ("media_id", "media_file", "modified", "meta_message_id", "refers_to")
 
 
 @frappe.whitelist()
@@ -1292,21 +1397,21 @@ def thread(property: str, number: str):
 		"WhatsApp Message",
 		filters={"property": property},
 		or_filters=[["to_number", "in", forms], ["from_number", "in", forms]],
-		fields=["name", "direction", "message_type", "template_name",
-		        "content", "status", "error", "creation", "guest",
+		fields=[*whatsapp_changes.FIELDS, "template_name", "guest",
 		        "reservation", "media_id", "media_mime", "media_file", "modified", "transcript"],
-		order_by="creation desc", limit=THREAD_MESSAGES)
-	rows.reverse()
+		order_by="creation desc, name desc", limit=THREAD_MESSAGES)
 	from frappe.utils import add_to_date, get_datetime, now_datetime
-	last_in = [r.creation for r in rows if r.direction == "Inbound"]
+	last_in = [r.creation for r in rows if r.direction == "Inbound" and r.message_type not in whatsapp_changes.EVENTS]
 	session_open = bool(last_in) and get_datetime(max(last_in)) > \
 		add_to_date(now_datetime(), hours=-24)
 	# where the media is stays on the server: the desk gets whether it can still be played or seen
 	return {
-		"messages": [{**{k: v for k, v in r.items() if k not in ("media_id", "media_file", "modified")},
-		              "creation": str(r.creation),
-		              "media": _image_viewable(r) if r.message_type == "Image" else media_live(r.media_id, r.creation)}
-		             for r in rows],
+		"messages": [{**{k: v for k, v in r.items() if k not in _KEPT_HERE},
+		              "creation": str(r.creation), "edited_at": str(r.edited_at) if r.edited_at else None,
+		              "reactable": whatsapp_changes.takes_reaction(r),
+		              "media": not r.deleted and (
+			              _image_viewable(r) if r.message_type == "Image" else media_live(r.media_id, r.creation))}
+		             for r in whatsapp_changes.fold(rows)],
 		"session_open": session_open,
 	}
 
@@ -1318,8 +1423,10 @@ def media_file(property: str, message: str):
 	desk, or a photo of the conversation, the guest's or the hotel's, from its
 	copy; 410 once Meta no longer keeps it (7 days) and there is no copy."""
 	row = frappe.db.get_value("WhatsApp Message", str(message or ""),
-	                          ["name", "property", "direction", "message_type", "media_id", "creation"],
-	                          as_dict=True)
+	                          ["name", "property", "direction", "message_type", "media_id", "creation",
+	                           "meta_message_id", "from_number", "to_number"], as_dict=True)
+	if row and whatsapp_changes.is_deleted(row.property, _guest_of(row), row.direction, row.meta_message_id):
+		row = None
 	if row and row.property == property and row.message_type == "Image":
 		return _serve_image(row.name)
 	if not row or row.property != property or row.direction != "Inbound" \
@@ -1358,6 +1465,42 @@ def reply(property: str, number: str, text: str):
 	# the assistant steps back 24 h
 	staff_replied(property, "whatsapp", number, source="kamra", text=text.strip())
 	return {**out, "via": via}
+
+
+@frappe.whitelist(methods=["POST"])
+@require_perm("WhatsApp Message", "reply_messages")
+@retry_lost_race
+def react(property: str, number: str, message: str, emoji: str = ""):
+	"""The hotel's reaction to a message of the conversation (its `name`), in the place of the one it had; without an
+	emoji, it is taken away. Only where Meta takes it: inside the guest's 24-hour window, and not past 30 days. It
+	answers the guest's last message, and does not pause the assistant."""
+	from kamra.assistant_conversations import _forms
+	emoji = str(emoji or "").strip()
+	if emoji and not whatsapp_changes.is_emoji(emoji):
+		frappe.throw(_("Choose one emoji."))
+	conn = _conn(property)
+	if not conn:
+		frappe.throw(_("WhatsApp is not connected"))
+	row = frappe.db.get_value("WhatsApp Message", str(message or ""), [
+		"property", "direction", "message_type", "status", "creation", "meta_message_id", "from_number", "to_number",
+		"guest", "reservation"], as_dict=True)
+	if not row or row.property != property or _guest_of(row) not in [f.lstrip("+") for f in _forms(number) or [number]]:
+		frappe.throw(_("Message not found."), frappe.DoesNotExistError)
+	if not whatsapp_changes.takes_reaction(row) or whatsapp_changes.is_deleted(
+			property, number, row.direction, row.meta_message_id):
+		frappe.throw(_(REACTION_REFUSED))
+	if not _window_open(property, number):
+		frappe.throw(_(META_ERRORS[131047]))
+	payload = {"messaging_product": "whatsapp", "recipient_type": "individual", **_recipient(number),
+	           "type": "reaction", "reaction": {"message_id": row.meta_message_id, "emoji": emoji}}
+	ok, detail = once(("whatsapp reaction", property, number, message), lambda: _post_graph(conn, payload))
+	if not ok:
+		frappe.throw(detail)  # nothing is kept: the conversation stays as it was
+	_log(property, conn, "Outbound", number, conn.phone_number, "Reaction", emoji, guest=row.guest,
+	     reservation=row.reservation, status="Sent", meta_message_id=detail or None, refers_to=row.meta_message_id)
+	if emoji:
+		whatsapp_changes.attend(property, number, row.meta_message_id)
+	return {"sent": True}
 
 
 MAX_CAPTION = 1024  # Meta's
@@ -1426,6 +1569,7 @@ def _window_open(property: str, number: str) -> bool:
 	forms = _forms(number) or [number]
 	return bool(frappe.db.exists("WhatsApp Message", {
 		"property": property, "direction": "Inbound", "from_number": ("in", forms),
+		"message_type": ("not in", whatsapp_changes.EVENTS),  # Meta does not say a reaction opens it
 		"creation": (">", add_to_date(now_datetime(), hours=-24))}))
 
 

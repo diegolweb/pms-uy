@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react"
-import { Link } from "react-router-dom"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Link, useNavigate, type NavigateFunction } from "react-router-dom"
 import { Search, BedDouble, MapPin, Loader2, Plus, X, Printer, ExternalLink } from "lucide-react"
-import { call, forget, keyFor, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce, setCurrentProperty } from "../lib/api"
+import { call, forget, getCurrentProperty, keyFor, landedMeanwhile, OTHER_PAID_BEFORE, PAID_BEFORE, postOnce, setCurrentProperty } from "../lib/api"
 import { useToldInSight } from "../lib/toldInSight"
 import { reservationPath, toFullPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import { Badge } from "../components/ui/badge"
 import { serverError } from "../lib/resource"
 import { Card, CardContent } from "../components/ui/card"
@@ -132,8 +133,9 @@ const statusLabel = (s: string) => ({
   Completed: translate("Completed"), Cancelled: translate("Cancelled"),
 }[s] ?? translate(s))
 
-/** Open a leg in Reservations at its own property (deposit, dates, cancel). */
-function openLeg(property: string, reservation: string) {
+/** Open a leg at its own property (deposit, dates, cancel): over this screen, or in Reservations when it is another's. */
+function openLeg(property: string, reservation: string, navigate: NavigateFunction) {
+  if (property === getCurrentProperty()) return void navigate(reservationPath(reservation))
   setCurrentProperty(property)
   window.location.assign(toFullPath(reservationPath(reservation)))
 }
@@ -521,6 +523,7 @@ const REASONS = ["Guest request", "Change of plans", "Duplicate booking",
  * changed, paid or cancelled from its own reservation. */
 function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => void; onChanged: () => void }) {
   const { t, lang } = useT()
+  const navigate = useNavigate()
   const [d, setD] = useState<Itinerary | null>(null)
   const [preview, setPreview] = useState<CancelPreview | null>(null)
   const [reason, setReason] = useState(REASONS[0])
@@ -535,10 +538,10 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
   // the last split asked for: an earlier one's answer, or one for a form closed since, says nothing
   const splitAsked = useRef(0)
 
-  const load = () => call<Itinerary>("kamra.crs.get_itinerary", { itinerary: name })
-    .then(setD).catch((e) => setError(serverError(e)))
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { load() }, [name])
+  const load = useCallback(() => call<Itinerary>("kamra.crs.get_itinerary", { itinerary: name })
+    .then(setD).catch((e) => setError(serverError(e))), [name])
+  useEffect(() => { void load() }, [load])
+  useChangedHere(load)
 
   async function askCancel() {
     setError(null)
@@ -672,7 +675,7 @@ function TripSheet({ name, onClose, onChanged }: { name: string; onClose: () => 
                   {l.cancellation_number && <span>{l.cancellation_number}</span>}
                 </div>
                 <button className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:underline"
-                  onClick={() => openLeg(l.property, l.reservation)}>
+                  onClick={() => openLeg(l.property, l.reservation, navigate)}>
                   <ExternalLink className="size-3" />{t("Open {ref} to change dates, take an advance or cancel this stay", { ref: l.reservation })}
                 </button>
               </li>

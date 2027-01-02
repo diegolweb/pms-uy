@@ -7,6 +7,7 @@ import { useOtaInbox } from "../lib/otaInbox"
 import { useReplyDrafts } from "../lib/replyDrafts"
 import { serverError } from "../lib/resource"
 import { reservationPath } from "../lib/routing"
+import { pageHeld } from "../lib/pageHold"
 import { onMessagesChanged, refreshUnanswered } from "../lib/unansweredMessages"
 import { useWhatsAppInbox } from "../lib/whatsappInbox"
 import { Button } from "../components/ui/button"
@@ -22,6 +23,7 @@ import {
   whatsappKey,
   withDesk,
 } from "../components/AssistantDraft"
+import { Hint, ReactionsOn } from "../components/MessageReactions"
 import { ImageButton, ImageTray, StoppedMark, TOUCH, sendLabel, useChatImages, useKeepLastInSight } from "../components/ChatImages"
 
 /* The desk's one inbox: what guests write on WhatsApp, Booking.com, Expedia and
@@ -175,6 +177,7 @@ export default function MessageCenter() {
   }, [ready, first])
 
   useEffect(() => {
+    if (pageHeld()) return // under an open booking the conversation stays where it was
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [bubbles.length])
   useKeepLastInSight(chat, bottomRef)
@@ -222,6 +225,16 @@ export default function MessageCenter() {
 
   async function markNoReply() {
     if (active && key && !sending.current) await act(active, () => inbox.noReply(key))
+  }
+
+  async function react(id: string, emoji: string) {
+    if (!active || !key || !inbox.react) return
+    setFailed((f) => (f?.id === active ? null : f))
+    try {
+      await inbox.react(key, id, emoji)
+    } catch (e) {
+      setFailed({ id: active, error: serverError(e) })
+    }
   }
 
   const lists = [
@@ -345,34 +358,62 @@ export default function MessageCenter() {
                 {bubbles.map((m) => {
                   const inset = m.photo && "max-w-64 px-2"
                   const ours = m.side === "property"
-                  return (
-                    <div
-                      key={m.id}
-                      className={cn(
-                        "max-w-[75%] rounded-2xl text-sm",
-                        m.photo ? "w-fit p-1.5" : "px-3.5 py-2",
-                        ours && "ml-auto rounded-br-md bg-brand-600 text-white",
-                        m.side === "guest" && "rounded-bl-md border border-zinc-200 bg-white text-zinc-800",
-                        m.side === "system" && "mx-auto bg-zinc-100 text-center text-xs text-zinc-500",
-                      )}
-                    >
-                      {m.body}
-                      {m.pending && <p className={cn("mt-1 text-xs", inset)}>{t("Processing the image…")}</p>}
-                      {m.failed && (
-                        <p className={cn("mt-1 text-xs break-words", inset, ours ? "text-rose-100" : "text-rose-700")}>
-                          {m.failed}
-                        </p>
-                      )}
-                      <p className={cn("mt-1 text-[10px]", inset, ours ? "text-brand-100" : "text-zinc-400")}>
-                        {ours && `${t("Hotel")} · `}
-                        {ours && aiIds.has(m.id) && (
-                          <>
-                            <AiMark onBrand /> ·{" "}
-                          </>
-                        )}
-                        {[whenLabel(m.at), m.status].filter(Boolean).join(" · ")}
+                  if (m.quiet)
+                    return (
+                      <p key={m.id} className={cn("px-2 text-xs text-zinc-500", ours && "text-right")}>
+                        {[ours && t("Hotel"), m.body, whenLabel(m.at)].filter(Boolean).join(" · ")}
                       </p>
-                    </div>
+                    )
+                  return (
+                    <ReactionsOn
+                      key={m.id}
+                      ours={ours}
+                      guest={activeRow?.name ?? t("Guest")}
+                      reactions={m.reactions ?? []}
+                      onReact={m.reactable ? (emoji) => react(m.id, emoji) : undefined}
+                      className={cn("max-w-[75%] text-sm", m.photo && "w-fit", ours && "ml-auto", m.side === "system" && "mx-auto")}
+                    >
+                      <div
+                        className={cn(
+                          "rounded-2xl",
+                          m.photo ? "p-1.5" : "px-3.5 py-2",
+                          ours && "rounded-br-md bg-brand-600 text-white",
+                          m.side === "guest" && "rounded-bl-md border border-zinc-200 bg-white text-zinc-800",
+                          m.side === "system" && "bg-zinc-100 text-center text-xs text-zinc-500",
+                        )}
+                      >
+                        {m.body}
+                        {m.pending && <p className={cn("mt-1 text-xs", inset)}>{t("Processing the image…")}</p>}
+                        {m.failed && (
+                          <p className={cn("mt-1 text-xs break-words", inset, ours ? "text-rose-100" : "text-rose-700")}>
+                            {m.failed}
+                          </p>
+                        )}
+                        <p className={cn("mt-1 text-[10px]", inset, ours ? "text-brand-100" : "text-zinc-400")}>
+                          {ours && `${t("Hotel")} · `}
+                          {ours && aiIds.has(m.id) && (
+                            <>
+                              <AiMark onBrand /> ·{" "}
+                            </>
+                          )}
+                          {[whenLabel(m.at), m.status].filter(Boolean).join(" · ")}
+                          {m.edited && " · "}
+                          {m.edited &&
+                            (m.edited.before.length ? (
+                              <Hint
+                                end={ours}
+                                label={`${m.edited.label}. ${t("It said before:")} ${m.edited.before.join(" / ")}`}
+                                hint={`${t("It said before:")}\n${m.edited.before.join("\n")}`}
+                                className="relative underline decoration-dotted underline-offset-2 after:absolute after:-inset-2"
+                              >
+                                {m.edited.label}
+                              </Hint>
+                            ) : (
+                              m.edited.label
+                            ))}
+                        </p>
+                      </div>
+                    </ReactionsOn>
                   )
                 })}
                 <div ref={bottomRef} />

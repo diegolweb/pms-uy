@@ -11,8 +11,6 @@ already exist: set_housekeeping_status, create_room_block /
 release_room_block, check_in / check_out and move_reservation.
 """
 
-import json
-
 import frappe
 from frappe import _
 from frappe.utils import add_days, cint, date_diff, get_datetime, getdate, nowdate
@@ -20,6 +18,7 @@ from frappe.utils import add_days, cint, date_diff, get_datetime, getdate, nowda
 from kamra.api import HK_SUPERVISOR, _is_room_supervisor, _stay_balances
 from kamra.authz import ADMIN, assert_property_access, require_perm
 from kamra.business_date import hotel_today
+from kamra.change_log import saved_changes
 from kamra.floors import floors_for
 from kamra.reads import reads_only
 from kamra.reservation_state import EXPECTED_STATUSES, LIVE_STATUSES
@@ -330,28 +329,14 @@ def room_availability(room: str, start_date: str | None = None, days: int = 14):
 def _task_timeline(task_names: list) -> dict:
 	"""Who started, finished and checked each housekeeping task, and when -
 	read from the task's change log (Housekeeping Task tracks changes)."""
-	if not task_names:
-		return {}
-	rows = frappe.db.sql(
-		"""
-		SELECT docname, owner, creation, data FROM `tabVersion`
-		WHERE ref_doctype = 'Housekeeping Task' AND docname IN %(names)s
-		ORDER BY creation ASC
-		""", {"names": tuple(task_names)}, as_dict=True)
 	out: dict = {}
-	for v in rows:
-		try:
-			changed = (json.loads(v.data or "{}") or {}).get("changed") or []
-		except (TypeError, ValueError):
-			continue
-		for row in changed:
-			if not row or row[0] != "status" or len(row) < 3:
-				continue
-			new = row[2]
-			t = out.setdefault(v.docname, {})
-			key = {"In Progress": "started", "Done": "done", "Verified": "verified"}.get(new)
-			if key and key not in t:
-				t[key] = {"by": v.owner, "at": v.creation}
+	for task, saves in saved_changes("Housekeeping Task", task_names, ("status",)).items():
+		t = out.setdefault(task, {})
+		for save in saves:
+			for _field, _old, new in save.rows:
+				key = {"In Progress": "started", "Done": "done", "Verified": "verified"}.get(new)
+				if key and key not in t:
+					t[key] = {"by": save.by, "at": save.at}
 	return out
 
 

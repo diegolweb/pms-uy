@@ -3,6 +3,7 @@ import { createPortal } from "react-dom"
 import { X } from "lucide-react"
 import { Button } from "./button"
 import { t as translate, useUILanguage } from "../../lib/i18n"
+import { holdPage } from "../../lib/pageHold"
 
 const TitleSlot = createContext<HTMLElement | null>(null)
 
@@ -32,10 +33,10 @@ export function Sheet(props: {
       if (e.key === "Escape") props.onClose()
     }
     document.addEventListener("keydown", onKey)
-    document.body.style.overflow = "hidden"
+    const release = holdPage()
     return () => {
       document.removeEventListener("keydown", onKey)
-      document.body.style.overflow = ""
+      release()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

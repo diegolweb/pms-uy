@@ -59,3 +59,4 @@ kamra.patches.v48.checkin_links_out_of_whatsapp_messages
 kamra.patches.v48.align_guest_names_on_open_stays
 kamra.patches.v48.one_open_clean_per_dirty_room
 kamra.patches.v48.money_for_the_platforms_nights
+kamra.patches.v48.ticket_guest_only_for_who_sees_bookings

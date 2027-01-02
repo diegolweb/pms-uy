@@ -1,12 +1,25 @@
-"""HR-378: booking pace (pickup). Pure rules, no Frappe: the ones that, if
+"""HR-378: booking pace (pickup). The rules, with no site: the ones that, if
 wrong, show a false figure (sold at a moment, moved dates, nights in a
-period, target / pace / status, channels, and the overview)."""
+period, target / pace / status, channels, and the overview). And, on a site,
+the history read back whatever the language it was saved in."""
 
-import json
 import unittest
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
+import frappe
+from frappe.utils import now_datetime
+
+from kamra.change_log import real_value
 from kamra.pickup_pace import HOLD_EXPIRY_NOTE, Change, Stay, nights_in, pace, periods, state_at
+from kamra.tests.audit_fixtures import (
+	PROP_A,
+	AuditTestCase,
+	make_property,
+	make_reservation,
+	make_room,
+	make_room_type,
+)
 
 NOW = datetime(2026, 11, 27, 20, 0)
 TODAY = date(2026, 11, 27)
@@ -26,7 +39,8 @@ def stay(name, check_in, nights, created, status="Confirmed", cancelled_on=None,
 
 
 def change(at, *rows) -> Change:
-	return Change(at, json.dumps({"changed": [list(r) for r in rows], "added": [], "removed": []}))
+	return Change(at, tuple((f, *(v if f == "status" else date.fromisoformat(v) for v in values))
+	                        for f, *values in rows))
 
 
 def report(stays, changes=None, rooms=10, targets=ALL_YEAR, start=WEEK_A, grain="week"):
@@ -62,6 +76,10 @@ class TestPickupPace(unittest.TestCase):
 		plain = stay("R6", WEEK_A, 2, ago(10), status="Cancelled", cancelled_on=ago(2), note="Guest called")
 		self.assertEqual(state_at(plain, [], ago(3)), dates)
 		self.assertIsNone(state_at(plain, [], ago(1)))
+
+	def test_an_unreadable_change_leaves_what_came_after_it(self):
+		held = stay("R1", WEEK_A, 2, ago(10), status="Checked In")
+		self.assertIsNotNone(state_at(held, [change(ago(3), ("status", None, "Checked In"))], ago(4)))
 
 	def test_moved_dates_move_the_pickup(self):
 		moved = stay("R1", WEEK_B, 3, ago(20))
@@ -127,6 +145,103 @@ class TestPickupPace(unittest.TestCase):
 		self.assertEqual(s["status"], {k: sum(1 for r in rows if r["status"] == k)
 		                               for k in ("behind", "on_pace", "covered")})
 		self.assertEqual(report(stays, log, targets={"2026-12": 85.0})["summary"]["target_nights"], None)
+
+
+def saved_as(doc, lang: str, at: datetime, **was) -> None:
+	"""The Version Frappe writes when `doc` is saved in `lang` having been `was`:
+	its own diff, not a copy of its words. (Under test, Frappe writes none.)"""
+	from frappe.core.doctype.version.version import get_diff
+
+	before = frappe.copy_doc(doc)
+	before.name = doc.name
+	before.update(was)
+	with patch.object(frappe.local, "lang", lang):
+		data = frappe.as_json(get_diff(before, doc))
+	frappe.get_doc({"doctype": "Version", "name": frappe.generate_hash(length=10), "ref_doctype": doc.doctype,
+	                "docname": doc.name, "data": data, "creation": at, "modified": at,
+	                "owner": "Administrator"}).db_insert()
+
+
+class TestPaceReadsTheHistoryInAnyLanguage(AuditTestCase):
+	properties = (PROP_A,)
+
+	def setUp(self):
+		super().setUp()
+		make_property(PROP_A)
+		self.rt = make_room_type(PROP_A, "STD")
+		for n in range(5):
+			make_room(PROP_A, self.rt, str(101 + n))
+		self.now = now_datetime()
+		self.arrival = self.now.date() + timedelta(days=10)
+
+	def booking(self, nights: int, created: float, status: str = "Confirmed", **fields):
+		doc = make_reservation(PROP_A, self.rt, str(self.arrival), str(self.arrival + timedelta(days=nights)))
+		frappe.db.set_value("Reservation", doc.name, {
+			"status": status, "creation": self.now - timedelta(days=created), **fields}, update_modified=False)
+		return frappe.get_doc("Reservation", doc.name)
+
+	def pickup(self) -> tuple[int, int, int]:
+		from kamra.reports import pickup_pace
+		return tuple(pickup_pace(PROP_A)["totals"][k] for k in ("on_books", "pickup_7", "pickup_30"))
+
+	def check(self, lang: str):
+		ago = lambda days: self.now - timedelta(days=days)  # noqa: E731
+		# sold 20 days ago, in house since yesterday: nothing new this week
+		saved_as(self.booking(5, 20, "Checked In"), lang, ago(1), status="Confirmed")
+		self.assertEqual(self.pickup(), (5, 0, 5))
+		# sold 20 days ago, cancelled two days ago: three nights fewer
+		saved_as(self.booking(3, 20, "Cancelled", cancelled_on=ago(2)), lang, ago(2), status="Confirmed")
+		self.assertEqual(self.pickup(), (5, -3, 5))
+		# asked for 20 days ago, paid three days ago: new this week
+		saved_as(self.booking(2, 20), lang, ago(3), status="Pending Payment")
+		self.assertEqual(self.pickup(), (7, -1, 7))
+		# two nights longer since yesterday, with the site's dates day first
+		with patch.object(frappe.local, "user_date_format", "dd-mm-yyyy"):
+			longer = self.booking(4, 20)
+			saved_as(longer, lang, ago(1), check_out_date=self.arrival + timedelta(days=2))
+			self.assertEqual(self.pickup(), (11, 1, 11))
+
+	def test_saved_in_spanish(self):
+		self.check("es")
+
+	def test_saved_in_portuguese(self):
+		self.check("pt")
+
+	def test_every_status_reads_back(self):
+		"""In the three languages of the hotel, as Frappe stores it and as any
+		other context of the catalog says it. Two statuses with one word turn
+		this red: then that word cannot be read."""
+		from frappe.translate import get_all_translations
+		for doctype in ("Reservation", "Housekeeping Task"):
+			for option in frappe.get_meta(doctype).get_field("status").options.split("\n"):
+				for lang in ("es", "pt", "en"):
+					words = {frappe._(option, lang=lang, context=doctype)}
+					words |= {v for k, v in get_all_translations(lang).items()
+					          if k == option or (k.startswith(f"{option}:") and "{" not in k)}
+					for word in words:
+						self.assertEqual(real_value(doctype, "status", word), option, (lang, word))
+
+	def test_a_word_for_two_statuses_is_not_guessed(self):
+		frappe.local.request_cache.clear()
+		self.addCleanup(frappe.local.request_cache.clear)
+		with patch("frappe.translate.get_all_translations",
+		           return_value={"Held": "Tomada", "Confirmed": "Tomada", "Cancelled": "Cancelada"}):
+			self.assertIsNone(real_value("Reservation", "status", "Tomada"))
+			self.assertIsNone(real_value("Reservation", "status", "Otra"))
+			self.assertEqual(real_value("Reservation", "status", "Cancelada"), "Cancelled")
+
+	def test_cleaning_times_saved_in_spanish(self):
+		from kamra.rooms import _minutes, _task_timeline
+		room = frappe.db.get_value("Room", {"property": PROP_A, "room_number": "101"})
+		task = frappe.get_doc({"doctype": "Housekeeping Task", "property": PROP_A, "room": room,
+		                       "task_type": "Checkout Clean"}).insert(ignore_permissions=True)
+		at = self.now - timedelta(hours=3)
+		for was, status, minutes in (("Pending", "In Progress", 0), ("In Progress", "Done", 25), ("Done", "Verified", 40)):
+			task.status = status
+			saved_as(task, "es", at + timedelta(minutes=minutes), status=was)
+		got = _task_timeline([task.name]).get(task.name, {})
+		self.assertEqual(set(got), {"started", "done", "verified"})
+		self.assertEqual(_minutes(got["started"]["at"], got["done"]["at"]), 25)
 
 
 if __name__ == "__main__":

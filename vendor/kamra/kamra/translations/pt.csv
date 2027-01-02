@@ -68,7 +68,6 @@ These dates allow a stay of at most {0} nights.,"Para essas datas, a estadia má
 These dates need a stay of at least {0} nights.,"Para essas datas, a estadia mínima é de {0} noites."
 {0} needs a stay of at least {1} nights.,{0} exige uma estadia de pelo menos {1} noites.
 These dates,Estas datas
-These dates need a stay of at least {0} nights ({1}).,"Para essas datas, a estadia mínima é de {0} noites ({1})."
 Departures are not possible on {0}.,Não é possível encerrar a estadia no dia {0}.
 Arrivals are not possible on {0}.,Não é possível chegar no dia {0}.
 These dates are closed to new bookings.,Essas datas não estão disponíveis para reserva.
@@ -1629,3 +1628,17 @@ The photo is over 16 MB: see it on the phone.,A foto tem mais de 16 MB: veja no 
 This photo cannot be shown here: see it on the phone.,Esta foto não pode ser exibida aqui: veja no celular.
 "The text of an image can have 1,024 characters at most.",O texto de uma imagem pode ter no máximo 1.024 caracteres.
 "The price changed while you were making this booking: it is now {0}, not {1}. Check it and confirm again.","O preço mudou enquanto você fazia a reserva: agora são {0}, não {1}. Confira e confirme de novo."
+Sticker,Figurinha
+Voice note,Áudio
+Shared a contact,Compartilhou um contato
+Sent an order from the catalog,Fez um pedido do catálogo
+Answered with a button,Respondeu com um botão
+WhatsApp notice,Aviso do WhatsApp
+Edited a message; the new text was not saved,Editou uma mensagem; o texto novo não foi salvo
+A message that can only be seen on the hotel's phone,Uma mensagem que só pode ser vista no celular do hotel
+Video,Vídeo
+Attached document,Documento
+Location,Localização
+WhatsApp does not allow a reaction to this message: it is over 30 days old or was deleted.,O WhatsApp não deixa reagir a esta mensagem: ela tem mais de 30 dias ou foi apagada.
+Choose one emoji.,Escolha um só emoji.
+Message not found.,Mensagem não encontrada.

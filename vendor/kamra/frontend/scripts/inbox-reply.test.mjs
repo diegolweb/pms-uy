@@ -87,11 +87,12 @@ const INBOXES = {
       number: `+59890000${id}`, guest_name: name, reservation: null, last_message: "…", last_direction: "Inbound",
       last_status: "Received", last_at: AT, ...more,
     })),
-    read: (name) => ({
+    react: "kamra.whatsapp.react",
+    read: (name, _more, said) => ({
       session_open: true,
       messages: [{
         name, direction: "Inbound", message_type: "Text", template_name: null, content: `I am ${name}`,
-        status: "Received", error: null, creation: AT, reservation: null,
+        status: "Received", error: null, creation: AT, reservation: null, ...said,
       }],
     }),
   },
@@ -132,13 +133,15 @@ afterEach(() => Promise.all(contexts.splice(0).map((c) => c.close())))
  *  sent, `server.sent` what went out, `server.images` the
  *  pictures (each waits for `server.releaseImage()` with `holdImages`). With `css` it is painted
  *  as in the panel, `width` px wide; `more` follows Ana's "I am Ana". `other` is the
- *  list of the channel that is not `screen` (none: the server says null);
+ *  list of the channel that is not `screen` (none: the server says null); `said`, what else
+ *  the server tells of a WhatsApp message; `touch`, a phone;
  *  `server.calls`, every method asked. */
-async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/${screen}`, more = "", css = "", width = 1280 } = {}) {
+async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/${screen}`, more = "", css = "", width = 1280, said = null, touch = false } = {}) {
   const server = {
     rows, sent: [], hold: null, release: null, fail: null, refuse: null, images: [], holdImages: false, releaseImage: null, calls: [],
+    said, reactions: [],
   }
-  const context = await browser.newContext({ locale: "en-GB", viewport: { width, height: 800 } })
+  const context = await browser.newContext({ locale: "en-GB", viewport: { width, height: 800 }, hasTouch: touch })
   contexts.push(context)
   await context.addInitScript(() => {
     localStorage.setItem("kamra-lang", "en")
@@ -167,7 +170,7 @@ async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/
     const named = Object.keys(INBOXES).find((s) => Object.values(INBOXES[s]).includes(method)) ?? screen
     const inbox = INBOXES[named]
     server.calls.push(method)
-    if (server.refuse && [inbox.reply, inbox.image].includes(method)) {
+    if (server.refuse && [inbox.reply, inbox.image, inbox.react].includes(method)) {
       return route.fulfill({
         status: 502, contentType: "application/json",
         body: JSON.stringify({ exc_type: "AssistantChannelError", _server_messages: JSON.stringify([JSON.stringify({ message: server.refuse })]) }),
@@ -187,7 +190,13 @@ async function opened(screen, { rows = guests.slice(0, 2), other = null, at = `/
         const [id, name] = guests.find(([g]) => digits(inbox.key(g)) === digits(inbox.asked(body())))
         if (server.fail === id) return route.fulfill({ status: 502, contentType: "application/json", body: "{}" })
         if (server.hold === id) await new Promise((done) => (server.release = done))
-        return reply(inbox.read(name, more))
+        return reply(inbox.read(name, more, server.said))
+      }
+      case "kamra.whatsapp.react": {
+        const { number, message, emoji } = body()
+        server.reactions.push([number, message, emoji])
+        server.said = { ...server.said, reactions: emoji ? [{ by: "property", emoji }] : [] }
+        return reply({ sent: true })
       }
       case inbox.reply:
         server.sent.push([inbox.asked(body()), body().text])
@@ -467,5 +476,68 @@ test("a long message is cut in its row and never widens the page", async () => {
     for (const line of [...seen.header, seen.message]) {
       assert.ok(!line.cut && line.right <= width, `the name, the stay and the message are whole at ${width}`)
     }
+  }))
+})
+
+// A reaction came in as a message that said "reaction", and there was no way to send one (113E).
+test("a reaction is put, changed and taken away on its message, as on WhatsApp, and comes back if it is refused", async () => {
+  const css = await panelCss()
+  await Promise.all([1440, 390].map(async (width) => {
+    const touch = width === 390
+    const { page, server } = await opened("whatsapp", {
+      css, width, touch, said: { reactable: true, reactions: [{ by: "guest", emoji: "🙌" }] },
+    })
+    const bubble = page.locator("[class*='group/bubble']")
+    const picker = page.getByRole("dialog", { name: "React to this message" })
+    const open = async () => {
+      if (!touch) {
+        await bubble.hover()
+        return bubble.getByRole("button", { name: "React to this message" }).click()
+      }
+      const box = await bubble.boundingBox()
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + 30, y: box.y + 12 }] })
+      await picker.waitFor()
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    }
+    const pick = async (emoji) => {
+      await open()
+      await picker.getByRole("button", { name: emoji, exact: true }).first().click()
+      assert.equal(await picker.count(), 0)
+    }
+    const ours = (emoji) => bubble.getByRole("button", { name: `The hotel reacted with ${emoji}. Remove the reaction` })
+    await bubble.getByRole("button", { name: "Ana reacted with 🙌" }).waitFor()
+    server.said.reactions = []
+    await pick("👍")
+    await ours("👍").waitFor()
+    await open()
+    const box = await picker.boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 800, `inside the window at ${width}`)
+    await page.getByRole("button", { name: "More emojis" }).click()
+    await picker.getByRole("button", { name: "🧉", exact: true }).click()
+    await ours("🧉").waitFor()
+    await page.waitForTimeout(200)
+
+    server.refuse = "WhatsApp says no"
+    await pick("😢")
+    await page.getByText("WhatsApp says no").waitFor()
+    await ours("🧉").waitFor()
+    assert.equal(await ours("😢").count(), 0, "the one it had is back")
+    server.refuse = null
+
+    // a press on our own takes it away; a finger is told whose it is first
+    await (touch ? ours("🧉").tap() : ours("🧉").click())
+    if (touch) await page.getByRole("tooltip").getByRole("button", { name: "Remove the reaction" }).click()
+    await page.waitForTimeout(200)
+    assert.equal(await ours("🧉").count(), 0)
+    assert.deepEqual(server.reactions.map(([to, , emoji]) => [to, emoji]), ["👍", "🧉", ""].map((e) => ["+598900001", e]))
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+
+    server.said = { reactable: false, edited_at: AT, before: ["I was Ana"] } // where WhatsApp takes none, none is offered
+    await page.clock.fastForward(11_000)
+    await page.getByRole("button", { name: /^Edited/ }).waitFor()
+    assert.equal(await page.getByRole("button", { name: "React to this message" }).count(), 0)
+    await page.getByRole("button", { name: /^Edited/ }).click()
+    await page.getByRole("tooltip").getByText("I was Ana").waitFor()
   }))
 })

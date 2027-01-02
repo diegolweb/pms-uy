@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react"
-import { Link, useLocation, useNavigationType } from "react-router-dom"
+import { useCallback, useEffect, useState } from "react"
+import { Link } from "react-router-dom"
 import { Wallet } from "lucide-react"
 import {
   call,
@@ -41,10 +41,6 @@ const PILL: Record<Exclude<PlatformCollectionState, "unknown">, string> = {
   ask: "bg-amber-50 text-amber-800 ring-amber-200",
 }
 
-/** Where Today was when a booking was opened by its name here, for the browser's Back: this list loads after the
- *  page, and until then there is nothing for the browser to scroll to. Used once. */
-let left: { entry: string; row: string; top: number; y: number; all: boolean } | null = null
-
 /** Today: the channel bookings the hotel collects that still owe money, until
  * the guest leaves, and every booking with money to give back (HR-380). The hotel charges
  * as soon as a booking comes in; urgent ones first, then by arrival. */
@@ -53,11 +49,7 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
   const { allowed } = useAuth()
   const canSee = allowed("Reservation", "handle_stays", LIST_ROLES)
   const [data, setData] = useState<Data | null>(null)
-  const { key: entry } = useLocation()
-  const how = useNavigationType()
-  const [back] = useState(() => (how === "POP" && left?.entry === entry ? left : null))
-  const [all, setAll] = useState(back?.all ?? false)
-  const list = useRef<HTMLUListElement>(null)
+  const [all, setAll] = useState(false)
   // «The card did not go through» (HR-557): whoever may charge the virtual card (Folio bill), as on the page
   const canBill = allowed("Folio", "bill", ["Finance", "Front Desk", "Hotel Admin", "Kamra Agent"])
   const [busy, setBusy] = useState<string | null>(null)
@@ -77,31 +69,6 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
     const id = setInterval(load, 60_000)
     return () => clearInterval(id)
   }, [load, refreshKey, canSee])
-
-  // back from a booking: its row where it was, or the page's height if it is no longer owed
-  const loaded = !!data
-  useEffect(() => {
-    left = null
-    if (!loaded || !back) return
-    const put = () => {
-      const row = [...(list.current?.children ?? [])].find((li) => (li as HTMLElement).dataset.row === back.row)
-      if (row) window.scrollBy(0, row.getBoundingClientRect().top - back.top)
-      else window.scrollTo(0, back.y)
-    }
-    put()
-    // what is above fills in after this list: hold the row until it has, or until the desk moves the page
-    const grows = new ResizeObserver(put)
-    grows.observe(document.body)
-    const moves = ["wheel", "touchstart", "pointerdown", "keydown"]
-    const stop = () => {
-      grows.disconnect()
-      clearTimeout(timer)
-      moves.forEach((m) => window.removeEventListener(m, stop))
-    }
-    const timer = setTimeout(stop, 4000)
-    moves.forEach((m) => window.addEventListener(m, stop, { passive: true }))
-    return stop
-  }, [loaded, back])
 
   // a no-show or a late cancel whose virtual card did not go through: it leaves the list, to be claimed from the
   // platform on its page; nothing is charged to the guest (D-HR-171)
@@ -178,22 +145,16 @@ export default function PlatformCollections({ refreshKey }: { refreshKey?: unkno
             {t("{n} to refund: {amount}.", { n: data.refunds.count, amount: money(data.refunds.total) })}
           </p>
         )}
-        <ul ref={list} className="mt-1 divide-y divide-zinc-100">
+        <ul className="mt-1 divide-y divide-zinc-100">
           {rows.map((r) => {
             const toFolio = (r.state === "refund" || r.state === "no_show" || r.state === "cancelled" || r.state === "in_house" || r.state === "left") && r.folio
-            const row = `${r.name} ${r.folio} ${r.state}${r.outside ? " outside" : ""}${r.group ? " group" : ""}`
             return (
-              <li key={row} data-row={row} className="py-2.5">
+              <li key={`${r.name} ${r.folio} ${r.state}${r.outside ? " outside" : ""}${r.group ? " group" : ""}`} className="py-2.5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2">
                     {/* each booking by its guest's name, a group's too: as from Reservations */}
                     <Link
                       to={reservationPath(r.name)}
-                      onClick={(e) => {
-                        const li = e.currentTarget.closest("li")
-                        if (li && !e.ctrlKey && !e.metaKey && !e.shiftKey)
-                          left = { entry, row, top: li.getBoundingClientRect().top, y: window.scrollY, all }
-                      }}
                       className="-my-1 truncate rounded py-1 text-sm font-medium text-zinc-900 underline decoration-zinc-400 underline-offset-2 hover:text-brand-700 hover:decoration-brand-700 focus-visible:outline-2 focus-visible:outline-brand-600"
                     >
                       {r.guest_name}

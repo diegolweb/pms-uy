@@ -4,6 +4,7 @@ import {
   Outlet,
   Route,
   Routes,
+  UNSAFE_LocationContext as LocationContext,
   useLocation,
   useNavigate,
   useOutletContext,
@@ -15,6 +16,7 @@ import { useAuth } from "./lib/auth"
 import { visibleApps } from "./lib/apps"
 import { t, useT, t as translate, useUILanguage } from "./lib/i18n"
 import { toFullPath } from "./lib/routing"
+import { useReservationLayer } from "./lib/reservationLayer"
 import { syncLang } from "./lib/dir"
 const Billing = lazy(() => import("./screens/Billing"))
 const EndOfDay = lazy(() => import("./screens/EndOfDay"))
@@ -184,6 +186,8 @@ export default function App() {
   // guest pages and the desk keep separate languages; re-apply on crossing
   const { pathname } = useLocation()
   useEffect(() => syncLang(), [pathname])
+  // a booking opened from any screen goes over it: the routes go on painting that screen
+  const { shown, open } = useReservationLayer()
   return (
     <ErrorBoundary>
       <ConnectionBanner />
@@ -192,6 +196,7 @@ export default function App() {
           <div className="p-10 text-center text-sm text-zinc-400">{translate("Loading…")}</div>
         }
       >
+      <LocationContext.Provider value={shown}>
       <Routes>
         {/* public booking engine - no login; stay state lives in the URL
             (/book/2026-07-10/2026-07-12/2/0) so links are shareable and
@@ -216,7 +221,7 @@ export default function App() {
             (/update-password?key=…, redirected into /kamra) only reads whom to ask */}
         <Route path="update-password" element={<UpdatePassword />} />
         <Route element={<RequireAuth />}>
-          <Route element={<AppShell />}>
+          <Route element={<AppShell reservation={open} />}>
           <Route index element={<Home />} />
           <Route path="apps" element={<AppLauncher />} />
           <Route path="marketplace" element={<Marketplace />} />
@@ -432,6 +437,7 @@ export default function App() {
           </Route>
         </Route>
       </Routes>
+      </LocationContext.Provider>
       </Suspense>
     </ErrorBoundary>
   )

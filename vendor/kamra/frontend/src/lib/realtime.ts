@@ -34,6 +34,21 @@ export interface RealtimeOptions {
 // and missed it until the next safety-net poll.
 const WINDOW_MS = 400
 
+/*  A booking opened over a screen (components/ReservationLayer) changed something: what is under it reads again at
+    once, without waiting for the server to say so. */
+const CHANGED_HERE = "kamra:changed-here"
+export const changedHere = () => void window.dispatchEvent(new Event(CHANGED_HERE))
+
+export function onChangedHere(onChange: () => void): () => void {
+  window.addEventListener(CHANGED_HERE, onChange)
+  return () => window.removeEventListener(CHANGED_HERE, onChange)
+}
+
+/** For a screen that does not follow the live updates: re-run `onChange` when the booking over it changes something. */
+export function useChangedHere(onChange: () => void) {
+  useEffect(() => onChangedHere(onChange), [onChange])
+}
+
 function siteName(): string {
   const w = window as unknown as { kamra_site?: string }
   return w.kamra_site || location.hostname
@@ -60,6 +75,9 @@ export function subscribeRealtime(onChange: () => void, opts: RealtimeOptions = 
     if (opts.filter && e && !opts.filter(e)) return
     fire()
   }
+
+  // not for the other events (a print job, a message): nothing of theirs changed
+  const stopHere = opts.event ? undefined : onChangedHere(fire)
 
   const startPolling = () => {
     if (timer || opts.fallbackMs === 0) return
@@ -95,6 +113,7 @@ export function subscribeRealtime(onChange: () => void, opts: RealtimeOptions = 
 
   return () => {
     closed = true
+    stopHere?.()
     socket?.close()
     if (timer) clearInterval(timer)
     if (trailing) clearTimeout(trailing)

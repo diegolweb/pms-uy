@@ -19,6 +19,7 @@ import { useAuth } from "../lib/auth"
 import { useT, useUILanguage } from "../lib/i18n"
 import { fmtAmount } from "../lib/money"
 import { listDate } from "../lib/localDates"
+import { useChangedHere } from "../lib/realtime"
 import {
   CASH_CURRENCIES,
   PAYMENT_METHODS,
@@ -268,7 +269,8 @@ export default function CajaMayor() {
   }
 
   // a saved, invoiced or deleted movement: the list and its totals again
-  const refresh = () => load(filters)
+  const refresh = useCallback(() => load(filters), [load, filters])
+  useChangedHere(refresh)  // from a booking open over the list too
   const set = <K extends keyof CashFilters>(k: K, v: CashFilters[K]) => setFilters((f) => ({ ...f, [k]: v }))
   // the dates shown: the admin's, else the ones the server applied
   const from = filters.date_from || data?.date_from || ""

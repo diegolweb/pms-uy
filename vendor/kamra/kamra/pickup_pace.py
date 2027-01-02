@@ -6,13 +6,13 @@ cancellations, plus or minus stays whose dates moved. The state of a
 reservation at an earlier moment is rebuilt from its change log (Version
 rows): the current status and dates, with every later change undone.
 
-The endpoint (`kamra.reports.pickup_pace`) only reads the rows; every rule
-lives here so it can be tested without a site.
+The endpoint (`kamra.reports.pickup_pace`) only reads the rows, the log's
+through `kamra.change_log`; every rule lives here so it can be tested without
+a site.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from itertools import pairwise
@@ -23,7 +23,7 @@ DECLINED_PREFIX = "Request declined:"  # booking_requests.decline_request
 
 WEEKS = 13
 MONTHS = 6
-_TRACKED = ("status", "check_in_date", "check_out_date")
+TRACKED = ("status", "check_in_date", "check_out_date")
 _COUNTED = ("behind", "on_pace", "covered")
 
 
@@ -42,26 +42,11 @@ class Stay:
 
 @dataclass(frozen=True)
 class Change:
-	"""One Version row of the reservation: when it was saved and its JSON."""
+	"""One save of the reservation: when, and [(field, old, new)] of TRACKED
+	with the values it had; None for one that could not be read."""
 
 	at: datetime
-	data: str
-
-
-def _rows(change: Change) -> list:
-	"""The `changed` rows of a Version ([field, old, new]); unreadable -> []."""
-	try:
-		rows = (json.loads(change.data or "{}") or {}).get("changed") or []
-	except (TypeError, ValueError, AttributeError):
-		return []
-	return [r for r in rows if isinstance(r, (list, tuple)) and len(r) >= 3 and r[0] in _TRACKED]
-
-
-def _day(value) -> date | None:
-	try:
-		return date.fromisoformat(str(value)[:10])
-	except (TypeError, ValueError):
-		return None
+	rows: tuple[tuple, ...]
 
 
 def _never_sold(stay: Stay) -> bool:
@@ -73,25 +58,25 @@ def state_at(stay: Stay, changes: list[Change], at: datetime) -> tuple[date, dat
 	"""(check-in, check-out) if the reservation was sold at `at`; None if not.
 
 	Starts from the current status and dates and undoes, newest first, every
-	change saved after `at`. A cancelled stay without any status change in its
+	change saved after `at`; one that could not be read leaves what came after
+	it. A cancelled stay without any status change in its
 	log (older data, or a path that wrote without saving) counts from its
 	creation to `cancelled_on`, unless it was an expired hold or a declined
 	request, which were never sold."""
 	if stay.creation > at:
 		return None
 	status, check_in, check_out = stay.status, stay.check_in, stay.check_out
-	parsed = [(c.at, _rows(c)) for c in changes]
-	for when, rows in sorted(parsed, key=lambda p: p[0], reverse=True):
-		if when <= at:
+	for change in sorted(changes, key=lambda c: c.at, reverse=True):
+		if change.at <= at:
 			continue
-		for field, old, _new in (r[:3] for r in rows):
+		for field, old, _new in change.rows:
 			if field == "status":
-				status = old
+				status = old or status
 			elif field == "check_in_date":
-				check_in = _day(old) or check_in
+				check_in = old or check_in
 			else:
-				check_out = _day(old) or check_out
-	if stay.status == "Cancelled" and not any(r[0] == "status" for _, rows in parsed for r in rows):
+				check_out = old or check_out
+	if stay.status == "Cancelled" and not any(r[0] == "status" for c in changes for r in c.rows):
 		if _never_sold(stay) or (stay.cancelled_on is not None and at >= stay.cancelled_on):
 			return None
 		return check_in, check_out

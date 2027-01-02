@@ -12,6 +12,7 @@ import { nationalityName } from "../lib/nationalities"
 import { serverError } from "../lib/resource"
 import { useAuth } from "../lib/auth"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import { useT, useTIn, t as translate, useUILanguage } from "../lib/i18n"
 import { cn } from "../lib/utils"
 import { otaPlatform } from "../lib/otaPlatform"
@@ -201,6 +202,33 @@ function useOnScreen() {
   return on
 }
 
+/** The register after somebody else changed it (the booking, open over this card): `was` is what these rows were
+ *  read from and `next` what there is now. What is typed, added or taken off here and not saved yet stays. */
+function followRegister(rows: EditorRow[], was: Occupant[], next: Occupant[]): EditorRow[] {
+  const plain = (o: Occupant) => o.full_name.trim().toLowerCase()
+  const left = [...next]
+  // by its row, or by its name when the list was written again with other rows
+  const take = (o: Occupant) => {
+    const byRow = left.findIndex((n) => !!n.row && n.row === o.row)
+    const i = byRow >= 0 ? byRow : left.findIndex((n) => !!plain(o) && plain(n) === plain(o))
+    return i < 0 ? undefined : left.splice(i, 1)[0]
+  }
+  const readFrom = (r: Occupant) => was.find((o) => !!o.row && o.row === r.row)
+  const kept = rows.flatMap((r) => {
+    const from = readFrom(r)
+    const now = take(from ?? r)
+    const base = from ?? emptyOccupant()
+    const typed = Object.entries(r).filter(([field, value]) =>
+      field !== "uid" && field !== "row" && (value ?? null) !== (base[field as keyof Occupant] ?? null))
+    if (now) return [{ ...withUid(now, r.uid), ...Object.fromEntries(typed) }]
+    // a line just added is the desk's too, unless it is the blank one an empty register starts with
+    return typed.length || (!from && rows.length > 1) ? [r] : []
+  })
+  for (const o of was) if (!rows.some((r) => !!o.row && r.row === o.row)) take(o)
+  const all = [...kept, ...left.map((o) => withUid(o))]
+  return all.length ? all : [withUid(emptyOccupant())]
+}
+
 function OccupantsEditor(props: {
   reservation: string
   occupants: Occupant[]
@@ -217,6 +245,16 @@ function OccupantsEditor(props: {
   const [rows, setRows] = useState<EditorRow[]>(() =>
     (props.occupants.length ? props.occupants : [emptyOccupant()]).map((o) => withUid(o)),
   )
+  const readFrom = useRef(props.occupants)
+  // the booking open over the card changed something: until this list is saved again, it follows what is read
+  const follows = useRef(false)
+  useChangedHere(useCallback(() => { follows.current = true }, []))
+  useEffect(() => {
+    const was = readFrom.current
+    if (!follows.current || was === props.occupants) return
+    readFrom.current = props.occupants
+    setRows((now) => followRegister(now, was, props.occupants))
+  }, [props.occupants])
   const [busy, setBusy] = useState(false)
   // On the desk's computer: the scanner for an occupant's ID, next to the file.
   const scanner = useDeskScanner()
@@ -301,6 +339,8 @@ function OccupantsEditor(props: {
         })
         return next.length ? next : [withUid(emptyOccupant())]
       })
+      readFrom.current = out.rows
+      follows.current = false
       props.onSaved()
     } finally {
       setBusy(false)
@@ -695,6 +735,7 @@ function StayCard({ name }: { name: string }) {
       .catch((e) => setError(serverError(e))), [name])
 
   useEffect(() => { void load() }, [load])
+  useChangedHere(load)
 
   if (error && !d)
     return (

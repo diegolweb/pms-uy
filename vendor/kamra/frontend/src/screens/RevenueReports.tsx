@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Target } from "lucide-react"
 import { call, getCurrentProperty } from "../lib/api"
 import { serverError } from "../lib/resource"
 import { Button } from "../components/ui/button"
+import { NightsToPost } from "../components/NightsToPost"
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import PickupPace from "../components/PickupPace"
 import { cur, fmtAmount, withCur } from "../lib/money"
@@ -207,12 +208,7 @@ function BudgetVsActual() {
               }) : <>
               {data.posted_nights ?? 0}{translate(" room night")}{(data.posted_nights ?? 0) === 1 ? "" : translate("s")}{translate(" posted")}{data.posted_through ? translate(" through {v0}", { v0: String(data.posted_through) }) : ""}{translate("; occupancy and RevPAR are over the ")}{data.days_elapsed}{translate(" of")}{" "}
               {data.total_days}{translate(" days elapsed.")}</>}</p>
-            {(data.unposted_nights ?? 0) > 0 && (
-              <p className="text-amber-700">
-                {(getLang() !== "en") ? translate("Unposted sold room nights: {pending} ({total} on the books this month). End of Day includes them once those dates close.", {
-                  pending: String(data.unposted_nights), total: String(data.on_books_nights),
-                }) : <>{data.unposted_nights}{translate(" sold room night")}{data.unposted_nights === 1 ? translate(" isn't") : translate("s aren't")}{translate(" posted yet (")}{data.on_books_nights}{translate(" on the books this month so far). They count once End of Day runs for those dates.")}</>}</p>
-            )}
+            <NightsToPost pending={data.unposted_nights} total={data.on_books_nights} />
           </div>
         )}
         {edit && (
@@ -264,7 +260,7 @@ function Contribution() {
       <CardHeader className="flex-wrap gap-x-4 gap-y-2">
         <div>
           <CardTitle>{translate("Contribution analysis")}</CardTitle>
-          <p className="mt-0.5 text-xs text-zinc-400">{translate("Who brings the business - revenue and share by channel.")}</p>
+          <p className="mt-0.5 text-xs text-zinc-400">{translate("Who brings the business: the bookings arriving on these dates, with all their nights and revenue.")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <input

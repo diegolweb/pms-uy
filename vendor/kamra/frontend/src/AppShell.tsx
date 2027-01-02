@@ -48,6 +48,8 @@ import {
 import { asset } from "./lib/asset"
 import { useAuth } from "./lib/auth"
 import { subscribeRealtime } from "./lib/realtime"
+import { holdPage } from "./lib/pageHold"
+import type { OpenReservation } from "./lib/reservationLayer"
 import { MESSAGES_PATH, useUnansweredMessages } from "./lib/unansweredMessages"
 import { getTheme, setTheme } from "./lib/theme"
 import { setLang } from "./lib/dir"
@@ -61,6 +63,7 @@ import AlertSettings from "./components/AlertSettings"
 import NotificationHost from "./components/NotificationHost"
 import MessagesButton, { useMessagesLabel } from "./components/MessagesButton"
 import NotificationBell from "./components/NotificationBell"
+import ReservationLayer from "./components/ReservationLayer"
 import CurrencyConverter from "./components/CurrencyConverter"
 import CashierPinDialog from "./components/CashierPinDialog"
 import { useCashierAuth } from "./lib/cashierAuth"
@@ -422,7 +425,8 @@ function AppSwitcher({ apps, current }: { apps: AppDef[]; current: AppDef }) {
   )
 }
 
-export default function AppShell() {
+/** `reservation`: the booking open over the screen (lib/reservationLayer). */
+export default function AppShell({ reservation }: { reservation?: OpenReservation | null }) {
   const { user, isAdministrator, roles, can, allowed, signOut } = useAuth()
   const { t } = useT()
   const location = useLocation()
@@ -467,10 +471,10 @@ export default function AppShell() {
       if (e.key === "Escape") setNavOpen(false)
     }
     document.addEventListener("keydown", onKey)
-    document.body.style.overflow = "hidden"
+    const release = holdPage()
     return () => {
       document.removeEventListener("keydown", onKey)
-      document.body.style.overflow = ""
+      release()
     }
   }, [navOpen])
 
@@ -927,6 +931,9 @@ export default function AppShell() {
         </main>
         {!kiosk && <SourceCodeLink className="block px-4 pb-4 text-[11px] sm:hidden" />}
       </div>
+
+      {/* before the search and the help, that go over it */}
+      {reservation && <ReservationLayer {...reservation} />}
 
       {/* Never float over the till / kitchen pass in focus mode. */}
       {!kiosk && (

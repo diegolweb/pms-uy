@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
-import { useRealtime } from "../lib/realtime"
+import { useChangedHere, useRealtime } from "../lib/realtime"
 import { AlertTriangle, Plus, X } from "lucide-react"
 import { Sheet } from "../components/ui/sheet"
 import { call, getCurrentProperty } from "../lib/api"
@@ -168,6 +168,7 @@ function TicketSheet({
       .catch((e) => setErr(serverError(e)))
   }, [name])
   useEffect(load, [load])
+  useChangedHere(load)
 
   async function act(method: string, args: Record<string, unknown>, after?: () => void) {
     setBusy(true)

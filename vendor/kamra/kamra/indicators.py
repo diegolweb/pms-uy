@@ -37,6 +37,14 @@ def _bounds(period: str) -> tuple[date, date]:
 	return start, nxt
 
 
+def _open_day(property: str) -> date:
+	"""The hotel's open day: the figures reach the one before, the last one the
+	night audit closed. Not the clock's date: from midnight to the close it is
+	already tomorrow and last night is not on the bills yet (as reports.span_stats)."""
+	from kamra.business_date import get_business_date
+	return getdate(get_business_date(property))
+
+
 def _rows(property: str, start: date, end: date, nxt: date) -> list[im.Res]:
 	"""The stays touching [start, end), the arrivals in it and the OTA
 	bookings made in the calendar month."""
@@ -112,27 +120,28 @@ def _stats(s: dict) -> tuple:
 @require_perm("Property", "view_performance")
 def indicators(property: str, period: str | None = None) -> dict:
 	"""The marketing plan's indicators: the last 7 days and what is booked
-	ahead, the month so far (period 'YYYY-MM', this month by default) by
-	channel and market, and the figures entered from outside Kamra."""
+	ahead, the month up to its last closed day (period 'YYYY-MM', this month by
+	default) by channel and market, and the figures entered from outside Kamra."""
 	from kamra.channel_manager import channel_commission_pcts
 	from kamra.dashboards import occupancy_forecast
 	from kamra.no_show import property_now
-	from kamra.reports import range_stats
+	from kamra.reports import nights_to_post, range_stats
 
-	today = property_now(property).date()
+	today, open_day = property_now(property).date(), _open_day(property)
 	period = period or today.strftime("%Y-%m")
 	start, nxt = _bounds(period)
 	period = start.strftime("%Y-%m")
-	end = min(nxt, today)
+	end = min(nxt, open_day)
 	rooms = frappe.db.count("Room", {"property": property}) or 0
 
-	week = range_stats(property, today - timedelta(days=7), today - timedelta(days=1), rooms)
+	week_from, week_to = open_day - timedelta(days=7), open_day - timedelta(days=1)
+	week = range_stats(property, week_from, week_to, rooms)
 	w_occ, w_adr = _stats(week)
 	out = {
 		"today": str(today), "period": period,
 		"window": {"from": str(start), "to": str(end - timedelta(days=1))} if end > start else None,
 		"rooms": rooms,
-		"week": {"from": str(today - timedelta(days=7)), "to": str(today - timedelta(days=1)),
+		"week": {"from": str(week_from), "to": str(week_to),
 		         "occupancy_pct": w_occ, "adr": w_adr},
 		"on_books": im.on_books(occupancy_forecast(property, str(today), 90), today),
 		"month": None, "channels": [], "totals": None, "missing_commission": [],
@@ -148,6 +157,7 @@ def indicators(property: str, period: str | None = None) -> dict:
 	table = im.channel_table(rows, start, end, channel_commission_pcts(), inputs)
 	month = range_stats(property, start, end - timedelta(days=1), rooms)
 	m_occ, m_adr = _stats(month)
+	on_books, unposted = nights_to_post(property, start, end)
 	arrived = {r.guest for r in rows if r.guest and start <= r.check_in < end}
 	returning = im.returning_names(rows, start, end, _history(property, arrived))
 	repeat = im.repeat_share(rows, start, end, returning)
@@ -156,6 +166,7 @@ def indicators(property: str, period: str | None = None) -> dict:
 	out.update({
 		"month": {"occupancy_pct": m_occ, "rooms_sold": month["rooms_sold"],
 		          "room_nights_available": month["available_rooms"],
+		          "on_books_nights": on_books, "unposted_nights": unposted,
 		          "adr": m_adr, "revpar": month["revpar"],
 		          "direct_nights_pct": table["direct_nights_pct"],
 		          "direct_revenue_pct": table["direct_revenue_pct"],
@@ -174,7 +185,6 @@ def save_month_inputs(property: str, period: str, inputs: str | dict) -> dict:
 	reviews, ads, payment costs), checked by indicator_math.clean_inputs.
 	Whoever sets the budget targets enters them."""
 	from kamra.channel_manager import channel_commission_pcts
-	from kamra.no_show import property_now
 
 	start, nxt = _bounds(period)
 	period = start.strftime("%Y-%m")
@@ -183,7 +193,7 @@ def save_month_inputs(property: str, period: str, inputs: str | dict) -> dict:
 			inputs = json.loads(inputs)
 		except ValueError:
 			frappe.throw(frappe._("inputs must be JSON"))
-	end = max(min(nxt, property_now(property).date()), start)
+	end = max(min(nxt, _open_day(property)), start)
 	table = im.channel_table(_rows(property, start, end, nxt), start, end,
 	                         channel_commission_pcts(), None)
 	try:

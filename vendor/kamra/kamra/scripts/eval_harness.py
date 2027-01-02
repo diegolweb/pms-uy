@@ -10575,7 +10575,8 @@ def t264():
 	q = two["quote"]
 	# a holiday stay is a house-rate stay throughout, like a weekend
 	assert q["room_total"] == 2 * 22500, q["room_total"]
-	assert q["is_holiday"] and q["stay_rules"]["holiday"] == "EVAL Holiday", q["stay_rules"]
+	# flagged for the guest, never named: what the hotel calls its season stays in the panel
+	assert q["is_holiday"] and "EVAL Holiday" not in frappe.as_json([one, two]), q["stay_rules"]
 	assert abs(q["advance_due"] - q["amount_after_tax"]) < 0.01, (q["advance_due"], q["amount_after_tax"])
 
 # ── check-in / check-out on the desk: tills, open bills, roles (t380-t383) ──

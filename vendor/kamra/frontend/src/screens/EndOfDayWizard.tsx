@@ -7,7 +7,7 @@
     same page. Acknowledgements live on the draft Night Audit Run, so
     reopening keeps them. */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   ArrowLeft,
   CheckCircle2,
@@ -20,6 +20,7 @@ import {
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { call } from "../lib/api"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import CheckOutDialog from "../components/CheckOutDialog"
 import CheckInDialog from "../components/CheckInDialog"
 import NoShowDialog from "../components/NoShowDialog"
@@ -429,6 +430,7 @@ export default function EndOfDayWizard() {
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [notes, setNotes] = useState("")
+  const savedNotes = useRef("")
   const [counted, setCounted] = useState<Record<string, string>>({})
   const [runOut, setRunOut] = useState<Record<string, unknown> | null>(null)
 
@@ -436,7 +438,9 @@ export default function EndOfDayWizard() {
     try {
       const s = await eodSession(property, audit)
       setState(s)
-      setNotes(s.notes ?? "")
+      const was = savedNotes.current
+      savedNotes.current = s.notes ?? ""
+      setNotes((n) => (n === was ? savedNotes.current : n)) // half written, they stay
       setErr(null)
     } catch (e) {
       setErr(serverError(e))
@@ -445,6 +449,7 @@ export default function EndOfDayWizard() {
   useEffect(() => {
     void load()
   }, [load])
+  useChangedHere(load)
 
   // check-out opens the guided check-out sheet (settle, credit, invoice)
   const [checkingOut, setCheckingOut] = useState<string | null>(null)

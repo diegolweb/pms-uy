@@ -3,9 +3,7 @@ import { Link, useLocation } from "react-router-dom"
 import { RefreshCw } from "lucide-react"
 import { Button } from "./ui/button"
 import { t } from "../lib/i18n"
-
-// Pages anyone can open without a staff login: no desk links there.
-const PUBLIC_PREFIXES = ["/book", "/stay", "/checkin", "/hk", "/login"]
+import { PUBLIC_PREFIXES } from "../lib/publicPages"
 
 /** True when a lazy screen's JS chunk failed to load: offline, or a deploy
  *  replaced the hashed file this tab still points at. */

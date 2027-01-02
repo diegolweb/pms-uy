@@ -19,6 +19,7 @@ import {
   type Quote,
 } from "../lib/api"
 import { biggerStandsIn, pickRoomType } from "../lib/bookingDefaults"
+import { holdPage } from "../lib/pageHold"
 import { canSell, saleState, sellableRooms, type RoomSales } from "../lib/roomsToSell"
 import { Button } from "./ui/button"
 import { TimeSelect } from "./TimeSelect"
@@ -487,10 +488,7 @@ export function BookingDialog(props: {
   }, [])
 
   useEffect(() => {
-    document.body.style.overflow = "hidden"
-    return () => {
-      document.body.style.overflow = ""
-    }
+    return holdPage()
   }, [])
 
   // With no plan picked, a company's negotiated plan prices the stay - the

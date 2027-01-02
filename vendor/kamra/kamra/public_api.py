@@ -588,6 +588,9 @@ def search_stay(property: str, check_in_date: str, check_out_date: str,
 					row.update(available=False, minimum_nights=need, reason=refused)
 				elif refused:
 					row.update(available=False, reason=refused)
+				# the names of the seasons stay in the panel
+				q["stay_rules"] = _unnamed_rules(rules)
+				q["advance"] = {k: v for k, v in (q.get("advance") or {}).items() if k != "season"}
 			except NightWithoutPrice:
 				# a price set wrong: never offered, as a channel manager closes it
 				frappe.clear_last_message()  # the desk's reason is not for the guest
@@ -687,6 +690,16 @@ def _voucher_terms(property: str, code: str | None) -> dict | None:
 	        "value": float(v.value or 0)}
 
 
+# what a season or a restriction is called in the panel: the hotel's own names
+_RULE_NAMES = ("season", "holiday", "advance_season", "minimum_rule")
+
+
+def _unnamed_rules(rules: dict | None) -> dict:
+	"""The stay rules of some dates as a guest may read them: what they ask for,
+	without the name of the season or restriction that asks it."""
+	return {k: v for k, v in (rules or {}).items() if k not in _RULE_NAMES}
+
+
 @frappe.whitelist(allow_guest=True)
 def search_rooms(property: str, check_in_date: str, check_out_date: str, guests: int = 2,
                  voucher_code: str = "", held_token: str = ""):
@@ -755,8 +768,8 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 		if blocked:
 			# the terms of the dates all the same, with the keys a quote gives them: a page
 			# with these dates in its link still tells the guest whether they are refundable
-			rules = {k: v for k, v in stay_season_rules(property, check_in_date, check_out_date, rt).items()
-			         if k not in ("nights", "no_small_group", "package")}
+			rules = {k: v for k, v in _unnamed_rules(stay_season_rules(
+				property, check_in_date, check_out_date, rt)).items() if k not in ("nights", "no_small_group", "package")}
 			row.update(reason=blocked, stay_rules=rules, late_cancel_days=sold_terms.late_cancel_days(
 				sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date,
 				check_in_date if now else None))
@@ -790,7 +803,7 @@ def search_rooms(property: str, check_in_date: str, check_out_date: str, guests:
 			row["by_guests"] = {}  # still listed, as search_stay lists a type it cannot quote
 			continue
 		rules = q.get("stay_rules") or {}
-		row["stay_rules"] = rules
+		row["stay_rules"] = _unnamed_rules(rules)
 		row["late_cancel_days"] = sold_terms.late_cancel_days(
 			sold_terms.build(policy, tiers, rules.get("non_refundable")), check_in_date,
 			check_in_date if now else None)

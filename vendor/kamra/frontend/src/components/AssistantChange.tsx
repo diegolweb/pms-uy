@@ -17,6 +17,7 @@ import {
   type ChangeStay,
 } from "../lib/api"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import { useAuth } from "../lib/auth"
 import { useCashierAuth } from "../lib/cashierAuth"
 import { fmtMoney } from "../lib/money"
@@ -138,6 +139,7 @@ export function useConversationChanges(
   useEffect(() => {
     void load()
   }, [load, refresh])
+  useChangedHere(load)
 
   // never one conversation's changes on another
   return shown.key === key ? shown : { cards: [], attached: null }

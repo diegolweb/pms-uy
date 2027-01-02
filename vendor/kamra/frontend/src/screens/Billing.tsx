@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react"
 import { MoonStar } from "lucide-react"
 import { useNavigate } from "react-router-dom"
 import { call, getCurrentProperty } from "../lib/api"
+import { useChangedHere } from "../lib/realtime"
 import { listResource, type Row } from "../lib/resource"
 import { auditHistory, type RunRow } from "../lib/eod"
 import { Badge } from "../components/ui/badge"
@@ -67,6 +68,7 @@ export default function Billing() {
   }, [])
 
   useEffect(load, [load])
+  useChangedHere(load)
 
   return (
     <div className="space-y-4">

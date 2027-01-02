@@ -20,6 +20,7 @@ import { Download,
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom"
 import { call, guestSearch, saveGuestProfile, setGuestBlacklist, type GuestHit } from "../lib/api"
 import { reservationPath } from "../lib/routing"
+import { useChangedHere } from "../lib/realtime"
 import { useAuth } from "../lib/auth"
 import { serverError } from "../lib/resource"
 import type { ShellContext } from "../AppShell"
@@ -403,16 +404,21 @@ export default function GuestJourney() {
   const shown = useRef(name)
   shown.current = name
 
+  const savedNotes = useRef<[guest: string | undefined, notes: string]>([undefined, ""])
   const load = useCallback(() => {
     if (name)
       call<Journey>("kamra.api.guest_journey", { guest: name }).then((d) => {
         if (shown.current !== name) return
         setData(d)
-        setNotes(d.guest.notes ?? "")
+        const [whose, was] = savedNotes.current
+        const now = d.guest.notes ?? ""
+        savedNotes.current = [name, now]
+        setNotes((n) => (n === null || whose !== name || n === was ? now : n)) // half written, they stay
       })
   }, [name])
 
   useEffect(load, [load])
+  useChangedHere(load)
 
   if (!data || notes === null) {
     return <p className="py-10 text-center text-sm text-zinc-400">{translate("Loading…")}</p>
