@@ -627,7 +627,7 @@ export default function FolioView() {
 
   // what a refund in another currency hands back, worked out by the server with the
   // refund's own split and rates (kamra.api.refund_fx_preview): what it reads is what is recorded
-  const [refundFx, setRefundFx] = useState<number | null>(null)
+  const [refundFx, setRefundFx] = useState<{ fx_amount: number; last_kept: boolean } | null>(null)
   const refundAsk = refund && refund.currency && Number(refund.amount) > 0 && ["Cash", "Bank Transfer"].includes(refund.mode)
     ? { folio: data?.folio.name ?? name, amount: Number(refund.amount), currency: refund.currency, mode: refund.mode,
         ...(refund.row ? { payment_row: refund.row } : {}) }
@@ -638,8 +638,8 @@ export default function FolioView() {
     if (!refundAskKey) return
     let live = true
     const timer = setTimeout(() => {
-      call<{ currency: string; fx_amount: number }>("kamra.api.refund_fx_preview", JSON.parse(refundAskKey))
-        .then((r) => { if (live) setRefundFx(Number(r.fx_amount)) })
+      call<{ currency: string; fx_amount: number; last_kept: boolean }>("kamra.api.refund_fx_preview", JSON.parse(refundAskKey))
+        .then((r) => { if (live) setRefundFx(r) })
         .catch(() => { if (live) setRefundFx(null) })
     }, 300)
     return () => { live = false; clearTimeout(timer) }
@@ -734,6 +734,7 @@ export default function FolioView() {
         .filter((c): c is string => Boolean(c))
     : []
   const refundIn = refund && refundCurrencies.includes(refund.currency) ? refund.currency : ""
+  const refundRate = refundFx?.last_kept ? fxRates.find((r) => r.currency === refundIn) : undefined
 
   const gwBackOf = (reference: string, amount: number) => gatewayRefundsOf(
     folio.payments.filter((p) => Math.abs(Math.abs(Number(p.amount)) - amount) < 0.005), reference)
@@ -1949,7 +1950,8 @@ export default function FolioView() {
                   )}
                   {refundIn && Number(refund.amount) > 0 && refundFx != null && (
                     <span className="self-center text-sm font-medium text-rose-700" data-testid="refund-foreign">
-                      {t("Give back {money}", { money: `${refundIn} ${inr(refundFx)}` })}
+                      {t("Give back {money}", { money: `${refundIn} ${inr(refundFx.fx_amount)}` })}
+                      {refundRate && <><br /><RateUsed c={refundRate} /></>}
                     </span>
                   )}
                   <input className={`${inputCls} flex-1`} placeholder={t("Reason (required - e.g. deposit returned)")}

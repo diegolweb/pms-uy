@@ -25,6 +25,7 @@ TEXTOS = {
 	"factura": "Factura",
 	"aviso": "Este recibo no es una factura.",
 	"no_encontrado": "No hay ningún movimiento de caja con ese número.",
+	"salida": "Este movimiento es una salida de caja: no lleva recibo.",
 	"sin_caja": "Los movimientos de caja todavía no están disponibles.",
 	"sin_permiso": "Solo el personal con acceso a Reservas puede ver los recibos de caja.",
 	"sin_permiso_manual": "Solo un administrador puede ver el recibo de un movimiento manual.",

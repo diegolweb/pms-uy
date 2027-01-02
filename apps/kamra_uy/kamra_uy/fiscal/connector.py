@@ -277,31 +277,33 @@ def _currency(property: str) -> str:
 	return currency
 
 
-def fx_quote(property: str, currency: str) -> tuple[str, str | None]:
+def fx_quote(property: str, currency: str, on: str | None = None) -> tuple[str, str | None]:
 	"""Pesos uruguayos por unidad de `currency` y el día de la cotización: la fiscal del BCU (kamra_uy.fiscal.fx,
-	HR-348), el dólar interbancario comprador billete del día hábil anterior. Nunca el Exchange Rate de la caja. Sin
-	cotización, fx.FxPendingError: la fila queda «Pending» y sale sola cuando llegue (cierra el HUECO H16)."""
+	HR-348), el dólar interbancario comprador billete del día hábil anterior al de la factura (`on`; sin él, hoy). Nunca el Exchange
+	Rate de la caja. Sin cotización, fx.FxPendingError: la fila queda «Pending» y sale sola cuando llegue (cierra el HUECO H16)."""
 	from kamra_uy.fiscal import fx
 
-	return fx.quote(property, currency)
+	return fx.quote(property, currency, on)
 
 
 ETICKET_THRESHOLD_PATH = "/v1/fiscal/cfe/eticket-threshold"
 ETICKET_THRESHOLD_TTL = 3600
 
 
-def eticket_threshold(property: str) -> Decimal | None:
+def eticket_threshold(property: str, on: str | None = None) -> Decimal | None:
 	"""HR-545: el tope neto sin IVA, en pesos, del e-Ticket sin identificar al receptor (Tabla E), el MISMO con que decide
 	core: lo lee de él (`getEticketThreshold`, de services/core/config/cfe.uy.yaml), y la UI se pone al día allí y solo
-	allí. Una hora en caché. Si core no contesta, el último que dio (71G); sin ninguno, None: se identifica, como sin
-	cotización."""
-	key = f"kamra_uy:eticket_threshold:{property}"
+	allí. Cambia cada 1 de enero: el de la fecha de la factura (`on`; sin ella, hoy), también el guardado (112D). Una hora en
+	caché. Si core no contesta, el último que dio de ese año (71G); sin ninguno, None: se identifica, como sin cotización."""
+	from kamra_uy.fiscal import fx
+
+	key = f"kamra_uy:eticket_threshold:{property}:{(on or str(fx._now(property)))[:4]}"
 	hit = frappe.cache.get_value(key, expires=True, use_local_cache=False)
 	if hit:
 		return Decimal(hit)
 	try:
 		_, client = client_for(property, timeout=INLINE_TIMEOUT, only_asks=True)
-		value = Decimal(str(client.get(ETICKET_THRESHOLD_PATH)["threshold_uyu"]))
+		value = Decimal(str(client.get(ETICKET_THRESHOLD_PATH + (f"?date={on}" if on else ""))["threshold_uyu"]))
 	except (CoreError, KeyError, TypeError, ArithmeticError) as e:
 		last = frappe.cache.get_value(f"{key}:last")
 		frappe.logger("kamra_uy").warning(f"tope del e-Ticket: core no lo dio ({e}); " + (f"vale el último, {last}" if last else "se identifica al receptor"))
@@ -311,9 +313,9 @@ def eticket_threshold(property: str) -> Decimal | None:
 	return value
 
 
-def fx_rate(property: str, currency: str) -> str:
-	"""Pesos uruguayos por unidad de `currency` (el tipo de cambio que lleva el CFE)."""
-	return fx_quote(property, currency)[0]
+def fx_rate(property: str, currency: str, on: str | None = None) -> str:
+	"""Pesos uruguayos por unidad de `currency` (el tipo de cambio que lleva el CFE con fecha `on`)."""
+	return fx_quote(property, currency, on)[0]
 
 
 def invoice_currency(res) -> str:

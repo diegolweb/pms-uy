@@ -131,7 +131,7 @@ class FakeCore:
 		key = (headers or {}).get("Idempotency-Key")
 		if key and key in self.by_key:
 			return _Resp(202, self.by_key[key])
-		if method == "GET" and path == "/v1/fiscal/cfe/eticket-threshold":
+		if method == "GET" and path.partition("?")[0] == "/v1/fiscal/cfe/eticket-threshold":
 			# HR-545: el de services/core/config/cfe.uy.yaml (5000 UI × 6.4234)
 			return _Resp(200, {"threshold_ui": "5000", "ui_value": "6.4234", "ui_year_close": 2025,
 			                   "threshold_uyu": self.eticket_threshold_uyu})

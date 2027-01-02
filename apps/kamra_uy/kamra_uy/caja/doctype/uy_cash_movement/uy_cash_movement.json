@@ -157,7 +157,7 @@
    "fieldtype": "Select",
    "label": "Medio de pago",
    "reqd": 1,
-   "options": "Tarjeta\nEfectivo\nTransferencia\nSaldo MP\nOtro",
+   "options": "Tarjeta\nMO-TO MP\nEfectivo\nTransferencia\nSaldo MP\nOtro",
    "in_standard_filter": 1
   },
   {
@@ -396,7 +396,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-31 20:00:00.000000",
+ "modified": "2027-01-02 04:00:00.000000",
  "modified_by": "Administrator",
  "module": "Caja",
  "name": "UY Cash Movement",

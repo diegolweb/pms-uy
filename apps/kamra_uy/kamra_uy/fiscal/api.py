@@ -271,7 +271,7 @@ def pending(property: str, day: str | None = None) -> dict:
 	rows = frappe.get_all(connector.DOCTYPE, filters={"property": property, "kind": ["!=", "Reconcile"]},
 	                      fields=["name", "kind", "status", "core_status", "reservation", "movement", "cfe_type", "currency",
 	                              "total", "lines_json", "core_cfe_id", "contingency_since", "overdue", "error",
-	                              "creation", "reference_number", "request_json", "references_cfe",
+	                              "creation", "issue_date", "reference_number", "request_json", "references_cfe",
 	                              "source_currency", "source_fx_rate", "reason"],
 	                      order_by="creation asc, name asc")
 	rows = [r for r in rows if model.is_pending(r) and (not day or str(r.creation)[:10] == day)]
@@ -288,7 +288,7 @@ def pending(property: str, day: str | None = None) -> dict:
 			# ella solo se guarda qué se devuelve (HR-316, HR-460)
 			original = frappe.db.get_value(connector.DOCTYPE, r.references_cfe, [
 				"request_json", "lines_json", "source_currency", "source_fx_rate", "cfe_type", "serie", "number", "issued_at",
-				"core_status", "reference_number"], as_dict=True) or {}
+				"issue_date", "issued_via", "status", "core_status", "reference_number"], as_dict=True) or {}
 			request = json.loads(original.get("request_json") or "{}")
 			lines = model.credited_lines(lines, json.loads(original.get("lines_json") or "[]"))
 		source = original or r
@@ -301,7 +301,7 @@ def pending(property: str, day: str | None = None) -> dict:
 			"kind": r.kind, "title": model.TYPE_TITLES.get(cfe_type or "", texts.TYPE_PENDING),
 			"currency": currency, "total": r.total or "",
 			"fx": model.fx_note(currency, source.get("source_currency"), request.get("fx_rate"), source.get("source_fx_rate")),
-			"created": str(r.creation)[:16], "buyer": request.get("buyer") or {},
+			"created": str(r.creation)[:16], "date": str(r.issue_date) if r.issue_date else "", "buyer": request.get("buyer") or {},
 			"corrects": model.corrects(original) if original else "", "reason": (r.reason or "") if original else "",
 			"lines": [{"description": ln.get("description"), "amount": ln.get("unit_amount") or ln.get("amount"),
 			           "rate": ln.get("rate")} for ln in lines or []],

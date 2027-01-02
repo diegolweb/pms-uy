@@ -8,7 +8,7 @@ papeles, también ese). Y solo de una propiedad que el usuario puede ver.
 Dice: «Recibo N.º CM-…», la fecha del movimiento, el emisor (razón social y RUT de la Property; sin RUT guardado, la
 fila no sale: nunca se inventa), el cliente si hay, el concepto (la descripción), el importe y la moneda, el medio, la
 referencia, «Factura serie-número» si el movimiento tiene una con número (la fila `UY CFE` con `movement`, HR-485), y
-«Este recibo no es una factura.». No es el `UY Receipt` de /recibo (D-SC-2). Con el marco de los correos
+«Este recibo no es una factura.». Una salida de caja (un manual en negativo) no lleva recibo. No es el `UY Receipt` de /recibo (D-SC-2). Con el marco de los correos
 (kamra_uy/branding/pagina.py, como /recibo); sin JavaScript; al imprimir, sin fondos ni pie. HR-415b: los números
 (el del movimiento, el de la reserva, la fecha, el RUT, el importe y la factura) van enteros, que partidos no se leen.
 
@@ -137,6 +137,8 @@ def get_context(context):
 	if not puede(roles, de_reserva=bool(row.reservation), user=frappe.session.user):
 		raise frappe.PermissionError(t["sin_permiso_manual"])
 	assert_property_access(row.property)
+	if row.amount < 0:  # una salida de caja (112B): el recibo diría que el hotel cobró
+		return _aviso(context, t["salida"], 404)
 
 	prop = frappe.db.get_value("Property", row.property, ["property_name", "legal_name", "gstin"], as_dict=True) \
 		or frappe._dict()

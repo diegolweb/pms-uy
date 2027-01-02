@@ -10,7 +10,7 @@ FxPendingError: la fila del CFE queda «Pending» y el barrido de kamra_uy.fisca
 la teclea.
 
 Lo consume `connector.fx_quote` (lo cablea HR-346): `from kamra_uy.fiscal import fx` dentro de la función y
-`return fx.quote(property, currency)`. El import va dentro porque este módulo importa el conector.
+`return fx.quote(property, currency, on)`. El import va dentro porque este módulo importa el conector.
 """
 
 from __future__ import annotations

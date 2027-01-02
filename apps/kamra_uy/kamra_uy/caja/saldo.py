@@ -90,7 +90,7 @@ from frappe.utils import add_days, flt, get_datetime, getdate, now_datetime, now
 from kamra.authz import assert_property_access, require_perm
 from kamra.channel_payments import PLATFORM, VIRTUAL_CARD, VIRTUAL_CARD_KEY, card_due, follow_card
 from kamra.lost_race import LOST, retry_lost_race, stay_property
-from kamra_uy.caja.rules import CARD, DOCTYPE, FROM_KAMRA, GUESTS_OWN, NO, YES, live_invoice, mismatch
+from kamra_uy.caja.rules import DOCTYPE, FROM_KAMRA, GUESTS_OWN, NO, YES, is_card, live_invoice, mismatch
 
 KEY = "caja:"
 CARD_KEY = f"{VIRTUAL_CARD_KEY}{KEY}"  # lo que el movimiento cobró a la tarjeta virtual de la plataforma
@@ -2026,7 +2026,7 @@ def _waits_answer(res, movement) -> bool:
 
 def pays_the_card(movement) -> bool | None:
 	"""Si el movimiento de una reserva con tarjeta virtual es la tarjeta de la plataforma: el efectivo, la transferencia y
-	el Saldo MP son dinero del huésped (False); «Tarjeta» u «Otro» pueden ser la tarjeta cobrada en el POS (HR-507b), y lo
+	el Saldo MP son dinero del huésped (False); «Tarjeta», «MO-TO MP» u «Otro» pueden ser la tarjeta cobrada en el POS (HR-507b), y lo
 	dice recepción (`virtual_card`, HR-559; D-HR-169: Kamra pregunta, no adivina): «Sí», la tarjeta; «No», la del huésped;
 	sin respuesta, None: hasta que se conteste, nada la marca y la tarjeta se sigue pidiendo (D-HR-170)."""
 	if movement.payment_method in GUESTS_OWN:
@@ -2036,17 +2036,17 @@ def pays_the_card(movement) -> bool | None:
 
 def guests_card(reservation: str, known: float = 0.0) -> bool:
 	"""Gancho `kamra_guest_card_outside` (D-HR-203): si el huésped pagó su reserva en Caja Mayor con otra tarjeta SUYA y no se
-	le devolvió entero. Es «Tarjeta», salvo la virtual de la plataforma: en una reserva con tarjeta virtual, solo si
+	le devolvió entero. Es una tarjeta (`rules.is_card`), salvo la virtual de la plataforma: en una reserva con tarjeta virtual, solo si
 	recepción contestó «No»; en las demás, si no contestó «Sí». Apuntar en Caja, para facturarlo, lo que ya se cobró en Kamra
 	no es otro cobro: si cabe en `known` (lo cobrado en Kamra con tarjetas de número conocido) o es todo de lo cobrado antes
 	(`includes_paid` «Sí»), su tarjeta ya la dice la cuenta. Con «No» es dinero aparte, y sin respuesta también el que cabe en lo
 	que la reserva debía al ponerle el monto (`stay_due`: un extra, el IVA, el resto), salvo que sea justo lo ya cobrado."""
 	virtual = frappe.db.get_value("Reservation", reservation, "ota_collect") == VIRTUAL_CARD
-	for m in frappe.get_all(DOCTYPE, filters={"reservation": reservation, "amount": (">", 0), "payment_method": CARD},
+	for m in frappe.get_all(DOCTYPE, filters={"reservation": reservation, "amount": (">", 0)},
 	                        fields=["name", "property", "amount", "currency", "payment_method", "virtual_card", "given_back",
 	                                "includes_paid", "paid_before", "stay_due", "stay_due_set", "movement_date",
 	                                "collection_date"]):
-		if (pays_the_card(m) is not False if virtual else m.virtual_card == YES) \
+		if not is_card(m.payment_method) or (pays_the_card(m) is not False if virtual else m.virtual_card == YES) \
 				or flt(m.given_back) >= flt(m.amount) - CENT:
 			continue
 		before = 0.0 if m.includes_paid == NO else max(known, flt(m.paid_before) if m.includes_paid == YES else 0.0)

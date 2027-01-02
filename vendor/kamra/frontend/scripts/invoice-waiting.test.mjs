@@ -4,7 +4,8 @@
 // again when the provider cannot tell whether it had issued it. An issued one opens its
 // printed copy, and so does its credit note. One that stopped for the buyer's details says
 // which ones and asks for them here. And with the invoicing service down, it can be issued as
-// the message says, once what is known to be missing is typed. The real InvoiceDialog runs in headless
+// the message says, once what is known to be missing is typed. And it goes with the date chosen,
+// previewed with it. The real InvoiceDialog runs in headless
 // Chromium against a stubbed server.
 //
 //   node --test scripts/invoice-waiting.test.mjs
@@ -76,7 +77,7 @@ async function opened(o) {
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
   await page.route(`${ORIGIN}/**`, (route) => {
-    const { pathname } = new URL(route.request().url())
+    const { pathname, searchParams } = new URL(route.request().url())
     if (pathname === "/") {
       return route.fulfill({
         contentType: "text/html",
@@ -84,7 +85,7 @@ async function opened(o) {
       })
     }
     if (pathname === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle })
-    const answer = o.server?.(pathname.replace(`${FACTURA}.`, ""), route.request().postDataJSON() ?? {})
+    const answer = o.server?.(pathname.replace(`${FACTURA}.`, ""), route.request().postDataJSON() ?? Object.fromEntries(searchParams))
     if (answer === "cut") return route.abort() // it arrived; what is lost is the answer
     if (answer?.status) {
       return route.fulfill({ status: answer.status, contentType: "application/json", body: JSON.stringify(answer.body) })
@@ -404,4 +405,40 @@ test("what would be done twice is not sent again by itself, and says so; what th
   assert.deepEqual(await says("kamra.api.post_discount", { preview: 1 }), [2, false])
   assert.deepEqual(await says("kamra.api.add_folio_payment"), [2, false])
   assert.deepEqual(await says("kamra.api.reservation_detail"), [2, false])
+})
+
+test("the invoice goes with the date chosen, previewed with it; one to come or too old asks nothing and issues nothing", async () => {
+  const asked = []
+  const rates = { "2027-01-02": { rate: "41.3", day: "2026-12-30" }, "2026-12-29": { rate: "41.125", day: "2026-12-28" }, "2026-12-20": null }
+  const page = await opened({
+    mode: "generate", movement: movement({ can_invoice: true }),
+    server: (what, sent) => {
+      if (what !== "preview" && what !== "generate") return null
+      asked.push([what, sent.issue_date])
+      const date = sent.issue_date ?? "2027-01-02"
+      if (what === "generate") return movement({ invoice: invoice({ state: "issued", serie: "A", number: "7", invoice_date: date }) })
+      return {
+        cfe_type: "e-ticket", lines: [{ rate: "10", amount: "70.00" }], buyer: {}, needs: [], amount: "70.00",
+        issue: { date, min: "2026-12-01", max: "2027-01-02", fx: rates[date] },
+      }
+    },
+  })
+  const box = page.getByLabel("Date of the invoice")
+  const issue = page.getByRole("button", { name: "Issue invoice" })
+  await page.getByText(/^Central Bank rate of .*: 41\.3$/).waitFor()
+  assert.deepEqual([await box.inputValue(), await box.getAttribute("min"), await box.getAttribute("max")],
+    ["2027-01-02", "2026-12-01", "2027-01-02"])
+  for (const wrong of ["2027-01-03", "2026-11-30", ""]) {
+    await box.fill(wrong)
+    await page.getByText("Choose a date from").waitFor()
+    assert.equal(await issue.isDisabled(), true, wrong)
+  }
+  assert.deepEqual(asked, [["preview", undefined]])
+  await box.fill("2026-12-20")
+  await page.getByText("is not in yet. The invoice goes out on its own").waitFor()
+  await box.fill("2026-12-29")
+  await page.getByText(/^Central Bank rate of .*: 41\.125$/).waitFor()
+  await issue.click()
+  await page.getByText("A-7").waitFor()
+  assert.deepEqual(asked.slice(1), [["preview", "2026-12-20"], ["preview", "2026-12-29"], ["generate", "2026-12-29"]])
 })

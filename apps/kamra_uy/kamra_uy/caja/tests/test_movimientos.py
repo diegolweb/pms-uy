@@ -17,7 +17,8 @@ from openpyxl import load_workbook
 from kamra.tests.audit_fixtures import (
 	AuditTestCase, d, ensure_user, make_guest, make_reservation, make_room, make_room_type,
 )
-from kamra_uy.caja import api, rules
+from kamra_uy.caja import api, factura, rules
+from kamra_uy.caja.texts import TEXTOS
 from kamra_uy.payments.tests.fixtures import make_uy_property
 from kamra_uy.pure import uy_tax
 
@@ -281,6 +282,58 @@ class TestMovimientos(AuditTestCase):
 		self.assertEqual({r[currency_col] for r in lines[1:]}, {"UYU", "USD"})
 		self.assertIn("'=HYPERLINK(\"x\")", [r[4] for r in lines[1:]])  # contra la fórmula en la planilla
 		self.assertIn(b"\r\n", content)
+
+	# --- (5b) una salida de caja: un manual en negativo (112B) ---------------------------------------------------
+
+	def test_cash_out_subtracts_everywhere_and_touches_no_reservation_nor_invoice(self):
+		from kamra_uy.www import recibo_caja
+
+		def untouched() -> tuple:
+			return ([frappe.db.sql(f"SELECT * FROM `tab{t}` ORDER BY name") for t in ("Reservation", "Folio", "Folio Payment", "Folio Charge")],
+			        frappe.db.count("UY CFE"), frappe.db.count("UY Receipt"))
+
+		day = d(0)
+		of_res = self.of_reservation(self.booking(), movement_date=day)
+		self.manual(amount="1200.00", movement_date=day)
+		before = untouched()
+		out = self.manual(amount="-500.00", movement_date=day, description="UT retiro", reference="UT-SALIDA")
+		self.assertEqual((out["amount"], out["reservation"], out["resident"], out["can_invoice"], out["settled"]),
+		                 ("-500.00", None, None, False, []))
+		found = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day)
+		self.assertEqual(found["totals"], {"UYU": "700.00", "USD": "350.00"})
+		for filters, total in (({"q": "-500"}, "-500.00"), ({"q": "-500,00"}, "-500.00"), ({"q": "ut-salida"}, "-500.00"),
+		                       ({"payment_method": "Efectivo"}, "700.00"), ({"currency": "UYU"}, "700.00")):
+			got = self.as_user(ADMIN_USER, api.list_movements, date_from=day, date_to=day, **filters)
+			self.assertIn(("-500.00", out["name"]), [(r["amount"], r["name"]) for r in got["rows"]])
+			self.assertEqual(got["totals"]["UYU"], total, filters)
+		column = [label for _f, label in api.EXPORT_COLUMNS].index("Monto")
+		self.as_user(ADMIN_USER, api.export_movements, fmt="csv", date_from=day, date_to=day)
+		lines = csv.reader(io.StringIO(frappe.response["filecontent"].decode("utf-8-sig"), newline=""), delimiter=";")
+		self.assertEqual({r[0]: r[column] for r in lines}[out["name"]], "-500,00")
+		self.as_user(ADMIN_USER, api.export_movements, fmt="xlsx", date_from=day, date_to=day)
+		sheet = load_workbook(io.BytesIO(frappe.response["filecontent"])).active
+		self.assertEqual({r[0]: r[column] for r in sheet.iter_rows(values_only=True)}[out["name"]], -500)
+		# «Cambios», con el signo
+		for amount in (-650.5, 650.5):  # (bajo pruebas, Frappe guarda los cambios solo si se le pide)
+			frappe.get_doc(rules.DOCTYPE, out["name"]).update({"amount": amount}).save(ignore_permissions=True, ignore_version=False)
+		said = [c for h in self.as_user(ADMIN_USER, api.history, out["name"]) for c in h["changes"] if c["field"] == "amount"]
+		self.assertEqual({(c["from"], c["to"]) for c in said}, {("-500.00", "-650.50"), ("-650.50", "650.50")})
+		self.save(ADMIN_USER, name=out["name"], amount="-500.00")
+		# ni factura ni un recibo que diga que el hotel cobró
+		with self.assertRaises(frappe.ValidationError):
+			self.as_user(ADMIN_USER, factura.generate, out["name"])
+		def receipt() -> dict:
+			frappe.local.form_dict = frappe._dict(n=out["name"])
+			return recibo_caja.get_context(frappe._dict())
+
+		page = self.as_user(ADMIN_USER, receipt)
+		self.assertEqual((page["found"], page.get("body"), page["message"]), (False, None, TEXTOS["salida"]))
+		self.assertEqual(untouched(), before)
+		# el de una reserva, solo positivo; y una salida, solo el administrador
+		with self.assertRaisesRegex(frappe.ValidationError, rules.AMOUNT_POSITIVE):
+			self.save(ADMIN_USER, name=of_res["name"], amount="-350.00")
+		with self.assertRaises(frappe.PermissionError):
+			self.save(DESK_USER, amount="-10.00", currency="UYU", payment_method="Efectivo", description="UT", property=PROP)
 
 	# --- (6) Caja Mayor no es de recepción ----------------------------------------------------------------------
 

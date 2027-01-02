@@ -25,7 +25,9 @@ import CashMovementDialog from "./components/CashMovementDialog"
 import { initLang } from "./lib/dir"
 
 initLang().then(() => createRoot(document.getElementById("root")!).render(
-  <CashMovementDialog reservation="RES-T-0001" admin={false} intent={(window as any).intent} onClose={() => {}} />,
+  (window as any).manual
+    ? <CashMovementDialog movement={(window as any).manual.movement} admin onClose={() => {}} />
+    : <CashMovementDialog reservation="RES-T-0001" admin={false} intent={(window as any).intent} onClose={() => {}} />,
 ))
 `
 
@@ -77,8 +79,9 @@ beforeEach(async () => {
 // `platform`: who collects for a room of the group (D-HR-231), and then `proposes` and `collected` also take the part answered
 // `collected`: what it says Kamra had collected for an amount; `earlier`: what the amount held before
 async function opened({ saved = null, refs = null, proposes = () => "Sí", collected = () => "100.00", earlier = () => null,
-  channel = null, intent = null, lang = "en", platform = null, changes = [] } = {}) {
+  channel = null, intent = null, lang = "en", platform = null, changes = [], manual = null } = {}) {
   const context = await browser.newContext()
+  await context.addInitScript((m) => { window.manual = m ?? undefined }, manual)
   await context.addInitScript((i) => { window.intent = i ?? undefined }, intent)
   await context.addInitScript((l) => localStorage.setItem("kamra-lang", l), lang)
   const page = await context.newPage()
@@ -111,12 +114,14 @@ async function opened({ saved = null, refs = null, proposes = () => "Sí", colle
           platform: platform && { name: platform, part: saved?.platform_part ?? null },
         })
       }
+      case `${API}.movement_properties`:
+        return reply([{ name: "Hotel T", property_name: "Hotel T" }])
       case `${API}.history`:
         return reply(changes.length ? [{ at: "2026-12-18 10:00:00", by: "Desk", changes }] : [])
       case `${API}.save_movement`: {
         const data = JSON.parse(body.data)
         page.sent.push(data)
-        return reply(movement({ ...data, name: "CM-00001" }))
+        return reply(movement({ ...data, name: "CM-00001", can_invoice: Number(data.amount) > 0 }))
       }
       default:
         return reply(null)
@@ -295,9 +300,10 @@ describe("what Kamra collected before a cash movement", () => {
 describe("whether a card movement was the platform's virtual card", () => {
   const ask = (page) => page.getByRole("alertdialog", { name: "Is it Expedia's virtual card?" })
   test("it is asked before saving, with no way round it, and the answer is saved", async () => {
-    for (const [button, said] of [["Yes", "Sí"], ["No, it is the guest's card", "No"]]) {
+    for (const [button, said, method] of [["Yes", "Sí", "Otro"], ["No, it is the guest's card", "No", "Otro"], ["Yes", "Sí", "MO-TO MP"],
+      ["No, it is the guest's card", "No", "MO-TO MP"]]) {
       const page = await opened({ proposes: () => undefined, channel: "Expedia" })
-      await fill(page, "200", "Otro")
+      await fill(page, "200", method)
       await page.getByRole("button", { name: "Save", exact: true }).click()
       await ask(page).waitFor()
       assert.equal(page.sent.length, 0)
@@ -553,5 +559,59 @@ describe("how much of a cash movement the platform paid", () => {
       const page = await opened({ ...NOTHING, platform: name, saved: old(), lang })
       assert.equal(await page.getByText(asks, { exact: true }).count(), 1, asks)
     }
+  })
+})
+
+// 112B: a manual movement is money received or paid out of the cash; paid out, it is saved below zero
+describe("money paid out of the cash, by hand", () => {
+  const side = (page) => page.getByRole("group", { name: "Type" }).getByRole("button", { pressed: true }).innerText()
+  const manual = (over) => movement({ reservation: null, guest_name: null, description: "Taxi", resident: null, ...over })
+  const typed = (page) => page.getByLabel("Movement amount").inputValue()
+  const ofInvoice = (page) => page.getByText(/^(Uruguayan resident|Invoicing date|Series|Invoice number|Generate invoice|Print the receipt)$/)
+  const write = async (page, amount) => {
+    await page.getByLabel("Description").fill("Taxi")
+    await fill(page, amount, "Efectivo")
+  }
+
+  test("it starts as received; paid out, chosen or typed with its sign, goes below zero with nothing of an invoice", async () => {
+    for (const [amount, press, side_, sent] of [["500", null, "Money received", "500.00"], ["500", "Money paid out", "Money paid out", "-500.00"],
+      ["-500", null, "Money paid out", "-500.00"], ["- 1234.50", "Money received", "Money received", "1234.50"]]) {
+      const page = await opened({ manual: {} })
+      assert.equal(await side(page), "Money received")
+      assert.equal(await ofInvoice(page).count(), 4)
+      await page.getByLabel("Yes").check()
+      await write(page, amount)
+      if (press) await page.getByRole("button", { name: press }).click()
+      assert.equal(await side(page), side_)
+      assert.equal(await typed(page), amount.replace(/^- ?/, ""))
+      const out = side_ === "Money paid out"
+      assert.equal(await ofInvoice(page).count(), out ? 0 : 4)
+      await button(page).click()
+      await page.waitForTimeout(200)
+      assert.deepEqual([page.sent.at(-1).amount, page.sent.at(-1).resident, page.sent.at(-1).reservation], [sent, out ? null : "Sí", null])
+      assert.equal(await side(page), side_) // saved, it opens as it was written
+      assert.equal(await ofInvoice(page).count(), out ? 0 : 6)
+    }
+  })
+
+  test("a saved one opens as paid out, without the sign, and «Changes» keeps it", async () => {
+    const page = await opened({ manual: { movement: manual({ amount: "-500.00", can_invoice: false }) },
+      changes: [{ field: "amount", from: "-500.00", to: "650.50" }] })
+    assert.deepEqual([await side(page), await typed(page), await ofInvoice(page).count()], ["Money paid out", "500.00", 0])
+    assert.ok(await button(page).isDisabled()) // nothing changed
+    await page.getByText("Changes", { exact: true }).click()
+    assert.equal(await page.locator("details li li").first().innerText(), "Movement amount: -500.00 → 650.50")
+    await write(page, "650")
+    await button(page).click()
+    await page.waitForTimeout(200)
+    assert.equal(page.sent.at(-1).amount, "-650.00")
+  })
+
+  test("the movement of a booking is only above zero, with nothing to choose", async () => {
+    const page = await opened({ proposes: () => undefined })
+    assert.equal(await page.getByRole("button", { name: "Money paid out" }).count(), 0)
+    await fill(page, "-500")
+    assert.equal(await typed(page), "-500")
+    assert.ok(await button(page).isDisabled())
   })
 })

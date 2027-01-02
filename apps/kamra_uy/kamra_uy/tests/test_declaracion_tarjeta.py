@@ -370,7 +370,8 @@ class TestDeclaracionTarjeta(CasoDeCorreos):
 		for collect, medio, virtual, lleva in (("", "Tarjeta", None, True), ("", "Efectivo", None, False),
 		                                       ("", "Transferencia", None, False), ("", "Otro", None, False),
 		                                       ("", "Saldo MP", None, False), (VIRTUAL_CARD, "Tarjeta", "Sí", False),
-		                                       (VIRTUAL_CARD, "Tarjeta", "No", True)):
+		                                       (VIRTUAL_CARD, "Tarjeta", "No", True), ("", "MO-TO MP", None, True),
+		                                       (VIRTUAL_CARD, "MO-TO MP", "Sí", False), (VIRTUAL_CARD, "MO-TO MP", "No", True)):
 			with self.subTest(collect=collect, medio=medio, virtual=virtual):
 				res = self.nueva(collect)
 				self.en_caja(res, medio, virtual)

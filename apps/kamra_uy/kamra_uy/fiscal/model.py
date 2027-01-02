@@ -831,7 +831,7 @@ def desk_block(rows: list[dict], tasks: list[dict], pending_url: str) -> dict | 
 			"number": number,
 			"text": "" if issued else _desk_text(row, state),
 			"url": print_url(row) if issued else None,
-			"date": str(row["issued_at"])[:10] if issued and row.get("issued_at") else None,
+			"date": invoice_date(row) if issued else None,
 		})
 	residence = next((t["error"] for t in tasks if t.get("error") in texts.WAITING_FOR_THE_DESK), "")
 	states = {d["state"] for d in documents}
@@ -940,9 +940,10 @@ def corrects(original: dict) -> str:
 	if not (original.get("core_status") == "issued" and original.get("number")):
 		return texts.CORRECTS_PENDING.format(title=title, reference=original.get("reference_number") or "")
 	number = f"{original.get('serie') or ''}-{original['number']}"
-	if not original.get("issued_at"):
+	dated = invoice_date(original)
+	if not dated:
 		return texts.CORRECTS.format(title=title, number=number)
-	return texts.CORRECTS_OF.format(title=title, number=number, date=_montevideo(original["issued_at"]).strftime("%d/%m/%Y"))
+	return texts.CORRECTS_OF.format(title=title, number=number, date=date.fromisoformat(dated).strftime("%d/%m/%Y"))
 
 
 def _montevideo(value) -> datetime:
@@ -954,6 +955,14 @@ def _montevideo(value) -> datetime:
 def issued_local(value) -> str:
 	"""Un instante de core como lo escribe recepción en /facturas (hora de Montevideo, `datetime-local`)."""
 	return _montevideo(value).strftime("%Y-%m-%dT%H:%M") if value else ""
+
+
+def invoice_date(row: dict) -> str | None:
+	"""La fecha del comprobante (`AAAA-MM-DD`): la que se eligió al generarlo (112D), también mientras espera; sin elegir, o
+	con el número del portal, el día en que se emitió."""
+	if row.get("issue_date") and not by_hand(row):
+		return str(row["issue_date"])
+	return issued_local(row.get("issued_at"))[:10] or None
 
 
 def type_codes(cfe_type: str | None) -> list[int]:

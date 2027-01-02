@@ -1,7 +1,9 @@
 /*  The invoice of a cash movement (HR-487; D-SC-4, D-SC-7, D-HR-153):
     - "generate": the one-screen confirmation from caja.factura.preview - the
       document, whose name it goes in, amount and currency, VAT included and
-      its rate, that an issued invoice is never deleted - asking first for
+      its rate, that an issued invoice is never deleted - asking first with
+      which date it goes (today's, or one back to the first of last month; in
+      dollars, with that date's rate) and then for
       any buyer detail the law wants and we do not have (`needs`): a company's
       tax address only the first time, as the server keeps it. Nothing is issued until
       "Issue invoice".
@@ -27,7 +29,7 @@ import { ExternalLink, Printer, X } from "lucide-react"
 import InvoiceVatNote from "./InvoiceVatNote"
 import { Button } from "./ui/button"
 import { useT, useUILanguage } from "../lib/i18n"
-import { fmtAmount } from "../lib/money"
+import { fmtAmount, moneyLocale } from "../lib/money"
 import { listDate, listStamp } from "../lib/localDates"
 import { isEmailComplete } from "../lib/email"
 import { countryName, useCountries } from "../lib/countries"
@@ -61,6 +63,7 @@ import {
   type CashWaiting,
   type InvoiceMail,
   type InvoicePreview,
+  type IssueDate,
   type MailOffer,
   type Movement,
 } from "../lib/caja"
@@ -288,6 +291,11 @@ export default function InvoiceDialog(props: {
   // the invoice's email: the box, ticked, and the address, the one offered until it is typed over
   const [mail, setMail] = useState<(MailOffer & { on: boolean }) | null>(null)
   const offerMail = (offer?: MailOffer) => offer && setMail((now) => now ?? { ...offer, on: true })
+  // the invoice's date: what is in its box, and what the server said of the last one it was asked for
+  const [issue, setIssue] = useState<IssueDate | null>(null)
+  const [issueDate, setIssueDate] = useState("")
+  const [loading, setLoading] = useState(false)
+  const asked = useRef(0)
   const sending = useRef(false)
   const cut = useRef(false)
   const inv = m.invoice
@@ -301,25 +309,49 @@ export default function InvoiceDialog(props: {
     props.onChanged(next)
   }
 
-  async function loadPreview() {
+  const took = (given?: IssueDate) => {
+    setIssue(given ?? null)
+    setIssueDate(given?.date ?? "")
+  }
+
+  /** `on`: the invoice's date; without it, the one the server proposes. */
+  async function loadPreview(on = issueDate) {
+    const turn = ++asked.current // only the last date asked for is shown
     setError(null)
     setDown(null)
+    setLoading(true)
     try {
-      const p = await invoicePreview(m.name)
+      const p = await invoicePreview(m.name, on)
+      if (turn !== asked.current) return
       setPre(p)
+      took(p.issue)
       offerMail(p.mail)
       setBuyer((b) => ({ ...p.buyer, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v)) }))
     } catch (e) {
+      if (turn !== asked.current) return
+      setPre(null)
       const known = serviceDown(e)
       if (!known) return setError((e as Error).message)
       setDown(known)
+      took(known.issue)
       offerMail(known.mail)
       if (known.buyer) setBuyer((b) => ({ ...known.buyer!, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v)) }))
+    } finally {
+      if (turn === asked.current) setLoading(false)
     }
   }
 
+  const goodDate = (on: string) => !issue || (!!on && on >= issue.min && on <= issue.max)
+  /** Another date: the preview is made again with it. One half typed, or that can't be, asks nothing and issues nothing. */
+  function dateIt(on: string) {
+    setIssueDate(on)
+    if (goodDate(on)) return void loadPreview(on)
+    asked.current++
+    setLoading(false)
+  }
+
   useEffect(() => {
-    if (mode === "generate") void loadPreview()
+    if (mode === "generate") void loadPreview("")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode])
 
@@ -509,10 +541,36 @@ export default function InvoiceDialog(props: {
         </header>
 
         <div className="space-y-3 overflow-y-auto px-5 py-4 text-sm">
+          {mode === "generate" && issue && (
+            <div data-testid="invoice-date">
+              <label className="block">
+                <span className="mb-1 block text-zinc-500">{t("Date of the invoice")}</span>
+                <input type="date" className={inputCls} required disabled={busy} value={issueDate} min={issue.min} max={issue.max}
+                  onChange={(e) => dateIt(e.target.value)} />
+              </label>
+              {!goodDate(issueDate) ? (
+                <p role="alert" className="mt-1 text-rose-700">
+                  {t("Choose a date from {min} to {max}.", { min: listDate(issue.min, lang), max: listDate(issue.max, lang) })}
+                </p>
+              ) : issue.fx ? (
+                <p className={`mt-1 text-zinc-600 ${loading ? "opacity-50" : ""}`}>
+                  {t("Central Bank rate of {date}: {rate}", {
+                    rate: Number(issue.fx.rate).toLocaleString(moneyLocale(), { maximumFractionDigits: 4 }),
+                    date: listDate(issue.fx.day, lang),
+                  })}
+                </p>
+              ) : issue.fx === null && (
+                <p role="status" className="mt-1 text-amber-800">
+                  {t("The Central Bank's rate for this date is not in yet. The invoice goes out on its own when it arrives, with this same date.")}
+                </p>
+              )}
+            </div>
+          )}
+
           {mode === "generate" && !pre && !error && !down && <p className="text-zinc-500">{t("Loading…")}</p>}
 
           {mode === "generate" && pre && (
-            <>
+            <div className={`space-y-3 ${loading || !goodDate(issueDate) ? "opacity-50" : ""}`} aria-busy={loading}>
               <InvoiceVatNote differs={pre.vat_differs}
                 amount={m.amount} currency={m.currency} booking={pre.reference_amounts} />
               {/* what is collected after this goes on no invoice: it only warns (69C2) */}
@@ -596,7 +654,7 @@ export default function InvoiceDialog(props: {
                 </div>
               )}
 
-            </>
+            </div>
           )}
 
           {mode === "generate" && (pre || down) && (
@@ -828,11 +886,11 @@ export default function InvoiceDialog(props: {
             <>
               <Button variant="outline" disabled={busy} onClick={props.onClose}>{t("Cancel")}</Button>
               <Button
-                disabled={busy || !(pre || down) || missing.length > 0 || (company && !/^\d{12}$/.test(buyer.rut ?? ""))
+                disabled={busy || loading || !(pre || down) || !goodDate(issueDate) || missing.length > 0 || (company && !/^\d{12}$/.test(buyer.rut ?? ""))
                   || (!!mail?.on && !isEmail(mail.to))}
                 onClick={() =>
                   void run(
-                    () => generateInvoice(m.name, needs.size || company ? buyer : undefined, mail?.on ? mail.to.trim() : undefined),
+                    () => generateInvoice(m.name, needs.size || company ? buyer : undefined, mail?.on ? mail.to.trim() : undefined, issueDate),
                     () => setMode("view"),
                     (now) => !!now.invoice && (!now.can_invoice || now.invoice.uy_cfe !== inv?.uy_cfe),
                   )

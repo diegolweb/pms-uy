@@ -173,10 +173,12 @@ function RowMenu(props: { row: Movement; onPick: (what: InvoiceMode | "form") =>
               {t("Invoice")}
             </button>
           )}
-          <a role="menuitem" className={item} href={receiptUrl(props.row.name)} target="_blank" rel="noreferrer"
-            onClick={() => setOpen(false)}>
-            {t("Print the receipt")}
-          </a>
+          {Number(props.row.amount) > 0 && ( // money paid out has no receipt
+            <a role="menuitem" className={item} href={receiptUrl(props.row.name)} target="_blank" rel="noreferrer"
+              onClick={() => setOpen(false)}>
+              {t("Print the receipt")}
+            </a>
+          )}
           {invoiceParts(inv).map((p) => p.pdf_url && (
             <a key={p.uy_cfe} role="menuitem" className={item} href={p.pdf_url} target="_blank" rel="noreferrer"
               onClick={() => setOpen(false)}>

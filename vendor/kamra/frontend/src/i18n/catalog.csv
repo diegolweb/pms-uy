@@ -8139,6 +8139,10 @@ Forfeited advance (no-show),Forfeited advance (no-show),,Pago de la reserva rete
 "An issued invoice is never deleted or changed; it can only be cancelled with a credit note.","An issued invoice is never deleted or changed; it can only be cancelled with a credit note.","","Una factura emitida no se borra ni se cambia; solo se anula con una nota de crédito.","Uma fatura emitida não se apaga nem se altera; só se anula com uma nota de crédito.","","components/InvoiceDialog.tsx","","translated"
 "Keep the copy of the document with the invoice.","Keep the copy of the document with the invoice.","","Guarde la copia del documento con la factura.","Guarde a cópia do documento com a fatura.","","components/InvoiceDialog.tsx","","translated"
 "Issue invoice","Issue invoice","","Emitir factura","Emitir fatura","","components/InvoiceDialog.tsx","","translated"
+"Date of the invoice","Date of the invoice","","Fecha de la factura","Data da fatura","","components/InvoiceDialog.tsx","","translated"
+"Choose a date from {min} to {max}.","Choose a date from {min} to {max}.","","Elija una fecha entre el {min} y el {max}.","Escolha uma data entre {min} e {max}.","","components/InvoiceDialog.tsx","","translated"
+"Central Bank rate of {date}: {rate}","Central Bank rate of {date}: {rate}","","Cotización del Banco Central del {date}: {rate}","Cotação do Banco Central de {date}: {rate}","","components/InvoiceDialog.tsx","","translated"
+"The Central Bank's rate for this date is not in yet. The invoice goes out on its own when it arrives, with this same date.","The Central Bank's rate for this date is not in yet. The invoice goes out on its own when it arrives, with this same date.","","Todavía no está la cotización del Banco Central para esta fecha. La factura sale sola en cuanto llegue, con esta misma fecha.","A cotação do Banco Central para esta data ainda não chegou. A fatura sai sozinha quando ela chegar, com esta mesma data.","","components/InvoiceDialog.tsx","","translated"
 "Issuing…","Issuing…","","Emitiendo…","Emitindo…","","components/InvoiceDialog.tsx","","translated"
 "Invoice pending","Invoice pending","","Factura pendiente","Fatura pendente","","components/InvoiceDialog.tsx;screens/CajaMayor.tsx","","translated"
 "recorded by hand","recorded by hand","","apuntada a mano","registrada à mão","","components/InvoiceDialog.tsx","","translated"
@@ -8379,3 +8383,6 @@ The guest paid none of this amount.,The guest paid none of this amount.,,El hué
 Paid by the platform,Paid by the platform,,Pagado por la plataforma,Pago pela plataforma,,lib/caja.ts,,translated
 The amount includes what was already collected in Kamra,The amount includes what was already collected in Kamra,,El monto incluye lo ya cobrado en Kamra,O valor inclui o que já foi recebido no Kamra,,lib/caja.ts,,translated
 Virtual card,Virtual card,,Tarjeta virtual,Cartão virtual,,lib/caja.ts,,translated
+Money received,Money received,,Entrada,Entrada,,components/CashMovementDialog.tsx,,translated
+Money paid out,Money paid out,,Salida,Saída,,components/CashMovementDialog.tsx,,translated
+MO-TO MP,MO-TO MP,,MO-TO MP,MO-TO MP,,lib/caja.ts,,translated

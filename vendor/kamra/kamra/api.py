@@ -2623,13 +2623,18 @@ def _over_on_its_card(doc, amount: float, mode: str, refund_of: str | None) -> f
 	return card_paid_over(res, _guest_payments(res)) if all(r in cards for r in rows) else 0.0
 
 
+def _paid_in(doc, line: str | None, currency: str):
+	"""The bill's payment `line`, when it was paid in `currency`."""
+	return next((p for p in doc.payments if line and p.name == line
+	             and flt(p.get("fx_amount")) > 0 and (p.currency or "").upper() == currency), None)
+
+
 def _refund_fx(doc, line: str | None, part: float, currency: str) -> dict:
 	"""{currency, fx_amount (negative), exchange_rate} of `part` (the hotel's
 	currency) handed back in `currency`: what was paid in it goes back at its own
 	rate, to the cent when it goes back whole; anything else, at today's rate."""
 	from kamra.ledger import home_to_fx, payment_rate
-	orig = next((p for p in doc.payments if line and p.name == line
-	             and flt(p.get("fx_amount")) > 0 and (p.currency or "").upper() == currency), None)
+	orig = _paid_in(doc, line, currency)
 	rate = flt(orig.exchange_rate) if orig and flt(orig.exchange_rate) else payment_rate(doc.property, currency)["rate"]
 	whole = orig and abs(flt(orig.amount) - part) < 0.005
 	return {"currency": currency, "exchange_rate": rate,
@@ -2640,24 +2645,29 @@ def _refund_fx(doc, line: str | None, part: float, currency: str) -> dict:
 @require_perm("Folio", "bill")
 def refund_fx_preview(folio: str, amount: float, currency: str, mode: str = "Cash",
                       payment_row: str | None = None) -> dict:
-	"""{currency, fx_amount (positive)}: what refund_folio_payment with the same
+	"""{currency, fx_amount (positive), last_kept}: what refund_folio_payment with the same
 	arguments hands back in `currency` - the same split (refund_of, else
 	_payments_given_back with the same mode) and _refund_fx per part, so the
-	screen reads what is then recorded. Writes nothing."""
+	screen reads what is then recorded. `last_kept`: some of it goes at the hotel's rate and not at its
+	payment's own, and that rate is the last one kept (ledger._rate_in_use). Writes nothing."""
 	doc = frappe.get_doc("Folio", folio)
 	from kamra.localization import default_currency, pack_for
 	home = (frappe.get_cached_value("Property", doc.property, "currency")
 	        or default_currency(pack_for(doc.property)))
 	foreign = (currency or "").strip().upper()
 	if not foreign or foreign == home or flt(amount) <= 0:
-		return {"currency": foreign or home, "fx_amount": round(flt(amount), 2)}
+		return {"currency": foreign or home, "fx_amount": round(flt(amount), 2), "last_kept": False}
 	if mode == "Cash":
 		mode = "Foreign Cash"  # as _refund_folio_payment does before it splits
 	parts = [(payment_row, float(amount))] if payment_row \
 		else _payments_given_back(doc, float(amount), mode)
+	from kamra.ledger import payment_rate
+	own = [_paid_in(doc, line, foreign) for line, _part in parts]
 	return {"currency": foreign,
 	        "fx_amount": round(-sum(_refund_fx(doc, line, part, foreign)["fx_amount"]
-	                                for line, part in parts), 2)}
+	                                for line, part in parts), 2),
+	        "last_kept": not all(p and flt(p.exchange_rate) for p in own)
+	                     and bool(payment_rate(doc.property, foreign)["last_kept"])}
 
 
 def _refund_folio_payment(folio: str, amount: float, mode: str, reason: str,

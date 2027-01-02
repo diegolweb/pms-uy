@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { useSearchParams } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { useRealtime } from "../lib/realtime"
 import { AlertTriangle, Plus, X } from "lucide-react"
 import { Sheet } from "../components/ui/sheet"
@@ -15,7 +15,8 @@ import {
 } from "../components/ui/card"
 import { cn } from "../lib/utils"
 import { useT, t as translate } from "../lib/i18n"
-import { shownStamp } from "../lib/shownDates"
+import { shownDate, shownStamp } from "../lib/shownDates"
+import { reservationPath } from "../lib/routing"
 
 
 type View = "open" | "mine" | "unassigned" | "overdue" | "resolved" | "all"
@@ -76,6 +77,15 @@ function human(mins: number | null | undefined): string {
   return `${(a / 1440).toFixed(1)} d`
 }
 
+interface Stay {
+  name: string
+  guest_name: string | null
+  check_in_date: string
+  check_out_date: string
+  status: string
+  room: string | null
+}
+
 interface Ticket {
   name: string
   subject: string
@@ -89,6 +99,8 @@ interface Ticket {
   /** how many other tickets share this problem */
   linked_count?: number
   guest_name: string | null
+  /** the booking it is about: whole for whoever may see bookings, only its room for the rest (the server decides) */
+  stay?: Stay | { name?: undefined; room: string | null } | null
   due_by: string
   breached: 0 | 1
   overdue: boolean
@@ -115,6 +127,14 @@ const prioTone: Record<string, "zinc" | "sky" | "amber" | "rose"> = {
 }
 
 const roomNo = (r: string) => r.split("-").pop() ?? ""
+
+const stayLink =
+  "font-medium text-zinc-900 underline decoration-zinc-400 underline-offset-2 hover:text-brand-700 " +
+  "hover:decoration-brand-700 rounded focus-visible:outline-2 focus-visible:outline-brand-600"
+
+const openStay = (tk: Ticket): Stay | null => (tk.stay?.name ? (tk.stay as Stay) : null)
+/** The ticket's own room, or its booking's. */
+const ticketRoom = (tk: Ticket) => tk.room || tk.stay?.room
 
 const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm " +
@@ -164,6 +184,8 @@ function TicketSheet({
   }
 
   const isOpen = d?.status === "Open" || d?.status === "In Progress"
+  const stay = d && openStay(d)
+  const room = d && (stay ? d.room !== stay.room && d.room : ticketRoom(d)) // the booking's box says its own
   const eventText = (e: TicketEvent) => {
     const who = e.by_name || e.by || t("Someone")
     switch (e.kind) {
@@ -203,9 +225,25 @@ function TicketSheet({
             <Badge tone={isOpen ? "amber" : "green"}>{t(d.status)}</Badge>
             {d.source !== "Manual" && <Badge tone="brand">{t(d.source)}</Badge>}
             {d.reopened_count ? <Badge tone="rose">{t("Reopened {n}x", { n: d.reopened_count })}</Badge> : null}
-            {d.room && <span className="text-xs text-zinc-500">{t("Room {n}", { n: roomNo(d.room) })}</span>}
-            {d.guest_name && <span className="text-xs text-zinc-500">{d.guest_name}</span>}
+            {room && <span className="text-xs text-zinc-500">{t("Room {n}", { n: roomNo(room) })}</span>}
+            {!stay && d.guest_name && <span className="text-xs text-zinc-500">{d.guest_name}</span>}
           </div>
+
+          {stay && (
+            <div className="rounded-lg border border-zinc-200 p-3" data-testid="ticket-stay">
+              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{t("Reservation")}</p>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <Link to={reservationPath(stay.name)} className={stayLink}>
+                  {[stay.guest_name, stay.name].filter(Boolean).join(" · ")}
+                </Link>
+                <Badge tone={stay.status === "Cancelled" || stay.status === "No Show" ? "rose" : "zinc"}>{t(stay.status)}</Badge>
+              </p>
+              <p className="mt-1 text-sm tabular-nums text-zinc-600">
+                {shownDate(stay.check_in_date)} – {shownDate(stay.check_out_date)}
+                {stay.room && ` · ${t("Room {n}", { n: roomNo(stay.room) })}`}
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
             {[
@@ -511,43 +549,52 @@ export default function Tickets() {
         <ul className="divide-y divide-zinc-100">
           {rows.map((row) => {
             const isOpen = row.status === "Open" || row.status === "In Progress"
+            const stay = openStay(row)
+            const room = ticketRoom(row)
             return (
               <li key={row.name} className="flex flex-wrap items-center gap-3 py-3">
-                <button
-                  type="button"
-                  onClick={() => openTicket(row.name)}
-                  className={cn("min-w-0 flex-1 text-start", !isOpen && "opacity-70")}
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{row.subject}</span>
-                    <Badge tone={prioTone[row.priority] ?? "zinc"}>{t(row.priority)}</Badge>
-                    <Badge tone="zinc">{t(row.category)}</Badge>
-                    {row.source !== "Manual" && <Badge tone="brand">{t(row.source)}</Badge>}
-                    {row.linked_count ? <Badge tone="sky">{t("Linked: {n} more", { n: row.linked_count })}</Badge> : null}
-                    {row.overdue && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-600">
-                        <AlertTriangle className="size-3.5" aria-hidden />
-                        {t("overdue by {t}", { t: human(row.minutes_left) })}
-                      </span>
-                    )}
-                    {!row.overdue && isOpen && row.minutes_left != null && (
-                      <span className="text-xs text-zinc-500">{t("{t} left", { t: human(row.minutes_left) })}</span>
-                    )}
-                    {Boolean(row.breached) && !isOpen && <span className="text-xs text-rose-400">{t("SLA breached")}</span>}
-                  </div>
-                  <div className="mt-0.5 text-xs text-zinc-500">
-                    {row.name}
-                    {row.room && ` · ${t("Room {n}", { n: roomNo(row.room) })}`}
-                    {row.guest_name && ` · ${row.guest_name}`}
-                    {" · "}{t("open {t}", { t: human(Math.round(row.age_hours * 60)) })}
-                    {" · "}
-                    {isOpen
-                      ? row.assigned_to_name || row.assigned_to_user
-                        ? t("with {who}", { who: row.assigned_to_name || row.assigned_to_user || "" })
-                        : t("unassigned")
-                      : t("solved by {who}", { who: row.resolved_by_name || t("not recorded") })}
-                  </div>
-                </button>
+                <div className="min-w-0 flex-1 basis-64">
+                  <button
+                    type="button"
+                    onClick={() => openTicket(row.name)}
+                    className={cn("block w-full text-start", !isOpen && "opacity-70")}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{row.subject}</span>
+                      <Badge tone={prioTone[row.priority] ?? "zinc"}>{t(row.priority)}</Badge>
+                      <Badge tone="zinc">{t(row.category)}</Badge>
+                      {row.source !== "Manual" && <Badge tone="brand">{t(row.source)}</Badge>}
+                      {row.linked_count ? <Badge tone="sky">{t("Linked: {n} more", { n: row.linked_count })}</Badge> : null}
+                      {row.overdue && (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-600">
+                          <AlertTriangle className="size-3.5" aria-hidden />
+                          {t("overdue by {t}", { t: human(row.minutes_left) })}
+                        </span>
+                      )}
+                      {!row.overdue && isOpen && row.minutes_left != null && (
+                        <span className="text-xs text-zinc-500">{t("{t} left", { t: human(row.minutes_left) })}</span>
+                      )}
+                      {Boolean(row.breached) && !isOpen && <span className="text-xs text-rose-400">{t("SLA breached")}</span>}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500">
+                      {row.name}
+                      {room && ` · ${t("Room {n}", { n: roomNo(room) })}`}
+                      {!stay && row.guest_name && ` · ${row.guest_name}`}
+                      {" · "}{t("open {t}", { t: human(Math.round(row.age_hours * 60)) })}
+                      {" · "}
+                      {isOpen
+                        ? row.assigned_to_name || row.assigned_to_user
+                          ? t("with {who}", { who: row.assigned_to_name || row.assigned_to_user || "" })
+                          : t("unassigned")
+                        : t("solved by {who}", { who: row.resolved_by_name || t("not recorded") })}
+                    </div>
+                  </button>
+                  {stay && (
+                    <Link to={reservationPath(stay.name)} className={cn(stayLink, "mt-1 inline-block text-xs")} data-testid="ticket-stay-link">
+                      {[stay.guest_name, stay.name].filter(Boolean).join(" · ")}
+                    </Link>
+                  )}
+                </div>
                 <div className="flex gap-2">
                   {isOpen && !row.assigned_to_user && (
                     <Button variant="outline" disabled={busy === row.name} onClick={() => claim(row.name)}>

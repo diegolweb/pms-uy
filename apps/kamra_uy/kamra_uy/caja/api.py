@@ -216,7 +216,7 @@ def _movement(doc, *, heavy: bool = True) -> dict:
 		"paid_before": _money(doc.paid_before) if flt(doc.paid_before) else None,
 		# D-HR-231: lo que recepción dijo que pagó la plataforma («0.00» es una respuesta); null, sin contestar
 		"platform_part": _money(doc.platform_part) if doc.platform_said else None,
-		"virtual_card": doc.virtual_card or None,  # HR-559: si «Tarjeta» u «Otro» fue la tarjeta virtual
+		"virtual_card": doc.virtual_card or None,  # HR-559: si «Tarjeta», «MO-TO MP» u «Otro» fue la tarjeta virtual
 		"resident_charged": _resident_charged_of(doc) if heavy else None,
 		"invoice": invoice,
 		"invoice_mismatch": bool(cint(doc.invoice_mismatch)),
@@ -292,7 +292,7 @@ def _defaults(res) -> dict:
 
 
 def _card_channel(reservation: str) -> str | None:
-	"""HR-559 (D-HR-169): el canal de una reserva cuya tarjeta virtual está por cobrar, si la hay: con «Tarjeta» u «Otro»,
+	"""HR-559 (D-HR-169): el canal de una reserva cuya tarjeta virtual está por cobrar, si la hay: con una tarjeta u «Otro»,
 	el formulario pregunta si fue esa tarjeta antes de guardar (`virtual_card`)."""
 	from kamra.channel_payments import VIRTUAL_CARD, card_due
 
@@ -573,7 +573,7 @@ def save_movement(data, confirm_mismatch=False):
 		from kamra_uy.caja import saldo
 
 		saldo.platform_came_meanwhile(doc)
-	# HR-559 (D-HR-169): «Tarjeta» u «Otro» con la tarjeta virtual por cobrar no se guarda sin decir si fue ella
+	# HR-559 (D-HR-169): una tarjeta u «Otro» con la tarjeta virtual por cobrar no se guarda sin decir si fue ella
 	if reservation and doc.payment_method not in rules.GUESTS_OWN and not doc.virtual_card and (
 			doc.is_new() or method != doc.payment_method or "virtual_card" in clean) and (
 			channel := _card_channel(reservation)):
@@ -669,7 +669,7 @@ def _settle_saved(movement) -> None:
 @frappe.whitelist(methods=["POST"])
 @caja_roles(*RES, scope={"movement": DOCTYPE})
 def answer_virtual_card(movement: str, card):
-	"""HR-559 (D-HR-169): lo que contesta recepción en la ficha sobre un movimiento con «Tarjeta» u «Otro» guardado sin
+	"""HR-559 (D-HR-169): lo que contesta recepción en la ficha sobre un movimiento con una tarjeta u «Otro» guardado sin
 	decir si fue la tarjeta virtual de la plataforma: «Sí» (`card` 1), esa tarjeta, cobrada en el POS (HR-507b); «No», la
 	tarjeta del huésped, dinero suyo (D-HR-170). No es un dato fiscal: se contesta también con factura. Lo que el movimiento
 	salda con eso, como al guardarlo."""

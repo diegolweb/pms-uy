@@ -55,7 +55,7 @@ class RefundPreviewTestCase(AuditTestCase):
 	def test_whole_payment_against_its_line(self):
 		amount = float(self.pay.amount)
 		shown = api.refund_fx_preview(self.folio, amount, "uyu", "Cash", payment_row=self.pay.name)
-		self.assertEqual(shown, {"currency": "UYU", "fx_amount": 2000.0})
+		self.assertEqual(shown, {"currency": "UYU", "fx_amount": 2000.0, "last_kept": False})
 		self.assertEqual(self.refunded_fx(amount=amount, mode="Cash", payment_row=self.pay.name), -2000.0)
 
 	def test_part_of_the_payment(self):

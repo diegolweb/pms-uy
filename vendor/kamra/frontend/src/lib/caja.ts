@@ -11,21 +11,26 @@
 import { frappeFetch, postRaw, serverError } from "./api"
 
 export type CashCurrency = "UYU" | "USD"
-export type PaymentMethod = "Tarjeta" | "Efectivo" | "Transferencia" | "Saldo MP" | "Otro"
+export type PaymentMethod = "Tarjeta" | "MO-TO MP" | "Efectivo" | "Transferencia" | "Saldo MP" | "Otro"
 export type Resident = "Sí" | "No"
 
 export const CASH_CURRENCIES: CashCurrency[] = ["UYU", "USD"]
-export const PAYMENT_METHODS: PaymentMethod[] = ["Tarjeta", "Efectivo", "Transferencia", "Saldo MP", "Otro"]
+export const PAYMENT_METHODS: PaymentMethod[] = ["Tarjeta", "MO-TO MP", "Efectivo", "Transferencia", "Saldo MP", "Otro"]
 
 /** What a method is called in the panel's language, for t(): the cash book keeps its own word. */
 const METHOD_NAMES: Record<PaymentMethod, string> = {
   Tarjeta: "Card",
+  "MO-TO MP": "MO-TO MP", // a card typed into Mercado Pago (by phone or mail): the same name in every language
   Efectivo: "Cash",
   Transferencia: "Bank Transfer",
   "Saldo MP": "MP balance",
   Otro: "Other",
 }
 export const methodName = (method: string) => METHOD_NAMES[method as PaymentMethod] ?? method
+
+/** Whether a method may have been the platform's virtual card, and is asked about it (D-HR-169): every one but the
+ *  guest's own money, as the server tells them (rules.GUESTS_OWN). */
+export const maybeVirtualCard = (method: string) => ["Tarjeta", "MO-TO MP", "Otro"].includes(method)
 
 /** What «Changes» calls each field, for t(): the form's own names. A field that is not here keeps the server's. */
 const FIELD_NAMES: Record<string, string> = {
@@ -138,7 +143,7 @@ export interface Movement {
   collection_date: string | null
   resident: Resident | null
   includes_paid?: Resident | null
-  /** «Tarjeta» or «Otro» on a stay whose virtual card is to charge: whether it was that card (HR-559); null: not asked */
+  /** A card or «Otro» on a stay whose virtual card is to charge: whether it was that card (HR-559); null: not asked */
   virtual_card?: Resident | null
   /** what the form said Kamra had collected when that was answered; null: not kept */
   paid_before?: string | null
@@ -171,7 +176,7 @@ export interface MovementDefaults {
   resident: Resident | null
   resident_charged?: Resident | null
   reference_amounts: ReferenceAmounts | null
-  /** the channel whose virtual card is to charge: «Tarjeta» or «Otro» is asked whether it was it (HR-559) */
+  /** the channel whose virtual card is to charge: a card or «Otro» is asked whether it was it (HR-559) */
   virtual_card_channel?: string | null
 }
 
@@ -193,7 +198,7 @@ export interface MovementInput {
   includes_paid: Resident | null
   /** the figure that answer is about: the one the form showed */
   paid_before: string | null
-  /** whether «Tarjeta» or «Otro» was the platform's virtual card (HR-559); left out: not asked */
+  /** whether a card or «Otro» was the platform's virtual card (HR-559); left out: not asked */
   virtual_card?: Resident | null
   /** how much of the amount the platform paid (D-HR-231); null: not answered; left out: not asked */
   platform_part?: string | null
@@ -263,8 +268,18 @@ export interface MailOffer {
   platform: string | null
 }
 
+/** The date the invoice will carry and the days it can be changed to (the server has the last word). In dollars, `fx`:
+ *  the Central Bank's rate for that date and the day it is of; null while it is not in yet. */
+export interface IssueDate {
+  date: string
+  min: string
+  max: string
+  fx?: { rate: string; day: string | null } | null
+}
+
 export interface InvoicePreview {
   cfe_type: string
+  issue?: IssueDate
   mail?: MailOffer
   /** some line is an export one (a foreign guest): the copy of the document is
    *  kept with the invoice, whatever its type */
@@ -366,11 +381,14 @@ export const readMovement = async (m: Movement): Promise<Movement | null> =>
 
 export const movementHistory = (name: string) => get<HistoryEntry[]>(`${API}.history`, { name })
 
-export const invoicePreview = (name: string) => get<InvoicePreview>(`${FACTURA}.preview`, { name })
+/** Without `issueDate`, the one the server proposes. */
+export const invoicePreview = (name: string, issueDate?: string) =>
+  get<InvoicePreview>(`${FACTURA}.preview`, { name, ...(issueDate && { issue_date: issueDate }) })
 
-export const generateInvoice = (name: string, buyer?: Buyer, mailTo?: string) =>
+export const generateInvoice = (name: string, buyer?: Buyer, mailTo?: string, issueDate?: string) =>
   post<Movement>(`${FACTURA}.generate`, {
     name, ...(buyer && { buyer: JSON.stringify(buyer) }), ...(mailTo && { mail_to: mailTo }),
+    ...(issueDate && { issue_date: issueDate }),
   }, true)
 
 /** Emails an issued invoice now; one still waiting to go out only changes its address. */
@@ -447,7 +465,7 @@ export const needsBuyer = (e: unknown) => (e as { status?: number }).status === 
 /** The invoicing service does not answer: there is no preview, but the invoice
  *  can be issued and goes out on its own when it is back. What is already known
  *  of its buyer, and what the law asks of them and is missing. */
-export function serviceDown(e: unknown): { buyer?: Buyer; needs?: BuyerField[]; mail?: MailOffer } | null {
+export function serviceDown(e: unknown): { buyer?: Buyer; needs?: BuyerField[]; mail?: MailOffer; issue?: IssueDate } | null {
   const body = errorBody(e)
   return body.exc_type === "CoreDown" ? body : null
 }

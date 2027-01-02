@@ -8,6 +8,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card"
 import { fmtAmount, locale, moneyLocale } from "../lib/money"
 import { useT, t as translate } from "../lib/i18n"
 import { shownDate } from "../lib/shownDates"
+import { RateUsed } from "../components/ShownMoney"
+import type { Rated } from "../lib/secondCurrency"
 
 
 const inr = (n: unknown) =>
@@ -31,7 +33,7 @@ export default function CurrencyDesk() {
   const [note, setNote] = useState<string | null>(null)
   const { withPin } = useCashierAuth()
   const [rates, setRates] = useState<
-    {
+    (Partial<Rated> & { // its words for the screen come with a rate kept from an earlier day
       currency: string
       buy_rate: number
       sell_rate: number
@@ -41,13 +43,14 @@ export default function CurrencyDesk() {
       source?: string
       set_by?: string
       market_rate?: number
-    }[]
+    })[]
   >([])
   const [history, setHistory] = useState<Record<string, unknown>[]>([])
   const [currency, setCurrency] = useState("")
   const [fxAmount, setFxAmount] = useState("100")
   const [direction, setDirection] = useState<"Buy" | "Sell">("Buy")
-  const [calc, setCalc] = useState<Record<string, number | string> | null>(null)
+  const [calc, setCalc] = useState<Record<string, number | string | boolean> | null>(null)
+  const kept = calc?.last_kept ? rates.find((r) => r.currency === calc.currency && r.last_kept) : undefined
   const [newRate, setNewRate] = useState({ currency: "", buy: "", sell: "" })
   const [err, setErr] = useState<string | null>(null)
 
@@ -77,7 +80,7 @@ export default function CurrencyDesk() {
 
   const doCalc = async () => {
     try {
-      const out = await call<Record<string, number | string>>(
+      const out = await call<Record<string, number | string | boolean>>(
         "kamra.ledger.currency_calculator",
         {
           property: getCurrentProperty(),
@@ -215,6 +218,7 @@ export default function CurrencyDesk() {
                   ? translate(" + tax {v0}", { v0: String(inr(calc.service_tax)) })
                   : ""}{" "}
                 = {inr(calc.total)}
+                {kept && <><br /><RateUsed c={{ ...kept, rate: Number(calc.exchange_rate) } as Rated} /></>}
               </p>
             ) : null}
           </CardContent>

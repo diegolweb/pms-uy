@@ -32,6 +32,7 @@
   "section_state",
   "dgi_status",
   "issued_via",
+  "issue_date",
   "issued_at",
   "contingency_since",
   "core_updated_at",
@@ -246,6 +247,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "issue_date",
+   "fieldtype": "Date",
+   "label": "Fecha del comprobante",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "issued_at",
    "fieldtype": "Data",
    "label": "Emitido el",
@@ -403,7 +411,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-31 04:30:00.000000",
+ "modified": "2027-01-02 04:30:00.000000",
  "modified_by": "Administrator",
  "module": "Fiscal",
  "name": "UY CFE",

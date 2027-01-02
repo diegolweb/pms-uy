@@ -54,6 +54,27 @@ def _minutes_left(due_by) -> int | None:
 	return int(time_diff_in_seconds(get_datetime(due_by), now_datetime()) // 60)
 
 
+def _sees_stays() -> bool:
+	"""Whoever may see bookings. Anyone else who works tickets (housekeeping) is sent neither the
+	booking of a ticket nor its guest, only the room."""
+	return bool(frappe.has_permission("Reservation", "view_stays", ignore_share_permissions=True))
+
+
+def _stays(rows, property: str) -> dict[str, dict]:
+	"""The booking each of these tickets is about, in one query: {booking: its data}.
+
+	Whoever may see bookings (Reservation view_stays) gets its guest, dates, status and room, and
+	its number to open it; anyone else who works tickets (housekeeping) only the room. A booking of
+	another hotel, or a ticket with none saved, gets nothing: it is never guessed from the text."""
+	names = {r.get("reservation") for r in rows} - {None, ""}
+	if not names:
+		return {}
+	sees = _sees_stays()
+	fields = ["name", "guest_name", "check_in_date", "check_out_date", "status", "room"]
+	return {s.name: s if sees else frappe._dict(room=s.room) for s in frappe.get_all(
+		"Reservation", filters={"name": ("in", list(names)), "property": property}, fields=fields)}
+
+
 @frappe.whitelist()
 @require_perm("Service Ticket", "work_requests")
 def tickets_search(property: str, view: str = "open", category: str | None = None,
@@ -67,13 +88,14 @@ def tickets_search(property: str, view: str = "open", category: str | None = Non
 	data does, and older_than_days narrows to the ones still open past that."""
 	assert_property_access(property)
 	me = frappe.session.user
+	sees = _sees_stays()
 	now = str(now_datetime())
 	t = frappe.qb.DocType("Service Ticket")
 	is_open = t.status.isin(["Open", "In Progress"])
 	unassigned_q = t.assigned_to_user.isnull() | (t.assigned_to_user == "")
 	query = (
 		frappe.qb.from_(t)
-		.select(t.name, t.subject, t.category, t.priority, t.status, t.source, t.room, t.linked_to,
+		.select(t.name, t.subject, t.category, t.priority, t.status, t.source, t.room, t.linked_to, t.reservation,
 		        t.guest_name, t.due_by, t.resolved_on, t.breached, t.assigned_to_user,
 		        t.resolved_by, t.first_response_at, t.reopened_count, t.creation)
 		.where(t.property == property)
@@ -99,8 +121,8 @@ def tickets_search(property: str, view: str = "open", category: str | None = Non
 		query = query.where(is_open & (t.creation < cutoff))
 	if q and q.strip():
 		like = f"%{q.strip()}%"
-		query = query.where(t.subject.like(like) | t.name.like(like) | t.room.like(like)
-		                    | t.guest_name.like(like) | t.description.like(like))
+		found = t.subject.like(like) | t.name.like(like) | t.room.like(like) | t.description.like(like)
+		query = query.where(found | t.guest_name.like(like) if sees else found)
 	rows = (
 		query.orderby(Case().when(is_open, 1).else_(0), order=Order.desc)
 		.orderby(t.due_by, order=Order.asc)
@@ -110,7 +132,11 @@ def tickets_search(property: str, view: str = "open", category: str | None = Non
 	)
 	names = _names([r.assigned_to_user for r in rows] + [r.resolved_by for r in rows])
 	group = linked_counts(rows)
+	stays = _stays(rows, property)
 	for r in rows:
+		r["stay"] = stays.get(r.pop("reservation"))
+		if not sees:
+			r.pop("guest_name")
 		r["linked_count"] = group.get(r.name, 1) - 1
 		is_open = r.status in OPEN_STATES
 		r["assigned_to_name"] = names.get(r.assigned_to_user)
@@ -164,7 +190,11 @@ def ticket_detail(ticket: str):
 	is_open = doc.status in OPEN_STATES
 	end = get_datetime(doc.resolved_on) if doc.resolved_on else now_datetime()
 	d = doc.as_dict()
+	if not _sees_stays():
+		for field in ("reservation", "guest", "guest_name"):
+			d.pop(field, None)
 	d.update({
+		"stay": _stays([doc], doc.property).get(doc.reservation),
 		"linked": linked_tickets(doc.name, doc.linked_to),
 		"assigned_to_name": names.get(doc.assigned_to_user),
 		"assigned_by_name": names.get(doc.assigned_by),

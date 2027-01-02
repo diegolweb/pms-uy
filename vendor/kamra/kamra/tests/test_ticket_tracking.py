@@ -6,7 +6,18 @@ import frappe
 from frappe.utils import add_to_date, now_datetime
 
 from kamra import reports, tickets
-from kamra.tests.audit_fixtures import PROP_A, TODAY, AuditTestCase, ensure_user, make_property
+from kamra.tests.audit_fixtures import (
+	PROP_A,
+	PROP_B,
+	TODAY,
+	AuditTestCase,
+	d,
+	ensure_user,
+	make_property,
+	make_reservation,
+	make_room,
+	make_room_type,
+)
 
 
 def stamped_day(ticket: str) -> str:
@@ -18,7 +29,7 @@ def stamped_day(ticket: str) -> str:
 
 
 class TicketTrackingTestCase(AuditTestCase):
-	properties = (PROP_A,)
+	properties = (PROP_A, PROP_B)
 	DESK = "ut.tkt.desk@test.local"
 	HK = "ut.tkt.hk@test.local"
 	LAW = "ut.tkt.nobody@test.local"
@@ -145,3 +156,66 @@ class TicketTrackingTestCase(AuditTestCase):
 		users = {u["user"] for u in tickets.ticket_assignees(PROP_A)}
 		self.assertIn(self.HK, users)
 		self.assertNotIn(self.LAW, users)
+
+	def test_the_booking_of_a_ticket_is_shown_only_to_who_may_see_bookings(self):
+		rt = make_room_type(PROP_A, "STD", base_price=100)
+		stays = [make_reservation(PROP_A, rt, d(1), d(3), room=make_room(PROP_A, rt, no)) for no in ("101", "102")]
+		ours = {self.ticket(subject="UT stay", source="AI Agent", reservation=s.name, guest=s.guest,
+		                    guest_name=s.guest_name): s for s in stays}
+		text = self.ticket(subject="UT text only", description=f"Booking {stays[0].name}")
+		self.as_user(self.DESK)
+		with CountQueries("tabReservation") as asked:
+			listed = {r["name"]: r for r in tickets.tickets_search(PROP_A, "open")["tickets"]}
+		self.assertEqual(asked.n, 1)  # one for the whole list
+		for t, s in ours.items():
+			for got in (listed[t]["stay"], tickets.ticket_detail(t)["stay"]):
+				self.assertEqual({k: str(v) for k, v in got.items()}, {
+					"name": s.name, "guest_name": s.guest_name, "check_in_date": d(1), "check_out_date": d(3),
+					"status": "Confirmed", "room": s.room})
+			whole = tickets.ticket_detail(t)
+			self.assertEqual((whole["reservation"], whole["guest"], whole["guest_name"]), (s.name, s.guest, s.guest_name))
+			self.assertEqual(listed[t]["guest_name"], s.guest_name)
+		self.assertLessEqual(set(ours), {r["name"] for r in tickets.tickets_search(PROP_A, q=stays[0].guest_name)["tickets"]})
+		# never guessed from what it says
+		self.assertIsNone(listed[text]["stay"])
+		self.assertIsNone(tickets.ticket_detail(text)["stay"])
+		# housekeeping works the same tickets: the room, and nothing else of the booking
+		self.as_user(self.HK)
+		listed = {r["name"]: r for r in tickets.tickets_search(PROP_A, "open")["tickets"]}
+		for t, s in ours.items():
+			# the detail as it opens, and as every action on it answers
+			for got in (listed[t], tickets.ticket_detail(t), tickets.start_ticket(t), tickets.add_ticket_note(t, "Seen")):
+				self.assertEqual(got["stay"], {"room": s.room})
+				self.assertFalse({"reservation", "guest", "guest_name"} & set(got))
+				for secret in (s.name, s.guest, s.guest_name):
+					self.assertNotIn(secret, frappe.as_json(got))
+		self.assertEqual(tickets.tickets_search(PROP_A, q=stays[0].guest_name)["tickets"], [])  # nor found by it
+
+	def test_a_booking_of_another_hotel_is_not_shown(self):
+		make_property(PROP_B, business_date=TODAY)
+		rt = make_room_type(PROP_B, "STD", base_price=100)
+		t = self.ticket(reservation=make_reservation(PROP_B, rt, d(1), d(3)).name)
+		self.as_user(self.DESK)
+		self.assertIsNone(tickets.ticket_detail(t)["stay"])
+		self.assertIsNone(tickets.tickets_search(PROP_A, "open")["tickets"][0]["stay"])
+
+
+class CountQueries:
+	"""How many queries of a block read a table."""
+
+	def __init__(self, table: str):
+		self.table, self.n = table, 0
+
+	def __enter__(self):
+		from unittest.mock import patch
+		real = frappe.db.sql
+
+		def sql(query, *a, **kw):
+			self.n += f"`{self.table}`" in str(query)
+			return real(query, *a, **kw)
+		self.patch = patch.object(frappe.db, "sql", side_effect=sql)
+		self.patch.start()
+		return self
+
+	def __exit__(self, *exc):
+		self.patch.stop()

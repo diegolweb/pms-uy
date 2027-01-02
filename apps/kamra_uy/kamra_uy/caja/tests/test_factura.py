@@ -84,8 +84,7 @@ class TestFactura(FiscalCase):
 
 	@staticmethod
 	def forget_threshold() -> None:
-		for key in ("", ":last"):
-			frappe.cache.delete_value(f"kamra_uy:eticket_threshold:{PROP}{key}")
+		frappe.cache.delete_keys(f"kamra_uy:eticket_threshold:{PROP}")
 
 	def as_user(self, user: str, fn, *args, **kwargs):
 		frappe.set_user(user)
@@ -533,7 +532,7 @@ class TestFactura(FiscalCase):
 
 	def test_the_e_ticket_threshold_is_the_one_core_gives(self):
 		"""HR-545: el tope sale de core (la UI se pone al día en su cfe.uy.yaml y solo allí); sin él, se identifica."""
-		key = f"kamra_uy:eticket_threshold:{PROP}"
+		key = f"kamra_uy:eticket_threshold:{PROP}:{fx._now(PROP).year}"
 		frappe.cache.delete_value(key)
 		self.addCleanup(frappe.cache.delete_value, key)
 		mov = self.manual("20000.00")  # neto 16.393,44 pesos: por debajo de 5.000 UI con la UI de 2025

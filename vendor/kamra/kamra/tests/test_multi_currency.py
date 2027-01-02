@@ -265,6 +265,22 @@ class MultiCurrencyTestCase(AuditTestCase):
 		back = frappe.get_doc("Folio", self.folio).payments[-1]
 		self.assertEqual((back.exchange_rate, back.fx_amount, back.amount), (80, -10, -800))
 
+	def test_a_refund_says_when_it_goes_at_the_last_kept_rate(self):
+		api.add_folio_payment(self.folio, "Cash", 800)  # in the hotel's own money
+		own = frappe.get_doc("Folio", self.folio).payments[-1].name
+		self.online(YESTERDAY, buy=80)
+		api.add_folio_payment(self.folio, "Cash", 10, currency="USD")
+		usd = frappe.get_doc("Folio", self.folio).payments[-1].name
+
+		def back(row):
+			shown = api.refund_fx_preview(self.folio, 800, "USD", "Cash", row)
+			return shown["fx_amount"], shown["last_kept"]
+
+		self.assertEqual(back(own), (10, True))
+		self.assertEqual(back(usd), (10, False))  # at the rate it came in at
+		self.online(TODAY, buy=80)
+		self.assertEqual(back(own), (10, False))
+
 	def test_whose_quote_the_last_kept_rate_is(self):
 		from unittest.mock import patch
 		self.online(YESTERDAY)

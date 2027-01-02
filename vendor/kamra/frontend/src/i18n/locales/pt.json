@@ -8305,6 +8305,10 @@
   "An issued invoice is never deleted or changed; it can only be cancelled with a credit note.": "Uma fatura emitida não se apaga nem se altera; só se anula com uma nota de crédito.",
   "Keep the copy of the document with the invoice.": "Guarde a cópia do documento com a fatura.",
   "Issue invoice": "Emitir fatura",
+  "Date of the invoice": "Data da fatura",
+  "Choose a date from {min} to {max}.": "Escolha uma data entre {min} e {max}.",
+  "Central Bank rate of {date}: {rate}": "Cotação do Banco Central de {date}: {rate}",
+  "The Central Bank's rate for this date is not in yet. The invoice goes out on its own when it arrives, with this same date.": "A cotação do Banco Central para esta data ainda não chegou. A fatura sai sozinha quando ela chegar, com esta mesma data.",
   "Issuing…": "Emitindo…",
   "Invoice pending": "Fatura pendente",
   "{n} invoices will be issued, because the stay crosses the VAT change. Together they add up to the amount.": "Sairão {n} faturas, porque a estadia cruza a mudança do IVA. Juntas somam o valor.",
@@ -8592,5 +8596,8 @@
   "The rest, {amount}, was paid by the guest.": "O restante, {amount}, foi pago pelo hóspede.",
   "Paid by the platform": "Pago pela plataforma",
   "The amount includes what was already collected in Kamra": "O valor inclui o que já foi recebido no Kamra",
-  "Virtual card": "Cartão virtual"
+  "Virtual card": "Cartão virtual",
+  "Money received": "Entrada",
+  "Money paid out": "Saída",
+  "MO-TO MP": "MO-TO MP"
 }

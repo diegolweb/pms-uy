@@ -54,6 +54,8 @@ def _as_read(property: str, row: dict) -> None:
 		line["amount"] = _money(property, line["amount"], row["currency"])
 	if row.get("created"):  # «2026-12-26 21:00»
 		row["created"] = f"{fecha(row['created'])} {row['created'][11:16]}"
+	if row.get("date"):
+		row["date"] = fecha(row["date"])
 
 
 def get_context(context):

@@ -62,6 +62,7 @@
       <div class="item{% if it.overdue %} warn{% endif %}" data-testid="fp-item" data-name="{{ it.name }}">
         <h3>{{ it.title }}{% if it.of %} · {{ it.of }}{% endif %}{% if it.guest_name %} · {{ it.guest_name }}{% endif %}</h3>
         <p class="muted">Pedida el {{ it.created }}{% if it.state %} · {{ it.state }}{% endif %}</p>
+        {% if it.date %}<p data-testid="fp-date"><strong>Fecha de la factura: {{ it.date }}</strong></p>{% endif %}
         <p>Para: {{ it.buyer.name or "Consumidor final" }}{% if it.buyer.rut %} · RUT {{ it.buyer.rut }}{% endif %}{% if it.buyer.doc_number %} · documento {{ it.buyer.doc_number }}{% if it.buyer.country %} ({{ it.buyer.country }}){% endif %}{% endif %}</p>
         {% if it.corrects %}<p data-testid="fp-corrects"><strong>{{ it.corrects }}</strong>{% if it.reason %}<br>Motivo: {{ it.reason }}{% endif %}</p>{% endif %}
         {% if it.lines %}

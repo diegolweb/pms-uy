@@ -20,6 +20,9 @@
     required, starting from the property chosen in the header; with one, the
     server puts it and nothing is shown.
 
+    A manual movement is money received or paid out («Entrada», «Salida»): the amount is written without its sign and
+    saved below zero when paid out. Money paid out is invoiced to nobody: it has no residence, no invoice and no receipt.
+
     A group's room with money already collected in Kamra: the form says how much
     and asks whether the amount holds it, starting from what the server works
     out of the amount (caja.api.paid_before). Saved, the answer rules, with the
@@ -47,6 +50,7 @@ import { VirtualCardAsk } from "./VirtualCardCheck"
 import {
   CASH_CURRENCIES,
   PAYMENT_METHODS,
+  maybeVirtualCard,
   methodName,
   deleteMovement,
   fieldName,
@@ -75,6 +79,8 @@ const inputCls =
   "w-full rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-sm focus:outline-2 focus:outline-offset-1 focus:outline-brand-600 disabled:bg-zinc-50 disabled:text-zinc-600"
 
 interface Form {
+  /** a manual movement paid out of the cash: saved below zero, written without the sign */
+  out: boolean
   property: string
   movement_date: string
   amount: string
@@ -95,17 +101,19 @@ interface Form {
 type PlatformShare = "all" | "part" | "none"
 
 const EMPTY: Form = {
-  property: "", movement_date: "", amount: "", currency: "", description: "", payment_method: "", reference: "",
+  out: false, property: "", movement_date: "", amount: "", currency: "", description: "", payment_method: "", reference: "",
   collection_date: "", resident: "", includes_paid: "", seen_paid: "",
   platform: "", platform_text: "",
 }
 
-const shownAmount = (m: Movement) => fmtAmount(m.amount, m.currency)
+const isOut = (m: Movement) => !m.reservation && Number(m.amount) < 0
+const shownAmount = (m: Movement) => fmtAmount(isOut(m) ? m.amount.replace("-", "") : m.amount, m.currency)
 
 function formOf(m: Movement): Form {
   const part = m.platform_part ?? null
   const platform = part === null ? "" : sameCents(part, m.amount) ? "all" : Number(part) === 0 ? "none" : "part"
   return {
+    out: isOut(m),
     property: m.property,
     movement_date: m.movement_date,
     amount: shownAmount(m),
@@ -122,8 +130,7 @@ function formOf(m: Movement): Form {
   }
 }
 
-/** The amount as typed, in the property's way of writing it; a manual one may
- *  be negative (cash out). Null when unclear or zero: never guessed. */
+/** The amount as typed, in the property's way of writing it. Null when unclear or zero: never guessed. */
 function parsedAmount(text: string): string | null {
   const s = text.trim()
   const negative = s.startsWith("-")
@@ -276,7 +283,9 @@ export default function CashMovementDialog(props: {
   useEscapeLayer(() => {
     if (!dirty && !busy) props.onClose()
   })
-  const amount = parsedAmount(form.amount)
+  const typedMoney = parsedAmount(form.amount)
+  const out = form.out && !reservation
+  const amount = out && typedMoney ? `-${typedMoney}` : typedMoney
   const amountOk = amount !== null && (!reservation || Number(amount) > 0)
   // what the platform paid of it, as answered; null: not answered, or not an amount that fits
   const typed = parsedAmount(form.platform_text)
@@ -316,8 +325,8 @@ export default function CashMovementDialog(props: {
   // with nothing collected nothing is asked, and what the server answers for it is saved:
   // a link paid with the form open is not inside the amount
   const paidInKamra = told && Number(told.paid) > 0 ? told : null
-  // «Tarjeta» or «Otro» keeps the answer it had while it stays the same way to pay
-  const byCard = form.payment_method === "Tarjeta" || form.payment_method === "Otro"
+  // a card or «Otro» keeps the answer it had while it stays the same way to pay
+  const byCard = maybeVirtualCard(form.payment_method)
   const keptCard = m && m.payment_method === form.payment_method ? m.virtual_card ?? null : null
   // D-HR-231: not of what documents Kamra's own money nor of the virtual card's
   const platform = payer && amountOk && form.currency && form.payment_method !== "Saldo MP" && !(byCard && keptCard === "Sí") ? payer : null
@@ -348,10 +357,11 @@ export default function CashMovementDialog(props: {
     !looking && !needsPart && !unanswered &&
     hotels !== null && (!pickHotel || !!form.property) &&
     !!form.movement_date && amountOk && !!form.currency && !!form.payment_method && !!form.description.trim()
+  const resident = out ? null : form.resident || null
   // what the invoice says no longer matches: warn before saving (D-SC-8)
   const breaksInvoice =
     !!m && props.admin && invoiceLive(inv) &&
-    (!sameCents(amount, m.amount) || form.currency !== m.currency || (form.resident || null) !== m.resident)
+    (!sameCents(amount, m.amount) || form.currency !== m.currency || resident !== m.resident)
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }))
   // another platform's answer is another question about the guest's money
@@ -383,7 +393,7 @@ export default function CashMovementDialog(props: {
       payment_method: form.payment_method as PaymentMethod,
       reference: form.reference.trim() || null,
       collection_date: form.collection_date || null,
-      resident: form.resident || null,
+      resident,
       includes_paid: includes === "earlier" ? "Sí" : includes,
       paid_before: (!clicked && kept ? m?.paid_before : includes === "earlier" ? asks?.earlier : includes && asks?.paid) || null,
       ...(byCard && (card || keptCard) ? { virtual_card: card || keptCard } : {}),
@@ -464,6 +474,7 @@ export default function CashMovementDialog(props: {
     return acc
   }, {})
   const payers = (platform?.name ?? "").split(" y ") // «Airbnb y Despegar»: said in the reader's language
+  const noInvoice = out && !inv // (one that had its invoice before it was made an outflow still shows it)
   const goesOn = props.intent === "invoice" && !inv
   const title = reservation ? t("Cash movement") : m ? t("Manual movement") : t("Add manual movement")
   const sub = [m?.name, reservation, guest].filter(Boolean).join(" · ")
@@ -515,6 +526,20 @@ export default function CashMovementDialog(props: {
                   </label>
                 )}
 
+                {!reservation && (
+                  <div role="group" aria-label={t("Type")} className="grid grid-cols-2 gap-2">
+                    {[false, true].map((o) => (
+                      <button key={String(o)} type="button" aria-pressed={out === o} disabled={fiscalLocked}
+                        onClick={() => set("out", o)}
+                        className={"min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-600 sm:min-h-9 " +
+                          (out !== o ? "border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50"
+                            : o ? "border-rose-600 bg-rose-50 text-rose-800" : "border-brand-600 bg-brand-50 text-brand-800")}>
+                        {o ? t("Money paid out") : t("Money received")}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <label className="block">
                   <span className="mb-1 block text-zinc-500">{t("Movement date")}</span>
                   <input type="date" className={inputCls} disabled={readOnly} value={form.movement_date}
@@ -526,7 +551,11 @@ export default function CashMovementDialog(props: {
                     <span className="mb-1 block text-zinc-500">{t("Movement amount")}</span>
                     <input className={inputCls} inputMode="decimal" disabled={fiscalLocked} value={form.amount}
                       aria-invalid={!!form.amount && !amountOk}
-                      onChange={(e) => set("amount", e.target.value)} />
+                      onChange={(e) => {
+                        // «-500» typed in a manual one is money paid out: the button takes the sign
+                        const bare = reservation ? null : e.target.value.match(/^\s*[-−][-−\s]*(.*)$/)
+                        setForm((f) => bare ? { ...f, amount: bare[1], out: true } : { ...f, amount: e.target.value })
+                      }} />
                   </label>
                   <label className="block">
                     <span className="mb-1 block text-zinc-500">{t("Currency")}</span>
@@ -653,12 +682,14 @@ export default function CashMovementDialog(props: {
                     onChange={(e) => set("reference", e.target.value)} />
                 </label>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="block">
-                    <span className="mb-1 block text-zinc-500">{t("Invoicing date")}</span>
-                    <input className={inputCls} disabled readOnly
-                      value={inv?.invoice_date ? listDate(inv.invoice_date, lang) : ""} />
-                  </label>
+                <div className={noInvoice ? "" : "grid grid-cols-2 gap-2"}>
+                  {!noInvoice && (
+                    <label className="block">
+                      <span className="mb-1 block text-zinc-500">{t("Invoicing date")}</span>
+                      <input className={inputCls} disabled readOnly
+                        value={inv?.invoice_date ? listDate(inv.invoice_date, lang) : ""} />
+                    </label>
+                  )}
                   <label className="block">
                     <span className="mb-1 block text-zinc-500">{t("Collection date")}</span>
                     <input type="date" className={inputCls} disabled={readOnly} value={form.collection_date}
@@ -666,29 +697,33 @@ export default function CashMovementDialog(props: {
                   </label>
                 </div>
 
-                <div className="grid grid-cols-[5rem_1fr] gap-2">
-                  <label className="block">
-                    <span className="mb-1 block text-zinc-500">{t("Series")}</span>
-                    <input className={inputCls} disabled readOnly value={inv?.serie ?? ""} />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-zinc-500">{t("Invoice number")}</span>
-                    <input className={inputCls} disabled readOnly value={inv?.number ?? ""} />
-                  </label>
-                </div>
-
-                <fieldset>
-                  <legend className="mb-1 text-zinc-500">{t("Uruguayan resident")}</legend>
-                  <div className="flex gap-4">
-                    {(["Sí", "No"] as Resident[]).map((r) => (
-                      <label key={r} className="flex items-center gap-2">
-                        <input type="radio" name="resident" className="size-4 accent-brand-600" disabled={fiscalLocked}
-                          checked={form.resident === r} onChange={() => set("resident", r)} />
-                        {r === "Sí" ? t("Yes") : t("No")}
-                      </label>
-                    ))}
+                {!noInvoice && (
+                  <div className="grid grid-cols-[5rem_1fr] gap-2">
+                    <label className="block">
+                      <span className="mb-1 block text-zinc-500">{t("Series")}</span>
+                      <input className={inputCls} disabled readOnly value={inv?.serie ?? ""} />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-zinc-500">{t("Invoice number")}</span>
+                      <input className={inputCls} disabled readOnly value={inv?.number ?? ""} />
+                    </label>
                   </div>
-                </fieldset>
+                )}
+
+                {!out && (
+                  <fieldset>
+                    <legend className="mb-1 text-zinc-500">{t("Uruguayan resident")}</legend>
+                    <div className="flex gap-4">
+                      {(["Sí", "No"] as Resident[]).map((r) => (
+                        <label key={r} className="flex items-center gap-2">
+                          <input type="radio" name="resident" className="size-4 accent-brand-600" disabled={fiscalLocked}
+                            checked={form.resident === r} onChange={() => set("resident", r)} />
+                          {r === "Sí" ? t("Yes") : t("No")}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
                 {!fiscalLocked && !m?.invoice && (
                   <ResidentChargedNote chosen={form.resident} charged={charged}
                     amount={amount} currency={form.currency} booking={refs} />
@@ -758,7 +793,7 @@ export default function CashMovementDialog(props: {
                 <Trash2 className="size-4" aria-hidden />{t("Delete")}
               </Button>
             )}
-            {m && (
+            {m && !out && !isOut(m) && (
               <a href={receiptUrl(m.name)} target="_blank" rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-100">
                 <Printer className="size-4" aria-hidden />{t("Print the receipt")}
@@ -772,7 +807,7 @@ export default function CashMovementDialog(props: {
             {m?.invoice_mismatch && props.admin && invoiceLive(inv) && (
               <Button variant="outline" onClick={() => setInvoice("credit")}>{t("Generate credit note")}</Button>
             )}
-            {m && m.can_invoice && !goesOn && (
+            {m && m.can_invoice && !out && !goesOn && (
               <Button variant="outline" disabled={busy || (dirty && (!valid || readOnly))} onClick={() => void saveThenInvoice()}>
                 <Receipt className="size-4" aria-hidden />{t("Generate invoice")}
               </Button>
